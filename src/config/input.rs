@@ -214,7 +214,11 @@ pub(crate) fn load_toml_config_with_source(
                         message.push_str("Sync count selection is no longer supported. Remove recent and recent_scope from [filters]. To bound sync, set a fixed YYYY-MM-DD in [filters].skip_created_before or skip_created_after. Configuration was not changed.");
                     } else {
                         message.push_str(&crate::upgrade_hints::toml_unknown_field_hint());
+                        return anyhow::anyhow!(message);
                     }
+                    // Parsing stops at the first unknown key, so a config with
+                    // several removed settings reports them one per run.
+                    message.push_str(" If kei then reports another removed setting, remove that one too.");
                 }
                 anyhow::anyhow!(message)
             })?;
@@ -858,6 +862,10 @@ mod tests {
             assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
             assert!(error.contains(guidance), "{error}");
             assert!(error.contains("Configuration was not changed."), "{error}");
+            assert!(
+                error.contains("If kei then reports another removed setting"),
+                "{error}"
+            );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
     }
