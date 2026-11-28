@@ -111,6 +111,25 @@ pub(crate) async fn run_reset_sync_token(
     Ok(())
 }
 
+/// Run the reset-leftovers command: forget the files the upgrade did not
+/// take over. The files themselves stay on disk.
+pub(crate) async fn run_reset_leftovers(
+    globals: &config::GlobalArgs,
+    toml: Option<&config::TomlConfig>,
+) -> anyhow::Result<()> {
+    let (location, state) = super::core_state(globals, toml).await?;
+    let Some(state) = state else {
+        println!("No state database found at {}", location.current.display());
+        return Ok(());
+    };
+    let forgotten = state.forget_leftovers().await?;
+    println!(
+        "Dismissed {forgotten} leftover file{}. The files stay on disk.",
+        if forgotten == 1 { "" } else { "s" }
+    );
+    Ok(())
+}
+
 /// Run the reset-session command: discard the local session so the next
 /// `kei login` starts from a clean slate.
 ///

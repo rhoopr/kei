@@ -26,6 +26,11 @@ pub(crate) async fn run_status(
     };
     let completeness = state.completeness().await?;
     let carried_over = state.list_imported().await?;
+    // Only a file still there is left over; one the user removed is not.
+    let directory = super::state_directory(toml, &state).await?;
+    let leftovers =
+        crate::sync_core::upgrade::leftovers_on_disk(&state, directory.as_deref()).await?;
+    let shared_folders = crate::sync_core::plan::shared_album_folders(&state).await?;
 
     println!("State Database: {}", location.current.display());
     println!();
@@ -42,6 +47,21 @@ pub(crate) async fn run_status(
             "  Carried over:     {} (from the previous state; taken over by the next sync)",
             carried_over.len()
         );
+    }
+    if !leftovers.is_empty() {
+        println!(
+            "  Leftovers:        {} (saved by the previous release, not taken over; untracked, \
+             see --leftovers)",
+            leftovers.len()
+        );
+    }
+    if !shared_folders.is_empty() {
+        println!();
+        println!("Albums sharing a folder (their copies are mixed; kei moves nothing):");
+        for (folder, albums) in shared_folders.iter().take(LISTING_CAP) {
+            println!("  {}: {albums} albums", folder.join("/"));
+        }
+        print_truncation_tail(shared_folders.len(), shared_folders.len().min(LISTING_CAP));
     }
     let zones = state.zones().await?;
     if !zones.is_empty() {
@@ -123,6 +143,17 @@ pub(crate) async fn run_status(
             println!("{line}");
         }
         print_truncation_tail(lines.len(), lines.len().min(LISTING_CAP));
+    }
+    if args.leftovers && !leftovers.is_empty() {
+        println!();
+        println!(
+            "Leftover files (the previous release saved these; kei no longer tracks them. \
+             `kei reset leftovers` dismisses this list):"
+        );
+        for leftover in leftovers.iter().take(LISTING_CAP) {
+            println!("  {} ({} bytes)", leftover.path, leftover.size);
+        }
+        print_truncation_tail(leftovers.len(), leftovers.len().min(LISTING_CAP));
     }
     Ok(())
 }

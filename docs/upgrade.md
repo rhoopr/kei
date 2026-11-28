@@ -23,7 +23,17 @@ The first cycle then lists every library from the start. When it plans a copy, i
 
 ### Files under an older name
 
-Earlier releases sometimes saved a photo under a shorter name than the one current naming produces, for example `IMG_0001.HEIC` where kei would now choose `IMG_0001-1234567.HEIC` (see [#1119](https://github.com/rhoopr/kei/issues/1119)). If the old state recorded that file for the same photo and rendition in the same folder, v0.30 takes it over under the name it already has. It does not download a second copy under the new name. New photos use current naming. A file in another folder, or one the old state did not record, is not taken over; kei downloads the copy to its planned path and leaves the other file alone.
+Earlier releases sometimes saved a photo under a different name than the one current naming produces, for example `IMG_0001.HEIC` where kei would now choose `IMG_0001-1234567.HEIC` (see [#1119](https://github.com/rhoopr/kei/issues/1119)), or `IMG_0001-<asset ID>.HEIC` for a name two photos shared ([#1146](https://github.com/rhoopr/kei/issues/1146)). If the old state recorded that file for the same photo and rendition in the same folder, v0.30 takes it over under the name it already has, whichever library the old state recorded it under. It does not download a second copy under the new name. New photos use current naming. A file in another folder, or one the old state did not record, is not taken over; kei downloads the copy to its planned path and leaves the other file alone.
+
+### Albums with the same name
+
+Two albums never share a folder. The first gets the album's name, and each later album with the same name, ignoring case, gets ` (1)`, ` (2)` and so on, as earlier releases did. After an upgrade, each album keeps the folder the previous release saved its copies in, so its copies are taken over rather than downloaded again.
+
+v0.30.0-beta.4 put same-named albums in one folder ([#1146](https://github.com/rhoopr/kei/issues/1146)). If you ran it, those albums keep sharing that folder, since kei never moves files. Each cycle logs a warning and `kei status` lists the folders. To separate them, run `kei reset state`. The next sync lists every library again and gives the albums separate folders. Copies already at their planned paths are adopted after hashing, and the other album's copies are downloaded into its own folder. Its copies in the shared folder stay there, untracked.
+
+### Album photos saved only in a date folder
+
+v0.30 saves a photo that is in a selected album only in that album's folder; only photos in no selected album go to `folder_structure`, such as `2023/`. The previous release could have saved an album photo only in its date folder. The first sync then downloads that photo again into its album's folder and leaves the date-folder copy on disk, untracked. On a library with many such photos this is a large download. The date-folder copies are listed as leftovers; see below.
 
 ### Original bytes
 
@@ -32,6 +42,8 @@ Some metadata writers need to know that a file still holds the bytes kei downloa
 ### Cleaning up the old state
 
 After a cycle in which every library finished its listing without an error, kei deletes the old `<account>.db`, its `-wal`, `-shm` and `-journal` files, and the `.kei-schema-backup-*` bundles that name it, and logs the space freed. A library that iCloud reports as still indexing delays this until the listing owed after indexing has finished.
+
+At the same time kei records the files the old state saved that no copy took over and that are still on disk, and logs how many there are. These leftovers are often duplicates, such as the date-folder copies above. kei no longer tracks them and never deletes them. `kei status` counts them, and `kei status --leftovers` lists each path and size, so you can check and remove them. `kei reset leftovers` dismisses the list; the files stay.
 
 Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal` and `-shm` files, and start the previous binary. Roll back in place: the previous release recorded absolute paths, so it expects the photos where they were. After cleanup, roll back by restoring the backup from step 1 to the same locations.
 
