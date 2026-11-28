@@ -1684,6 +1684,47 @@ async fn a_restored_live_photo_gets_back_only_the_removed_half() {
     assert_eq!(media_requests(&h).await, before + 1);
 }
 
+/// A copy whose path cannot be checked when it is wanted again stays saved,
+/// so the error does not hold up other downloads in the zone.
+#[tokio::test]
+async fn a_copy_wanted_again_at_a_path_that_cannot_be_checked_stays_saved() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    h.run().await;
+    // The album folder is replaced by a file, so checking the copy's path
+    // fails with "not a directory" rather than "not found".
+    std::fs::remove_dir_all(h.photos().join("Trip")).unwrap();
+    std::fs::write(h.photos().join("Trip"), b"not a folder").unwrap();
+
+    h.push(member("A2", "AL"));
+    let m4 = h.master("M4", "IMG_0004.JPG", &jpeg("four")).await;
+    h.push(m4);
+    h.push(asset("A4", "M4"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(
+        report.zones[0].drain.downloaded, 1,
+        "the new photo still downloads"
+    );
+    assert_eq!(h.file("2023/IMG_0004.JPG").unwrap(), jpeg("four"));
+    let state = h.state().await;
+    let row = state.file_at("Trip/IMG_0002.JPG").await.unwrap().unwrap();
+    assert!(row.wanted);
+    assert_eq!(row.state, state::FileState::Done);
+    drop(state);
+    assert_eq!(
+        h.file("Trip").unwrap(),
+        b"not a folder",
+        "nothing is replaced"
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+}
+
 /// An unhidden photo whose file is still there is saved as it was: the check
 /// downloads nothing.
 #[tokio::test]

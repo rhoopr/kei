@@ -288,7 +288,8 @@ async fn plan_asset(
 ///
 /// While a copy is not wanted, its file may be removed by hand, and nothing
 /// checks a saved copy's file during a normal sync. So the copy is checked
-/// once, as it comes back, and owed again if the check cannot find it (#1160).
+/// once, as it comes back, and owed again only when its path is confirmed
+/// empty (#1160). A leaf symlink counts as present, as in `kei reconcile`.
 async fn comes_back_without_file(directory: &Path, row: &FileRow) -> bool {
     if row.wanted || row.state != FileState::Done {
         return false;
@@ -297,14 +298,15 @@ async fn comes_back_without_file(directory: &Path, row: &FileRow) -> bool {
         Ok(_) => false,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(error) => {
-            // Without proof the file is there, the copy is owed; the
-            // download then succeeds or reports why it cannot.
+            // An unreadable path is no proof the file is gone, and owing
+            // it would stop the drain at the same error every cycle. The
+            // copy stays saved, as it did before the check existed.
             tracing::warn!(
                 path = %row.path,
                 error = %error,
-                "Could not check a copy that is wanted again; downloading it"
+                "Could not check a copy that is wanted again; it stays saved"
             );
-            true
+            false
         }
     }
 }
