@@ -433,6 +433,14 @@ fn log_report(report: &CycleReport) {
             locally_modified = zone.drain.modified,
             "Library synced"
         );
+        if zone.plan.undated > 0 {
+            tracing::info!(
+                zone = %zone.zone,
+                photos = zone.plan.undated,
+                "Some photos have no capture date from iCloud; they were placed in unknown-date \
+                 folders and no capture date was written to them"
+            );
+        }
         if zone.skipped_records > 0 {
             tracing::warn!(
                 zone = %zone.zone,

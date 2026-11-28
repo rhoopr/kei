@@ -584,28 +584,20 @@ impl PhotoAsset {
         self.filename.as_deref()
     }
 
-    /// Provider capture-date evidence without the display/path epoch fallback.
-    pub(crate) fn asset_date_evidence(&self) -> Option<DateTime<Utc>> {
+    /// The capture date iCloud sent, or `None` when it sent none or an
+    /// unusable one. kei never substitutes a date: an undated photo goes to
+    /// an `unknown-date` folder and gets no capture date written.
+    pub fn created(&self) -> Option<DateTime<Utc>> {
         self.asset_date_ms.and_then(f64_to_millis_datetime)
     }
 
-    pub fn asset_date(&self) -> DateTime<Utc> {
-        self.asset_date_evidence()
-            .unwrap_or_else(|| {
-                tracing::warn!(asset_id = %self.record_name, "Missing or invalid assetDate, falling back to epoch");
-                DateTime::UNIX_EPOCH
-            })
-    }
-
-    pub fn created(&self) -> DateTime<Utc> {
-        self.asset_date()
-    }
-
-    /// Capture-local time reconstructed from Apple's instant and offset.
+    /// Capture-local time reconstructed from Apple's instant and offset, or
+    /// `None` for an undated photo.
     ///
     /// Missing or invalid offsets retain host-local rendering.
-    pub(crate) fn created_local(&self) -> DateTime<chrono::FixedOffset> {
-        self.metadata().capture_local(self.created())
+    pub(crate) fn created_local(&self) -> Option<DateTime<chrono::FixedOffset>> {
+        self.created()
+            .map(|created| self.metadata().capture_local(created))
     }
 
     pub fn item_type(&self) -> Option<AssetItemType> {
@@ -790,7 +782,7 @@ mod tests {
             json!({}),
             json!({"fields": {"assetDate": {"value": 1736899200000.0}}}),
         );
-        let dt = asset.asset_date();
+        let dt = asset.created().unwrap();
         assert_eq!(dt.format("%Y-%m-%d").to_string(), "2025-01-15");
     }
 
@@ -904,7 +896,7 @@ mod tests {
         assert_eq!(asset.filename(), Some("vacation.jpg"));
         assert_eq!(asset.item_type(), Some(AssetItemType::Image));
         assert_eq!(
-            asset.asset_date().format("%Y-%m-%d").to_string(),
+            asset.created().unwrap().format("%Y-%m-%d").to_string(),
             "2025-01-15"
         );
         assert!(asset.contains_version(AssetVersionSize::Original));
@@ -1496,13 +1488,19 @@ mod tests {
         );
     }
 
-    // ── Gap: asset_date falls back to epoch for missing field ────────
+    // ── A missing or unusable capture date stays unknown ─────────────
 
     #[test]
-    fn asset_date_missing_returns_epoch() {
-        let asset = make_asset(json!({"recordName": "NO_DATE"}), json!({"fields": {}}));
-        let dt = asset.asset_date();
-        assert_eq!(dt, DateTime::UNIX_EPOCH);
+    fn missing_or_invalid_asset_date_is_none() {
+        for fields in [
+            json!({}),
+            json!({"assetDate": {"value": "not a number"}}),
+            json!({"assetDate": {"value": 1.0e30}}),
+        ] {
+            let asset = make_asset(json!({"recordName": "NO_DATE"}), json!({"fields": fields}));
+            assert_eq!(asset.created(), None, "fields: {fields}");
+            assert_eq!(asset.created_local(), None, "fields: {fields}");
+        }
     }
 
     // ── Gap: classify_change_reason for various field combinations ───

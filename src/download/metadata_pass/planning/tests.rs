@@ -30,7 +30,7 @@ fn plan_metadata_write_respects_probe_skip_for_datetime_and_gps() {
         has_gps: true,
         ..crate::download::metadata::ExifProbe::default()
     };
-    let write = plan_metadata_write(flags, &payload, &created_local, &matching_clock);
+    let write = plan_metadata_write(flags, &payload, Some(&created_local), &matching_clock);
     assert!(
         write.datetime.is_none(),
         "must skip datetime when file already has one"
@@ -49,7 +49,7 @@ fn plan_metadata_write_respects_probe_skip_for_datetime_and_gps() {
         offset_time_original: Some("+10:00".into()),
         ..matching_clock
     };
-    let write = plan_metadata_write(flags, &payload, &created_local, &existing_offset);
+    let write = plan_metadata_write(flags, &payload, Some(&created_local), &existing_offset);
     assert!(write.datetime.is_none());
     assert!(write.offset_time_original.is_none());
     assert!(write.gps.is_none());
@@ -74,7 +74,7 @@ fn plan_metadata_write_replaces_offsets_orphaned_from_datetime_original() {
             ..crate::download::metadata::ExifProbe::default()
         },
     ] {
-        let write = plan_metadata_write(flags, &payload, &created_local, &probe);
+        let write = plan_metadata_write(flags, &payload, Some(&created_local), &probe);
         assert!(write.datetime.is_some());
         assert!(write.clear_datetime_offsets);
         assert_eq!(write.offset_time_original.as_deref(), Some("+11:00"));
@@ -83,7 +83,7 @@ fn plan_metadata_write_replaces_offsets_orphaned_from_datetime_original() {
     let write = plan_metadata_write(
         flags,
         &MetadataPayload::default(),
-        &created_local,
+        Some(&created_local),
         &crate::download::metadata::ExifProbe {
             offset_time_original: Some("+10:00".into()),
             ..crate::download::metadata::ExifProbe::default()
@@ -131,7 +131,7 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
             },
             ..crate::download::metadata::ExifProbe::default()
         };
-        let write = plan_metadata_write(flags, &payload, &created_local, &probe);
+        let write = plan_metadata_write(flags, &payload, Some(&created_local), &probe);
         assert!(write.datetime.is_none());
         assert!(
             write.offset_time_original.is_none(),
@@ -162,7 +162,7 @@ fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
             timezone_offset: Some(39_600),
             ..MetadataPayload::default()
         },
-        &created_local,
+        Some(&created_local),
         CaptureTimestampRepair::ReplaceWithCaptureLocal,
         &probe,
     );
@@ -184,7 +184,7 @@ fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
             timezone_offset: Some(39_600),
             ..MetadataPayload::default()
         },
-        &created_local,
+        Some(&created_local),
         CaptureTimestampRepair::ReplaceWithCaptureLocal,
         &correct_probe,
     );
@@ -193,7 +193,7 @@ fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
     let write_without_offset = plan_metadata_write_with_repair(
         MetadataFlags::DATETIME,
         &MetadataPayload::default(),
-        &created_local,
+        Some(&created_local),
         CaptureTimestampRepair::ReplaceWithCaptureLocal,
         &probe,
     );
@@ -232,7 +232,12 @@ fn plan_metadata_write_accepts_iso_timestamps_from_the_xmp_probe() {
             },
             ..crate::download::metadata::ExifProbe::default()
         };
-        let write = plan_metadata_write(MetadataFlags::DATETIME, &payload, &created_local, &probe);
+        let write = plan_metadata_write(
+            MetadataFlags::DATETIME,
+            &payload,
+            Some(&created_local),
+            &probe,
+        );
         assert!(write.datetime.is_none());
         assert_eq!(
             write.offset_time_original.as_deref(),
@@ -264,7 +269,7 @@ fn plan_metadata_write_skips_datetime_for_heif_native_exif() {
     let write = plan_metadata_write(
         MetadataFlags::DATETIME,
         &MetadataPayload::default(),
-        &now_local(),
+        Some(&now_local()),
         &probe,
     );
 
@@ -286,4 +291,27 @@ fn metadata_flags_any_embed_captures_embed_only() {
     flags.remove(MetadataFlags::XMP_SIDECAR);
     flags.insert(MetadataFlags::EMBED_XMP);
     assert!(flags.any_embed());
+}
+
+#[test]
+fn an_undated_photo_gets_no_capture_date_even_with_repair() {
+    let payload = MetadataPayload {
+        timezone_offset: Some(39_600),
+        rating: Some(5),
+        ..MetadataPayload::default()
+    };
+    let flags = MetadataFlags::DATETIME | MetadataFlags::RATING;
+    let empty = crate::download::metadata::ExifProbe::default();
+    for repair in [
+        CaptureTimestampRepair::Preserve,
+        CaptureTimestampRepair::ReplaceWithCaptureLocal,
+    ] {
+        let write = plan_metadata_write_with_repair(flags, &payload, None, repair, &empty);
+        assert!(write.datetime.is_none(), "{repair:?}");
+        assert!(write.datetime_subseconds.is_none(), "{repair:?}");
+        assert!(write.offset_time_original.is_none(), "{repair:?}");
+        assert!(!write.require_native_heif_capture_time, "{repair:?}");
+        assert!(!write.clear_datetime_offsets, "{repair:?}");
+        assert_eq!(write.rating, Some(5), "other fields are still written");
+    }
 }

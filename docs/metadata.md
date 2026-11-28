@@ -69,7 +69,7 @@ that iCloud supplies; album names still need `include_albums`.
 
 | iCloud value | Setting for embedded output | XMP property | Embedded rule |
 | --- | --- | --- | --- |
-| Capture date and time zone offset | `set_exif_datetime` | `exif:DateTimeOriginal`, `xmp:CreateDate`, `xmp:ModifyDate`, `photoshop:DateCreated`, `exifEX:OffsetTimeOriginal` | Only when the file has no capture date, unless capture repair is requested. In movies, `xmp:CreateDate` and `xmp:ModifyDate` keep the movie header's own times |
+| Capture date and time zone offset | `set_exif_datetime` | `exif:DateTimeOriginal`, `xmp:CreateDate`, `xmp:ModifyDate`, `photoshop:DateCreated`, `exifEX:OffsetTimeOriginal` | Only when the file has no capture date, unless capture repair is requested. Never for a photo iCloud sent without a capture date: kei does not make one up. In movies, `xmp:CreateDate` and `xmp:ModifyDate` keep the movie header's own times |
 | Favorite | `set_exif_rating` | `xmp:Rating` | Favorite is rating 5; unfavoriting clears only a rating kei wrote |
 | Location | `set_exif_gps` | `exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude` | Only when the file has no GPS |
 | Caption | `set_exif_description` | `dc:description` | Falls back to the title when there is no caption |

@@ -58,8 +58,10 @@ pub(crate) fn is_asset_filtered(
         tracing::debug!(target: "kei::download::filter", asset_id = %asset.id(), "Skipping live photo (live_photo_mode=skip)");
         return Some(FilterReason::LivePhoto);
     }
-    let created_utc = asset.created();
-    let created_local = asset.created_local();
+    // A date limit never drops a photo iCloud sent without a capture date.
+    let (Some(created_utc), Some(created_local)) = (asset.created(), asset.created_local()) else {
+        return None;
+    };
     if let Some(before) = config.skip_created_before()
         && before.excludes_before(created_utc, created_local.date_naive())
     {

@@ -2163,6 +2163,105 @@ async fn the_date_range_limits_which_photos_are_saved() {
     assert_eq!(sorted_files(&h.photos()), ["2023/OLD.JPG", "2025/NEW.JPG"]);
 }
 
+/// An asset record iCloud sent without a capture date.
+fn undated(name: &str, master: &str) -> Value {
+    let mut record = asset(name, master);
+    record["fields"]
+        .as_object_mut()
+        .unwrap()
+        .remove("assetDate");
+    record
+}
+
+fn modified_secs(path: &Path) -> i64 {
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    i64::try_from(
+        modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_undated_photo_gets_an_unknown_date_folder_its_download_time_and_passes_date_limits() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| {
+        config.paths.folder_structure = "%Y/%m".into();
+        config.paths.skip_created_before = Some(crate::config::CreatedDateFilter::CaptureDate(
+            chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+        ));
+        config.paths.skip_created_after = Some(crate::config::CreatedDateFilter::CaptureDate(
+            chrono::NaiveDate::from_ymd_opt(2024, 12, 31).unwrap(),
+        ));
+    });
+    // Dated 2023: left out by the date limits.
+    let old = h.master("M1", "OLD.JPG", &jpeg("old")).await;
+    h.push(old);
+    h.push(asset("A1", "M1"));
+    // No capture date: kept by both limits, with no date made up.
+    let nodate = h.master("M2", "NODATE.JPG", &jpeg("nodate")).await;
+    h.push(nodate);
+    h.push(undated("A2", "M2"));
+
+    let started = chrono::Utc::now().timestamp();
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].plan.undated, 1, "{first:?}");
+    assert_eq!(first.zones[0].drain.downloaded, 1);
+    assert_eq!(sorted_files(&h.photos()), ["unknown-date/NODATE.JPG"]);
+    assert_eq!(h.file("unknown-date/NODATE.JPG").unwrap(), jpeg("nodate"));
+    // The file keeps its download time rather than 1 Jan 1970.
+    let modified = modified_secs(&h.photos().join("unknown-date/NODATE.JPG"));
+    assert!(
+        modified >= started - 5,
+        "modified {modified}, started {started}"
+    );
+    let row = h
+        .state()
+        .await
+        .file_at("unknown-date/NODATE.JPG")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, crate::sync_core::state::FileState::Done);
+
+    // Unchanged: nothing is planned, downloaded or counted again.
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].plan, Default::default(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(sorted_files(&h.photos()), ["unknown-date/NODATE.JPG"]);
+}
+
+#[tokio::test]
+async fn an_undated_copy_saved_before_keeps_its_path() {
+    let h = Harness::new().await;
+    // A literal folder stands in for the 1970 folder of earlier releases.
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "1970".into());
+    let nodate = h.master("M1", "NODATE.JPG", &jpeg("nodate")).await;
+    h.push(nodate);
+    h.push(undated("A1", "M1"));
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(sorted_files(&h.photos()), ["1970/NODATE.JPG"]);
+    let before = snapshot(&h.photos());
+
+    // With a date template, a re-listed undated photo keeps its saved copy.
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y".into());
+    h.push(undated("A1", "M1"));
+    let replanned = h.run().await;
+    assert!(replanned.complete(), "{replanned:?}");
+    assert_eq!(replanned.zones[0].plan.undated, 1, "{replanned:?}");
+    assert_eq!(replanned.zones[0].drain.downloaded, 0);
+    assert_eq!(snapshot(&h.photos()), before);
+
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
 /// A named album that matches nothing once the library is listed is a
 /// mistake in the selection: the sync stops before downloading and says
 /// which name, instead of quietly leaving that album's photos out.
@@ -3275,6 +3374,63 @@ mod metadata_pass {
             recorded(&h, "2023/IMG_0001.JPG").await,
             (Some(sha256_hex(&rewritten)), FileState::Done)
         );
+    }
+
+    /// An undated photo gets no made-up capture date, embedded or in its
+    /// sidecar; its other fields are still written, once.
+    #[tokio::test]
+    async fn an_undated_photo_gets_no_capture_date_written() {
+        fn dated_and_sidecar(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                flags: MetadataFlags::RATING | MetadataFlags::DATETIME | MetadataFlags::XMP_SIDECAR,
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(dated_and_sidecar);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        let mut record = favorite("A1", "M1", true);
+        record["fields"]
+            .as_object_mut()
+            .unwrap()
+            .remove("assetDate");
+        // A time zone alone gives no capture time to write.
+        record["fields"]["timeZoneOffset"] = json!({"value": 39_600});
+        h.push(record);
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].plan.undated, 1, "{first:?}");
+        assert!(first.zones[0].metadata.written >= 1, "{first:?}");
+        let media = h.photos().join("unknown-date/IMG_0001.JPG");
+        let probe = crate::download::metadata::probe_exif(&media).unwrap();
+        assert_eq!(probe.datetime_original, None, "no capture date embedded");
+        assert_ne!(
+            std::fs::read(&media).unwrap(),
+            small_jpeg(),
+            "the rating is still written"
+        );
+        let sidecar = String::from_utf8(h.file("unknown-date/IMG_0001.JPG.xmp").unwrap()).unwrap();
+        for absent in [
+            "DateTimeOriginal",
+            "CreateDate",
+            "DateCreated",
+            "OffsetTimeOriginal",
+            "1970",
+        ] {
+            assert!(
+                !sidecar.contains(absent),
+                "sidecar has {absent}:\n{sidecar}"
+            );
+        }
+        assert!(sidecar.contains("Rating"), "{sidecar}");
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(snapshot(&h.photos()), before);
     }
 
     /// A movie rewrite that damages anything outside the XMP packet is

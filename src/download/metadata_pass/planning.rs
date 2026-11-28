@@ -110,7 +110,7 @@ pub(super) fn offset_time_original(payload: &MetadataPayload) -> Option<String> 
 fn plan_metadata_write(
     flags: MetadataFlags,
     payload: &MetadataPayload,
-    created_local: &DateTime<FixedOffset>,
+    created_local: Option<&DateTime<FixedOffset>>,
     probe: &crate::download::metadata::ExifProbe,
 ) -> crate::download::metadata::MetadataWrite {
     plan_metadata_write_with_repair(
@@ -125,7 +125,7 @@ fn plan_metadata_write(
 pub(super) fn plan_metadata_write_with_repair(
     flags: MetadataFlags,
     payload: &MetadataPayload,
-    created_local: &DateTime<FixedOffset>,
+    created_local: Option<&DateTime<FixedOffset>>,
     capture_timestamp_repair: CaptureTimestampRepair,
     probe: &crate::download::metadata::ExifProbe,
 ) -> crate::download::metadata::MetadataWrite {
@@ -193,7 +193,10 @@ pub(super) fn plan_metadata_write_with_repair(
         write.orientation = payload.original_orientation;
     }
 
-    if flags.contains(MetadataFlags::DATETIME) {
+    // An undated photo gets no capture date: kei never writes a made-up one.
+    if flags.contains(MetadataFlags::DATETIME)
+        && let Some(created_local) = created_local
+    {
         let offset_time_original = offset_time_original(payload);
         write.require_native_heif_capture_time = matches!(
             capture_timestamp_repair,

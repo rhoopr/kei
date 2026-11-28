@@ -68,7 +68,9 @@ impl Settings {
 /// What to write for one saved copy.
 pub(crate) struct Payload {
     payload: MetadataPayload,
-    created_local: DateTime<FixedOffset>,
+    /// `None` for a photo iCloud sent without a capture date: no capture
+    /// date is written for it.
+    created_local: Option<DateTime<FixedOffset>>,
     /// Identifies the values this payload writes, not the file's state.
     pub(crate) hash: String,
 }
@@ -107,7 +109,11 @@ pub(crate) fn payload(
     let created_local = asset.created_local();
     let mut digest = Sha256::new();
     digest.update(settings.fingerprint().as_bytes());
-    digest.update(created_local.to_rfc3339().as_bytes());
+    digest.update(
+        created_local
+            .map_or_else(|| "undated".to_owned(), |created| created.to_rfc3339())
+            .as_bytes(),
+    );
     digest.update(serde_json::to_vec(&payload)?);
     payload.prior_embedded = owned;
     Ok(Payload {
@@ -196,7 +202,7 @@ struct EmbedRequest {
     expected: ExistingFileFingerprint,
     original_bytes: bool,
     payload: MetadataPayload,
-    created_local: DateTime<FixedOffset>,
+    created_local: Option<DateTime<FixedOffset>>,
     flags: MetadataFlags,
     repair: CaptureTimestampRepair,
     temp_suffix: String,
@@ -239,8 +245,11 @@ fn prepare_embed_blocking(path: &Path, request: &EmbedRequest) -> Outcome<Prepar
             *original_bytes && super::metadata::original_orientation_missing(path).unwrap_or(false);
     }
     let mut write =
-        plan_metadata_write_with_repair(*flags, payload, created_local, *repair, &probe);
-    if write.require_native_heif_capture_time {
+        plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
+    // Set only when a capture date is known.
+    if write.require_native_heif_capture_time
+        && let Some(created_local) = created_local
+    {
         let Some(expected_offset) = repair_offset else {
             return Outcome::Failed;
         };
@@ -264,7 +273,7 @@ fn prepare_embed_blocking(path: &Path, request: &EmbedRequest) -> Outcome<Prepar
         "support_metadata_v1",
         serde_json::json!({
             "operation": "prepare",
-            "source_fractional": created_local.timestamp_subsec_nanos() != 0,
+            "source_fractional": created_local.is_some_and(|created| created.timestamp_subsec_nanos() != 0),
             "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             "timestamp_planned": write.datetime.is_some()}),
     );
@@ -347,7 +356,12 @@ pub(crate) async fn write_sidecar(
     let plan_payload = payload.payload.clone();
     let created_local = payload.created_local;
     let planned = tokio::task::spawn_blocking(move || {
-        plan_sidecar_write(&media, &plan_payload, &created_local, source.as_deref())
+        plan_sidecar_write(
+            &media,
+            &plan_payload,
+            created_local.as_ref(),
+            source.as_deref(),
+        )
     })
     .await;
     let (write, source_error) = match planned {
@@ -367,7 +381,7 @@ pub(crate) async fn write_sidecar(
         "support_metadata_v1",
         serde_json::json!({
             "operation": "sidecar",
-            "source_fractional": created_local.timestamp_subsec_nanos() != 0,
+            "source_fractional": created_local.is_some_and(|created| created.timestamp_subsec_nanos() != 0),
             "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             "timestamp_planned": write.datetime.is_some()}),
     );
@@ -405,7 +419,7 @@ pub(crate) async fn write_sidecar(
 fn plan_sidecar_write(
     path: &Path,
     payload: &MetadataPayload,
-    created_local: &DateTime<FixedOffset>,
+    created_local: Option<&DateTime<FixedOffset>>,
     source_sha256: Option<&str>,
 ) -> (super::metadata::MetadataWrite, Option<anyhow::Error>) {
     let (source_gps, mut source_error) = match super::metadata::read_source_gps(path) {
@@ -436,8 +450,9 @@ fn plan_sidecar_write(
             }
         });
     let mut write = super::metadata::MetadataWrite {
-        datetime: Some(created_local.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),
-        offset_time_original: offset_time_original(payload),
+        datetime: created_local.map(|created| created.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),
+        // An offset describes a timestamp; an undated photo has none.
+        offset_time_original: created_local.and_then(|_| offset_time_original(payload)),
         gps_datetime: source_gps.datetime,
         gps_speed: source_gps.speed,
         gps_speed_ref: source_gps.speed_ref,
@@ -534,7 +549,7 @@ mod tests {
         let (write, error) = plan_sidecar_write(
             &path,
             &payload(latitude, longitude),
-            &created,
+            Some(&created),
             Some(&downloaded),
         );
         assert!(error.is_none());
@@ -544,18 +559,19 @@ mod tests {
         let (write, _) = plan_sidecar_write(
             &path,
             &payload(latitude + 0.001, longitude),
-            &created,
+            Some(&created),
             Some(&downloaded),
         );
         assert!(write.gps_h_positioning_error.is_none());
 
         // Without the downloaded bytes, kei cannot tell its own embed from the camera's.
-        let (write, _) = plan_sidecar_write(&path, &payload(latitude, longitude), &created, None);
+        let (write, _) =
+            plan_sidecar_write(&path, &payload(latitude, longitude), Some(&created), None);
         assert!(write.gps_h_positioning_error.is_none());
         let (write, _) = plan_sidecar_write(
             &path,
             &payload(latitude, longitude),
-            &created,
+            Some(&created),
             Some(&"0".repeat(64)),
         );
         assert!(write.gps_h_positioning_error.is_none());
