@@ -33,7 +33,7 @@ kei syncs iCloud Photos media and metadata to local storage. Use this map to fin
 
 ## Data-safety invariants
 
-Sync never deletes local files. A copy whose photo left an album, or whose photo was deleted in iCloud, stays on disk; its row stops being wanted.
+Sync never deletes local files. A copy whose photo left an album, or whose photo was deleted in iCloud, stays on disk; its row stops being wanted. When such a copy is wanted again, planning checks that its file is still at its path and owes it again if not.
 
 A zone's position advances only in the transaction that records the page it covers. Owed work is a row that survives restarts, so a position can move ahead of downloads without losing them.
 

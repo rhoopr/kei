@@ -199,6 +199,8 @@ pub(crate) struct FileRow {
     pub(crate) pending_sha: Option<String>,
     /// The primary-naming slot this copy fills, or empty.
     pub(crate) slot: String,
+    /// The last plan still asked for this copy.
+    pub(crate) wanted: bool,
 }
 
 /// A saved copy whose metadata the metadata pass checks.
@@ -235,6 +237,9 @@ pub(crate) struct WantedFile {
     pub(crate) checksum: String,
     /// The path already holds a file of this size that kei does not track.
     pub(crate) adopt: bool,
+    /// A saved copy that was not wanted comes back, and its file is no
+    /// longer at its path; it is owed again.
+    pub(crate) missing: bool,
     /// A copy recorded by the previous engine that this row takes over.
     pub(crate) imported: Option<ImportedCopy>,
 }
@@ -1716,7 +1721,7 @@ impl State {
     }
 }
 
-const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot FROM files";
+const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted FROM files";
 
 fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>> {
     let state: String = row.get(9)?;
@@ -1736,6 +1741,7 @@ fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>
             attempts: row.get(10)?,
             pending_sha: row.get(11)?,
             slot: row.get(12)?,
+            wanted: row.get::<_, i64>(13)? != 0,
         })
     })())
 }
@@ -1769,10 +1775,11 @@ fn apply_one(
                 let state = FileState::parse(&state)?;
                 // A new version, or another rendition taking over a
                 // primary-naming slot, makes a saved or adoptable
-                // copy owed again; a locally modified copy stays as
-                // it is.
-                let changed = checksum != file.checksum || rendition != file.rendition;
-                let next = if !changed || state == FileState::Modified {
+                // copy owed again, as does a saved copy whose file
+                // went away while it was not wanted; a locally
+                // modified copy stays as it is.
+                let owe = checksum != file.checksum || rendition != file.rendition || file.missing;
+                let next = if !owe || state == FileState::Modified {
                     state
                 } else if matches!(state, FileState::Adopt | FileState::Done) {
                     FileState::Pending
@@ -1792,7 +1799,7 @@ fn apply_one(
                         i64::try_from(file.size)?,
                         file.checksum,
                         next.as_str(),
-                        changed
+                        owe
                     ],
                 )?;
             }
@@ -2302,6 +2309,7 @@ mod tests {
             size: 3,
             checksum: checksum.into(),
             adopt: false,
+            missing: false,
             imported: None,
         };
         state
@@ -2329,6 +2337,61 @@ mod tests {
         assert_eq!(state.files_for_asset("Z", "A1").await.unwrap().len(), 1);
     }
 
+    #[tokio::test]
+    async fn a_saved_copy_that_comes_back_without_its_file_is_owed_again() {
+        let state = State::open_in_memory().unwrap();
+        state
+            .commit_page("Z", vec![asset("A1", "M1")], "t1".into(), true)
+            .await
+            .unwrap();
+        let wanted = |row: Option<i64>, missing: bool| WantedFile {
+            rendition: "original".into(),
+            album: String::new(),
+            slot: String::new(),
+            row,
+            path: "a.jpg".into(),
+            size: 3,
+            checksum: "c1".into(),
+            adopt: false,
+            missing,
+            imported: None,
+        };
+        state
+            .apply_plan("Z", "A1", vec![wanted(None, false)])
+            .await
+            .unwrap();
+        let id = state.work("Z", 0, 10).await.unwrap()[0].id;
+        state.mark_done(id, "h1").await.unwrap();
+
+        // Back with its file in place: still saved, nothing owed.
+        state.apply_plan("Z", "A1", Vec::new()).await.unwrap();
+        let row = state.files_for_asset("Z", "A1").await.unwrap().remove(0);
+        assert!(!row.wanted);
+        state
+            .apply_plan("Z", "A1", vec![wanted(Some(id), false)])
+            .await
+            .unwrap();
+        assert!(state.work("Z", 0, 10).await.unwrap().is_empty());
+        let row = state.files_for_asset("Z", "A1").await.unwrap().remove(0);
+        assert!(row.wanted);
+        assert_eq!(row.state, FileState::Done);
+
+        // Back without it: owed again on the same row, keeping the
+        // recorded hash so only kei's own bytes are ever replaced.
+        state.apply_plan("Z", "A1", Vec::new()).await.unwrap();
+        state
+            .apply_plan("Z", "A1", vec![wanted(Some(id), true)])
+            .await
+            .unwrap();
+        let row = state.work("Z", 0, 10).await.unwrap().remove(0);
+        assert_eq!(row.id, id);
+        assert_eq!(row.path, "a.jpg");
+        assert_eq!(row.state, FileState::Pending);
+        assert_eq!(row.sha256.as_deref(), Some("h1"));
+        assert_eq!(row.attempts, 0);
+        assert_eq!(state.owed("Z").await.unwrap(), 1);
+    }
+
     #[test]
     fn failed_copies_retry_every_cycle_at_first_then_up_to_daily() {
         assert_eq!(
@@ -2353,6 +2416,7 @@ mod tests {
             size: 3,
             checksum: checksum.into(),
             adopt: false,
+            missing: false,
             imported: None,
         };
         state

@@ -20,7 +20,7 @@ use crate::icloud::photos::smart_folders::{sensitive_smart_folder_names, smart_f
 use crate::selection::{AlbumSelector, SmartFolderSelector};
 
 use super::CoreConfig;
-use super::state::{AlbumRow, DirtyAsset, FileRow, ImportedCopy, State, WantedFile};
+use super::state::{AlbumRow, DirtyAsset, FileRow, FileState, ImportedCopy, State, WantedFile};
 
 const BATCH: usize = 256;
 /// `files.album` prefix for smart folder copies.
@@ -232,10 +232,12 @@ async fn plan_asset(
             let relative = relative_path(&config.directory, &file.path)?;
             let mut imported = None;
             let mut row = None;
+            let mut missing = false;
             let (path, adopt) =
                 if let Some(existing) = matching_row(&existing, &claimed, &placement.key, &file) {
                     claimed.insert(existing.id);
                     row = Some(existing.id);
+                    missing = comes_back_without_file(&config.directory, existing).await;
                     (existing.path.clone(), false)
                 } else if let Some(copy) = carried_over(
                     state,
@@ -274,11 +276,37 @@ async fn plan_asset(
                 size: file.size,
                 checksum: file.checksum,
                 adopt,
+                missing,
                 imported,
             });
         }
     }
     Ok(Some(wanted))
+}
+
+/// A saved copy that was not wanted is wanted again, and its file is gone.
+///
+/// While a copy is not wanted, its file may be removed by hand, and nothing
+/// checks a saved copy's file during a normal sync. So the copy is checked
+/// once, as it comes back, and owed again if the check cannot find it (#1160).
+async fn comes_back_without_file(directory: &Path, row: &FileRow) -> bool {
+    if row.wanted || row.state != FileState::Done {
+        return false;
+    }
+    match tokio::fs::symlink_metadata(directory.join(&row.path)).await {
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            // Without proof the file is there, the copy is owed; the
+            // download then succeeds or reports why it cannot.
+            tracing::warn!(
+                path = %row.path,
+                error = %error,
+                "Could not check a copy that is wanted again; downloading it"
+            );
+            true
+        }
+    }
 }
 
 /// The existing copy that `file` continues, if any. A path never changes, so

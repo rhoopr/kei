@@ -130,7 +130,7 @@ Acceptance tests in `src/sync_core/tests.rs` drive whole cycles against a fake z
 
 - **Live verification.** A run against a real library needs the owner's machine and credentials.
 - **Previous field ownership.** Copies carried over from a previous release start with no owned embedded fields, so kei does not clear values the old engine wrote.
-- **Missing files.** Normal sync re-checks that saved copies exist only when the download folder changes; otherwise `kei reconcile` owes missing ones again.
+- **Missing files.** Normal sync checks that a saved copy's file exists when the download folder changes, and when a copy that was not wanted (its photo hidden, deleted, out of an album or folded away) is wanted again. Otherwise `kei reconcile` owes missing ones again.
 - **Sibling naming.** Earlier releases named extra assets of one master with the asset's ID under `name-id7`; the core names them by the master and resolves the collision with a suffix.
 - **Progress display.** The friendly progress bars and album dividers went with the old engine; the core logs a per-library summary.
 - **Strict import.** `import-existing --strict`, which checked a cloud prefix before adopting a same-name, same-size file, is refused by this build. `--recent` is retired.
