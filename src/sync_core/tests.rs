@@ -483,6 +483,154 @@ async fn full_listing_saves_unfiled_and_album_copies_then_stays_quiet() {
     );
 }
 
+fn no_albums(config: &mut CoreConfig) {
+    config.albums = AlbumSelector::None;
+}
+
+fn all_but_trip(config: &mut CoreConfig) {
+    config.albums = AlbumSelector::All {
+        excluded: ["Trip".to_owned()].into(),
+    };
+}
+
+async fn media_requests(h: &Harness) -> usize {
+    h.server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().starts_with("/media/"))
+        .count()
+}
+
+/// With no album selected, a photo in an album is saved with the photos
+/// outside albums, as earlier releases did (#1150).
+#[tokio::test]
+async fn with_no_album_selected_album_photos_are_saved_as_unfiled() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(no_albums);
+    library_with_album(&h).await;
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].drain.downloaded, 2);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
+    );
+    assert_eq!(h.file("2023/IMG_0002.JPG").unwrap(), jpeg("two"));
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
+    );
+}
+
+/// Only a selected album takes a photo out of the unfiled pass: a photo
+/// whose only album is excluded is saved as unfiled, and a photo also in a
+/// selected album is saved only there (#1150).
+#[tokio::test]
+async fn a_photo_only_in_excluded_albums_is_saved_as_unfiled() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(all_but_trip);
+    library_with_album(&h).await;
+    h.push(album("AH", "Home"));
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    h.push(member("A3", "AL"));
+    h.push(member("A3", "AH"));
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].drain.downloaded, 3);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/IMG_0001.JPG",
+            "2023/IMG_0002.JPG",
+            "Home/IMG_0003.JPG"
+        ]
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+/// beta.4 planned album photos with no copy when their album was not
+/// selected, and its upgrade then dropped their carried-over copies. The
+/// next cycle re-plans every photo and takes over the file still on disk
+/// instead of downloading it again (#1150).
+#[tokio::test]
+async fn a_state_planned_under_the_old_album_rule_takes_over_the_file_on_disk() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(no_albums);
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+
+    // The state beta.4 left: no row for the album photo, its file still on
+    // disk from the previous release, and every photo planned under the
+    // fingerprint beta.4 computed, which had no planner rules version.
+    let config = h.config();
+    let beta4 = format!(
+        "{:x}",
+        sha2::Sha256::digest(
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{}",
+                config.paths,
+                config.albums,
+                config.smart_folders,
+                config.unfiled,
+                config.directory.display()
+            )
+            .as_bytes()
+        )
+    );
+    assert_ne!(beta4, config.plan_fingerprint());
+    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+    db.execute("DELETE FROM files WHERE asset = 'A2'", [])
+        .unwrap();
+    db.execute(
+        "UPDATE kv SET value = ?1 WHERE key = 'plan_config'",
+        [&beta4],
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM assets WHERE dirty = 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+    drop(db);
+    let before = media_requests(&h).await;
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    assert_eq!(report.zones[0].drain.adopted, 1);
+    assert_eq!(media_requests(&h).await, before, "nothing downloaded again");
+    let state = h.state().await;
+    let rows = state.files_for_asset("PrimarySync", "A2").await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].path, "2023/IMG_0002.JPG");
+    assert_eq!(rows[0].album, "");
+    drop(state);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(media_requests(&h).await, before);
+}
+
 /// `verify` and `reconcile` fall back to the folder the last sync recorded
 /// when no config names one, as the previous release's absolute paths did.
 #[tokio::test]
