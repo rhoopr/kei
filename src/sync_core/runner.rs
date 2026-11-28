@@ -377,7 +377,7 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
         albums: config.filters.selection.albums.clone(),
         smart_folders: config.filters.selection.smart_folders.clone(),
         unfiled: config.filters.selection.unfiled,
-        temp_suffix: config.download.temp_suffix.clone(),
+        temp_suffix: crate::download::PARTIAL_SUFFIX.to_owned(),
         concurrency: usize::from(config.download.threads_num.max(1)),
         retry,
         transfer: super::Transfer::All,
@@ -392,7 +392,7 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
             } else {
                 crate::download::CaptureTimestampRepair::Preserve
             },
-            &config.download.temp_suffix,
+            crate::download::PARTIAL_SUFFIX,
         ),
         refresh_metadata: config.runtime.refresh_metadata,
     }

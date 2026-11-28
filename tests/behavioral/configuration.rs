@@ -749,7 +749,10 @@ fn config_retry_delay_toml_key_is_removed() {
         .args(["sync", "--config", config_path.to_str().unwrap()])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("unknown field `delay`"));
+        .stderr(predicate::str::contains("unknown field `retry`"))
+        .stderr(predicate::str::contains(
+            "Remove the [download.retry] section",
+        ));
 }
 
 #[test]

@@ -131,7 +131,6 @@ pub struct DownloadSettings {
     pub folder_structure: String,
     pub folder_structure_albums: String,
     pub folder_structure_smart_folders: String,
-    pub temp_suffix: String,
     pub threads_num: u16,
     pub bandwidth_limit: Option<u64>,
     pub no_progress_bar: bool,
@@ -263,12 +262,6 @@ pub struct PhotoConfig {
 }
 
 #[derive(Debug)]
-pub struct ResolvedRetryConfig {
-    pub max_retries: u32,
-    pub retry_delay_secs: u64,
-}
-
-#[derive(Debug)]
 pub struct WatchConfig {
     pub interval: Option<u64>,
     pub notify_systemd: bool,
@@ -344,7 +337,6 @@ pub struct Config {
     pub download: DownloadSettings,
     pub filters: FilterConfig,
     pub photos: PhotoConfig,
-    pub retry: ResolvedRetryConfig,
     pub watch: WatchConfig,
     pub notifications: NotificationConfig,
     pub report: ReportConfig,

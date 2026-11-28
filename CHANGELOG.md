@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Three settings that had no effect in the v0.30 engine stopped kei from starting, with a message naming the line to remove: `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks` and the `[import]` section (`strict`). This includes configs copied from the beta.4 `example.config.toml`, which set all three to their defaults. `import-existing --strict` was refused the same way. Setup no longer asked for a reconcile interval; run `kei reconcile` on your own schedule if you want that check ([#1047](https://github.com/rhoopr/kei/issues/1047)).
+- `[download.retry]` (`per_transfer`) and `[download].temp_suffix` stopped kei from starting, with a message naming the line to remove. A failed download was retried 3 times in a row with the previous default delays, then again on later syncs, and partial downloads always ended in `.kei-tmp`. Tools that watch the download folder can exclude `*.kei-tmp`. Partial files left with another suffix were not used again and are safe to delete while kei is not running. Setup no longer asked for a retry count ([#1047](https://github.com/rhoopr/kei/issues/1047)).
 
 ### Fixed
 

@@ -148,16 +148,20 @@ async fn retired_selection_settings_refuse_before_provider_or_state_writes() {
         ("download.retry", "per_asset", "10"),
         ("download.retry", "per_asset", "100"),
         ("download.retry", "per_asset", "'invalid'"),
+        ("download.retry", "per_transfer", "3"),
     ] {
         let config = format!("{original_config}[{section}]\n{key}={value}\n");
         std::fs::write(&account.config, &config).unwrap();
         let output = command(root, &account, &["sync", "--no-progress-bar"]);
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            error.contains(&format!("Remove {key} from [{section}]")),
-            "{error}"
-        );
+        // The whole [download.retry] section is removed, whatever it holds.
+        let expected = if section == "download.retry" {
+            "Remove the [download.retry] section".to_owned()
+        } else {
+            format!("Remove {key} from [{section}]")
+        };
+        assert!(error.contains(&expected), "{error}");
         assert_eq!(std::fs::read(&account.config).unwrap(), config.as_bytes());
         assert_eq!(std::fs::read(&account.path).unwrap(), state_bytes);
         assert_eq!(std::fs::read(&account.media).unwrap(), media_bytes);

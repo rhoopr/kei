@@ -78,7 +78,6 @@ struct SetupAnswers {
     // Extras
     notification_script: Option<String>,
     threads_num: Option<u16>,
-    max_retries: Option<u32>,
     /// Raw user input string (e.g. `"10MB"`); validated by the config layer's
     /// `parse_bandwidth_limit` on next sync. Empty = no limit.
     bandwidth_limit: Option<String>,
@@ -129,7 +128,6 @@ impl Default for SetupAnswers {
             pid_file: None,
             notification_script: None,
             threads_num: None,
-            max_retries: None,
             bandwidth_limit: None,
             keep_unicode_in_filenames: false,
             edited_as_primary: false,
@@ -1141,21 +1139,6 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         answers.threads_num = Some(threads);
     }
 
-    let retries: u32 = Input::new()
-        .with_prompt("Max retries per failed download (0..=100, 0 = disable)")
-        .default(3u32)
-        .validate_with(|n: &u32| -> Result<(), String> {
-            if (0..=100).contains(n) {
-                Ok(())
-            } else {
-                Err("Enter a value between 0 and 100.".to_string())
-            }
-        })
-        .interact_text()?;
-    if retries != 3 {
-        answers.max_retries = Some(retries);
-    }
-
     let bandwidth: String = Input::new()
         .with_prompt("Bandwidth limit (e.g. 10MB, 500K; blank = no limit)")
         .default(String::new())
@@ -1370,15 +1353,6 @@ fn generate_toml(answers: &SetupAnswers) -> String {
                 out,
                 "# bandwidth_limit = \"10MB\"  # blank/comment = no limit"
             )?,
-        };
-        writeln!(out, "# temp_suffix = \".kei-tmp\"")?;
-
-        // [download.retry]
-        writeln!(out)?;
-        writeln!(out, "[download.retry]")?;
-        match answers.max_retries {
-            Some(n) => writeln!(out, "per_transfer = {n}")?,
-            None => writeln!(out, "# per_transfer = 3")?,
         };
 
         // [metadata]
@@ -2061,7 +2035,6 @@ mod tests {
             pid_file: Some("/var/run/kei.pid".to_string()),
             notification_script: Some("/usr/local/bin/notify.sh".to_string()),
             threads_num: Some(4),
-            max_retries: Some(5),
             bandwidth_limit: Some("10MB".to_string()),
             keep_unicode_in_filenames: true,
             edited_as_primary: true,
@@ -2144,7 +2117,6 @@ mod tests {
             pid_file: Some("/tmp/pid".to_string()),
             notification_script: Some("/bin/notify".to_string()),
             threads_num: Some(2),
-            max_retries: Some(0),
             bandwidth_limit: Some("1Mi".to_string()),
             keep_unicode_in_filenames: true,
             edited_as_primary: true,
@@ -2183,8 +2155,8 @@ mod tests {
             assert_eq!(metadata.embed_xmp, Some(true));
             assert_eq!(metadata.xmp_sidecar, Some(true));
         }
-        let retry = dl.retry.unwrap();
-        assert_eq!(retry.per_transfer, Some(0));
+        assert!(!toml_str.contains("retry"), "{toml_str}");
+        assert!(!toml_str.contains("temp_suffix"), "{toml_str}");
 
         let filters = parsed.filters.unwrap();
         assert_eq!(filters.albums.as_deref(), Some(&["A".to_string()][..]));

@@ -97,18 +97,10 @@ threads = 10
 # Description: Caps total download throughput. When set without threads, kei uses one worker by default.
 # bandwidth_limit = "10M"
 
-# Option: download.temp_suffix
-# Default value: .kei-tmp
-# Valid values: non-empty filename suffix string
-# Description: Suffix for partial media downloads. Metadata writers use separate unique temporary names. Publication is guarded; suffix and age alone never authorize cleanup.
-temp_suffix = ".kei-tmp"
-
-[download.retry]
-# Option: download.retry.per_transfer
-# Default value: 3
-# Valid values: integer 0..100
-# Description: Retries inside a single transfer. The initial retry delay is derived from this value.
-per_transfer = 3
+# Partial downloads end in .kei-tmp next to their destination until they are
+# verified. Exclude *.kei-tmp in tools that watch the download folder. A failed
+# download is retried 3 times in a row, then again on later syncs. Neither is
+# configurable.
 
 [filters]
 # Option: filters.libraries

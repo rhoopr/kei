@@ -262,12 +262,8 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         }
     }
 
-    let api_retry_config = retry::RetryConfig {
-        max_retries: config.retry.max_retries,
-        base_delay_secs: config.retry.retry_delay_secs,
-        max_delay_secs: 60,
-    };
-    api_retry_config.validate()?;
+    // Fixed policy: 3 retries from a 5-second base delay, capped at 60.
+    let api_retry_config = retry::RetryConfig::default();
 
     let shutdown_token = shutdown::install_signal_handler(sd_notifier, config.ui.personality_mode)?;
     // Watch health must answer while authenticated discovery waits to retry.
