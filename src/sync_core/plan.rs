@@ -120,7 +120,7 @@ async fn plan_asset(
     // Hidden and recently deleted photos appear only in their own smart folders.
     let in_library = !asset.hidden && !asset.deleted;
 
-    let mut placements = Vec::new();
+    let mut placements: Vec<Placement> = Vec::new();
     let mut member_of_any = false;
     for (album_zone, album) in &asset.albums {
         let Some(row) = albums.rows.get(&(album_zone.clone(), album.clone())) else {
@@ -145,6 +145,11 @@ async fn plan_asset(
         let Some(folder) = albums.folder(album_zone, album) else {
             return Ok(None);
         };
+        // `files.album` is the album's record name alone, so one key gets
+        // one placement.
+        if placements.iter().any(|placement| placement.key == *album) {
+            continue;
+        }
         placements.push(Placement {
             key: album.clone(),
             album: Some((album_zone.clone(), album.clone())),

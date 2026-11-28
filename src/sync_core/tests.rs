@@ -1531,6 +1531,54 @@ async fn shared_library_photos_follow_their_personal_library_albums() {
 }
 
 #[tokio::test]
+async fn a_shared_photo_with_two_stand_ins_in_one_album_gets_one_album_copy() {
+    // Regression for #1145: each stand-in's membership listed the album
+    // again, and the second copy broke the files key.
+    let h = Harness::new().await;
+    h.zones.lock().unwrap().push(SHARED.into());
+    h.push(album("AL", "Trip"));
+    h.push(stand_in("P1", "S1"));
+    h.push(stand_in("P2", "S1"));
+    h.push(member("P1", "AL"));
+    h.push(member("P2", "AL"));
+    let s1 = h.master("MS1", "IMG_S1.JPG", &jpeg("shared one")).await;
+    h.push_to(SHARED, s1);
+    h.push_to(SHARED, asset("S1", "MS1"));
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
+    let rows = h.state().await.files_for_asset(SHARED, "S1").await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].album.as_str(), rows[0].path.as_str()),
+        ("AL", "Trip/IMG_S1.JPG")
+    );
+
+    // An unchanged cycle owes nothing and adds no row.
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let drained: u64 = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
+    assert_eq!(drained, 0);
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
+    assert_eq!(
+        h.state()
+            .await
+            .files_for_asset(SHARED, "S1")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // One stand-in leaving keeps the photo in the album through the other.
+    h.push(json!({"recordName": "P1-IN-AL", "deleted": true}));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
+}
+
+#[tokio::test]
 async fn smart_folders_take_their_photos_out_of_unfiled() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {

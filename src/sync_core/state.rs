@@ -679,8 +679,10 @@ impl State {
                  FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
                  WHERE a.zone = ?1 AND a.dirty = 1 AND a.name > ?2 ORDER BY a.name LIMIT ?3",
             )?;
+            // Several stand-ins for one shared photo, or several relation
+            // records, can put the photo in the same album more than once.
             let mut albums = conn.prepare(
-                "SELECT ms.zone, ms.album FROM memberships ms
+                "SELECT DISTINCT ms.zone, ms.album FROM memberships ms
                  WHERE ms.present = 1 AND (
                      (ms.zone = ?1 AND ms.asset = ?2)
                      OR (ms.zone, ms.asset) IN
