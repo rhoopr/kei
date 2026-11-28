@@ -74,8 +74,6 @@ struct SetupAnswers {
     watch_interval: Option<u64>,
     notify_systemd: bool,
     pid_file: Option<String>,
-    /// `[watch].reconcile_every_n_cycles`; only meaningful in watch mode.
-    reconcile_every_n_cycles: Option<u64>,
 
     // Extras
     notification_script: Option<String>,
@@ -129,7 +127,6 @@ impl Default for SetupAnswers {
             watch_interval: None,
             notify_systemd: false,
             pid_file: None,
-            reconcile_every_n_cycles: None,
             notification_script: None,
             threads_num: None,
             max_retries: None,
@@ -998,24 +995,6 @@ fn validate_date_or_blank(s: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Parse a wizard input that should be either blank or a strictly-positive
-/// integer. Returns the parsed value (or `None` for blank), so callers don't
-/// re-parse what dialoguer's `validate_with` already validated. `"0"` is
-/// rejected because every caller treats blank (not zero) as "off".
-fn parse_positive_or_blank<T: std::str::FromStr>(s: &str) -> Result<Option<T>, String> {
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed == "0" {
-        return Err("Enter a number greater than zero, or leave blank to disable.".to_string());
-    }
-    trimmed
-        .parse::<T>()
-        .map(Some)
-        .map_err(|_e| "Enter a positive integer, or leave blank.".to_string())
-}
-
 // ── Step 7: Running mode ───────────────────────────────────────────
 
 fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
@@ -1062,21 +1041,6 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             if !pid.trim().is_empty() {
                 answers.pid_file = Some(pid.trim().to_string());
             }
-        }
-
-        // Read-only walk: logs missing files, never re-downloads or marks
-        // failed. Blank/0 = off; opt-in is intentional.
-        let reconcile: String = Input::new()
-            .with_prompt(
-                "Reconcile (read-only walk for missing local files) every N watch cycles (blank = off)",
-            )
-            .default(String::new())
-            .show_default(false)
-            .allow_empty(true)
-            .validate_with(|s: &String| parse_positive_or_blank::<u64>(s).map(|_| ()))
-            .interact_text()?;
-        if let Ok(Some(n)) = parse_positive_or_blank::<u64>(&reconcile) {
-            answers.reconcile_every_n_cycles = Some(n);
         }
     }
 
@@ -1539,10 +1503,6 @@ fn generate_toml(answers: &SetupAnswers) -> String {
         match &answers.pid_file {
             Some(p) => writeln!(out, "pid_file = \"{}\"", escape_toml_string(p))?,
             None => writeln!(out, "# pid_file = \"\"")?,
-        };
-        match answers.reconcile_every_n_cycles {
-            Some(n) => writeln!(out, "reconcile_every_n_cycles = {n}")?,
-            None => writeln!(out, "# reconcile_every_n_cycles = 0  # 0/unset = off")?,
         };
 
         // [notifications]
@@ -2099,7 +2059,6 @@ mod tests {
             watch_interval: Some(1800),
             notify_systemd: true,
             pid_file: Some("/var/run/kei.pid".to_string()),
-            reconcile_every_n_cycles: Some(24),
             notification_script: Some("/usr/local/bin/notify.sh".to_string()),
             threads_num: Some(4),
             max_retries: Some(5),
@@ -2135,7 +2094,7 @@ mod tests {
         assert!(!toml_str.contains("recent ="));
         assert!(toml_str.contains("interval = 1800"));
         assert!(toml_str.contains("notify_systemd = true"));
-        assert!(toml_str.contains("reconcile_every_n_cycles = 24"));
+        assert!(!toml_str.contains("reconcile_every_n_cycles"));
         assert!(toml_str.contains("threads = 4"));
         assert!(toml_str.contains("bandwidth_limit = \"10MB\""));
         assert!(toml_str.contains("file_match_policy = \"name-id7\""));
@@ -2183,7 +2142,6 @@ mod tests {
             watch_interval: Some(600),
             notify_systemd: true,
             pid_file: Some("/tmp/pid".to_string()),
-            reconcile_every_n_cycles: Some(48),
             notification_script: Some("/bin/notify".to_string()),
             threads_num: Some(2),
             max_retries: Some(0),
@@ -2256,7 +2214,6 @@ mod tests {
         assert_eq!(watch.interval, Some(600));
         assert_eq!(watch.notify_systemd, Some(true));
         assert_eq!(watch.pid_file.as_deref(), Some("/tmp/pid"));
-        assert_eq!(watch.reconcile_every_n_cycles, Some(48));
 
         let notif = parsed.notifications.unwrap();
         assert_eq!(notif.script.as_deref(), Some("/bin/notify"));
@@ -2313,7 +2270,6 @@ mod tests {
                 ],
                 live_photo_mov_filename_policy: Some(LivePhotoMovFilenamePolicy::Original),
                 bandwidth_limit: Some("10MB".to_string()),
-                reconcile_every_n_cycles: Some(24),
                 set_exif_datetime: true,
                 #[cfg(feature = "xmp")]
                 embed_xmp: true,
@@ -2773,39 +2729,6 @@ mod tests {
         for bad in ["2024-13-99", "tomorrow", "30dx", "abc", "999"] {
             assert!(
                 validate_date_or_blank(bad).is_err(),
-                "bad input {bad:?} should have been rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn parse_positive_or_blank_blank_is_none() {
-        assert_eq!(parse_positive_or_blank::<u32>("").unwrap(), None);
-        assert_eq!(parse_positive_or_blank::<u64>("   ").unwrap(), None);
-    }
-
-    #[test]
-    fn parse_positive_or_blank_accepts_positive() {
-        assert_eq!(parse_positive_or_blank::<u32>("1").unwrap(), Some(1));
-        assert_eq!(parse_positive_or_blank::<u32>("100").unwrap(), Some(100));
-        assert_eq!(
-            parse_positive_or_blank::<u32>("4294967295").unwrap(),
-            Some(u32::MAX)
-        );
-        assert_eq!(parse_positive_or_blank::<u64>("3600").unwrap(), Some(3600));
-    }
-
-    #[test]
-    fn parse_positive_or_blank_rejects_zero() {
-        let err = parse_positive_or_blank::<u32>("0").unwrap_err();
-        assert!(err.contains("greater than zero"), "got: {err}");
-    }
-
-    #[test]
-    fn parse_positive_or_blank_rejects_garbage() {
-        for bad in ["abc", "-1", "1.5", "100000000000"] {
-            assert!(
-                parse_positive_or_blank::<u32>(bad).is_err(),
                 "bad input {bad:?} should have been rejected"
             );
         }

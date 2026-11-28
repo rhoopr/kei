@@ -6,7 +6,7 @@ These steps apply to v0.30, which replaces the sync engine. If you are installin
 
 1. Stop every writer, including watch processes, services and containers, before running any command against the backup, even `kei status`. Back up the configuration, the whole data directory (including SQLite `-wal`, `-shm` and `-journal` files) and the media tree together. Verify the copy and keep the previous binary or image.
 2. Work on a copy of your config. Follow the [rendition-policy migration](rendition-policy-migration.md) before adding `config_version = 1`. Review the edits, RAW/JPEG renditions and Live Photo components that your first sync can download. If you used `edited_naming = "primary"`, replace it with `edited_as_primary = true`; see [edited filenames](edited-primary.md).
-3. Check service arguments as well as TOML. Remove `--recent`, `--recent-scope`, `[filters].recent`, `[filters].recent_scope` and `[filters].filename_exclude`. If you want a sample, set inclusive `skip_created_before` and `skip_created_after` dates such as `2025-01-01` and `2025-01-07`, chosen from your own library. Removing a count limit without replacing it can select much more media.
+3. Check service arguments as well as TOML. Remove `--recent`, `--recent-scope`, `[filters].recent`, `[filters].recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks`, the `[import]` section and `import-existing --strict`. kei refuses each of them before signing in, and doesn't change your config. If you want a sample, set inclusive `skip_created_before` and `skip_created_after` dates such as `2025-01-01` and `2025-01-07`, chosen from your own library. Removing a count limit without replacing it can select much more media.
 4. If your database predates account-bound state (v0.24.x or earlier), follow [account-state adoption](account-state-migration.md) first. Verify ownership independently and sign in with the same account and region.
 5. Review `kei config show --config /path/to/config.toml`, then run `kei sync --config /path/to/config.toml`. Check the selected libraries, albums, date range and destination in the first cycle's log. Keep the cold backup until you have checked the result.
 
@@ -54,7 +54,8 @@ Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal
 - Failed downloads are retried on each of the next three cycles, then after an hour, doubling to at most once a day. Failed downloads alone do not make `/healthz` unhealthy while other downloads succeed.
 - Metadata writing is a separate pass after downloads. It is off unless a writer is enabled, and it never holds back the sync position.
 - Changing the download folder downloads again the copies that are missing from the new folder. Changing the folder layout or naming applies to copies planned after the change; existing copies keep their paths.
-- `import-existing --strict` is refused. Plain `import-existing` adopts files at their planned paths with the expected size.
+- `import-existing --strict` and the `[import]` section are refused. Plain `import-existing` adopts files at their planned paths with the expected size.
+- Watch mode no longer runs a periodic reconcile, and `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule if you want that check.
 - Long steps log progress at most every 30 seconds.
 
 See [the sync core](sync-core.md) for the full design and [Backup maintenance](backup-maintenance.md) for checking and repairing a backup.

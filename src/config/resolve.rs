@@ -6,10 +6,9 @@ use super::paths::{
     validate_download_dir,
 };
 use super::runtime::{
-    AuthConfig, Config, DownloadSettings, FilterConfig, ImportConfig, MediaExclusion,
-    MediaSelection, MetadataConfig, NotificationConfig, PhotoConfig, ReportConfig,
-    ResolvedRetryConfig, RuntimeConfig, ServerConfig, UiConfig, WatchConfig,
-    parse_created_date_filter,
+    AuthConfig, Config, DownloadSettings, FilterConfig, MediaExclusion, MediaSelection,
+    MetadataConfig, NotificationConfig, PhotoConfig, ReportConfig, ResolvedRetryConfig,
+    RuntimeConfig, ServerConfig, UiConfig, WatchConfig, parse_created_date_filter,
 };
 use super::templates::{
     DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS, TemplateKind,
@@ -58,7 +57,6 @@ pub(crate) struct SyncConfigOverrides {
     pub temp_suffix: Option<String>,
     pub notify_systemd: Option<bool>,
     pub pid_file: Option<PathBuf>,
-    pub reconcile_every_n_cycles: Option<u64>,
     pub notification_script: Option<String>,
     pub report_json: Option<PathBuf>,
     pub http_port: Option<u16>,
@@ -509,7 +507,6 @@ impl Config {
         let toml_dl = toml.and_then(|t| t.download.as_ref());
         let toml_retry = toml_dl.and_then(|d| d.retry.as_ref());
         let toml_filters = toml.and_then(|t| t.filters.as_ref());
-        let toml_import = toml.and_then(|t| t.import.as_ref());
         let toml_metadata = toml.and_then(|t| t.metadata.as_ref());
         let toml_ui = toml.and_then(|t| t.ui.as_ref());
         let toml_watch = toml.and_then(|t| t.watch.as_ref());
@@ -701,13 +698,6 @@ impl Config {
                 .and_then(|w| w.pid_file.as_ref())
                 .map(PathBuf::from)
         });
-        // `.filter` collapses TOML's `reconcile_every_n_cycles = 0` to None,
-        // matching the documented "0 = off" semantic. The CLI parser already
-        // rejects 0, so the filter only fires for the TOML path.
-        let reconcile_every_n_cycles = overrides
-            .reconcile_every_n_cycles
-            .or_else(|| toml_watch.and_then(|w| w.reconcile_every_n_cycles))
-            .filter(|n| *n > 0);
 
         // Notifications
         let toml_notif = toml.and_then(|t| t.notifications.as_ref());
@@ -763,9 +753,6 @@ impl Config {
                 folder_structure_albums,
                 folder_structure_smart_folders,
                 temp_suffix,
-                legacy_preservation_allow_hardlinks: toml_dl
-                    .and_then(|download| download.legacy_preservation_allow_hardlinks)
-                    .unwrap_or(false),
                 threads_num,
                 bandwidth_limit,
                 no_progress_bar,
@@ -801,7 +788,6 @@ impl Config {
                 interval: watch_with_interval,
                 notify_systemd,
                 pid_file,
-                reconcile_every_n_cycles,
             },
             notifications: NotificationConfig {
                 script: notification_script,
@@ -840,9 +826,6 @@ impl Config {
                 include_people: toml_metadata
                     .and_then(|m| m.include_people)
                     .unwrap_or(false),
-            },
-            import: ImportConfig {
-                strict: toml_import.and_then(|i| i.strict).unwrap_or(false),
             },
             runtime: RuntimeConfig {
                 config_path: globals.config_source.recovery_path().map(PathBuf::from),
@@ -934,33 +917,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.photos.edited_naming, EditedNaming::Suffix);
-    }
-
-    #[test]
-    fn legacy_preservation_allow_hardlinks_defaults_false_and_resolves_toml() {
-        for (input, expected) in [
-            ("", false),
-            ("legacy_preservation_allow_hardlinks = false", false),
-            ("legacy_preservation_allow_hardlinks = true", true),
-        ] {
-            let toml: TomlConfig = toml::from_str(&format!("[download]\n{input}")).unwrap();
-            let cfg = Config::build(
-                &default_globals(),
-                &default_password(),
-                default_sync(),
-                Some(&toml),
-            )
-            .unwrap();
-            assert_eq!(cfg.download.legacy_preservation_allow_hardlinks, expected);
-        }
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        assert!(!cfg.download.legacy_preservation_allow_hardlinks);
     }
 
     #[test]
@@ -2569,64 +2525,6 @@ mod tests {
         assert_eq!(cfg.watch.interval, Some(600));
     }
     #[test]
-    fn test_build_reconcile_cli_overrides_toml() {
-        let toml_str = r#"
-            [watch]
-            reconcile_every_n_cycles = 24
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.reconcile_every_n_cycles = Some(6);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.watch.reconcile_every_n_cycles, Some(6));
-    }
-    #[test]
-    fn test_build_reconcile_toml_only() {
-        let toml_str = r#"
-            [watch]
-            reconcile_every_n_cycles = 12
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert_eq!(cfg.watch.reconcile_every_n_cycles, Some(12));
-    }
-    // TOML accepts `reconcile_every_n_cycles = 0` as "off"; the resolved
-    // config collapses it to `None` so the watch loop short-circuits.
-    #[test]
-    fn test_build_reconcile_toml_zero_is_off() {
-        let toml_str = r#"
-            [watch]
-            reconcile_every_n_cycles = 0
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.watch.reconcile_every_n_cycles.is_none());
-    }
-    #[test]
-    fn test_build_reconcile_default_unset() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        assert!(cfg.watch.reconcile_every_n_cycles.is_none());
-    }
-    #[test]
     fn test_build_notification_script_cli_overrides_toml() {
         let toml_str = r#"
             [notifications]
@@ -3216,7 +3114,6 @@ mod tests {
             download: None,
             filters: None,
             photos: None,
-            import: None,
             metadata: None,
             watch: None,
             notifications: None,
@@ -3252,7 +3149,6 @@ mod tests {
             download: None,
             filters: None,
             photos: None,
-            import: None,
             metadata: None,
             watch: None,
             notifications: None,

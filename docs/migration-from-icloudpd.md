@@ -6,7 +6,7 @@ Import is not automatic deduplication. Kei must match a local file to the file i
 
 ### Current release note
 
-The v0.26.0 instructions below describe that release. v0.30 replaces the sync engine and keeps its state in a new `<account>.sync.db` file. It also rejects sync/service `--recent` and `--recent-scope`, `[filters].recent` / `recent_scope`, `[filters].filename_exclude`, relative `Nd` date bounds and `import-existing --recent`; remove them before upgrading. To keep sync bounded, choose fixed `skip_created_before` / `skip_created_after` dates instead. For example, `kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07` selects an inclusive capture-local calendar-date range; replace both dates with your own range. Kei rejects retired settings before authentication or any state or media change, and it does not rewrite your config. `import-existing` adopts files only at the paths kei plans, with the expected size, and `--strict` is refused. Follow the [upgrade checklist](upgrade.md) and keep a matched pre-upgrade backup.
+The v0.26.0 instructions below describe that release. v0.30 replaces the sync engine and keeps its state in a new `<account>.sync.db` file. It also rejects sync/service `--recent` and `--recent-scope`, `[filters].recent` / `recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks`, relative `Nd` date bounds, `import-existing --recent`, `import-existing --strict` and the `[import]` section; remove them before upgrading. To keep sync bounded, choose fixed `skip_created_before` / `skip_created_after` dates instead. For example, `kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07` selects an inclusive capture-local calendar-date range; replace both dates with your own range. Kei rejects retired settings before authentication or any state or media change, and it does not rewrite your config. `import-existing` adopts files only at the paths kei plans, with the expected size. Follow the [upgrade checklist](upgrade.md) and keep a matched pre-upgrade backup.
 
 ## Before you start
 
@@ -64,24 +64,6 @@ Import reads all selected libraries and albums before recording matches. If that
 By default, kei checks the expected path and size, then saves a checksum of the local file for future checks. It also checks existing ownership records so one item cannot claim another item's file.
 
 Kei recognizes supported icloudpd naming patterns, but a matching name and size are not always enough. If two iCloud items could match the same file, kei leaves it unmatched unless its existing records can resolve the conflict. This includes collisions in shortened `name-id7` names, numbered duplicates and names changed to remove unsupported characters. Import does not rename or overwrite those files.
-
-### Strict adoption check
-
-For an extra check, add `--strict` to the preview and actual import:
-
-```sh
-kei import-existing --config ~/.config/kei/config.toml --dry-run --strict
-kei import-existing --config ~/.config/kei/config.toml --strict
-```
-
-This compares the first 64 KiB of each candidate file with iCloud, or the whole file if it is smaller. It is not a full-file comparison for larger files. A mismatch or failed comparison is counted under `Strict refusals` and the file is not imported.
-
-To keep this check enabled:
-
-```toml
-[import]
-strict = true
-```
 
 ## Match Python's path layout
 
@@ -275,7 +257,6 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `[download].temp_suffix` | Temp file suffix for partial downloads. Default is `.kei-tmp`. |
 | `[report].json` | Save the latest sync report as a JSON file. |
 | `[server].bind`, `[server].port` | Serve `/healthz` and `/metrics` during watch mode. |
-| `[watch].reconcile_every_n_cycles` | Periodically check for differences and report warnings during watch mode, without changing files. |
 | `--friendly`, `--no-friendly` | Control the interactive progress display. |
 | `kei status` | Show database and sync status. |
 | `kei verify` | Check downloaded files exist, with optional checksums. |
@@ -348,7 +329,7 @@ docker compose run --rm -it kei import-existing --config /config/config.toml
 docker compose run --rm -it kei sync --config /config/config.toml
 ```
 
-Add `--strict` to both import commands if you want the extra comparison. Review each result before proceeding to the next command.
+Review each result before proceeding to the next command.
 
 Avoid putting `ICLOUD_PASSWORD` in the Compose environment: it is visible through `docker inspect`. Use a Docker secret with `--password-file /run/secrets/icloud_password`, an existing secret manager through `--password-command`, or `kei password set` inside the container where supported. See [Credentials](https://github.com/rhoopr/kei/wiki/Credentials).
 

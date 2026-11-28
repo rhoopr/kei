@@ -133,5 +133,5 @@ Acceptance tests in `src/sync_core/tests.rs` drive whole cycles against a fake z
 - **Missing files.** Normal sync checks that a saved copy's file exists when the download folder changes, and when a copy that was not wanted (its photo hidden, deleted, out of an album or folded away) is wanted again. Otherwise `kei reconcile` owes missing ones again.
 - **Sibling naming.** Earlier releases named extra assets of one master with the asset's ID under `name-id7`; the core names them by the master and resolves the collision with a suffix.
 - **Progress display.** The friendly progress bars and album dividers went with the old engine; the core logs a per-library summary.
-- **Strict import.** `import-existing --strict`, which checked a cloud prefix before adopting a same-name, same-size file, is refused by this build. `--recent` is retired.
+- **Strict import.** `import-existing --strict` and `[import].strict`, which checked a cloud prefix before adopting a same-name, same-size file, are removed. `--recent` is retired.
 - **Process-level kill test.** Restart is covered by reopening state between cycles; a test that kills the process mid-download is still to come.

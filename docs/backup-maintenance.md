@@ -89,6 +89,7 @@ The v0.30 sync engine does not keep the earlier engine's provider inbox, checkpo
 
 - `kei reconcile trust-legacy-files plan` and `apply` refuse and point to `kei sync`. Existing trust records were not carried over; see [trusted legacy files](trusted-legacy-files.md) for the earlier behaviour.
 - `kei doctor --missing-reference-inventory` refuses.
-- `[download].legacy_preservation_allow_hardlinks` is still accepted and has no effect.
+- `[download].legacy_preservation_allow_hardlinks` is refused. Remove it from your config.
+- `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule instead.
 - The `unattributed_legacy_assets` and `unattributed_legacy_pending` fields stay in health and report output for compatibility and are always zero. `asset_delta_hydration_incomplete` holds and sparse-identity retry schedules no longer exist; a photo whose details iCloud has not sent yet stays owed until it does.
 - `--retry-failed` is rejected; ordinary sync retries unfinished work.

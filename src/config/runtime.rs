@@ -132,7 +132,6 @@ pub struct DownloadSettings {
     pub folder_structure_albums: String,
     pub folder_structure_smart_folders: String,
     pub temp_suffix: String,
-    pub legacy_preservation_allow_hardlinks: bool,
     pub threads_num: u16,
     pub bandwidth_limit: Option<u64>,
     pub no_progress_bar: bool,
@@ -274,7 +273,6 @@ pub struct WatchConfig {
     pub interval: Option<u64>,
     pub notify_systemd: bool,
     pub pid_file: Option<PathBuf>,
-    pub reconcile_every_n_cycles: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -322,11 +320,6 @@ pub struct MetadataConfig {
 }
 
 #[derive(Debug)]
-pub struct ImportConfig {
-    pub strict: bool,
-}
-
-#[derive(Debug)]
 pub struct RuntimeConfig {
     pub(crate) config_path: Option<PathBuf>,
     pub dry_run: bool,
@@ -358,7 +351,6 @@ pub struct Config {
     pub server: ServerConfig,
     pub ui: UiConfig,
     pub metadata: MetadataConfig,
-    pub import: ImportConfig,
     pub runtime: RuntimeConfig,
 }
 
@@ -371,7 +363,6 @@ impl std::fmt::Debug for Config {
             .field("domain", &self.auth.domain)
             .field("cookie_directory", &self.auth.cookie_directory)
             .field("metadata", &self.metadata)
-            .field("import", &self.import)
             .finish_non_exhaustive()
     }
 }

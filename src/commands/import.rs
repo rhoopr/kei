@@ -26,10 +26,6 @@ pub(crate) async fn run_import_existing(
         args.recent.is_none(),
         "`--recent` is no longer supported: import-existing now checks the whole selected library in one listing."
     );
-    anyhow::ensure!(
-        !resolve_import_strict(&args, toml),
-        "`--strict` is not supported by this build yet. Run import-existing without it; files are adopted only at their planned paths with the expected size."
-    );
     let shutdown_token = crate::shutdown::install_signal_handler(
         SystemdNotifier::new(false),
         crate::personality::Mode::Off,
@@ -242,14 +238,6 @@ fn build_import_selection(
     })
 }
 
-fn resolve_import_strict(args: &cli::ImportArgs, toml: Option<&config::TomlConfig>) -> bool {
-    args.strict
-        || toml
-            .and_then(|t| t.import.as_ref())
-            .and_then(|i| i.strict)
-            .unwrap_or(false)
-}
-
 /// Resolve import-existing path/filter settings from TOML.
 ///
 /// Persistent path/media/photo settings are shared with sync through the TOML
@@ -346,20 +334,8 @@ mod build_config_tests {
     //! `or_else` arms or flips a default reaches us through the same
     //! parse path that production uses.
     use super::build_import_path_config;
-    use crate::cli::{Cli, Command};
     use crate::config::{Config, GlobalArgs, TomlConfig};
     use crate::types::{FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, RawPolicy};
-    use clap::Parser;
-
-    fn parse_import_args(extra: &[&str]) -> crate::cli::ImportArgs {
-        let mut argv = vec!["kei", "import-existing"];
-        argv.extend(extra.iter().copied());
-        let cli = Cli::try_parse_from(argv).expect("clap parse");
-        match cli.command {
-            Command::ImportExisting(a) => a,
-            _ => panic!("expected ImportExisting"),
-        }
-    }
 
     fn toml_with_download(body: &str) -> TomlConfig {
         toml::from_str(&format!(
@@ -530,33 +506,5 @@ mod build_config_tests {
                 "{label} must name the rejection and the path; got: {msg}"
             );
         }
-    }
-
-    #[test]
-    fn resolve_import_strict_uses_toml() {
-        let args = parse_import_args(&[]);
-        let toml: TomlConfig = toml::from_str(
-            r#"
-            [import]
-            strict = true
-            "#,
-        )
-        .unwrap();
-
-        assert!(super::resolve_import_strict(&args, Some(&toml)));
-    }
-
-    #[test]
-    fn resolve_import_strict_cli_overrides_toml_false() {
-        let args = parse_import_args(&["--strict"]);
-        let toml: TomlConfig = toml::from_str(
-            r#"
-            [import]
-            strict = false
-            "#,
-        )
-        .unwrap();
-
-        assert!(super::resolve_import_strict(&args, Some(&toml)));
     }
 }

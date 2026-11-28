@@ -432,7 +432,8 @@ fn import_existing_help_succeeds() {
         .args(["import-existing", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--strict"))
+        .stdout(predicate::str::contains("--dry-run"))
+        .stdout(predicate::str::contains("--strict").not())
         .stdout(predicate::str::contains("--download-dir").not());
 }
 
@@ -965,11 +966,14 @@ fn import_existing_recent_flag() {
 }
 
 #[test]
-fn import_existing_strict_flag_parses() {
+fn import_existing_strict_flag_is_removed() {
     common::cmd()
         .args(["import-existing", "--strict", "--help"])
         .assert()
-        .success();
+        .failure()
+        .stderr(predicate::str::contains(
+            "strict import is no longer supported",
+        ));
 }
 
 #[test]
