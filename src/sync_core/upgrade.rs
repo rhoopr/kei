@@ -129,6 +129,28 @@ pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Op
     Ok(Some(Finished { freed, leftovers }))
 }
 
+/// The files the upgrade left over that are still on disk under
+/// `directory`. Without a directory the recorded list is returned as is.
+pub(crate) async fn leftovers_on_disk(
+    state: &State,
+    directory: Option<&Path>,
+) -> anyhow::Result<Vec<super::state::Leftover>> {
+    let leftovers = state.list_leftovers().await?;
+    let Some(directory) = directory else {
+        return Ok(leftovers);
+    };
+    let mut present = Vec::with_capacity(leftovers.len());
+    for leftover in leftovers {
+        if matches!(
+            tokio::fs::symlink_metadata(directory.join(&leftover.path)).await,
+            Ok(meta) if meta.is_file()
+        ) {
+            present.push(leftover);
+        }
+    }
+    Ok(present)
+}
+
 fn building_path(target: &Path) -> PathBuf {
     let mut name = target.as_os_str().to_owned();
     name.push(".importing");

@@ -26,7 +26,10 @@ pub(crate) async fn run_status(
     };
     let completeness = state.completeness().await?;
     let carried_over = state.list_imported().await?;
-    let leftovers = state.list_leftovers().await?;
+    // Only a file still there is left over; one the user removed is not.
+    let directory = super::state_directory(toml, &state).await?;
+    let leftovers =
+        crate::sync_core::upgrade::leftovers_on_disk(&state, directory.as_deref()).await?;
     let shared_folders = crate::sync_core::plan::shared_album_folders(&state).await?;
 
     println!("State Database: {}", location.current.display());

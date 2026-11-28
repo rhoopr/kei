@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::icloud::photos::feed::Observation;
 
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS kv (
@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS imported (
 ) STRICT;
 DROP INDEX IF EXISTS imported_by_asset;
 CREATE INDEX IF NOT EXISTS imported_by_identity ON imported (master, rendition);
+-- Added without a schema bump: older builds open the file and ignore it.
 CREATE TABLE IF NOT EXISTS leftovers (
     path TEXT PRIMARY KEY,
     zone TEXT NOT NULL,
@@ -2209,7 +2210,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_four_gains_leftovers_from_untaken_copies() {
+    async fn a_schema_four_file_gains_leftovers_and_stays_at_schema_four() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.sync.db");
         let conn = Connection::open(&path).unwrap();
@@ -2258,6 +2259,12 @@ mod tests {
         // The list survives a restart and is gone once dismissed.
         let state = State::open(&path).await.unwrap();
         assert_eq!(state.list_leftovers().await.unwrap().len(), 1);
+        let version: i64 = state
+            .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
+            .await
+            .unwrap();
+        // beta.4 can still open the file.
+        assert_eq!(version, 4);
         assert_eq!(state.forget_leftovers().await.unwrap(), 1);
         assert!(state.list_leftovers().await.unwrap().is_empty());
     }

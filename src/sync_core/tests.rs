@@ -3779,10 +3779,245 @@ async fn upgrade_leftovers_are_listed_until_dismissed() {
     let report = h.run().await;
     assert_eq!(downloads(&report), 0);
     let state = h.state().await;
-    let leftovers = state.list_leftovers().await.unwrap();
+    let leftovers = upgrade::leftovers_on_disk(&state, Some(&photos))
+        .await
+        .unwrap();
     assert_eq!(leftovers.len(), 1);
     assert_eq!(leftovers[0].path, "2023/IMG_0001.JPG");
     assert_eq!(state.forget_leftovers().await.unwrap(), 1);
     assert!(state.list_leftovers().await.unwrap().is_empty());
     assert_eq!(h.file("2023/IMG_0001.JPG"), Some(jpeg("one")));
+}
+
+/// #1146 review: a leftover the user has removed is no longer listed.
+#[tokio::test]
+async fn a_removed_leftover_is_no_longer_listed() {
+    let h = Harness::new().await;
+    h.push(album("AL", "Trip"));
+    let recorded =
+        saved_album_photos(&h, &[(1, &["AL"], &["2023"]), (2, &["AL"], &["2023"])]).await;
+    let copies: Vec<_> = recorded
+        .iter()
+        .map(|(zone, id, path, bytes, checksum)| {
+            (
+                *zone,
+                id.as_str(),
+                path.clone(),
+                bytes.clone(),
+                checksum.clone(),
+            )
+        })
+        .collect();
+    upgrade_from(&h, &copies).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let photos = h.photos();
+    let state = h.state().await;
+    assert_eq!(
+        upgrade::finish(&state, &photos)
+            .await
+            .unwrap()
+            .unwrap()
+            .leftovers,
+        2
+    );
+    std::fs::remove_file(photos.join("2023/IMG_0001.JPG")).unwrap();
+    let listed: Vec<String> = upgrade::leftovers_on_disk(&state, Some(&photos))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|leftover| leftover.path)
+        .collect();
+    assert_eq!(listed, ["2023/IMG_0002.JPG"]);
+    // Without a known folder the recorded list stands.
+    assert_eq!(
+        upgrade::leftovers_on_disk(&state, None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+/// Photos for an upgrade test: `(n, albums, folders)` is `IMG_000n.JPG`,
+/// asset `An`, in `albums`, saved by the previous release in each of
+/// `folders`. Returns the copies that release recorded.
+async fn saved_album_photos(
+    h: &Harness,
+    photos: &[(u32, &[&str], &[&str])],
+) -> Vec<(&'static str, String, PathBuf, Vec<u8>, String)> {
+    let mut recorded = Vec::new();
+    for (index, albums, folders) in photos {
+        let name = format!("IMG_000{index}.JPG");
+        let bytes = jpeg(&name);
+        let record = h.master(&format!("M{index}"), &name, &bytes).await;
+        let checksum = checksum_of(&record);
+        h.push(record);
+        let id = format!("A{index}");
+        h.push(asset(&id, &format!("M{index}")));
+        for album_name in *albums {
+            h.push(member(&id, album_name));
+        }
+        for dir in *folders {
+            let relative = format!("{dir}/{name}");
+            write_files(h, &[(&relative, bytes.clone())]);
+            recorded.push((
+                "PrimarySync",
+                id.clone(),
+                h.photos().join(&relative),
+                bytes.clone(),
+                checksum.clone(),
+            ));
+        }
+    }
+    recorded
+}
+
+/// Upgrade from `recorded`, run a cycle and finish the upgrade, then run
+/// again. Neither cycle may download or change a file.
+async fn upgrade_without_downloads(
+    h: &Harness,
+    recorded: &[(&'static str, String, PathBuf, Vec<u8>, String)],
+) {
+    let copies: Vec<_> = recorded
+        .iter()
+        .map(|(zone, id, path, bytes, checksum)| {
+            (
+                *zone,
+                id.as_str(),
+                path.clone(),
+                bytes.clone(),
+                checksum.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(upgrade_from(h, &copies).await.imported, copies.len() as u64);
+    let photos = h.photos();
+    let before = snapshot(&photos);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, copies.len() as u64);
+    assert_eq!(snapshot(&photos), before, "no file was added or changed");
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(snapshot(&photos), before);
+}
+
+/// #1146 review: the other album with the name is gone, so this one has no
+/// rival, yet its copies are in `Trip (1)/`.
+#[tokio::test]
+async fn an_upgrade_keeps_a_lone_album_in_the_numbered_folder_its_copies_are_in() {
+    let h = Harness::new().await;
+    h.push(album("AL2", "Trip"));
+    let recorded = saved_album_photos(
+        &h,
+        &[(1, &["AL2"], &["Trip (1)"]), (2, &["AL2"], &["Trip (1)"])],
+    )
+    .await;
+    upgrade_without_downloads(&h, &recorded).await;
+    assert_eq!(
+        album_folders(&h).await,
+        [("AL2".into(), folder("Trip (1)"))]
+    );
+}
+
+/// #1146 review: copies of a nested album with the same name do not count
+/// for the top-level album, even when they outnumber its own.
+#[tokio::test]
+async fn an_upgrade_does_not_count_a_nested_album_s_copies_for_its_namesake() {
+    let h = Harness::new().await;
+    h.push(album("AL1", "Trip"));
+    h.push(album("AL2", "Trip"));
+    h.push(with_fields(
+        album("F", "Europe"),
+        json!({"albumType": {"value": 3}}),
+    ));
+    h.push(with_fields(
+        album("AL3", "Trip"),
+        json!({"parentId": {"value": "F", "type": "STRING"}}),
+    ));
+    let recorded = saved_album_photos(
+        &h,
+        &[
+            (1, &["AL1", "AL3"], &["Trip (1)", "Europe/Trip"]),
+            (2, &["AL1", "AL3"], &["Trip (1)", "Europe/Trip"]),
+            (3, &["AL1", "AL3"], &["Trip (1)", "Europe/Trip"]),
+            (4, &["AL2"], &["Trip"]),
+        ],
+    )
+    .await;
+    upgrade_without_downloads(&h, &recorded).await;
+    let folders = album_folders(&h).await;
+    assert!(
+        folders.contains(&("AL1".into(), folder("Trip (1)"))),
+        "{folders:?}"
+    );
+    assert!(
+        folders.contains(&("AL2".into(), folder("Trip"))),
+        "{folders:?}"
+    );
+    assert!(
+        folders.contains(&("AL3".into(), Some(vec!["Europe".into(), "Trip".into()]))),
+        "{folders:?}"
+    );
+}
+
+/// #1146 review: the previous release numbered past the albums that are
+/// left, because the others were deleted since.
+#[tokio::test]
+async fn an_upgrade_keeps_an_album_in_a_high_numbered_folder() {
+    let h = Harness::new().await;
+    h.push(album("AL1", "Trip"));
+    h.push(album("AL5", "Trip"));
+    let recorded = saved_album_photos(
+        &h,
+        &[(1, &["AL1"], &["Trip"]), (2, &["AL5"], &["Trip (5)"])],
+    )
+    .await;
+    upgrade_without_downloads(&h, &recorded).await;
+    assert_eq!(
+        album_folders(&h).await,
+        [
+            ("AL1".into(), folder("Trip")),
+            ("AL5".into(), folder("Trip (5)")),
+        ]
+    );
+}
+
+/// #1146 review: an album named like a numbered variant keeps its name, and
+/// the second `Trip` takes the next number instead.
+#[tokio::test]
+async fn an_album_named_like_a_numbered_folder_keeps_its_name() {
+    let h = Harness::new().await;
+    for (album_name, title, index) in [
+        ("AL1", "Trip", 1),
+        ("AL2", "Trip", 2),
+        ("AL3", "Trip (1)", 3),
+    ] {
+        h.push(album(album_name, title));
+        let file = format!("IMG_000{index}.JPG");
+        let record = h.master(&format!("M{index}"), &file, &jpeg(&file)).await;
+        h.push(record);
+        h.push(asset(&format!("A{index}"), &format!("M{index}")));
+        h.push(member(&format!("A{index}"), album_name));
+    }
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(
+        album_folders(&h).await,
+        [
+            ("AL1".into(), folder("Trip")),
+            ("AL2".into(), folder("Trip (2)")),
+            ("AL3".into(), folder("Trip (1)")),
+        ]
+    );
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(snapshot(&h.photos()), before);
 }

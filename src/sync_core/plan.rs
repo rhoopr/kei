@@ -12,8 +12,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::Context;
-
 use crate::download::core_io::{ExpectedFile, expected_files};
 use crate::download::filter::PathDerivationConfig;
 use crate::download::paths;
@@ -56,7 +54,9 @@ pub(crate) async fn plan_zone(
     library_view: Option<&HashSet<String>>,
 ) -> anyhow::Result<PlanStats> {
     let mut albums = Albums::new(state.albums().await?, &config.albums);
-    albums.assign_folders(state).await?;
+    albums
+        .assign_folders(state, &config.paths.folder_structure_albums)
+        .await?;
     let smart = selected_smart_folders(&config.smart_folders);
     let mut stats = PlanStats::default();
     let mut after = String::new();
@@ -501,6 +501,8 @@ struct Albums {
     /// Folders chosen this plan for selected albums that have none fixed
     /// yet. Each is fixed when the album's first copy is planned.
     assigned: HashMap<(String, String), Vec<String>>,
+    /// Selected albums no free folder was found for. Their photos wait.
+    blocked: HashSet<(String, String)>,
 }
 
 /// An album without a fixed folder, and the ` (N)` variant it is given.
@@ -513,9 +515,6 @@ struct Claimant {
 
 /// Collision ordinals tried for one album folder.
 const MAX_FOLDER_ORDINAL: usize = 1000;
-/// Ordinals past the group's size checked for an upgraded album's copies.
-/// The previous release could skip an ordinal that another folder held.
-const FOLDER_ORDINAL_SLACK: usize = 3;
 
 impl Albums {
     fn new(rows: Vec<AlbumRow>, selector: &AlbumSelector) -> Self {
@@ -535,16 +534,19 @@ impl Albums {
             rows,
             selected,
             assigned: HashMap::new(),
+            blocked: HashSet::new(),
         }
     }
 
     /// Choose a folder for every selected album that has none fixed, so that
     /// no two live albums share one. An album takes its name's folder unless
-    /// another album holds it. Albums with the same name share out that
-    /// folder and its ` (N)` variants: after an upgrade each takes the
-    /// variant most of its carried-over copies are in, and the rest take the
-    /// lowest free variant in record-name order.
-    async fn assign_folders(&mut self, state: &State) -> anyhow::Result<()> {
+    /// another album holds it; albums with the same name share out that
+    /// folder and its ` (N)` variants, and a variant that is another
+    /// unfixed album's own name is left for that album. After an upgrade
+    /// each album takes the variant most of its carried-over copies are in,
+    /// found where `template` puts album folders; the rest take the lowest
+    /// free variant in record-name order.
+    async fn assign_folders(&mut self, state: &State, template: &str) -> anyhow::Result<()> {
         let mut held: HashSet<Vec<String>> = self
             .rows
             .values()
@@ -569,40 +571,32 @@ impl Albums {
                 ordinal: None,
             });
         }
+        let reserved: HashSet<Vec<String>> = groups.keys().cloned().collect();
         let upgrading = state.has_imported().await?;
-        for (key, mut claimants) in groups {
-            if let [only] = claimants.as_slice()
-                && !held.contains(&key)
-            {
-                held.insert(key);
-                self.assigned.insert(only.album.clone(), only.base.clone());
-                continue;
-            }
+        let anchor = album_anchor(template);
+        for mut claimants in groups.into_values() {
             let Some(first) = claimants.first() else {
                 continue;
             };
-            // Free ` (N)` variants, the same for every spelling of the name.
-            let free: Vec<usize> = (0..=MAX_FOLDER_ORDINAL)
-                .filter(|ordinal| !held.contains(&folder_key(&with_ordinal(&first.base, *ordinal))))
-                .take(claimants.len() + FOLDER_ORDINAL_SLACK)
-                .collect();
-            anyhow::ensure!(
-                free.len() >= claimants.len(),
-                "No free folder for the albums named {}",
-                first.base.join("/")
-            );
+            let name = first.base.clone();
             // `(copies, ordinal, album)` for each variant holding an album's
             // carried-over copies.
             let mut scores = Vec::new();
             if upgrading {
                 for claimant in &claimants {
                     let (zone, album) = &claimant.album;
-                    let paths = state.imported_paths_for_album(zone, album).await?;
-                    for ordinal in &free {
-                        let candidate = with_ordinal(&claimant.base, *ordinal);
-                        let copies = paths.iter().filter(|path| inside(path, &candidate)).count();
-                        if copies > 0 {
-                            scores.push((copies, *ordinal, claimant.album.clone()));
+                    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+                    for path in state.imported_paths_for_album(zone, album).await? {
+                        if let Some(ordinal) = ordinal_in(&path, &claimant.base, anchor.as_deref())
+                        {
+                            *counts.entry(ordinal).or_default() += 1;
+                        }
+                    }
+                    for (ordinal, copies) in counts {
+                        if ordinal <= MAX_FOLDER_ORDINAL
+                            && !held.contains(&folder_key(&with_ordinal(&name, ordinal)))
+                        {
+                            scores.push((copies, ordinal, claimant.album.clone()));
                         }
                     }
                 }
@@ -621,20 +615,36 @@ impl Albums {
             }
             for claimant in &mut claimants {
                 if claimant.ordinal.is_none() {
-                    let ordinal = free
-                        .iter()
-                        .copied()
-                        .find(|ordinal| !used.contains(ordinal))
-                        .context("No free album folder")?;
-                    used.insert(ordinal);
-                    claimant.ordinal = Some(ordinal);
+                    claimant.ordinal = (0..=MAX_FOLDER_ORDINAL).find(|ordinal| {
+                        let key = folder_key(&with_ordinal(&name, *ordinal));
+                        !used.contains(ordinal)
+                            && !held.contains(&key)
+                            && (*ordinal == 0 || !reserved.contains(&key))
+                    });
+                    if let Some(ordinal) = claimant.ordinal {
+                        used.insert(ordinal);
+                    }
                 }
             }
             for claimant in claimants {
-                let folder = with_ordinal(&claimant.base, claimant.ordinal.unwrap_or_default());
-                held.insert(folder_key(&folder));
-                self.assigned.insert(claimant.album, folder);
+                match claimant.ordinal {
+                    Some(ordinal) => {
+                        let folder = with_ordinal(&claimant.base, ordinal);
+                        held.insert(folder_key(&folder));
+                        self.assigned.insert(claimant.album, folder);
+                    }
+                    None => {
+                        self.blocked.insert(claimant.album);
+                    }
+                }
             }
+        }
+        if !self.blocked.is_empty() {
+            tracing::warn!(
+                albums = self.blocked.len(),
+                "Some albums share a name with too many others to get a folder of their own; \
+                 their photos wait"
+            );
         }
         Ok(())
     }
@@ -666,6 +676,9 @@ impl Albums {
     fn folder(&self, zone: &str, album: &str) -> Option<Vec<String>> {
         let key = (zone.to_owned(), album.to_owned());
         let row = self.rows.get(&key)?;
+        if row.folder.is_none() && self.blocked.contains(&key) {
+            return None;
+        }
         row.folder
             .clone()
             .or_else(|| self.assigned.get(&key).cloned())
@@ -694,20 +707,62 @@ fn with_ordinal(folder: &[String], ordinal: usize) -> Vec<String> {
     out
 }
 
-/// `path`'s folders include `folder` as consecutive components.
-fn inside(path: &str, folder: &[String]) -> bool {
-    let folder: Vec<String> = folder
-        .iter()
-        .map(|component| paths::sanitize_path_component(component))
-        .collect();
-    let Some((parent, _file)) = path.rsplit_once('/') else {
-        return false;
+/// The folders above an album's folder in a saved path, from the album
+/// template: a name, or `None` for one a token such as `{library}` or a
+/// date fills. `None` overall when the album's folder is not a whole path
+/// component, so it can sit anywhere.
+fn album_anchor(template: &str) -> Option<Vec<Option<String>>> {
+    let (prefix, rest) = paths::strip_python_wrapper(template).split_once(paths::TOKEN_ALBUM)?;
+    if !(prefix.is_empty() || prefix.ends_with('/')) || !(rest.is_empty() || rest.starts_with('/'))
+    {
+        return None;
+    }
+    Some(
+        prefix
+            .split('/')
+            .filter(|component| !component.is_empty())
+            .map(|component| (!component.contains(['{', '%'])).then(|| component.to_owned()))
+            .collect(),
+    )
+}
+
+/// Which ` (N)` variant of the album folder `base` holds `path`, with 0 for
+/// `base` itself. The folder is looked for where `anchor` puts it, or
+/// anywhere without one. Names compare ignoring case.
+fn ordinal_in(path: &str, base: &[String], anchor: Option<&[Option<String>]>) -> Option<usize> {
+    let (parent, _file) = path.rsplit_once('/')?;
+    let dirs: Vec<String> = parent.split('/').map(str::to_lowercase).collect();
+    let base = folder_key(base);
+    let (leaf, parents) = base.split_last()?;
+    let at = |start: usize| -> Option<usize> {
+        let window = dirs.get(start..start.checked_add(base.len())?)?;
+        let (found, found_parents) = window.split_last()?;
+        if found_parents != parents {
+            return None;
+        }
+        if found == leaf {
+            return Some(0);
+        }
+        found
+            .strip_prefix(leaf.as_str())?
+            .strip_prefix(" (")?
+            .strip_suffix(')')?
+            .parse()
+            .ok()
+            .filter(|ordinal| *ordinal > 0)
     };
-    let parents: Vec<&str> = parent.split('/').collect();
-    !folder.is_empty()
-        && parents
-            .windows(folder.len())
-            .any(|window| window.iter().zip(&folder).all(|(a, b)| *a == b))
+    match anchor {
+        Some(above) => {
+            let found = dirs.get(..above.len())?;
+            let matches = found.iter().zip(above).all(|(dir, expected)| {
+                expected
+                    .as_ref()
+                    .is_none_or(|name| *dir == name.to_lowercase())
+            });
+            if matches { at(above.len()) } else { None }
+        }
+        None => (0..dirs.len()).find_map(at),
+    }
 }
 
 /// Fixed folders that more than one live album shares, with how many
@@ -916,12 +971,64 @@ mod tests {
             folder_key(&["TRIP".to_owned()]),
             folder_key(&["trip".to_owned()])
         );
-        let inner = with_ordinal(&trip, 1);
-        assert!(inside("Travel/Trip (1)/IMG_0001.JPG", &inner));
-        assert!(inside("Shared/Travel/Trip (1)/2023/IMG_0001.JPG", &inner));
-        assert!(!inside("Travel/Trip/IMG_0001.JPG", &inner));
+    }
+
+    #[tokio::test]
+    async fn an_album_without_a_free_folder_waits_instead_of_sharing_one() {
+        let mut rows: Vec<AlbumRow> = (0..=MAX_FOLDER_ORDINAL)
+            .map(|ordinal| {
+                let mut held = row(&format!("H{ordinal:04}"), "Trip", None);
+                held.folder = Some(with_ordinal(&["Trip".to_owned()], ordinal));
+                held
+            })
+            .collect();
+        rows.push(row("NEW", "Trip", None));
+        rows.push(row("OTHER", "Home", None));
+        let mut albums = Albums::new(rows, &AlbumSelector::default());
+        let state = State::open_in_memory().unwrap();
+        albums.assign_folders(&state, "{album}").await.unwrap();
+        assert_eq!(albums.folder("Z", "NEW"), None);
+        assert!(!albums.resolved("Z", "NEW"));
+        // Other albums are planned as usual.
+        assert_eq!(albums.folder("Z", "OTHER"), Some(vec!["Home".to_owned()]));
+    }
+
+    #[test]
+    fn saved_copies_name_their_album_folder_variant_where_the_template_puts_it() {
+        let trip = vec!["Trip".to_owned()];
+        let top = album_anchor("{album}");
+        assert_eq!(top, Some(Vec::new()));
+        let top = top.as_deref();
+        assert_eq!(ordinal_in("Trip/IMG.JPG", &trip, top), Some(0));
+        assert_eq!(ordinal_in("trip (12)/IMG.JPG", &trip, top), Some(12));
+        assert_eq!(ordinal_in("Trip (1)/2023/IMG.JPG", &trip, top), Some(1));
+        // A nested album of the same name is another folder.
+        assert_eq!(ordinal_in("Europe/Trip/IMG.JPG", &trip, top), None);
+        assert_eq!(ordinal_in("Trips/IMG.JPG", &trip, top), None);
+        assert_eq!(ordinal_in("Trip (x)/IMG.JPG", &trip, top), None);
+        assert_eq!(ordinal_in("Trip (0)/IMG.JPG", &trip, top), None);
         // The file name is not a folder.
-        assert!(!inside("Travel/Trip (1)", &inner));
+        assert_eq!(ordinal_in("Trip", &trip, top), None);
+
+        let below = album_anchor("Albums/{library}/{album}/%Y");
+        assert_eq!(below, Some(vec![Some("Albums".to_owned()), None]));
+        let below = below.as_deref();
+        assert_eq!(
+            ordinal_in("Albums/PrimarySync/Trip (3)/2023/IMG.JPG", &trip, below),
+            Some(3)
+        );
+        assert_eq!(
+            ordinal_in("Other/PrimarySync/Trip/IMG.JPG", &trip, below),
+            None
+        );
+
+        // Without a whole-component album folder, any position matches.
+        assert_eq!(album_anchor("Album-{album}"), None);
+        assert_eq!(ordinal_in("x/Trip (2)/IMG.JPG", &trip, None), Some(2));
+
+        let nested = vec!["Travel".to_owned(), "Trip".to_owned()];
+        assert_eq!(ordinal_in("Travel/Trip (1)/IMG.JPG", &nested, top), Some(1));
+        assert_eq!(ordinal_in("Travel (1)/Trip/IMG.JPG", &nested, top), None);
     }
 
     #[test]
