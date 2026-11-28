@@ -103,6 +103,9 @@ pub(crate) struct CycleReport {
     /// Photos moved to a Shared Library that is not selected. They are
     /// not saved; selecting that library saves them.
     pub(crate) unselected_shared: u64,
+    /// Folders that more than one live album shares. An earlier beta fixed
+    /// same-named albums to one folder; kei reports it and moves nothing.
+    pub(crate) shared_album_folders: u64,
     /// iCloud refused the session. Sign in again and repeat the cycle;
     /// everything already observed stays recorded.
     pub(crate) session_expired: bool,
@@ -327,6 +330,7 @@ pub(crate) async fn run_cycle(
     }
 
     report.completeness = state.completeness().await?;
+    report.shared_album_folders = u64::try_from(plan::shared_album_folders(state).await?.len())?;
     report.unselected_shared = state
         .uncovered_stand_ins(
             libraries

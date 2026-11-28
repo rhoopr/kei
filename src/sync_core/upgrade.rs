@@ -90,22 +90,43 @@ pub(crate) async fn prepare(
     Ok(Some(report))
 }
 
+/// What finishing the upgrade removed and left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Finished {
+    /// Bytes of the old state file, its companions and backups.
+    pub(crate) freed: u64,
+    /// Files the previous release saved that no copy took over. They stay
+    /// on disk, and `kei status` lists them until they are dismissed.
+    pub(crate) leftovers: u64,
+}
+
 /// After a cycle that listed every zone completely, delete the old state
-/// file, its companions and its schema backups. Returns the bytes freed, or
-/// `None` when no cleanup was pending.
+/// file, its companions and its schema backups, and record which of its
+/// copies nothing took over. Returns `None` when no cleanup was pending.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
 // The caller runs this only after a cycle in which every zone listed to the
 // end without error; the new state was integrity-checked before it was used.
-pub(crate) async fn finish(state: &State) -> anyhow::Result<Option<u64>> {
+pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Option<Finished>> {
     let Some(legacy) = state.get_kv(LEGACY_KEY).await? else {
         return Ok(None);
     };
     let legacy = PathBuf::from(legacy);
     let mut freed = remove_sqlite_files(&legacy).await?;
     freed += remove_backups(&legacy).await?;
-    state.clear_imported().await?;
+    // Only a file still there is worth reporting; a missing one has nothing
+    // to clean up.
+    let mut on_disk = Vec::new();
+    for copy in state.list_imported().await? {
+        if matches!(
+            tokio::fs::symlink_metadata(directory.join(&copy.path)).await,
+            Ok(meta) if meta.is_file()
+        ) {
+            on_disk.push(copy.path);
+        }
+    }
+    let leftovers = state.retire_imported(on_disk).await?;
     state.delete_kv(LEGACY_KEY).await?;
-    Ok(Some(freed))
+    Ok(Some(Finished { freed, leftovers }))
 }
 
 fn building_path(target: &Path) -> PathBuf {

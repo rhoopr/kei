@@ -273,6 +273,11 @@ pub struct StatusArgs {
     /// Show downloaded assets
     #[arg(long)]
     pub downloaded: bool,
+
+    /// Show files the previous release saved that the upgrade did not take
+    /// over. They stay on disk and kei no longer tracks them.
+    #[arg(long)]
+    pub leftovers: bool,
 }
 
 /// Arguments for local diagnostics.
@@ -445,6 +450,12 @@ pub enum ResetCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// Dismiss the list of files the upgrade did not take over.
+    ///
+    /// `kei status --leftovers` lists files the previous release saved that
+    /// this release does not track. This forgets that list; the files stay
+    /// on disk.
+    Leftovers,
     /// Discard the local iCloud session, including trust tokens.
     ///
     /// Removes the cookie jar, persisted session, and response cache for the
@@ -1385,6 +1396,26 @@ mod tests {
                 what: ResetCommand::SyncToken { yes: false },
             }
         ));
+    }
+
+    #[test]
+    fn reset_leftovers_parses() {
+        let cli = Cli::try_parse_from(["kei", "reset", "leftovers"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Reset {
+                what: ResetCommand::Leftovers,
+            }
+        ));
+    }
+
+    #[test]
+    fn status_leftovers_flag_parses() {
+        let cli = Cli::try_parse_from(["kei", "status", "--leftovers"]).unwrap();
+        let Command::Status(args) = cli.command else {
+            panic!("Expected Status command");
+        };
+        assert!(args.leftovers && !args.failed && !args.pending && !args.downloaded);
     }
 
     #[test]

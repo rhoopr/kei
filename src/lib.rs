@@ -548,8 +548,8 @@ fn make_provider_from_auth(
 
 use commands::{
     run_config_show, run_doctor, run_import_existing, run_list, run_login, run_manifest,
-    run_migrate_state, run_password, run_reconcile, run_reset_session, run_reset_state,
-    run_reset_sync_token, run_status, run_verify,
+    run_migrate_state, run_password, run_reconcile, run_reset_leftovers, run_reset_session,
+    run_reset_state, run_reset_sync_token, run_status, run_verify,
 };
 
 /// Get the independent owner expected by offline commands.
@@ -1039,6 +1039,9 @@ async fn dispatch_command(
             }
             cli::ResetCommand::SyncToken { yes } => {
                 return run_reset_sync_token(yes, globals, toml_config.as_ref(), input_mode).await;
+            }
+            cli::ResetCommand::Leftovers => {
+                return run_reset_leftovers(globals, toml_config.as_ref()).await;
             }
             cli::ResetCommand::Session { yes } => {
                 return run_reset_session(yes, globals, toml_config.as_ref()).await;

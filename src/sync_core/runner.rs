@@ -89,11 +89,22 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                 .zones
                 .iter()
                 .all(|zone| zone.caught_up && zone.error.is_none() && !zone.indexing);
-        if listed_everywhere && let Some(freed) = super::upgrade::finish(&state).await? {
+        if listed_everywhere
+            && let Some(finished) = super::upgrade::finish(&state, &core.directory).await?
+        {
             tracing::info!(
-                freed_bytes = freed,
+                freed_bytes = finished.freed,
                 "Removed the previous state file and its backups"
             );
+            if finished.leftovers > 0 {
+                tracing::warn!(
+                    files = finished.leftovers,
+                    "Some files the previous release saved were not taken over, usually because \
+                     this release places them in another folder or under another name. They \
+                     stay on disk and kei no longer tracks them. `kei status --leftovers` \
+                     lists them; `kei reset leftovers` dismisses the list."
+                );
+            }
         }
         let Some(interval) = config.watch.interval else {
             if run.shutdown.is_cancelled() {
@@ -439,6 +450,13 @@ fn log_report(report: &CycleReport) {
                 "Metadata updated"
             );
         }
+    }
+    if report.shared_album_folders > 0 {
+        tracing::warn!(
+            folders = report.shared_album_folders,
+            "Some albums with the same name share one folder, so their copies are mixed. kei \
+             leaves them as they are; `kei status` lists the folders."
+        );
     }
     if report.unselected_shared > 0 {
         tracing::warn!(

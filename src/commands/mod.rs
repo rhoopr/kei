@@ -21,7 +21,9 @@ pub(crate) use manifest::run_manifest;
 pub(crate) use migrate_state::run_migrate_state;
 pub(crate) use password::run_password;
 pub(crate) use reconcile::run_reconcile;
-pub(crate) use reset::{run_reset_session, run_reset_state, run_reset_sync_token};
+pub(crate) use reset::{
+    run_reset_leftovers, run_reset_session, run_reset_state, run_reset_sync_token,
+};
 pub(crate) use service::{
     MAX_REAUTH_ATTEMPTS, attempt_reauth, init_photos_service, resolve_libraries, wait_and_retry_2fa,
 };

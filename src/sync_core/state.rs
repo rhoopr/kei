@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::icloud::photos::feed::Observation;
 
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS kv (
@@ -122,6 +122,13 @@ CREATE TABLE IF NOT EXISTS imported (
 ) STRICT;
 DROP INDEX IF EXISTS imported_by_asset;
 CREATE INDEX IF NOT EXISTS imported_by_identity ON imported (master, rendition);
+CREATE TABLE IF NOT EXISTS leftovers (
+    path TEXT PRIMARY KEY,
+    zone TEXT NOT NULL,
+    rendition TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT
+) STRICT;
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY,
     started_at INTEGER NOT NULL,
@@ -246,6 +253,15 @@ pub(crate) struct ImportedCopy {
     /// The previous state proved these are the bytes it downloaded, as
     /// opposed to bytes a metadata write may have changed since.
     pub(crate) source_sha: Option<String>,
+}
+
+/// A file the previous release saved that no copy took over after the
+/// upgrade. It stays on disk; kei no longer tracks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Leftover {
+    /// Relative to the download directory, with `/` separators.
+    pub(crate) path: String,
+    pub(crate) size: u64,
 }
 
 /// An asset whose wanted copies must be recomputed.
@@ -1010,19 +1026,17 @@ impl State {
     /// for older rows its master record name, so `ids` names both.
     pub(crate) async fn imported_copy(
         &self,
-        zone: &str,
         ids: [&str; 2],
         rendition: &str,
         path: &str,
     ) -> anyhow::Result<Option<ImportedCopy>> {
-        let (zone, ids, rendition, path) = (
-            zone.to_owned(),
+        let (ids, rendition, path) = (
             ids.map(ToOwned::to_owned),
             rendition.to_owned(),
             path.to_owned(),
         );
         self.with(move |conn| {
-            let (want_zone, want_rendition) = (zone.clone(), rendition.clone());
+            let want_rendition = rendition.clone();
             let parent = path
                 .rsplit_once('/')
                 .map_or("", |(parent, _)| parent)
@@ -1030,11 +1044,11 @@ impl State {
             let mut stmt = conn.prepare(
                 "SELECT path, zone, master, rendition, size, sha256, checksum, source_sha FROM imported i
                  WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
-                   AND i.master IN (?3, ?5) AND i.rendition = ?4
+                   AND i.master IN (?2, ?3) AND i.rendition = ?4
                  ORDER BY i.path = ?1 DESC, i.path",
             )?;
             let rows = stmt
-                .query_map(params![path, zone, ids[0], rendition, ids[1]], |row| {
+                .query_map(params![path, ids[0], ids[1], rendition], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -1050,11 +1064,13 @@ impl State {
             for (candidate, zone, master, rendition, size, sha256, checksum, source_sha) in rows {
                 let same_folder =
                     candidate.rsplit_once('/').map_or("", |(parent, _)| parent) == parent;
-                // Only a copy of this photo and rendition is taken over. At
-                // the exact path the zone may differ: schemas without a
-                // library column recorded every copy under the primary one.
+                // Only a copy of this photo and rendition is taken over. The
+                // recorded zone may differ, at the planned path or under an
+                // older name: schemas without a library column recorded every
+                // copy under the primary one, and some releases recorded a
+                // Shared Library copy under the zone it was planned from.
                 let same_copy = ids.contains(&master) && rendition == want_rendition;
-                if same_copy && (candidate == path || (same_folder && zone == want_zone)) {
+                if same_copy && (candidate == path || same_folder) {
                     return Ok(Some(ImportedCopy {
                         path: candidate,
                         zone,
@@ -1072,10 +1088,97 @@ impl State {
         .await
     }
 
-    /// Drop carried-over copies no row took over. Their files stay on disk.
-    pub(crate) async fn clear_imported(&self) -> anyhow::Result<u64> {
-        self.with(|conn| Ok(u64::try_from(conn.execute("DELETE FROM imported", [])?)?))
+    /// End the takeover of carried-over copies. Those no row took over whose
+    /// file is still on disk (`on_disk`) are kept as leftovers for `status`
+    /// to report; the rest are dropped. Files stay on disk either way.
+    /// Returns the number of leftovers recorded.
+    pub(crate) async fn retire_imported(&self, on_disk: Vec<String>) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut kept = 0u64;
+            {
+                let mut keep = tx.prepare(
+                    "INSERT OR IGNORE INTO leftovers (path, zone, rendition, size, sha256)
+                     SELECT path, zone, rendition, size, sha256 FROM imported i
+                     WHERE i.path = ?1
+                       AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)",
+                )?;
+                for path in &on_disk {
+                    kept += u64::try_from(keep.execute([path])?)?;
+                }
+            }
+            tx.execute("DELETE FROM imported", [])?;
+            tx.commit()?;
+            Ok(kept)
+        })
+        .await
+    }
+
+    /// Files the previous release saved that this one did not take over,
+    /// leaving out any whose path a copy row has claimed since.
+    pub(crate) async fn list_leftovers(&self) -> anyhow::Result<Vec<Leftover>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, size FROM leftovers l
+                 WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)
+                 ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(path, size)| {
+                    Ok(Leftover {
+                        path,
+                        size: u64::try_from(size)?,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Forget the leftover list. The files stay on disk.
+    pub(crate) async fn forget_leftovers(&self) -> anyhow::Result<u64> {
+        self.with(|conn| Ok(u64::try_from(conn.execute("DELETE FROM leftovers", [])?)?))
             .await
+    }
+
+    /// Whether any carried-over copy still waits to be taken over.
+    pub(crate) async fn has_imported(&self) -> anyhow::Result<bool> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row("SELECT 1 FROM imported LIMIT 1", [], |_| Ok(()))
+                .optional()?
+                .is_some())
+        })
+        .await
+    }
+
+    /// Paths of the carried-over copies of an album's present members,
+    /// including Shared Library photos placed through a stand-in.
+    pub(crate) async fn imported_paths_for_album(
+        &self,
+        zone: &str,
+        album: &str,
+    ) -> anyhow::Result<Vec<String>> {
+        let (zone, album) = (zone.to_owned(), album.to_owned());
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT i.path FROM memberships m
+                 JOIN assets a ON a.zone = m.zone AND a.name = m.asset
+                 LEFT JOIN assets l ON l.zone = a.link_zone AND l.name = a.link_name
+                 JOIN imported i ON i.master IN (a.name, a.master, l.name, l.master)
+                 WHERE m.zone = ?1 AND m.album = ?2 AND m.present = 1",
+            )?;
+            let paths = stmt
+                .query_map(params![zone, album], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            Ok(paths)
+        })
+        .await
     }
 
     /// Personal-library stand-ins whose Shared Library photo no selected
@@ -1940,6 +2043,60 @@ mod tests {
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0].sha256.as_deref(), Some("abc"));
         assert_eq!(copies[0].source_sha, None);
+    }
+
+    #[tokio::test]
+    async fn schema_four_gains_leftovers_from_untaken_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        let conn = Connection::open(&path).unwrap();
+        // The imported table as schema 4 created it, and one copy row.
+        conn.execute_batch(
+            "CREATE TABLE imported (path TEXT PRIMARY KEY, zone TEXT NOT NULL,
+                 master TEXT NOT NULL, rendition TEXT NOT NULL, size INTEGER NOT NULL,
+                 sha256 TEXT, checksum TEXT NOT NULL, source_sha TEXT) STRICT;
+             INSERT INTO imported VALUES ('kept.jpg', 'Z', 'M1', 'original', 1, 'abc', 'c', NULL);
+             INSERT INTO imported VALUES ('gone.jpg', 'Z', 'M2', 'original', 2, 'def', 'c', NULL);
+             INSERT INTO imported VALUES ('claimed.jpg', 'Z', 'M3', 'original', 3, 'ghi', 'c', NULL);
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+        drop(conn);
+        let state = State::open(&path).await.unwrap();
+        state
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
+                     VALUES ('Z', 'A', 'original', '', 'claimed.jpg', 3, 'c', 'done')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(state.list_leftovers().await.unwrap().is_empty());
+
+        // `gone.jpg` is not on disk; `claimed.jpg` belongs to a copy row.
+        let kept = state
+            .retire_imported(vec!["kept.jpg".into(), "claimed.jpg".into()])
+            .await
+            .unwrap();
+        assert_eq!(kept, 1);
+        assert!(!state.has_imported().await.unwrap());
+        assert_eq!(
+            state.list_leftovers().await.unwrap(),
+            [Leftover {
+                path: "kept.jpg".into(),
+                size: 1
+            }]
+        );
+        drop(state);
+
+        // The list survives a restart and is gone once dismissed.
+        let state = State::open(&path).await.unwrap();
+        assert_eq!(state.list_leftovers().await.unwrap().len(), 1);
+        assert_eq!(state.forget_leftovers().await.unwrap(), 1);
+        assert!(state.list_leftovers().await.unwrap().is_empty());
     }
 
     #[tokio::test]
