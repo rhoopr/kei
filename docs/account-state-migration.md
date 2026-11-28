@@ -39,6 +39,9 @@ provenance stops adoption. A bound database is not a legacy source. The
 source and its companions remain; kei does not merge databases or remove
 legacy files. If publication reports an uncertain filesystem error, inspect
 the destination before retrying. An existing destination is never replaced.
+Adoption also refuses when the account already has `<account>.sync.db`;
+that file is the account's state after an upgrade, and a legacy file beside
+it is stale.
 
 Legacy auth files are preserved and ignored. Fresh adoption clears only the
 new namespace's session, cookie jar and validation cache while holding its

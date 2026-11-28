@@ -157,6 +157,12 @@ async fn entry_exists(path: &Path) -> Result<bool, StateError> {
 
 /// Discover only the new namespace. An unowned legacy file is an explicit
 /// migration requirement, never automatic fallback or permission for fresh state.
+///
+/// The account has state in the new namespace when either the previous
+/// engine's file or the sync core's file exists. The upgrade removes the
+/// previous engine's file after the first complete cycle, so the sync core's
+/// file alone must count; a pre-namespace file next to it is then stale and
+/// is neither read nor changed.
 pub(crate) async fn state_path(
     directory: &Path,
     username: &str,
@@ -167,7 +173,10 @@ pub(crate) async fn state_path(
         "{}.db",
         crate::auth::session::sanitize_username(username)
     ));
-    if !entry_exists(&path).await? && entry_exists(&legacy).await? {
+    if !entry_exists(&path).await?
+        && !entry_exists(&crate::sync_core::State::path_for(&path)).await?
+        && entry_exists(&legacy).await?
+    {
         return Err(StateError::LegacyAccountMigrationRequired);
     }
     Ok(path)
@@ -324,4 +333,63 @@ fn copy_and_bind_legacy(
     #[cfg(all(test, target_os = "linux"))]
     crate::test_helpers::process_death_point("account-adoption-stage-synced");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const USER: &str = "first.last@example.invalid";
+
+    fn names(directory: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let previous = directory.join(format!("{}.db", crate::account::namespace(USER, "com")));
+        let current = crate::sync_core::State::path_for(&previous);
+        let pre_namespace = directory.join(format!(
+            "{}.db",
+            crate::auth::session::sanitize_username(USER)
+        ));
+        (previous, current, pre_namespace)
+    }
+
+    #[tokio::test]
+    async fn a_pre_namespace_file_alone_requires_explicit_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, _, pre_namespace) = names(directory.path());
+        std::fs::write(&pre_namespace, b"unowned").unwrap();
+        assert!(matches!(
+            state_path(directory.path(), USER, "com").await,
+            Err(StateError::LegacyAccountMigrationRequired)
+        ));
+        assert_eq!(std::fs::read(&pre_namespace).unwrap(), b"unowned");
+    }
+
+    #[tokio::test]
+    async fn namespaced_state_wins_over_a_stale_pre_namespace_file() {
+        // Either namespaced file is the account's state: the previous engine's
+        // before an upgrade finishes, the sync core's after it removed that.
+        for keep_previous in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let (previous, current, pre_namespace) = names(directory.path());
+            std::fs::write(&pre_namespace, b"stale").unwrap();
+            let kept = if keep_previous { &previous } else { &current };
+            std::fs::write(kept, b"namespaced").unwrap();
+            assert_eq!(
+                state_path(directory.path(), USER, "com").await.unwrap(),
+                previous
+            );
+            assert_eq!(std::fs::read(&pre_namespace).unwrap(), b"stale");
+            assert_eq!(std::fs::read(kept).unwrap(), b"namespaced");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_state_at_all_is_a_fresh_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let (previous, current, _) = names(directory.path());
+        assert_eq!(
+            state_path(directory.path(), USER, "com").await.unwrap(),
+            previous
+        );
+        assert!(!previous.exists() && !current.exists());
+    }
 }

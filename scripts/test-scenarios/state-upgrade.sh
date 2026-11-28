@@ -8,3 +8,5 @@ run_scenario_test lib sync_core::tests::contract_upgrade_cleanup_requires_valida
 run_scenario_test lib sync_core::tests::an_upgrade_refuses_another_accounts_state
 run_scenario_test lib sync_core::tests::an_upgrade_reads_the_released_v0240_schema_after_ownership_is_bound
 run_scenario_test lib sync_core::access::tests::
+run_scenario_test lib state::db::account::tests::
+run_scenario_test test:behavioral account_ownership::a_stale_pre_namespace_file_does_not_block_state_after_the_upgrade_finished
