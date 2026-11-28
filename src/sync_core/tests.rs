@@ -1832,6 +1832,13 @@ async fn contract_upgrade_cleanup_requires_validated_state_reuses_copies_then_re
     assert_eq!(import.imported, 3);
     assert_eq!(import.changed_on_disk, 1);
     assert_eq!(std::fs::read(&legacy).unwrap(), legacy_before);
+    // The upgraded state is private, like the state file it came from.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     assert!(
         upgrade::prepare(&legacy, &target, &owner, &photos)
             .await
