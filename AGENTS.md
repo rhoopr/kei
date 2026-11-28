@@ -16,3 +16,4 @@ kei syncs iCloud Photos media and metadata to local storage.
 - Live-provider and real host-service checks need explicit authorization and an isolated fixture.
 - Confirm scope before removing supported behavior, weakening safety coverage, changing a public contract, or adding a dependency. An explicit request for that change is sufficient.
 - Push or open a PR only when requested. Changes to `main` go through pull requests.
+- Do not add Claude or Claude Code attribution to commits, PR descriptions, issues, or GitHub comments. That covers `Co-Authored-By` and `Claude-Session` trailers and "Generated with/by Claude Code" lines or footers.
