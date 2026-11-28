@@ -26,6 +26,8 @@ extend-ignore-re = [
     "\\bmis-\\w+",
     # Exact durable configuration golden hash, not prose.
     "\\b238f3f4ded9518f7\\b",
+    # QuickTime title atom FourCC; whitelisting `nam` as a word would hide real typos.
+    "©nam",
 ]
 
 [type.cc-by-2]
