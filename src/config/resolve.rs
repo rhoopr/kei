@@ -7,8 +7,8 @@ use super::paths::{
 };
 use super::runtime::{
     AuthConfig, Config, DownloadSettings, FilterConfig, MediaExclusion, MediaSelection,
-    MetadataConfig, NotificationConfig, PhotoConfig, ReportConfig, ResolvedRetryConfig,
-    RuntimeConfig, ServerConfig, UiConfig, WatchConfig, parse_created_date_filter,
+    MetadataConfig, NotificationConfig, PhotoConfig, ReportConfig, RuntimeConfig, ServerConfig,
+    UiConfig, WatchConfig, parse_created_date_filter,
 };
 use super::templates::{
     DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS, TemplateKind,
@@ -53,8 +53,6 @@ pub(crate) struct SyncConfigOverrides {
     pub keep_unicode_in_filenames: Option<bool>,
     pub live_photo_mov_filename_policy: Option<LivePhotoMovFilenamePolicy>,
     pub file_match_policy: Option<FileMatchPolicy>,
-    pub max_retries: Option<u32>,
-    pub temp_suffix: Option<String>,
     pub notify_systemd: Option<bool>,
     pub pid_file: Option<PathBuf>,
     pub notification_script: Option<String>,
@@ -306,24 +304,6 @@ pub(crate) fn resolve_notify_systemd(
     cli.or(toml).unwrap_or(notify_socket_present)
 }
 
-/// Smart initial retry delay (seconds) derived from retry `per_transfer`.
-///
-/// Higher max implies the user is patient and wants retries to give failing
-/// services time to recover (rate limits, 5xx, slow endpoints). Lower max
-/// implies "fail fast" and retries should be quick.
-///
-/// `per_transfer == 0` means no retries happen so the delay is irrelevant;
-/// returns 5 (within the validation range) as a non-load-bearing placeholder.
-pub(crate) fn smart_retry_delay(max_retries: u32) -> u64 {
-    match max_retries {
-        0 => 5,
-        1 | 2 => 2,
-        3 => 5,
-        4..=6 => 10,
-        _ => 30,
-    }
-}
-
 pub(crate) fn resolve_account(globals: &GlobalArgs, toml: Option<&TomlConfig>) -> (String, Domain) {
     let toml_auth = toml.and_then(|t| t.auth.as_ref());
 
@@ -505,7 +485,6 @@ impl Config {
         })?;
 
         let toml_dl = toml.and_then(|t| t.download.as_ref());
-        let toml_retry = toml_dl.and_then(|d| d.retry.as_ref());
         let toml_filters = toml.and_then(|t| t.filters.as_ref());
         let toml_metadata = toml.and_then(|t| t.metadata.as_ref());
         let toml_ui = toml.and_then(|t| t.ui.as_ref());
@@ -553,11 +532,6 @@ impl Config {
             (1..=64).contains(&threads_num),
             "[download].threads must be between 1 and 64, got {threads_num}."
         );
-        let temp_suffix = resolve(
-            overrides.temp_suffix,
-            toml_dl.and_then(|d| d.temp_suffix.clone()),
-            ".kei-tmp".to_string(),
-        );
         let PathDerivationFields {
             folder_structure,
             folder_structure_albums,
@@ -599,18 +573,6 @@ impl Config {
         );
         let no_progress_bar =
             sync.no_progress_bar || !toml_ui.and_then(|u| u.progress_bar).unwrap_or(true);
-
-        // Re-validate; clap range attrs run on CLI only.
-        let max_retries = resolve(
-            overrides.max_retries,
-            toml_retry.and_then(|r| r.per_transfer),
-            3,
-        );
-        anyhow::ensure!(
-            max_retries <= 100,
-            "[download.retry].per_transfer must be 100 or less, got {max_retries}."
-        );
-        let retry_delay_secs = smart_retry_delay(max_retries);
 
         // Filters
         let library_selector = resolve_library_selector(overrides.libraries, toml_filters)?;
@@ -752,7 +714,6 @@ impl Config {
                 folder_structure,
                 folder_structure_albums,
                 folder_structure_smart_folders,
-                temp_suffix,
                 threads_num,
                 bandwidth_limit,
                 no_progress_bar,
@@ -779,10 +740,6 @@ impl Config {
                 file_match_policy,
                 force_resolution,
                 keep_unicode_in_filenames,
-            },
-            retry: ResolvedRetryConfig {
-                max_retries,
-                retry_delay_secs,
             },
             watch: WatchConfig {
                 interval: watch_with_interval,
@@ -843,7 +800,7 @@ impl Config {
 mod tests {
     use super::{
         PathDerivationCliArgs, resolve_auth, resolve_library_selector, resolve_notify_systemd,
-        resolve_path_derivation_fields, smart_retry_delay,
+        resolve_path_derivation_fields,
     };
     use crate::config::input::{TomlConfig, TomlFilters, TomlUi};
     use crate::config::paths::GlobalArgs;
@@ -935,9 +892,6 @@ mod tests {
             cfg.filters.selection.libraries.to_raw(),
             vec!["primary".to_string()]
         );
-        assert_eq!(cfg.retry.max_retries, 3);
-        assert_eq!(cfg.retry.retry_delay_secs, 5);
-        assert_eq!(cfg.download.temp_suffix, ".kei-tmp");
         assert!(matches!(cfg.photos.resolution, PhotoResolution::Original));
         assert!(matches!(cfg.auth.domain, Domain::Com));
     }
@@ -1647,43 +1601,6 @@ mod tests {
         }
     }
     #[test]
-    fn test_build_max_retries_above_upper_bound_from_toml_rejected() {
-        let toml_str = r#"
-            [download.retry]
-            per_transfer = 9999
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let result = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        );
-        assert!(result.is_err(), "TOML per_transfer > 100 must be rejected");
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.contains("per_transfer") && msg.contains("100"),
-            "Error should mention per_transfer and the bound: {msg}"
-        );
-    }
-    #[test]
-    fn test_build_retry_clamp_accepts_upper_bound_from_toml() {
-        let toml_str = r#"
-            [download.retry]
-            per_transfer = 100
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .expect("per_transfer=100 must be accepted");
-        assert_eq!(cfg.retry.max_retries, 100);
-        assert_eq!(cfg.retry.retry_delay_secs, 30);
-    }
-    #[test]
     fn test_build_empty_username_from_toml_rejected() {
         let toml_str = r#"
             [auth]
@@ -2032,12 +1949,8 @@ mod tests {
         // Download
         assert_eq!(cfg.download.folder_structure, "%Y/%m/%d");
         assert_eq!(cfg.download.threads_num, 10);
-        assert_eq!(cfg.download.temp_suffix, ".kei-tmp");
         assert!(!cfg.metadata.set_exif_datetime);
         assert!(!cfg.download.no_progress_bar);
-        // Retry
-        assert_eq!(cfg.retry.max_retries, 3);
-        assert_eq!(cfg.retry.retry_delay_secs, 5);
         // Filters
         assert_eq!(
             cfg.filters.selection.libraries.to_raw(),
@@ -2154,54 +2067,12 @@ mod tests {
         assert_eq!(cfg.download.folder_structure, "%Y/%m/%d");
     }
     #[test]
-    fn test_build_temp_suffix_cli_overrides_toml() {
-        let toml_str = r#"
-            [download]
-            temp_suffix = ".toml-tmp"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.temp_suffix = Some(".cli-tmp".to_string());
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.download.temp_suffix, ".cli-tmp");
-    }
-    #[test]
-    fn test_build_temp_suffix_from_toml() {
-        let toml_str = r#"
-            [download]
-            temp_suffix = ".downloading"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert_eq!(cfg.download.temp_suffix, ".downloading");
-    }
-    #[test]
-    fn test_build_max_retries_cli_overrides_toml() {
-        let toml_str = r#"
-            [download.retry]
-            per_transfer = 5
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.max_retries = Some(10);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.retry.max_retries, 10);
-    }
-    #[test]
     fn retired_lifetime_retry_config_refuses_before_resolution() {
         for value in ["0", "10", "25", "\"invalid\""] {
             let error =
                 toml::from_str::<TomlConfig>(&format!("[download.retry]\nper_asset = {value}\n"))
                     .unwrap_err();
-            assert!(error.to_string().contains("unknown field `per_asset`"));
+            assert!(error.to_string().contains("unknown field `retry`"));
         }
     }
     #[test]
@@ -2677,16 +2548,12 @@ mod tests {
             directory = "/full/photos"
             folder_structure = "%Y"
             threads = 2
-            temp_suffix = ".full-tmp"
 
             [metadata]
             set_exif_datetime = true
 
             [ui]
             progress_bar = false
-
-            [download.retry]
-            per_transfer = 1
 
             [filters]
             libraries = ["SharedSync-FULL"]
@@ -2717,11 +2584,8 @@ mod tests {
         assert_eq!(cfg.download.directory, PathBuf::from("/full/photos"));
         assert_eq!(cfg.download.folder_structure, "%Y");
         assert_eq!(cfg.download.threads_num, 2);
-        assert_eq!(cfg.download.temp_suffix, ".full-tmp");
         assert!(cfg.metadata.set_exif_datetime);
         assert!(cfg.download.no_progress_bar);
-        assert_eq!(cfg.retry.max_retries, 1);
-        assert_eq!(cfg.retry.retry_delay_secs, 2);
         assert_eq!(
             cfg.filters.selection.libraries.to_raw(),
             vec!["SharedSync-FULL".to_string()]
@@ -3621,42 +3485,6 @@ mod tests {
         // No explicit setting: follow the NOTIFY_SOCKET signal.
         assert!(resolve_notify_systemd(None, None, true));
         assert!(!resolve_notify_systemd(None, None, false));
-    }
-    #[test]
-    fn test_smart_retry_delay_table() {
-        assert_eq!(smart_retry_delay(0), 5);
-        assert_eq!(smart_retry_delay(1), 2);
-        assert_eq!(smart_retry_delay(2), 2);
-        assert_eq!(smart_retry_delay(3), 5);
-        assert_eq!(smart_retry_delay(4), 10);
-        assert_eq!(smart_retry_delay(5), 10);
-        assert_eq!(smart_retry_delay(6), 10);
-        assert_eq!(smart_retry_delay(7), 30);
-        assert_eq!(smart_retry_delay(25), 30);
-        assert_eq!(smart_retry_delay(100), 30);
-    }
-    #[test]
-    fn test_build_retry_delay_smart_default_from_max_retries() {
-        // No explicit retry-delay anywhere; per_transfer=5 should pull the
-        // 4..=6 bucket from the smart table (10s).
-        let mut sync = default_sync();
-        sync.config_overrides.max_retries = Some(5);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(cfg.retry.retry_delay_secs, 10);
-    }
-    #[test]
-    fn test_build_retry_delay_smart_default_patient_bucket() {
-        let mut sync = default_sync();
-        sync.config_overrides.max_retries = Some(10);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(cfg.retry.retry_delay_secs, 30);
-    }
-    #[test]
-    fn test_build_retry_delay_smart_default_fail_fast_bucket() {
-        let mut sync = default_sync();
-        sync.config_overrides.max_retries = Some(1);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(cfg.retry.retry_delay_secs, 2);
     }
     #[test]
     fn test_build_threads_cli_canonical() {

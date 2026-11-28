@@ -321,6 +321,8 @@ fn migration_guide_uses_toml_for_durable_sync_settings() {
         "| `--http-bind`, `--http-port`",
         "cp ~/.config/icloudpd-rs/config.toml ~/.config/kei/config.toml",
         "cp ~/.icloudpd-rs/* ~/.config/kei/cookies/",
+        "| `[download.retry].per_transfer`",
+        "| `[download].temp_suffix`",
     ];
     for needle in stale {
         assert!(
@@ -335,7 +337,8 @@ fn migration_guide_uses_toml_for_durable_sync_settings() {
         "[filters]\nlibraries = [\"all\"]",
         "[watch].interval",
         "[notifications].script",
-        "[download.retry].per_transfer",
+        "Removed `[download.retry]`",
+        "Removed `[download].temp_suffix`",
         "follow [account-state adoption](account-state-migration.md)",
         "Do not copy or rename old authentication files into kei's current session directory",
     ] {
@@ -2709,6 +2712,8 @@ fi
         "test\t--no-default-features",
         "test\t--lib\t--\t--list",
         "test\t--test\tbranch_static\t--\t--list",
+        // scripts/test-scenarios/state-upgrade.sh selects a behavioral test.
+        "test\t--test\tbehavioral\t--\t--list",
     ];
     let (output, calls) = run(&["test", "offline"], "", false);
     assert!(

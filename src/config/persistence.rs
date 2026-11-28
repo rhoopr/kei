@@ -2,7 +2,7 @@
 
 use super::input::{
     TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata, TomlNotifications, TomlPhotos,
-    TomlReport, TomlRetry, TomlServer, TomlUi, TomlWatch,
+    TomlReport, TomlServer, TomlUi, TomlWatch,
 };
 use super::runtime::Config;
 use super::templates::{DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS};
@@ -61,14 +61,6 @@ impl Config {
                 },
                 threads: Some(self.download.threads_num),
                 bandwidth_limit: self.download.bandwidth_limit.map(|n| n.to_string()),
-                temp_suffix: if self.download.temp_suffix == ".kei-tmp" {
-                    None
-                } else {
-                    Some(self.download.temp_suffix.clone())
-                },
-                retry: Some(TomlRetry {
-                    per_transfer: Some(self.retry.max_retries),
-                }),
             }),
             filters: Some(TomlFilters {
                 libraries: {
@@ -276,8 +268,6 @@ pub(crate) fn persist_first_run_config(
             folder_structure_smart_folders: None,
             threads: None,
             bandwidth_limit: None,
-            temp_suffix: None,
-            retry: None,
         }),
         filters: None,
         photos: None,
@@ -377,7 +367,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn test_to_toml_omits_retired_lifetime_retry_limit() {
+    fn test_to_toml_omits_retry_and_temp_suffix_settings() {
         let cfg = Config::build(
             &default_globals(),
             &default_password(),
@@ -386,12 +376,10 @@ mod tests {
         )
         .unwrap();
         let text = toml::to_string(&cfg.to_toml()).unwrap();
-        assert!(!text.contains("per_asset"));
-        let parsed: TomlConfig = toml::from_str(&text).unwrap();
-        assert_eq!(
-            parsed.download.unwrap().retry.unwrap().per_transfer,
-            Some(cfg.retry.max_retries)
-        );
+        for removed in ["per_asset", "per_transfer", "retry", "temp_suffix"] {
+            assert!(!text.contains(removed), "{removed} in:\n{text}");
+        }
+        toml::from_str::<TomlConfig>(&text).unwrap();
     }
     #[test]
     fn test_to_toml_roundtrip_preserves_username() {
@@ -430,8 +418,6 @@ mod tests {
         // Default domain (com) should be omitted
         assert!(toml.auth.as_ref().unwrap().domain.is_none());
         assert_eq!(toml.config_version, Some(1));
-        // Default temp_suffix should be omitted
-        assert!(toml.download.as_ref().unwrap().temp_suffix.is_none());
     }
     //
     // The friendly toggle has three observable states from the TOML's
@@ -930,16 +916,5 @@ mod tests {
             dl.folder_structure_smart_folders.as_deref(),
             Some("{smart-folder}/%Y")
         );
-    }
-    #[test]
-    fn test_to_toml_omits_delay_when_matches_smart_default() {
-        // Smart default for per_transfer=3 is 5. to_toml should NOT write
-        // `delay = 5` back out because it's redundant.
-        let mut sync = default_sync();
-        sync.config_overrides.max_retries = Some(3);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        let toml = cfg.to_toml();
-        let retry = toml.download.unwrap().retry.unwrap();
-        assert_eq!(retry.per_transfer, Some(3));
     }
 }

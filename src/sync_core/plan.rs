@@ -313,21 +313,55 @@ async fn comes_back_without_file(directory: &Path, row: &FileRow) -> bool {
     if row.wanted || row.state != FileState::Done {
         return false;
     }
-    match tokio::fs::symlink_metadata(directory.join(&row.path)).await {
-        Ok(_) => false,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(error) => {
-            // An unreadable path is no proof the file is gone, and owing
-            // it would stop the drain at the same error every cycle. The
-            // copy stays saved, as it did before the check existed.
-            tracing::warn!(
-                path = %row.path,
-                error = %error,
-                "Could not check a copy that is wanted again; it stays saved"
-            );
-            false
+    let path = directory.join(&row.path);
+    let error = match tokio::fs::symlink_metadata(&path).await {
+        Ok(_) => return false,
+        // Windows reports a path under a file as not found, where Unix
+        // reports "not a directory", so not found proves the copy is gone
+        // only when the nearest part of the path that exists is a folder.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match nearest_existing_ancestor_is_dir(directory, &path).await {
+                Ok(true) => return true,
+                Ok(false) => std::io::Error::new(
+                    std::io::ErrorKind::NotADirectory,
+                    "part of the path is not a folder",
+                ),
+                Err(error) => error,
+            }
+        }
+        Err(error) => error,
+    };
+    // An unreadable path is no proof the file is gone, and owing it would
+    // stop the drain at the same error every cycle. The copy stays saved,
+    // as it did before the check existed.
+    tracing::warn!(
+        path = %row.path,
+        error = %error,
+        "Could not check a copy that is wanted again; it stays saved"
+    );
+    false
+}
+
+/// Whether the nearest ancestor of `path` that exists, up to and including
+/// `directory`, is a folder. `false` when none exists.
+async fn nearest_existing_ancestor_is_dir(directory: &Path, path: &Path) -> std::io::Result<bool> {
+    for ancestor in path.ancestors().skip(1) {
+        if !ancestor.starts_with(directory) {
+            break;
+        }
+        match tokio::fs::metadata(ancestor).await {
+            Ok(meta) => return Ok(meta.is_dir()),
+            // Keep walking up to the part that exists: Unix reports a path
+            // under a file as "not a directory", Windows as not found.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error),
         }
     }
+    Ok(false)
 }
 
 /// The existing copy that `file` continues, if any. A path never changes, so
@@ -929,6 +963,38 @@ fn selects(selector: &AlbumSelector, components: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows reports a path under a file as not found; this check is what
+    /// keeps such a copy saved there, as "not a directory" does on Unix.
+    #[tokio::test]
+    async fn a_missing_path_counts_as_empty_only_under_a_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        std::fs::create_dir_all(photos.join("Kept")).unwrap();
+        std::fs::write(photos.join("Trip"), b"not a folder").unwrap();
+        for (relative, expected) in [
+            ("Kept/IMG.JPG", true),
+            ("Gone/IMG.JPG", true),
+            ("Gone/Deeper/IMG.JPG", true),
+            ("Trip/IMG.JPG", false),
+            ("Trip/Deeper/IMG.JPG", false),
+        ] {
+            assert_eq!(
+                nearest_existing_ancestor_is_dir(&photos, &photos.join(relative))
+                    .await
+                    .unwrap(),
+                expected,
+                "{relative}"
+            );
+        }
+        let unmounted = root.path().join("unmounted");
+        assert!(
+            !nearest_existing_ancestor_is_dir(&unmounted, &unmounted.join("Trip/IMG.JPG"))
+                .await
+                .unwrap(),
+            "a missing download folder is no proof a copy is gone"
+        );
+    }
 
     fn row(name: &str, title: &str, parent: Option<&str>) -> AlbumRow {
         AlbumRow {

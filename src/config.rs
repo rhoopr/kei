@@ -25,7 +25,7 @@ mod test_support;
 )]
 pub(crate) use input::{
     TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata, TomlNotifications, TomlPhotos,
-    TomlReport, TomlRetry, TomlServer, TomlUi, TomlWatch, load_toml_config,
+    TomlReport, TomlServer, TomlUi, TomlWatch, load_toml_config,
 };
 pub(crate) use paths::{
     GlobalArgs, bootstrap_config, expand_tilde, kei_data_dir, resolve_data_dir,
@@ -39,7 +39,7 @@ pub(crate) use persistence::persist_first_run_config;
 pub(crate) use resolve::{
     PathDerivationCliArgs, PathDerivationFields, SyncConfigOverrides, resolve_account,
     resolve_auth, resolve_library_selector, resolve_media_selection, resolve_notify_systemd,
-    resolve_path_derivation_fields, smart_retry_delay, unfiled_default,
+    resolve_path_derivation_fields, unfiled_default,
 };
 #[expect(
     unused_imports,
@@ -47,7 +47,7 @@ pub(crate) use resolve::{
 )]
 pub use runtime::{
     AuthConfig, Config, CreatedDateFilter, DownloadSettings, FilterConfig, MetadataConfig,
-    NotificationConfig, PhotoConfig, ReportConfig, ResolvedRetryConfig, RuntimeConfig,
-    ServerConfig, UiConfig, WatchConfig,
+    NotificationConfig, PhotoConfig, ReportConfig, RuntimeConfig, ServerConfig, UiConfig,
+    WatchConfig,
 };
 pub(crate) use runtime::{MediaExclusion, MediaKind, MediaSelection, parse_created_date_filter};

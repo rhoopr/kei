@@ -6,7 +6,7 @@ Import is not automatic deduplication. Kei must match a local file to the file i
 
 ### Current release note
 
-The v0.26.0 instructions below describe that release. v0.30 replaces the sync engine and keeps its state in a new `<account>.sync.db` file. It also rejects sync/service `--recent` and `--recent-scope`, `[filters].recent` / `recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks`, relative `Nd` date bounds, `import-existing --recent`, `import-existing --strict` and the `[import]` section; remove them before upgrading. To keep sync bounded, choose fixed `skip_created_before` / `skip_created_after` dates instead. For example, `kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07` selects an inclusive capture-local calendar-date range; replace both dates with your own range. Kei rejects retired settings before authentication or any state or media change, and it does not rewrite your config. `import-existing` adopts files only at the paths kei plans, with the expected size. Follow the [upgrade checklist](upgrade.md) and keep a matched pre-upgrade backup.
+The v0.26.0 instructions below describe that release. v0.30 replaces the sync engine and keeps its state in a new `<account>.sync.db` file. It also rejects sync/service `--recent` and `--recent-scope`, `[filters].recent` / `recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks`, `[download.retry]`, `[download].temp_suffix`, relative `Nd` date bounds, `import-existing --recent`, `import-existing --strict` and the `[import]` section; remove them before upgrading. To keep sync bounded, choose fixed `skip_created_before` / `skip_created_after` dates instead. For example, `kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07` selects an inclusive capture-local calendar-date range; replace both dates with your own range. Kei rejects retired settings before authentication or any state or media change, and it does not rewrite your config. `import-existing` adopts files only at the paths kei plans, with the expected size. Follow the [upgrade checklist](upgrade.md) and keep a matched pre-upgrade backup.
 
 ## Before you start
 
@@ -252,9 +252,8 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `[download].bandwidth_limit` | Limit total download speed, for example `10M` or `1.5Mi`. |
 | `[metadata].set_exif_rating`, `.set_exif_gps`, `.set_exif_description` | Write more iCloud metadata into downloaded media. |
 | `[metadata].embed_xmp`, `[metadata].xmp_sidecar` | Embed XMP or write `.xmp` sidecars. |
-| `[download.retry].per_transfer` | Retry downloads inside one transfer. Default is 3. |
-| Retired `[download.retry].per_asset` | Remove this setting. Unfinished work remains retryable across sync cycles; `per_transfer` bounds retries within a transfer. |
-| `[download].temp_suffix` | Temp file suffix for partial downloads. Default is `.kei-tmp`. |
+| Removed `[download.retry]` | Remove this section. A failed download is retried 3 times in a row, then again on later syncs. |
+| Removed `[download].temp_suffix` | Remove this setting. Partial downloads always end in `.kei-tmp`; exclude `*.kei-tmp` in tools that watch the download folder. |
 | `[report].json` | Save the latest sync report as a JSON file. |
 | `[server].bind`, `[server].port` | Serve `/healthz` and `/metrics` during watch mode. |
 | `--friendly`, `--no-friendly` | Control the interactive progress display. |

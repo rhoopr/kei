@@ -73,15 +73,6 @@ pub(crate) struct TomlDownload {
     pub folder_structure_smart_folders: Option<String>,
     pub threads: Option<u16>,
     pub bandwidth_limit: Option<String>,
-    pub temp_suffix: Option<String>,
-    pub retry: Option<TomlRetry>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TomlRetry {
-    /// Retries within a single transfer.
-    pub per_transfer: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -196,8 +187,10 @@ pub(crate) fn load_toml_config_with_source(
                 );
                 if parse_error.contains("unknown field") {
                     message.push_str("\n\n");
-                    if parse_error.contains("`per_asset`") {
-                        message.push_str("Lifetime retry limits are retired. Remove per_asset from [download.retry]. Unfinished work remains retryable across sync cycles; per_transfer still bounds retries within a transfer. Configuration was not changed.");
+                    if parse_error.contains("`retry`") {
+                        message.push_str("Retry limits are no longer configurable. Remove the [download.retry] section. kei retries a failed download 3 times in a row, then again on later syncs. Configuration was not changed.");
+                    } else if parse_error.contains("`temp_suffix`") {
+                        message.push_str("The partial-download suffix is no longer configurable. Remove temp_suffix from [download]. Partial downloads always end in .kei-tmp; exclude *.kei-tmp in tools that watch the download folder. Partial files left with another suffix are not used again and are safe to delete while kei is not running. Configuration was not changed.");
                     } else if parse_error.contains("`edited_naming`") {
                         message.push_str("The edited_naming option is retired. Remove edited_naming from [photos]. Set edited_as_primary = true to keep edits at the ordinary filename; false (the default) uses an edited suffix. Recorded managed layouts and interrupted publications retain their existing layout. Configuration was not changed.");
                     } else if parse_error.contains("`filename_exclude`") {
@@ -286,8 +279,6 @@ mod tests {
             "download.folder_structure_smart_folders",
             "download.threads",
             "download.bandwidth_limit",
-            "download.temp_suffix",
-            "download.retry.per_transfer",
             "filters.libraries",
             "filters.albums",
             "filters.smart_folders",
@@ -417,10 +408,6 @@ mod tests {
             directory = "/photos"
             folder_structure = "%Y/%m/%d"
             threads = 10
-            temp_suffix = ".kei-tmp"
-
-            [download.retry]
-            per_transfer = 3
 
             [filters]
             libraries = ["PrimarySync"]
@@ -446,9 +433,6 @@ mod tests {
         assert_eq!(auth.domain, Some(Domain::Com));
         let dl = config.download.unwrap();
         assert_eq!(dl.threads, Some(10));
-
-        let retry = dl.retry.unwrap();
-        assert_eq!(retry.per_transfer, Some(3));
 
         let filters = config.filters.unwrap();
         assert_eq!(filters.albums, Some(vec!["Favorites".to_string()]));
@@ -478,16 +462,6 @@ mod tests {
         let config: TomlConfig = toml::from_str(toml_str).unwrap();
         let photos = config.photos.unwrap();
         assert_eq!(photos.file_match_policy, Some(FileMatchPolicy::NameId7));
-    }
-    #[test]
-    fn test_toml_nested_retry() {
-        let toml_str = r#"
-            [download.retry]
-            per_transfer = 5
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        let retry = config.download.unwrap().retry.unwrap();
-        assert_eq!(retry.per_transfer, Some(5));
     }
     #[test]
     fn test_load_toml_config_missing_file_not_required() {
@@ -615,7 +589,6 @@ mod tests {
     fn test_toml_reject_unknown_fields_in_each_section() {
         for (section, field) in [
             ("[download]\nbogus = 1", "download"),
-            ("[download.retry]\nbogus = 1", "download.retry"),
             ("[filters]\nbogus = true", "filters"),
             ("[photos]\nbogus = true", "photos"),
             ("[watch]\nbogus = 1", "watch"),
@@ -653,7 +626,6 @@ mod tests {
             directory = "/photos"
             folder_structure = "%Y-%m"
             threads = 4
-            temp_suffix = ".part"
 
             [metadata]
             set_exif_datetime = true
@@ -666,7 +638,6 @@ mod tests {
         assert_eq!(dl.directory.as_deref(), Some("/photos"));
         assert_eq!(dl.folder_structure.as_deref(), Some("%Y-%m"));
         assert_eq!(dl.threads, Some(4));
-        assert_eq!(dl.temp_suffix.as_deref(), Some(".part"));
         assert_eq!(config.metadata.unwrap().set_exif_datetime, Some(true));
         assert_eq!(config.ui.unwrap().progress_bar, Some(false));
     }
@@ -856,6 +827,21 @@ mod tests {
                 "import",
                 "Remove the [import] section",
             ),
+            (
+                "config_version = 1\n[download.retry]\nper_transfer = 3\n",
+                "retry",
+                "Remove the [download.retry] section",
+            ),
+            (
+                "config_version = 1\n[download.retry]\nper_asset = 5\n",
+                "retry",
+                "Remove the [download.retry] section",
+            ),
+            (
+                "config_version = 1\n[download]\ntemp_suffix = \".kei-tmp\"\n",
+                "temp_suffix",
+                "exclude *.kei-tmp",
+            ),
         ] {
             std::fs::write(&path, text).unwrap();
             let error = load_toml_config(&path, false).unwrap_err().to_string();
@@ -887,16 +873,24 @@ mod tests {
         }
     }
     #[test]
-    fn old_retry_toml_names_are_rejected() {
-        for key in ["max_retries", "max_download_attempts"] {
-            let toml = format!("[download.retry]\n{key} = 3\n");
-            let err = toml::from_str::<TomlConfig>(&toml)
-                .expect_err(&format!("old download.retry.{key} key should hard-error"));
+    fn retry_and_temp_suffix_settings_are_rejected() {
+        for toml in [
+            "[download.retry]\nper_transfer = 3\n",
+            "[download.retry]\nmax_retries = 3\n",
+            "[download.retry]\n",
+        ] {
+            let err = toml::from_str::<TomlConfig>(toml).expect_err(toml);
             assert!(
-                err.message().contains(&format!("unknown field `{key}`")),
-                "unexpected error for {key}: {err}"
+                err.message().contains("unknown field `retry`"),
+                "unexpected error for {toml}: {err}"
             );
         }
+        let err = toml::from_str::<TomlConfig>("[download]\ntemp_suffix = \".part\"\n")
+            .expect_err("temp_suffix is removed");
+        assert!(
+            err.message().contains("unknown field `temp_suffix`"),
+            "{err}"
+        );
     }
     #[test]
     fn old_download_metadata_and_progress_names_are_rejected() {

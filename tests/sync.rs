@@ -288,10 +288,10 @@ fn sync_skip_all_media_rejected_at_startup() {
 
 // ── Misc flags ──────────────────────────────────────────────────────────
 
-/// --temp-suffix .downloading should leave no temp files after a successful sync.
+/// A successful sync leaves no `.kei-tmp` partial downloads behind.
 #[test]
 #[ignore]
-fn sync_temp_suffix_leaves_no_remnants() {
+fn sync_leaves_no_partial_downloads() {
     let (username, password, cookie_dir) = common::require_preauth();
 
     common::with_auth_retry(|| {
@@ -302,27 +302,21 @@ fn sync_temp_suffix_leaves_no_remnants() {
             &password,
             &cookie_dir,
             download_dir.path(),
-            SyncToml {
-                download: "temp_suffix = \".downloading\"\n",
-                ..SyncToml::default()
-            },
+            SyncToml::default(),
         )
         .timeout(Duration::from_secs(TIMEOUT_SECS))
         .assert()
         .success();
 
         let all_files = common::walkdir(download_dir.path());
-        assert!(
-            !all_files.is_empty(),
-            "should download files with --temp-suffix"
-        );
+        assert!(!all_files.is_empty(), "should download files");
         let temp_files: Vec<_> = all_files
             .iter()
-            .filter(|p| p.to_str().unwrap_or("").ends_with(".downloading"))
+            .filter(|p| p.to_str().unwrap_or("").ends_with(".kei-tmp"))
             .collect();
         assert!(
             temp_files.is_empty(),
-            "no .downloading temp files should remain: {temp_files:?}"
+            "no .kei-tmp partial downloads should remain: {temp_files:?}"
         );
     });
 }

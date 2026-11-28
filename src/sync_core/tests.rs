@@ -1684,6 +1684,28 @@ async fn a_restored_live_photo_gets_back_only_the_removed_half() {
     assert_eq!(media_requests(&h).await, before + 1);
 }
 
+/// A copy whose whole album folder was removed while it was not wanted is
+/// downloaded again when it is wanted again.
+#[tokio::test]
+async fn an_album_copy_wanted_again_after_its_folder_was_removed_is_downloaded_again() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    let left = h.run().await;
+    assert!(left.complete(), "{left:?}");
+    std::fs::remove_dir_all(h.photos().join("Trip")).unwrap();
+
+    h.push(member("A2", "AL"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two"));
+
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+}
+
 /// A copy whose path cannot be checked when it is wanted again stays saved,
 /// so the error does not hold up other downloads in the zone.
 #[tokio::test]
