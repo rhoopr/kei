@@ -25,6 +25,10 @@ struct World {
     /// Queried smart folder members, by the folder's `smartAlbum` value or index.
     smart: HashMap<String, Vec<String>>,
     smart_queries: usize,
+    /// What the library index count reports, when it disagrees with the
+    /// library view's members in `smart`.
+    library_count: Option<u64>,
+    library_count_reads: usize,
     current: HashMap<String, Value>,
     page_size: usize,
     /// Positions iCloud refuses with `BAD_REQUEST`.
@@ -39,6 +43,9 @@ struct World {
     /// Added to every record lookup, as network latency.
     lookup_delay: std::time::Duration,
 }
+
+/// The index behind the Photos app's library view, as a key of `World::smart`.
+const LIBRARY_VIEW: &str = "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted";
 
 #[derive(Clone)]
 struct FakeICloud(Arc<Mutex<World>>);
@@ -134,6 +141,17 @@ impl PhotosSession for FakeICloud {
                 "moreComing": end < world.log.len(),
                 "records": records,
             }]}));
+        }
+        if url.contains("/internal/records/query/batch") {
+            world.library_count_reads += 1;
+            let index = body["batch"][0]["query"]["filterBy"]["fieldValue"]["value"][0].clone();
+            assert_eq!(index, json!("CPLAssetByAssetDateWithoutHiddenOrDeleted"));
+            let listed = world.smart.get(LIBRARY_VIEW).map_or(0, Vec::len) as u64;
+            let count = world.library_count.unwrap_or(listed);
+            return Ok(json!({"batch": [{"records": [{
+                "recordName": "count", "recordType": "HyperionIndexCountLookup",
+                "fields": {"itemCount": {"value": count}}
+            }]}]}));
         }
         if url.contains("/records/query") {
             world.smart_queries += 1;
@@ -481,6 +499,154 @@ async fn full_listing_saves_unfiled_and_album_copies_then_stays_quiet() {
         h.take_lookups().is_empty(),
         "a quiet cycle looks nothing up"
     );
+}
+
+fn no_albums(config: &mut CoreConfig) {
+    config.albums = AlbumSelector::None;
+}
+
+fn all_but_trip(config: &mut CoreConfig) {
+    config.albums = AlbumSelector::All {
+        excluded: ["Trip".to_owned()].into(),
+    };
+}
+
+async fn media_requests(h: &Harness) -> usize {
+    h.server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().starts_with("/media/"))
+        .count()
+}
+
+/// With no album selected, a photo in an album is saved with the photos
+/// outside albums, as earlier releases did (#1150).
+#[tokio::test]
+async fn with_no_album_selected_album_photos_are_saved_as_unfiled() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(no_albums);
+    library_with_album(&h).await;
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].drain.downloaded, 2);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
+    );
+    assert_eq!(h.file("2023/IMG_0002.JPG").unwrap(), jpeg("two"));
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
+    );
+}
+
+/// Only a selected album takes a photo out of the unfiled pass: a photo
+/// whose only album is excluded is saved as unfiled, and a photo also in a
+/// selected album is saved only there (#1150).
+#[tokio::test]
+async fn a_photo_only_in_excluded_albums_is_saved_as_unfiled() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(all_but_trip);
+    library_with_album(&h).await;
+    h.push(album("AH", "Home"));
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    h.push(member("A3", "AL"));
+    h.push(member("A3", "AH"));
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].drain.downloaded, 3);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/IMG_0001.JPG",
+            "2023/IMG_0002.JPG",
+            "Home/IMG_0003.JPG"
+        ]
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+/// beta.4 planned album photos with no copy when their album was not
+/// selected, and its upgrade then dropped their carried-over copies. The
+/// next cycle re-plans every photo and takes over the file still on disk
+/// instead of downloading it again (#1150).
+#[tokio::test]
+async fn a_state_planned_under_the_old_album_rule_takes_over_the_file_on_disk() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(no_albums);
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+
+    // The state beta.4 left: no row for the album photo, its file still on
+    // disk from the previous release, and every photo planned under the
+    // fingerprint beta.4 computed, which had no planner rules version.
+    let config = h.config();
+    let beta4 = format!(
+        "{:x}",
+        sha2::Sha256::digest(
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{}",
+                config.paths,
+                config.albums,
+                config.smart_folders,
+                config.unfiled,
+                config.directory.display()
+            )
+            .as_bytes()
+        )
+    );
+    assert_ne!(beta4, config.plan_fingerprint());
+    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+    db.execute("DELETE FROM files WHERE asset = 'A2'", [])
+        .unwrap();
+    db.execute(
+        "UPDATE kv SET value = ?1 WHERE key = 'plan_config'",
+        [&beta4],
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM assets WHERE dirty = 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+    drop(db);
+    let before = media_requests(&h).await;
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    assert_eq!(report.zones[0].drain.adopted, 1);
+    assert_eq!(media_requests(&h).await, before, "nothing downloaded again");
+    let state = h.state().await;
+    let rows = state.files_for_asset("PrimarySync", "A2").await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].path, "2023/IMG_0002.JPG");
+    assert_eq!(rows[0].album, "");
+    drop(state);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(media_requests(&h).await, before);
 }
 
 /// `verify` and `reconcile` fall back to the folder the last sync recorded
@@ -1531,6 +1697,54 @@ async fn shared_library_photos_follow_their_personal_library_albums() {
 }
 
 #[tokio::test]
+async fn a_shared_photo_with_two_stand_ins_in_one_album_gets_one_album_copy() {
+    // Regression for #1145: each stand-in's membership listed the album
+    // again, and the second copy broke the files key.
+    let h = Harness::new().await;
+    h.zones.lock().unwrap().push(SHARED.into());
+    h.push(album("AL", "Trip"));
+    h.push(stand_in("P1", "S1"));
+    h.push(stand_in("P2", "S1"));
+    h.push(member("P1", "AL"));
+    h.push(member("P2", "AL"));
+    let s1 = h.master("MS1", "IMG_S1.JPG", &jpeg("shared one")).await;
+    h.push_to(SHARED, s1);
+    h.push_to(SHARED, asset("S1", "MS1"));
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
+    let rows = h.state().await.files_for_asset(SHARED, "S1").await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].album.as_str(), rows[0].path.as_str()),
+        ("AL", "Trip/IMG_S1.JPG")
+    );
+
+    // An unchanged cycle owes nothing and adds no row.
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let drained: u64 = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
+    assert_eq!(drained, 0);
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
+    assert_eq!(
+        h.state()
+            .await
+            .files_for_asset(SHARED, "S1")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // One stand-in leaving keeps the photo in the album through the other.
+    h.push(json!({"recordName": "P1-IN-AL", "deleted": true}));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
+}
+
+#[tokio::test]
 async fn smart_folders_take_their_photos_out_of_unfiled() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {
@@ -1593,6 +1807,181 @@ async fn smart_folders_take_their_photos_out_of_unfiled() {
     assert!(report.complete(), "{report:?}");
     assert!(sorted_files(&h.photos()).contains(&"2023/SHOT.JPG".to_owned()));
     assert!(sorted_files(&h.photos()).contains(&"Screenshots/SHOT.JPG".to_owned()));
+}
+
+fn merged_into(name: &str, master: &str, survivor: &str) -> Value {
+    with_fields(
+        asset(name, master),
+        json!({"remappedRef": {"value": {"recordName": survivor, "zoneID": {"zoneName": "PrimarySync"}}}}),
+    )
+}
+
+fn burst_frame(name: &str, master: &str, burst: &str, flags: i64) -> Value {
+    with_fields(
+        asset(name, master),
+        json!({"burstId": {"value": burst}, "burstFlags": {"value": flags}}),
+    )
+}
+
+/// Plain `KEEP`, `DUP` merged into it, and a burst of `PICK` and `FRAME`,
+/// with `FRAME` also in the album "Trip".
+async fn merged_and_burst_library(h: &Harness) {
+    h.push(album("AL", "Trip"));
+    for (master, file) in [
+        ("M1", "KEEP.JPG"),
+        ("M2", "DUP.JPG"),
+        ("M3", "PICK.JPG"),
+        ("M4", "FRAME.JPG"),
+    ] {
+        let record = h.master(master, file, &jpeg(file)).await;
+        h.push(record);
+    }
+    h.push(asset("A1", "M1"));
+    h.push(merged_into("A2", "M2", "A1"));
+    h.push(burst_frame("A3", "M3", "B1", 1));
+    h.push(burst_frame("A4", "M4", "B1", 0));
+    h.push(member("A4", "AL"));
+}
+
+fn set_library_view(h: &Harness, members: &[&str]) {
+    h.world.0.lock().unwrap().smart.insert(
+        LIBRARY_VIEW.into(),
+        members.iter().map(|name| (*name).to_owned()).collect(),
+    );
+}
+
+fn library_view_reads(h: &Harness) -> usize {
+    h.world.0.lock().unwrap().library_count_reads
+}
+
+#[tokio::test]
+async fn merged_duplicates_and_unpicked_burst_frames_follow_the_photos_library_view() {
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].plan.folded, 2);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
+    );
+    assert_eq!(report.completeness.done, 2);
+    assert_eq!(library_view_reads(&h), 1);
+
+    // Nothing changed: the library view is not read again.
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(quiet.zones[0].plan, plan::PlanStats::default());
+    assert_eq!(library_view_reads(&h), 1);
+
+    // Keeping the second frame in Photos changes its record and puts it in
+    // the library view. It is saved to its album, so it has no unfiled copy.
+    h.push(burst_frame("A4", "M4", "B1", 1));
+    set_library_view(&h, &["A1", "A3", "A4"]);
+    let picked = h.run().await;
+    assert!(picked.complete(), "{picked:?}");
+    assert_eq!(picked.zones[0].plan.folded, 0);
+    assert_eq!(picked.zones[0].drain.downloaded, 1);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG", "Trip/FRAME.JPG"]
+    );
+    assert_eq!(library_view_reads(&h), 2);
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(library_view_reads(&h), 2);
+}
+
+#[tokio::test]
+async fn merged_duplicates_and_burst_frames_are_saved_when_the_library_view_is_unconfirmed() {
+    // A short read: iCloud counts more photos than its index listed.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    h.world.0.lock().unwrap().library_count = Some(5);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].plan.folded, 0);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/DUP.JPG",
+            "2023/KEEP.JPG",
+            "2023/PICK.JPG",
+            "Trip/FRAME.JPG"
+        ]
+    );
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(library_view_reads(&h), 1);
+
+    // While iCloud is still indexing, the library view is not read at all.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    *h.indexing_finished.lock().unwrap() = false;
+    let report = h.run().await;
+    assert_eq!(report.zones[0].plan.folded, 0);
+    assert_eq!(report.zones[0].drain.downloaded, 4);
+    assert_eq!(library_view_reads(&h), 0);
+}
+
+#[tokio::test]
+async fn contract_sync_never_deletes_copies_saved_before_the_library_view_check_stay() {
+    // A catalog planned by a build that did not check the library view.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    h.world.0.lock().unwrap().library_count = Some(5);
+    let seeded = h.run().await;
+    assert_eq!(seeded.completeness.done, 4);
+    let before = snapshot(&h.photos());
+    let state = h.state().await;
+    state.delete_kv(LIBRARY_VIEW_KEY).await.unwrap();
+    state.close().await.unwrap();
+    h.world.0.lock().unwrap().library_count = None;
+
+    // The next cycle plans those photos again against the library view.
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    // Only the merged and burst records: both left out, and the picked frame.
+    assert_eq!(report.zones[0].plan.folded, 2);
+    assert_eq!(report.zones[0].plan.planned, 3);
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    // Their files stay as they were, and stop being wanted copies.
+    assert_eq!(snapshot(&h.photos()), before);
+    assert_eq!(report.completeness.done, 2);
+    let state = h.state().await;
+    let wanted: Vec<(String, bool)> = state
+        .list_files(&[])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|file| (file.path, file.wanted))
+        .collect();
+    state.close().await.unwrap();
+    assert_eq!(
+        wanted,
+        [
+            ("2023/DUP.JPG".to_owned(), false),
+            ("2023/KEEP.JPG".to_owned(), true),
+            ("2023/PICK.JPG".to_owned(), true),
+            ("Trip/FRAME.JPG".to_owned(), false),
+        ]
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].plan, plan::PlanStats::default());
+    assert_eq!(quiet.completeness.done, 2);
+    assert_eq!(snapshot(&h.photos()), before);
+    assert_eq!(library_view_reads(&h), 2);
 }
 
 #[tokio::test]
@@ -1832,6 +2221,13 @@ async fn contract_upgrade_cleanup_requires_validated_state_reuses_copies_then_re
     assert_eq!(import.imported, 3);
     assert_eq!(import.changed_on_disk, 1);
     assert_eq!(std::fs::read(&legacy).unwrap(), legacy_before);
+    // The upgraded state is private, like the state file it came from.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     assert!(
         upgrade::prepare(&legacy, &target, &owner, &photos)
             .await

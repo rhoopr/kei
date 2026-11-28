@@ -17,7 +17,7 @@
 
 | Job | What it checks |
 |-----|----------------|
-| Repository checks | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, shell/Python/workflow lint, the safety contract catalog, workflow hardening and CI policy tests. |
+| Repository checks | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, no Claude attribution in the PR's commits or description (rechecked when the description is edited), shell/Python/workflow lint, the safety contract catalog, workflow hardening and CI policy tests. |
 | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`. |
 | Sync safety | Two threads in one all-feature library harness run the transfer, checkpoint, bundled sync fixture, asset parsing, destination path, SQLite state/schema, import, filtering and selection groups, plus named safety contracts and a compact copies/reseed fixture. Run `bash scripts/ci/pr-smoke.sh` locally. Each group must contribute a passing test; the original three publication and retry cases must pass by name. |
 

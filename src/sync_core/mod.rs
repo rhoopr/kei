@@ -34,6 +34,9 @@ pub(crate) use state::State;
 /// Pages read before a zone yields to planning and downloads.
 const MAX_PAGES_PER_CYCLE: usize = 100_000;
 const PLAN_CONFIG_KEY: &str = "plan_config";
+/// Kv key set once every merged duplicate and burst frame planned before
+/// kei checked the library view has been marked for planning again.
+const LIBRARY_VIEW_KEY: &str = "library_view_rule";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
 
@@ -79,12 +82,18 @@ pub(crate) enum Transfer {
     None,
 }
 
+/// Bumped when the planner's placement rules change, so the next cycle
+/// re-plans every asset under the new rules. 2: a photo in an unselected
+/// album gets its unfiled copy (#1150).
+const PLAN_RULES: u32 = 2;
+
 impl CoreConfig {
-    /// Changes to any of these re-plan every asset. Paths already chosen
-    /// stay; only which copies are wanted, and where new ones go, changes.
+    /// Changes to any of these, or to [`PLAN_RULES`], re-plan every asset.
+    /// Paths already chosen stay; only which copies are wanted, and where
+    /// new ones go, changes.
     fn plan_fingerprint(&self) -> String {
         let text = format!(
-            "{:?}|{:?}|{:?}|{:?}|{}",
+            "{PLAN_RULES}|{:?}|{:?}|{:?}|{:?}|{}",
             self.paths,
             self.albums,
             self.smart_folders,
@@ -179,10 +188,21 @@ pub(crate) async fn run_cycle(
         state.mark_all_dirty().await?;
         state.set_kv(PLAN_CONFIG_KEY, &fingerprint).await?;
     }
+    if state.get_kv(LIBRARY_VIEW_KEY).await?.is_none() {
+        let marked = state.mark_foldable_dirty().await?;
+        if marked > 0 {
+            tracing::info!(
+                photos = marked,
+                "Checking merged duplicates and burst frames against the Photos library view"
+            );
+        }
+        state.set_kv(LIBRARY_VIEW_KEY, "1").await?;
+    }
 
     // Observe every zone before planning any: a photo in one zone can be
     // placed by albums in another.
     let mut report = CycleReport::default();
+    let mut indexed = Vec::with_capacity(libraries.len());
     for library in libraries {
         if cancel.is_cancelled() {
             break;
@@ -194,6 +214,10 @@ pub(crate) async fn run_cycle(
         };
         repair_album_names(state, &zone).await?;
         let indexing = indexing::Indexing::check(library).await;
+        indexed.push(matches!(
+            indexing,
+            indexing::Indexing::Finished | indexing::Indexing::Unavailable(_)
+        ));
         indexing::before_observe(state, &zone, indexing).await?;
         if let Err(error) = observe(state, library, cancel, &mut zone_report).await {
             report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
@@ -269,7 +293,11 @@ pub(crate) async fn run_cycle(
                 }
             );
         }
-        for (library, zone_report) in libraries.iter().zip(report.zones.iter_mut()) {
+        for ((library, zone_report), indexed) in libraries
+            .iter()
+            .zip(report.zones.iter_mut())
+            .zip(indexed.iter().copied())
+        {
             let zone = library.zone_name();
             if !smart_folders_read(state, zone, config).await? {
                 // Placing a photo before its queried folder is known would
@@ -280,7 +308,17 @@ pub(crate) async fn run_cycle(
                 );
                 continue;
             }
-            zone_report.plan = plan::plan_zone(state, zone, config).await?;
+            let view = match library_view(state, library, indexed).await {
+                Ok(view) => view,
+                Err(error) => {
+                    // Planning waits for a new session rather than save
+                    // copies the library view would have left out.
+                    report.session_expired = true;
+                    tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while reading the library view");
+                    continue;
+                }
+            };
+            zone_report.plan = plan::plan_zone(state, zone, config, view.as_ref()).await?;
         }
     }
 
@@ -420,6 +458,41 @@ async fn repair_album_names(state: &State, zone: &str) -> anyhow::Result<()> {
     );
     state.relist(zone).await?;
     state.set_kv(&key, "1").await
+}
+
+/// The Photos app's library view for a zone, read only when a marked photo
+/// may be a merged duplicate or a burst frame, and only once iCloud's index
+/// is ready. `Ok(None)` plans every such photo like any other, so a view
+/// that cannot be read in full never leaves a photo out. An expired session
+/// is the one error returned.
+async fn library_view(
+    state: &State,
+    library: &PhotoLibrary,
+    indexed: bool,
+) -> anyhow::Result<Option<std::collections::HashSet<String>>> {
+    let zone = library.zone_name();
+    if !state.foldable_waiting(zone).await? {
+        return Ok(None);
+    }
+    if !indexed {
+        tracing::warn!(
+            zone,
+            "iCloud's library index is not ready; merged duplicates and burst frames are saved like other photos"
+        );
+        return Ok(None);
+    }
+    match library.library_view_members().await {
+        Ok(view) => Ok(Some(view)),
+        Err(error) if crate::icloud::photos::session::is_session_error(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(
+                zone,
+                error = %format!("{error:#}"),
+                "Could not read iCloud's library view; merged duplicates and burst frames are saved like other photos"
+            );
+            Ok(None)
+        }
+    }
 }
 
 fn smart_read_key(zone: &str, folder: &str) -> String {

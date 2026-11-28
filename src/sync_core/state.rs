@@ -280,7 +280,16 @@ pub(crate) struct DirtyAsset {
     pub(crate) albums: Vec<(String, String)>,
     /// Queried smart folders that contain this photo.
     pub(crate) smart: Vec<String>,
+    /// The record is a merged duplicate or a burst frame, which the Photos
+    /// app may fold into another photo; see [`FOLDABLE`].
+    pub(crate) foldable: bool,
 }
+
+/// SQL over `assets a`: the record names another photo it was merged into
+/// (`remappedRef`) or belongs to a burst (`burstId`). Whether the Photos app
+/// shows it is then up to iCloud's library index, not the record alone.
+const FOLDABLE: &str = "(json_extract(a.body, '$.fields.remappedRef.value') IS NOT NULL
+     OR json_extract(a.body, '$.fields.burstId.value') IS NOT NULL)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AlbumRow {
@@ -324,6 +333,8 @@ impl State {
     pub(crate) async fn open(path: &Path) -> anyhow::Result<Self> {
         let path = path.to_path_buf();
         tokio::task::spawn_blocking(move || {
+            owner_only(&path)
+                .with_context(|| format!("Could not secure sync state {}", path.display()))?;
             let conn = Connection::open(&path)
                 .with_context(|| format!("Could not open sync state {}", path.display()))?;
             Self::init(conn)
@@ -447,9 +458,13 @@ impl State {
 
     /// Write a consistent copy of the database to `path`.
     pub(crate) async fn copy_to(&self, path: &Path) -> anyhow::Result<()> {
-        let path = path.to_string_lossy().into_owned();
+        let path = path.to_path_buf();
         self.with(move |conn| {
-            conn.execute("VACUUM INTO ?1", [path])?;
+            // VACUUM INTO accepts an empty file, so the copy is never
+            // readable by others, even while it is written.
+            owner_only(&path)
+                .with_context(|| format!("Could not secure sync state {}", path.display()))?;
+            conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
             Ok(())
         })
         .await
@@ -683,14 +698,16 @@ impl State {
     ) -> anyhow::Result<Vec<DirtyAsset>> {
         let (zone, after) = (zone.to_owned(), after.to_owned());
         self.with(move |conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT a.name, a.body, m.body, a.deleted, a.hidden,
-                        a.purged OR COALESCE(m.purged, 0), a.sparse
+                        a.purged OR COALESCE(m.purged, 0), a.sparse, {FOLDABLE}
                  FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                 WHERE a.zone = ?1 AND a.dirty = 1 AND a.name > ?2 ORDER BY a.name LIMIT ?3",
-            )?;
+                 WHERE a.zone = ?1 AND a.dirty = 1 AND a.name > ?2 ORDER BY a.name LIMIT ?3"
+            ))?;
+            // Several stand-ins for one shared photo, or several relation
+            // records, can put the photo in the same album more than once.
             let mut albums = conn.prepare(
-                "SELECT ms.zone, ms.album FROM memberships ms
+                "SELECT DISTINCT ms.zone, ms.album FROM memberships ms
                  WHERE ms.present = 1 AND (
                      (ms.zone = ?1 AND ms.asset = ?2)
                      OR (ms.zone, ms.asset) IN
@@ -712,6 +729,7 @@ impl State {
                         sparse: row.get::<_, i64>(6)? != 0,
                         albums: Vec::new(),
                         smart: Vec::new(),
+                        foldable: row.get::<_, i64>(7)? != 0,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -728,6 +746,37 @@ impl State {
                     Ok(asset)
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Whether a marked photo in `zone` that the library may show waits for
+    /// planning and is [`FOLDABLE`], so planning needs iCloud's library view.
+    pub(crate) async fn foldable_waiting(&self, zone: &str) -> anyhow::Result<bool> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            Ok(conn.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM assets a WHERE a.zone = ?1 AND a.dirty = 1
+                     AND a.deleted = 0 AND a.hidden = 0 AND a.purged = 0 AND a.sparse = 0
+                     AND {FOLDABLE})"
+                ),
+                [zone],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+        .await
+    }
+
+    /// Mark every [`FOLDABLE`] photo for planning, so copies planned before
+    /// kei checked the library view are planned again.
+    pub(crate) async fn mark_foldable_dirty(&self) -> anyhow::Result<u64> {
+        self.with(|conn| {
+            let marked = conn.execute(
+                &format!("UPDATE assets AS a SET dirty = 1 WHERE {FOLDABLE}"),
+                [],
+            )?;
+            Ok(u64::try_from(marked)?)
         })
         .await
     }
@@ -1797,6 +1846,47 @@ fn apply_one(
     Ok(())
 }
 
+/// Make the state file at `path` readable by its owner only, as the other
+/// state files are: create it empty with mode 0600, or remove group and other
+/// access from an existing file and its write-ahead log and shared-memory
+/// files. SQLite gives the log files it creates the database file's mode.
+/// Symlinks are left alone.
+#[cfg(unix)]
+fn owner_only(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = PathBuf::from(file);
+        let meta = match std::fs::symlink_metadata(&file) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let mode = meta.permissions().mode();
+        if meta.is_file() && mode & 0o077 != 0 {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode & 0o700))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn owner_only(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {
     Ok(conn
         .query_row(
@@ -1971,6 +2061,79 @@ mod tests {
             hidden: false,
             sparse: None,
         }
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        PathBuf::from(file)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_state_files_are_readable_by_their_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        let state = State::open(&path).await.unwrap();
+        state
+            .commit_page("Z", vec![asset("A1", "M1")], "t1".into(), false)
+            .await
+            .unwrap();
+        assert_eq!(mode(&path), 0o600);
+        // SQLite creates its log files with the database file's mode.
+        assert_eq!(mode(&with_suffix(&path, "-wal")), 0o600);
+        assert_eq!(mode(&with_suffix(&path, "-shm")), 0o600);
+
+        let copy = dir.path().join("a.preview.db");
+        state.copy_to(&copy).await.unwrap();
+        assert_eq!(mode(&copy), 0o600);
+        state.close().await.unwrap();
+        let copied = State::open(&copy).await.unwrap();
+        assert_eq!(copied.position("Z").await.unwrap().as_deref(), Some("t1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opening_a_readable_state_file_restricts_it_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        // A state file and log left readable by an earlier build.
+        let state = State::open(&path).await.unwrap();
+        state
+            .commit_page("Z", vec![asset("A1", "M1")], "t1".into(), false)
+            .await
+            .unwrap();
+        state.close().await.unwrap();
+        let wal = with_suffix(&path, "-wal");
+        std::fs::write(&wal, b"").unwrap();
+        for file in [&path, &wal] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        // A symlink beside it is not followed.
+        let other = dir.path().join("other");
+        std::fs::write(&other, b"").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&other, with_suffix(&path, "-shm")).unwrap();
+        owner_only(&path).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&wal), 0o600);
+        assert_eq!(mode(&other), 0o644);
+        std::fs::remove_file(with_suffix(&path, "-shm")).unwrap();
+
+        // Opening keeps the recorded state.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let state = State::open(&path).await.unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(state.position("Z").await.unwrap().as_deref(), Some("t1"));
+        assert_eq!(state.dirty_assets("Z", "", 10).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

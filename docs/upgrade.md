@@ -33,7 +33,7 @@ v0.30.0-beta.4 put same-named albums in one folder ([#1146](https://github.com/r
 
 ### Album photos saved only in a date folder
 
-v0.30 saves a photo that is in an album only in its album's folder; only photos in no album go to `folder_structure`, such as `2023/`. The previous release could have saved an album photo only in its date folder. The first sync then downloads that photo again into its album's folder and leaves the date-folder copy on disk, untracked. On a library with many such photos this is a large download. The date-folder copies are listed as leftovers; see below.
+v0.30 saves a photo that is in a selected album only in that album's folder; only photos in no selected album go to `folder_structure`, such as `2023/`. The previous release could have saved an album photo only in its date folder. The first sync then downloads that photo again into its album's folder and leaves the date-folder copy on disk, untracked. On a library with many such photos this is a large download. The date-folder copies are listed as leftovers; see below.
 
 ### Original bytes
 
