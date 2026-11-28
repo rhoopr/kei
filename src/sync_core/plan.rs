@@ -121,7 +121,10 @@ async fn plan_asset(
     let in_library = !asset.hidden && !asset.deleted;
 
     let mut placements: Vec<Placement> = Vec::new();
-    let mut member_of_any = false;
+    // Only a selected album takes a photo out of the unfiled pass, as in
+    // earlier releases: a photo whose albums are all unselected or
+    // excluded still gets its unfiled copy (#1150).
+    let mut in_selected_album = false;
     for (album_zone, album) in &asset.albums {
         let Some(row) = albums.rows.get(&(album_zone.clone(), album.clone())) else {
             return Ok(None);
@@ -129,7 +132,6 @@ async fn plan_asset(
         if row.deleted || row.is_folder {
             continue;
         }
-        member_of_any = true;
         // An album whose name iCloud has not reported cannot be matched
         // against the selection or given a folder. Hold the photo rather
         // than leave it out of every placement.
@@ -142,6 +144,7 @@ async fn plan_asset(
         if !in_library || !albums.selected(album_zone, album) {
             continue;
         }
+        in_selected_album = true;
         let Some(folder) = albums.folder(album_zone, album) else {
             return Ok(None);
         };
@@ -172,7 +175,7 @@ async fn plan_asset(
             });
         }
     }
-    if config.unfiled && in_library && !member_of_any && !in_selected_smart {
+    if config.unfiled && in_library && !in_selected_album && !in_selected_smart {
         placements.push(Placement {
             key: String::new(),
             album: None,

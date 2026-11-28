@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A photo in an album that was not selected, such as every album photo with `albums = ["none"]` or a photo in an excluded album, was saved with the photos outside albums again, as before beta.4. Beta.4 saved no copy of it. The first sync after updating re-planned every photo, took over files already at their date-folder paths after checking them, and downloaded the rest ([#1150](https://github.com/rhoopr/kei/issues/1150)).
+
 ## [0.30.0-beta.4] - 2026-11-27
 
 Read the [v0.30 upgrade checklist](docs/upgrade.md) before opening an existing backup with this beta. It replaces the sync engine and moves state to a new file.
