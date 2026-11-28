@@ -2712,6 +2712,8 @@ fi
         "test\t--no-default-features",
         "test\t--lib\t--\t--list",
         "test\t--test\tbranch_static\t--\t--list",
+        // scripts/test-scenarios/state-upgrade.sh selects a behavioral test.
+        "test\t--test\tbehavioral\t--\t--list",
     ];
     let (output, calls) = run(&["test", "offline"], "", false);
     assert!(
