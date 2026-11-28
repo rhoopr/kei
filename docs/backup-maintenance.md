@@ -20,7 +20,7 @@ Opening state with a newer binary can upgrade it, even for `kei status`. Follow 
 
 ## Refresh catalogue and configured outputs
 
-Use a separate repair configuration that keeps your existing `data_dir`, credentials and download directory. Remove the `albums` and `smart_folders` keys entirely, even when they contain `all` or `none`, and remove date bounds: the refresh requires a complete sweep of the selected libraries. This selection covers all visible libraries and enables the unfiled pass:
+Use a separate repair configuration that keeps your existing `data_dir`, credentials and download directory. Select every album and no smart folders: omit `albums` or set it to `["all"]` with no exclusions, and omit `smart_folders` or set it to `["none"]`. Keep `unfiled = true`, and remove `exclude` entries and date bounds: the refresh requires a complete sweep of the selected libraries. This selection covers all visible libraries:
 
 ```toml
 [filters]

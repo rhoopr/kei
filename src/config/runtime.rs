@@ -236,12 +236,19 @@ impl FilterConfig {
     /// True when the resolved filters narrow a sync below a full sweep of the
     /// selected libraries, so a `--refresh-metadata` repair cannot revisit
     /// every downloaded asset in scope.
+    ///
+    /// Only what the selection resolves to counts: `albums = ["all"]` and
+    /// `smart_folders = ["none"]` are the defaults whether written or not.
     pub(crate) fn narrows_enumeration(&self) -> bool {
+        use crate::selection::{AlbumSelector, SmartFolderSelector};
         self.skip_created_before.is_some()
             || self.skip_created_after.is_some()
             || !self.media.is_all()
-            || self.selection.albums_explicit
-            || self.selection.smart_folders_explicit
+            || !matches!(
+                &self.selection.albums,
+                AlbumSelector::All { excluded } if excluded.is_empty()
+            )
+            || !matches!(self.selection.smart_folders, SmartFolderSelector::None)
             || !self.selection.unfiled
     }
 }
@@ -479,6 +486,50 @@ mod tests {
         )
         .unwrap();
         assert!(cfg.filters.narrows_enumeration());
+    }
+    /// Written defaults select the same as omitted keys, before and after
+    /// `kei config show` drops them from the saved file.
+    #[test]
+    fn narrows_enumeration_false_for_written_default_selectors() {
+        for text in [
+            "[filters]\nalbums = [\"all\"]\n",
+            "[filters]\nsmart_folders = [\"none\"]\n",
+            "[filters]\nalbums = [\"all\"]\nsmart_folders = [\"none\"]\nunfiled = true\n",
+        ] {
+            let toml: TomlConfig = toml::from_str(text).unwrap();
+            let cfg = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&toml),
+            )
+            .unwrap();
+            assert!(!cfg.filters.narrows_enumeration(), "{text}");
+            let saved = toml::to_string(&cfg.to_toml()).unwrap();
+            let reloaded = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&toml::from_str(&saved).unwrap()),
+            )
+            .unwrap();
+            assert!(!reloaded.filters.narrows_enumeration(), "{saved}");
+        }
+    }
+    #[test]
+    fn narrows_enumeration_true_for_album_restrictions() {
+        for albums in ["[\"none\"]", "[\"all\", \"!Family\"]", "[\"!Family\"]"] {
+            let toml: TomlConfig =
+                toml::from_str(&format!("[filters]\nalbums = {albums}\n")).unwrap();
+            let cfg = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&toml),
+            )
+            .unwrap();
+            assert!(cfg.filters.narrows_enumeration(), "{albums}");
+        }
     }
     #[test]
     fn narrows_enumeration_true_for_album_selection() {

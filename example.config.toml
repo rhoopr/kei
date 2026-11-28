@@ -124,7 +124,7 @@ smart_folders = ["none"]
 # Option: filters.unfiled
 # Default value: true
 # Valid values: true, false
-# Description: When true, also syncs photos that are not in a user album.
+# Description: When true, also syncs photos that are in no selected album or selected smart folder, into the date folders. With the default albums = ["all"], that is every photo outside an album; with named albums, it is the rest of the library.
 unfiled = true
 
 # Option: filters.exclude

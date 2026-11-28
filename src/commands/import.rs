@@ -230,9 +230,7 @@ fn build_import_selection(
 
     Ok(Selection {
         albums: parse_album_selector(&raw_albums, true)?,
-        albums_explicit: !raw_albums.is_empty(),
         smart_folders: parse_smart_folder_selector(&raw_smart_folders)?,
-        smart_folders_explicit: !raw_smart_folders.is_empty(),
         libraries: libraries.clone(),
         unfiled,
     })
@@ -312,9 +310,7 @@ mod build_selection_tests {
             selection,
             Selection {
                 albums: AlbumSelector::default(),
-                albums_explicit: false,
                 smart_folders: SmartFolderSelector::None,
-                smart_folders_explicit: false,
                 libraries: primary(),
                 unfiled: true,
             }

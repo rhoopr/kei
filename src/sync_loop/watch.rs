@@ -40,7 +40,7 @@ pub(super) fn refresh_metadata_forces_one_shot(
     );
     anyhow::ensure!(
         !narrows_enumeration,
-        "--refresh-metadata repairs every downloaded asset in the selected libraries and requires a complete library sweep. Enable the unfiled pass and remove album, smart-folder, media, or date filters before retrying."
+        "--refresh-metadata repairs every downloaded asset in the selected libraries and requires a complete library sweep. Select every album (omit [filters].albums or set it to [\"all\"]) and no smart folders, keep unfiled = true, and remove exclude and date limits before retrying."
     );
     Ok(true)
 }
