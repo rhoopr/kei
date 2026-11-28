@@ -37,6 +37,16 @@ pub(crate) struct PlanStats {
     /// Merged duplicates and unpicked burst frames the Photos app does not
     /// show. They get no copies; copies already saved stay on disk.
     pub(crate) folded: u64,
+    /// Planned photos that iCloud sent without a capture date. Their copies
+    /// go to `unknown-date` folders and get no capture date written.
+    pub(crate) undated: u64,
+}
+
+/// One asset's planned copies.
+struct Planned {
+    wanted: Vec<WantedFile>,
+    /// iCloud sent no capture date, and the asset has copies.
+    undated: bool,
 }
 
 /// Plan every marked asset in a zone.
@@ -87,7 +97,10 @@ pub(crate) async fn plan_zone(
                 continue;
             }
             match plan_asset(state, zone, config, &albums, &smart, &asset, &mut taken).await? {
-                Some(wanted) => plans.push((asset.name, wanted)),
+                Some(planned) => {
+                    stats.undated += u64::from(planned.undated);
+                    plans.push((asset.name, planned.wanted));
+                }
                 None => stats.waiting += 1,
             }
         }
@@ -135,9 +148,12 @@ async fn plan_asset(
     smart: &[(String, SmartRule)],
     asset: &DirtyAsset,
     taken: &mut HashSet<String>,
-) -> anyhow::Result<Option<Vec<WantedFile>>> {
+) -> anyhow::Result<Option<Planned>> {
     if asset.purged || asset.sparse {
-        return Ok(Some(Vec::new()));
+        return Ok(Some(Planned {
+            wanted: Vec::new(),
+            undated: false,
+        }));
     }
     // CONTRACT: UNKNOWN_PROVIDER_IDENTITY_REMAINS_PENDING
     // Without its master record a photo stays dirty and is planned later.
@@ -281,7 +297,10 @@ async fn plan_asset(
             });
         }
     }
-    Ok(Some(wanted))
+    Ok(Some(Planned {
+        undated: photo.created().is_none() && !wanted.is_empty(),
+        wanted,
+    }))
 }
 
 /// A saved copy that was not wanted is wanted again, and its file is gone.

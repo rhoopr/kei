@@ -143,6 +143,56 @@ where
     path
 }
 
+/// Folder that takes the place of the date folders for a photo iCloud sent
+/// without a capture date.
+pub(crate) const UNDATED_FOLDER: &str = "unknown-date";
+
+/// Whether a template path component renders a date: it holds a strftime
+/// directive other than the `%%` escape for a literal percent sign.
+fn renders_date(component: &str) -> bool {
+    let mut chars = component.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' && chars.next() != Some('%') {
+            return true;
+        }
+    }
+    false
+}
+
+/// [`local_download_dir`] for a photo with no capture date. No date is made
+/// up: each run of path components that would render a date becomes one
+/// [`UNDATED_FOLDER`] component, and the other components (library, album,
+/// literal text) stay as they are. `"%Y/%m/%d"` gives `unknown-date`, and
+/// `"{album}/%Y/%m"` gives `<album>/unknown-date`. A template without date
+/// components gives the same folder as for a dated photo.
+pub(crate) fn undated_download_dir(
+    directory: &Path,
+    folder_structure: &str,
+    album_name: Option<&str>,
+) -> PathBuf {
+    if folder_structure.eq_ignore_ascii_case(NO_DATE_STRUCTURE) {
+        return directory.to_path_buf();
+    }
+    let expanded = expand_named_token(folder_structure, TOKEN_ALBUM, album_name);
+    let mut path = directory.to_path_buf();
+    let mut after_date = false;
+    for component in expanded
+        .split('/')
+        .filter(|component| !component.is_empty())
+    {
+        if renders_date(component) {
+            if !after_date {
+                path = path.join(UNDATED_FOLDER);
+            }
+            after_date = true;
+        } else {
+            after_date = false;
+            path = path.join(sanitize_path_component(&component.replace("%%", "%")));
+        }
+    }
+    path
+}
+
 /// Build the local download path for a photo asset.
 ///
 /// `folder_structure` is a strftime format string such as `"%Y/%m/%d"`. The
@@ -683,6 +733,60 @@ mod tests {
             Some("Vacation"),
         );
         assert_eq!(path, PathBuf::from("/photos/Vacation/2025/01/02"));
+    }
+
+    #[test]
+    fn undated_download_dir_replaces_date_components_only() {
+        let root = Path::new("/photos");
+        for (template, album, expected) in [
+            ("%Y/%m/%d", None, "/photos/unknown-date"),
+            ("{:%Y/%m/%d}", None, "/photos/unknown-date"),
+            ("%Y-%m", None, "/photos/unknown-date"),
+            (
+                "{album}/%Y/%m",
+                Some("Vacation"),
+                "/photos/Vacation/unknown-date",
+            ),
+            ("{album}", Some("Vacation"), "/photos/Vacation"),
+            (
+                "Primary/%Y/archive/%m",
+                None,
+                "/photos/Primary/unknown-date/archive/unknown-date",
+            ),
+            (
+                "{album}/%Y",
+                Some("100% Fun"),
+                "/photos/100% Fun/unknown-date",
+            ),
+            ("", None, "/photos"),
+            ("none", None, "/photos"),
+            ("NONE", None, "/photos"),
+        ] {
+            assert_eq!(
+                undated_download_dir(root, template, album),
+                PathBuf::from(expected),
+                "template {template:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn undated_download_dir_matches_dated_rendering_without_date_components() {
+        let dt = Local
+            .with_ymd_and_hms(2025, 1, 2, 12, 0, 0)
+            .single()
+            .unwrap();
+        for (template, album) in [
+            ("{album}", Some("A%B")),
+            ("Library/Photos", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                undated_download_dir(Path::new("/p"), template, album),
+                local_download_dir(Path::new("/p"), template, &dt, album),
+                "template {template:?}"
+            );
+        }
     }
 
     #[test]

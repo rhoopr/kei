@@ -508,7 +508,10 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
                 .and_then(crate::icloud::photos::enc::decode_adjustment_timestamp)
                 .map_or_else(|| chrono::Utc::now().timestamp(), |time| time.timestamp());
         }
-        fields.and_then(capture_seconds).unwrap_or(0)
+        // A photo without a capture date keeps its download time.
+        fields
+            .and_then(capture_seconds)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp())
     };
     out.jobs = pending
         .into_iter()
@@ -613,13 +616,13 @@ async fn untouched(
 }
 
 /// Capture time of a `CPLAsset` in whole seconds.
+/// The capture time in seconds, read as [`PhotoAsset::created`] reads it:
+/// `None` when iCloud sent no usable capture date.
+///
+/// [`PhotoAsset::created`]: crate::icloud::photos::PhotoAsset::created
 fn capture_seconds(fields: &serde_json::Value) -> Option<i64> {
     let millis = fields.get("assetDate")?.get("value")?.as_f64()?;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "capture dates are far inside i64 seconds"
-    )]
-    Some((millis / 1000.0).floor() as i64)
+    crate::icloud::photos::asset::f64_to_millis_datetime(millis).map(|time| time.timestamp())
 }
 
 #[cfg(test)]

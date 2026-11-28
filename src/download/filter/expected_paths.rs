@@ -154,7 +154,8 @@ fn live_photo_motion_filename_for_primary(
 /// derivation.
 pub(in crate::download) struct DerivationContext<'a> {
     pub(in crate::download) base_filename: String,
-    pub(in crate::download) created_local: DateTime<FixedOffset>,
+    /// `None` for a photo iCloud sent without a capture date.
+    pub(in crate::download) created_local: Option<DateTime<FixedOffset>>,
     pub(in crate::download) versions: VersionsView<'a>,
 }
 
@@ -173,6 +174,30 @@ impl<'a> DerivationContext<'a> {
             base_filename,
             created_local: asset.created_local(),
             versions: apply_raw_policy(asset.versions(), config.raw_policy()),
+        }
+    }
+
+    /// Where `filename` goes under `config`'s folder template. An undated
+    /// photo gets `unknown-date` folders in place of its date folders.
+    fn download_path(
+        &self,
+        config: &(impl PathDerivationSource + ?Sized),
+        filename: &str,
+    ) -> PathBuf {
+        match &self.created_local {
+            Some(created_local) => paths::local_download_path(
+                config.directory(),
+                config.folder_structure(),
+                created_local,
+                filename,
+                config.album_name(),
+            ),
+            None => paths::undated_download_dir(
+                config.directory(),
+                config.folder_structure(),
+                config.album_name(),
+            )
+            .join(paths::clean_filename(filename).as_ref()),
         }
     }
 }
@@ -197,13 +222,7 @@ pub(in crate::download) fn derive_primary(
         FileMatchPolicy::NameId7 => paths::apply_name_id7(&sized, asset.state_id()),
         FileMatchPolicy::NameSizeDedupWithSuffix => sized,
     };
-    let path = paths::local_download_path(
-        config.directory(),
-        config.folder_structure(),
-        &ctx.created_local,
-        &filename,
-        config.album_name(),
-    );
+    let path = ctx.download_path(config, &filename);
 
     Some(DerivedPath {
         path,
@@ -236,13 +255,7 @@ fn derive_suffixed_extra(
         FileMatchPolicy::NameId7 => paths::apply_name_id7(&suffixed, asset.state_id()),
         FileMatchPolicy::NameSizeDedupWithSuffix => suffixed,
     };
-    let path = paths::local_download_path(
-        config.directory(),
-        config.folder_structure(),
-        &ctx.created_local,
-        &filename,
-        config.album_name(),
-    );
+    let path = ctx.download_path(config, &filename);
     DerivedPath {
         path,
         filename,
@@ -335,13 +348,7 @@ pub(in crate::download) fn derive_mov_companion(
         LivePhotoMovFilenamePolicy::Suffix => paths::live_photo_mov_path_suffix(&live_base),
         LivePhotoMovFilenamePolicy::Original => paths::live_photo_mov_path_original(&live_base),
     };
-    let mov_path = paths::local_download_path(
-        config.directory(),
-        config.folder_structure(),
-        &ctx.created_local,
-        &mov_filename,
-        config.album_name(),
-    );
+    let mov_path = ctx.download_path(config, &mov_filename);
 
     Some(DerivedPath {
         path: mov_path,
@@ -514,13 +521,7 @@ fn apply_primary_naming(
             FileMatchPolicy::NameSizeDedupWithSuffix => base,
         };
         p.filename = paths::role_filename(&base, "", role.suffix());
-        p.path = paths::local_download_path(
-            config.directory(),
-            config.folder_structure(),
-            &ctx.created_local,
-            &p.filename,
-            config.album_name(),
-        );
+        p.path = ctx.download_path(config, &p.filename);
         p.naming_role = role;
     }
     paths
