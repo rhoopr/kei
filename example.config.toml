@@ -103,14 +103,6 @@ threads = 10
 # Description: Suffix for partial media downloads. Metadata writers use separate unique temporary names. Publication is guarded; suffix and age alone never authorize cleanup.
 temp_suffix = ".kei-tmp"
 
-# Option: download.legacy_preservation_allow_hardlinks
-# Default value: false
-# Valid values: true, false; TOML only
-# Description: Waives link-count refusal during legacy preservation qualification and revalidation for originals and current outputs, including sidecars. Other validation remains required.
-# Trust requirement: Coordinate external tools so they do not change linked contents, metadata, or kei-managed names during the operation. Distinct paths can share an inode.
-# Limitation: This is not a read-only mode. Existing identical-file reuse can set timestamps through aliases even with metadata output disabled; repair and recovery behavior is unchanged.
-legacy_preservation_allow_hardlinks = false
-
 [download.retry]
 # Option: download.retry.per_transfer
 # Default value: 3
@@ -257,12 +249,6 @@ include_people = false
 # Description: Writes a PID file while sync/watch/service is running.
 # pid_file = "/run/kei.pid"
 
-# Option: watch.reconcile_every_n_cycles
-# Default value: 0
-# Valid values: integer 0 or greater; 0 disables periodic reconcile
-# Description: Runs read-only local-vs-state reconciliation every Nth watch cycle.
-reconcile_every_n_cycles = 0
-
 [notifications]
 # Option: notifications.script
 # Default value: unset
@@ -302,10 +288,3 @@ port = 9090
 # Valid values: true, false
 # Description: Durable progress-bar preference. --no-progress-bar can still disable it for one run.
 progress_bar = true
-
-[import]
-# Option: import.strict
-# Default value: false
-# Valid values: true, false
-# Description: During import-existing, verifies a cloud prefix before adopting same-name, same-size files.
-strict = false

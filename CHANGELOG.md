@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Three settings that had no effect in the v0.30 engine stopped kei from starting, with a message naming the line to remove: `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks` and the `[import]` section (`strict`). This includes configs copied from the beta.4 `example.config.toml`, which set all three to their defaults. `import-existing --strict` was refused the same way. Setup no longer asked for a reconcile interval; run `kei reconcile` on your own schedule if you want that check ([#1047](https://github.com/rhoopr/kei/issues/1047)).
+
 ### Fixed
 
 - A photo in an album that was not selected, such as every album photo with `albums = ["none"]` or a photo in an excluded album, was saved with the photos outside albums again, as before beta.4. Beta.4 saved no copy of it. The first sync after updating re-planned every photo, took over files already at their date-folder paths after checking them, and downloaded the rest ([#1150](https://github.com/rhoopr/kei/issues/1150)).

@@ -70,10 +70,7 @@ pub(crate) fn runtime_configuration(config: &crate::config::Config) -> Value {
         map.insert("watch_interval_secs".into(), json!(config.watch.interval));
         map.insert("per_transfer".into(), json!(config.retry.max_retries));
         map.insert("per_asset".into(), json!(0));
-        map.insert(
-            "legacy_preservation_allow_hardlinks".into(),
-            json!(config.download.legacy_preservation_allow_hardlinks),
-        );
+        map.insert("legacy_preservation_allow_hardlinks".into(), json!(false));
         map.insert(
             "keep_unicode_in_filenames".into(),
             json!(config.photos.keep_unicode_in_filenames),
@@ -90,7 +87,7 @@ pub(crate) fn runtime_configuration(config: &crate::config::Config) -> Value {
             "report_configured".into(),
             json!(config.report.json.is_some()),
         );
-        map.insert("strict".into(), json!(config.import.strict));
+        map.insert("strict".into(), json!(false));
         map.insert("xmp_feature".into(), json!(cfg!(feature = "xmp")));
         use crate::selection::{AlbumSelector, SmartFolderSelector};
         let (mode, included, excluded) = match &config.filters.selection.albums {
@@ -168,9 +165,9 @@ fn configuration(toml: Option<&crate::config::TomlConfig>, explicit: bool) -> Va
         "date_filter_present": filters.is_some_and(|f| f.skip_created_before.is_some() || f.skip_created_after.is_some()),
         "recent_limit_present": false,
         "threads": download.and_then(|d| d.threads).unwrap_or(3),
-        "legacy_preservation_allow_hardlinks": download.and_then(|d| d.legacy_preservation_allow_hardlinks).unwrap_or(false),
+        "legacy_preservation_allow_hardlinks": false,
         "watch_interval_secs": watch.and_then(|w| w.interval),
-        "reconcile_every_n_cycles": watch.and_then(|w| w.reconcile_every_n_cycles),
+        "reconcile_every_n_cycles": null,
         "report_configured": toml.and_then(|t| t.report.as_ref()).is_some_and(|r| r.json.is_some()),
         "notification_configured": toml.and_then(|t| t.notifications.as_ref()).is_some_and(|n| n.script.is_some()),
         "server_configured": toml.is_some_and(|t| t.server.is_some()),

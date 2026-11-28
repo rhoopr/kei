@@ -1,8 +1,8 @@
 //! Configuration serialization and first-run persistence.
 
 use super::input::{
-    TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlImport, TomlMetadata, TomlNotifications,
-    TomlPhotos, TomlReport, TomlRetry, TomlServer, TomlUi, TomlWatch,
+    TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata, TomlNotifications, TomlPhotos,
+    TomlReport, TomlRetry, TomlServer, TomlUi, TomlWatch,
 };
 use super::runtime::Config;
 use super::templates::{DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS};
@@ -66,10 +66,6 @@ impl Config {
                 } else {
                     Some(self.download.temp_suffix.clone())
                 },
-                legacy_preservation_allow_hardlinks: self
-                    .download
-                    .legacy_preservation_allow_hardlinks
-                    .then_some(true),
                 retry: Some(TomlRetry {
                     per_transfer: Some(self.retry.max_retries),
                 }),
@@ -144,11 +140,6 @@ impl Config {
                     None
                 },
             }),
-            import: if self.import.strict {
-                Some(TomlImport { strict: Some(true) })
-            } else {
-                None
-            },
             metadata: Some(TomlMetadata {
                 set_exif_datetime: Some(self.metadata.set_exif_datetime),
                 set_exif_orientation: Some(self.metadata.set_exif_orientation),
@@ -167,7 +158,6 @@ impl Config {
             watch: if self.watch.interval.is_some()
                 || self.watch.notify_systemd
                 || self.watch.pid_file.is_some()
-                || self.watch.reconcile_every_n_cycles.is_some()
             {
                 Some(TomlWatch {
                     interval: self.watch.interval,
@@ -181,7 +171,6 @@ impl Config {
                         .pid_file
                         .as_ref()
                         .map(|p| p.display().to_string()),
-                    reconcile_every_n_cycles: self.watch.reconcile_every_n_cycles,
                 })
             } else {
                 None
@@ -288,12 +277,10 @@ pub(crate) fn persist_first_run_config(
             threads: None,
             bandwidth_limit: None,
             temp_suffix: None,
-            legacy_preservation_allow_hardlinks: d.legacy_preservation_allow_hardlinks,
             retry: None,
         }),
         filters: None,
         photos: None,
-        import: None,
         metadata: full.metadata,
         watch: None,
         notifications: None,
@@ -388,57 +375,6 @@ mod tests {
     use crate::config::runtime::Config;
     use crate::config::test_support::{default_globals, default_password, default_sync};
     use std::path::PathBuf;
-
-    #[test]
-    fn legacy_preservation_allow_hardlinks_roundtrip_and_bootstrap() {
-        for enabled in [false, true] {
-            let toml: TomlConfig = toml::from_str(&format!(
-                "[download]\nlegacy_preservation_allow_hardlinks = {enabled}"
-            ))
-            .unwrap();
-            let cfg = Config::build(
-                &default_globals(),
-                &default_password(),
-                default_sync(),
-                Some(&toml),
-            )
-            .unwrap();
-            let persisted = cfg.to_toml();
-            assert_eq!(
-                persisted
-                    .download
-                    .as_ref()
-                    .unwrap()
-                    .legacy_preservation_allow_hardlinks,
-                enabled.then_some(true)
-            );
-            let serialized = toml::to_string(&persisted).unwrap();
-            let reparsed: TomlConfig = toml::from_str(&serialized).unwrap();
-            let rebuilt = Config::build(
-                &default_globals(),
-                &default_password(),
-                default_sync(),
-                Some(&reparsed),
-            )
-            .unwrap();
-            assert_eq!(
-                rebuilt.download.legacy_preservation_allow_hardlinks,
-                enabled
-            );
-
-            let (_directory, path) = persist_test_dir("legacy_hardlinks");
-            persist_first_run_config(&path, &cfg, None).unwrap();
-            let bootstrap: TomlConfig =
-                toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-            assert_eq!(
-                bootstrap
-                    .download
-                    .unwrap()
-                    .legacy_preservation_allow_hardlinks,
-                enabled.then_some(true)
-            );
-        }
-    }
 
     #[test]
     fn test_to_toml_omits_retired_lifetime_retry_limit() {

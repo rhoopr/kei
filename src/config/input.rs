@@ -17,7 +17,6 @@ pub(crate) struct TomlConfig {
     pub download: Option<TomlDownload>,
     pub filters: Option<TomlFilters>,
     pub photos: Option<TomlPhotos>,
-    pub import: Option<TomlImport>,
     pub metadata: Option<TomlMetadata>,
     pub watch: Option<TomlWatch>,
     pub notifications: Option<TomlNotifications>,
@@ -75,7 +74,6 @@ pub(crate) struct TomlDownload {
     pub threads: Option<u16>,
     pub bandwidth_limit: Option<String>,
     pub temp_suffix: Option<String>,
-    pub legacy_preservation_allow_hardlinks: Option<bool>,
     pub retry: Option<TomlRetry>,
 }
 
@@ -161,24 +159,12 @@ pub(crate) struct TomlPhotos {
     pub keep_unicode_in_filenames: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TomlImport {
-    pub strict: Option<bool>,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TomlWatch {
     pub interval: Option<u64>,
     pub notify_systemd: Option<bool>,
     pub pid_file: Option<String>,
-    /// Run a full local-vs-state reconciliation walk every Nth watch cycle.
-    /// `None` or `0` disables the periodic walk (the manual `kei reconcile`
-    /// subcommand is unaffected). The walk is read-only: missing files are
-    /// reported via `tracing::warn!` and never auto-marked failed in the
-    /// state DB. The default is unset to preserve existing behaviour.
-    pub reconcile_every_n_cycles: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -218,11 +204,21 @@ pub(crate) fn load_toml_config_with_source(
                         message.push_str("Filename-based selection is no longer supported. Remove filename_exclude from [filters] after reviewing the expanded selection. Use album/library selection or fixed capture-date bounds where appropriate. Configuration was not changed.");
                     } else if ["resolution", "live_resolution", "live_photo_mode", "edited", "alternative", "raw_policy", "force_resolution", "media"].iter().any(|key| parse_error.contains(&format!("`{key}`"))) {
                         message.push_str("Rendition restrictions are retired. Remove resolution, live_resolution, live_photo_mode, edited, alternative, raw_policy and force_resolution from [photos], and media from [filters]. Selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), then set config_version = 1 at the top of the file to accept this migration. Configuration was not changed.");
+                    } else if parse_error.contains("`reconcile_every_n_cycles`") {
+                        message.push_str("Periodic watch reconciliation is no longer supported. Remove reconcile_every_n_cycles from [watch]. Run kei reconcile on your own schedule if you want that check. Configuration was not changed.");
+                    } else if parse_error.contains("`legacy_preservation_allow_hardlinks`") {
+                        message.push_str("Legacy preservation checks are no longer part of sync. Remove legacy_preservation_allow_hardlinks from [download]. Configuration was not changed.");
+                    } else if parse_error.contains("`import`") {
+                        message.push_str("Strict import is no longer supported. Remove the [import] section. import-existing adopts files only at their planned paths with the expected size. Configuration was not changed.");
                     } else if parse_error.contains("`recent`") || parse_error.contains("`recent_scope`") {
                         message.push_str("Sync count selection is no longer supported. Remove recent and recent_scope from [filters]. To bound sync, set a fixed YYYY-MM-DD in [filters].skip_created_before or skip_created_after. Configuration was not changed.");
                     } else {
                         message.push_str(&crate::upgrade_hints::toml_unknown_field_hint());
+                        return anyhow::anyhow!(message);
                     }
+                    // Parsing stops at the first unknown key, so a config with
+                    // several removed settings reports them one per run.
+                    message.push_str(" If kei then reports another removed setting, remove that one too.");
                 }
                 anyhow::anyhow!(message)
             })?;
@@ -291,7 +287,6 @@ mod tests {
             "download.threads",
             "download.bandwidth_limit",
             "download.temp_suffix",
-            "download.legacy_preservation_allow_hardlinks",
             "download.retry.per_transfer",
             "filters.libraries",
             "filters.albums",
@@ -315,14 +310,12 @@ mod tests {
             "watch.interval",
             "watch.notify_systemd",
             "watch.pid_file",
-            "watch.reconcile_every_n_cycles",
             "notifications.script",
             "report.json",
             "server.bind",
             "server.port",
             "ui.friendly",
             "ui.progress_bar",
-            "import.strict",
         ]
         .into_iter()
         .collect()
@@ -367,7 +360,6 @@ mod tests {
             ("report", config.report.is_some()),
             ("server", config.server.is_some()),
             ("ui", config.ui.is_some()),
-            ("import", config.import.is_some()),
         ] {
             assert!(present, "example config should include [{section}]");
         }
@@ -833,6 +825,49 @@ mod tests {
             config.filters.unwrap().exclude,
             Some(vec![MediaExclusion::LivePhotoVideos])
         );
+    }
+    #[test]
+    fn removed_settings_fail_with_guidance_without_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("removed.toml");
+        for (text, key, guidance) in [
+            (
+                "config_version = 1\n[watch]\nreconcile_every_n_cycles = 24\n",
+                "reconcile_every_n_cycles",
+                "Run kei reconcile on your own schedule",
+            ),
+            (
+                "config_version = 1\n[watch]\nreconcile_every_n_cycles = 0\n",
+                "reconcile_every_n_cycles",
+                "Remove reconcile_every_n_cycles from [watch]",
+            ),
+            (
+                "config_version = 1\n[download]\nlegacy_preservation_allow_hardlinks = false\n",
+                "legacy_preservation_allow_hardlinks",
+                "Remove legacy_preservation_allow_hardlinks from [download]",
+            ),
+            (
+                "config_version = 1\n[import]\nstrict = false\n",
+                "import",
+                "Remove the [import] section",
+            ),
+            (
+                "config_version = 1\n[import]\n",
+                "import",
+                "Remove the [import] section",
+            ),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let error = load_toml_config(&path, false).unwrap_err().to_string();
+            assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
+            assert!(error.contains(guidance), "{error}");
+            assert!(error.contains("Configuration was not changed."), "{error}");
+            assert!(
+                error.contains("If kei then reports another removed setting"),
+                "{error}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
     }
     #[test]
     fn old_photo_toml_names_are_rejected() {

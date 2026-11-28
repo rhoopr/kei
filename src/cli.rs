@@ -362,10 +362,6 @@ pub struct ImportArgs {
     /// has data (the prior-row check is global, not per-zone).
     #[arg(long, env = "KEI_FORCE_EMPTY")]
     pub force_empty: bool,
-
-    /// Verify a cloud prefix before adopting a same-name, same-size local file.
-    #[arg(long)]
-    pub strict: bool,
 }
 
 /// Arguments for the verify command.
@@ -816,10 +812,15 @@ fn should_append_removed_sync_surface_hint(argv: &[OsString], err: &clap::Error)
     }
 }
 
-fn with_removed_sync_surface_hint(message: String) -> String {
+fn with_removed_sync_surface_hint(message: String, command: Option<&str>) -> String {
     if message.contains("--retry-failed") {
         return format!(
             "{message}\n\nnote: --retry-failed is retired. Run ordinary `kei sync`; it retries unfinished destinations alongside current selected work. Pending work and configuration were not changed."
+        );
+    }
+    if command == Some("import-existing") && message.contains("'--strict'") {
+        return format!(
+            "{message}\n\nnote: strict import is no longer supported. Run import-existing without --strict and remove the [import] section from config.toml. import-existing adopts files only at their planned paths with the expected size. Configuration was not changed."
         );
     }
     if message.contains("--recent") {
@@ -894,7 +895,7 @@ where
         .try_get_matches_from(&argv)
         .map_err(|err| ParseCliError {
             rendered: if should_append_removed_sync_surface_hint(&argv, &err) {
-                with_removed_sync_surface_hint(err.to_string())
+                with_removed_sync_surface_hint(err.to_string(), command_context_from_argv(&argv))
             } else {
                 err.to_string()
             },
@@ -1869,18 +1870,7 @@ mod tests {
         assert_removed_sync_option(&["--reconcile-every-n-cycles", "24"]);
     }
 
-    #[test]
-    fn test_reconcile_every_n_cycles_default_unset() {
-        let cli = parse(&base_args());
-        let Command::Sync { sync, .. } = cli.command else {
-            panic!("expected Sync command");
-        };
-        assert!(sync.config_overrides.reconcile_every_n_cycles.is_none());
-    }
-
-    // 0 is "off" via TOML (or absence); the CLI flag rejects it so users
-    // omit the flag instead of passing a magic value. Anything else <0 or
-    // non-numeric also fails clap's range parser.
+    // The flag and the TOML key are both removed; any value is refused.
     #[test]
     fn test_reconcile_every_n_cycles_rejects_zero() {
         assert_removed_sync_option(&["--reconcile-every-n-cycles", "0"]);
@@ -2180,7 +2170,6 @@ mod tests {
         if let Command::ImportExisting(args) = cli.command {
             assert!(args.recent.is_none());
             assert!(!args.dry_run);
-            assert!(!args.strict);
         } else {
             panic!("Expected ImportExisting command");
         }
@@ -2238,9 +2227,35 @@ mod tests {
     }
 
     #[test]
-    fn import_existing_strict_flag_parses_to_true() {
-        let args = parse_import(&["--strict"]);
-        assert!(args.strict);
+    fn import_existing_strict_flag_has_removal_guidance() {
+        for argv in [
+            &["kei", "import-existing", "--strict"][..],
+            &["kei", "import-existing", "--dry-run", "--strict"][..],
+        ] {
+            let error = parse_cli_with_sources(argv.iter().copied())
+                .expect_err("removed --strict must refuse before startup");
+            assert!(
+                error
+                    .rendered
+                    .contains("strict import is no longer supported"),
+                "{}",
+                error.rendered
+            );
+            assert!(error.rendered.contains("[import]"), "{}", error.rendered);
+        }
+    }
+
+    #[test]
+    fn strict_outside_import_existing_gets_no_import_guidance() {
+        for argv in [&["kei", "sync", "--strict"][..], &["kei", "--strict"][..]] {
+            let error = parse_cli_with_sources(argv.iter().copied())
+                .expect_err("--strict is not a sync or global flag");
+            assert!(
+                !error.rendered.contains("strict import"),
+                "{}",
+                error.rendered
+            );
+        }
     }
 
     #[test]
