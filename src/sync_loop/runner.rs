@@ -49,17 +49,19 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         download::CaptureTimestampRepair::Preserve
     };
 
-    // Keep fresh-install auto-config behavior, but never create a previously
-    // absent config ahead of the recovery backup for retained state.
+    // Auto-config is for fresh installs: write none while the account has
+    // state. Either state file counts, because the upgrade removes the
+    // previous engine's file after the first complete cycle (#1161).
     let defer_first_run_config =
         if !config.runtime.dry_run && !toml_existed && config_explicitly_set {
-            let path = state::db::account::state_path(
+            let location = crate::sync_core::access::Location::resolve(
                 &config.auth.cookie_directory,
                 &config.auth.username,
                 config.auth.domain.as_str(),
             )
             .await?;
-            tokio::fs::try_exists(path).await?
+            tokio::fs::try_exists(&location.current).await?
+                || tokio::fs::try_exists(&location.legacy).await?
         } else {
             false
         };

@@ -1163,3 +1163,95 @@ async fn deleted_bound_album_actual_cli_redistributes_real_publications() {
         assert_eq!(photos.album_lookups.load(Ordering::SeqCst), probes);
     }
 }
+
+/// Issue #1161: once the first complete sync removed the previous engine's
+/// file, a pre-namespace `<name>.db` from an older release must not stop the
+/// next start, and must not be adopted beside the sync core's file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_pre_namespace_file_does_not_block_state_after_the_upgrade_finished() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(OfflinePhotos)
+        .mount(&server)
+        .await;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let account = seed(root, ACCOUNTS[0], "A", &server.uri());
+    let current = account.path.with_extension("sync.db");
+    // The file set a release before account namespaces left behind.
+    let stale: Vec<(PathBuf, Vec<u8>)> = [".db", ".db-wal", ".session", ".lock"]
+        .iter()
+        .map(|suffix| {
+            let path = root.join(format!("firstlastexampleinvalid{suffix}"));
+            let bytes = format!("stale pre-namespace {suffix}").into_bytes();
+            std::fs::write(&path, &bytes).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    let stale_unchanged = |phase: &str| {
+        for (path, bytes) in &stale {
+            assert_eq!(&std::fs::read(path).unwrap(), bytes, "{phase}: {path:?}");
+        }
+    };
+    let media = || std::fs::read(&account.media).unwrap();
+    let media_before = media();
+
+    // First sync upgrades, lists every zone and removes the previous file.
+    success(&command(root, &account, &["sync", "--no-progress-bar"]));
+    assert!(!account.path.exists(), "previous engine file removed");
+    assert!(current.exists(), "sync core state written");
+    stale_unchanged("first sync");
+
+    // The next start uses the sync core's state. Before the fix it refused
+    // here, before authentication, asking for an ownership migration.
+    let out = command(root, &account, &["sync", "--no-progress-bar"]);
+    success(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("ownership migration"), "{stderr}");
+    assert!(!stderr.contains("Upgraded sync state"), "{stderr}");
+    assert!(
+        !stderr.contains("Removed the previous state file"),
+        "{stderr}"
+    );
+    assert!(!account.path.exists(), "no previous engine file reappears");
+    assert!(current.exists());
+    stale_unchanged("second sync");
+    assert_eq!(media(), media_before);
+
+    // Offline commands resolve the same state.
+    let out = command(root, &account, &["status"]);
+    success(&out);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let current_name = current.file_name().unwrap().to_str().unwrap();
+    assert!(stdout.contains(current_name), "{stdout}");
+    // The mock lists no photos, so the carried-over copy is a leftover.
+    let out = command(root, &account, &["status", "--leftovers"]);
+    success(&out);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("A.jpg"));
+    stale_unchanged("status");
+
+    // Explicit adoption refuses to put stale state beside the sync core's
+    // file, before signing in.
+    let requests = server.received_requests().await.unwrap().len();
+    let stale_db = stale[0].0.to_str().unwrap();
+    let out = command(
+        root,
+        &account,
+        &[
+            "migrate-state",
+            "--legacy-db",
+            stale_db,
+            "--confirm-ownership",
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("already has sync state"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!account.path.exists(), "nothing adopted");
+    assert_eq!(server.received_requests().await.unwrap().len(), requests);
+    stale_unchanged("migrate-state");
+    assert_eq!(media(), media_before);
+}

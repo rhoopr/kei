@@ -453,6 +453,34 @@ fn first_run_auto_config_creates_file() {
 }
 
 #[test]
+fn first_run_auto_config_is_skipped_while_the_account_has_state() {
+    // Either state file is the account's state: the previous engine's before
+    // an upgrade finishes, the sync core's after it removed that (#1161).
+    for extension in ["db", "sync.db"] {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let state = dir.path().join(format!(
+            "{}.{extension}",
+            super::support::sanitize_username("auto@example.com")
+        ));
+        std::fs::write(&state, b"retained state").unwrap();
+
+        clean_cmd()
+            .env("KEI_DATA_DIR", dir.path())
+            .env("ICLOUD_USERNAME", "auto@example.com")
+            .args(["sync", "--config", config_path.to_str().unwrap()])
+            .assert()
+            .failure(); // fails at auth, after the auto-config decision
+
+        assert!(
+            !config_path.exists(),
+            "{extension}: auto-config must not be written beside retained state"
+        );
+        assert_eq!(std::fs::read(&state).unwrap(), b"retained state");
+    }
+}
+
+#[test]
 fn first_run_auto_config_does_not_overwrite() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");

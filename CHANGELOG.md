@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A photo in an album that was not selected, such as every album photo with `albums = ["none"]` or a photo in an excluded album, was saved with the photos outside albums again, as before beta.4. Beta.4 saved no copy of it. The first sync after updating re-planned every photo, took over files already at their date-folder paths after checking them, and downloaded the rest ([#1150](https://github.com/rhoopr/kei/issues/1150)).
+- After the first complete sync removed the previous state file, the next run refused to start, asking for `kei migrate-state`, when a `<name>.db` from a release before account-bound filenames was still in the data directory. kei now uses `<account>.sync.db` and leaves the older file untouched. `kei migrate-state` refuses when `<account>.sync.db` exists, so stale state is not adopted beside it. `--config` with a missing file no longer creates a first-run config while `<account>.sync.db` exists, as it already did not while `<account>.db` existed ([#1161](https://github.com/rhoopr/kei/issues/1161)).
 
 ## [0.30.0-beta.4] - 2026-11-27
 
