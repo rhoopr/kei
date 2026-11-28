@@ -200,7 +200,9 @@ def check_qualification(errors: list[str]) -> None:
     guards = {
         "pr.yml": ["needs: [quality, clippy, smoke]", "if: always()", "name: CI",
                    "python3 scripts/ci/gate.py quality clippy smoke",
-                   "KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}"],
+                   "KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}",
+                   "run: python3 scripts/ci/attribution.py ci",
+                   "PR_BODY: ${{ github.event.pull_request.body }}"],
         "ci.yml": ["  push:\n    branches: [main]", "  workflow_dispatch:",
                    "uses: ./.github/workflows/checks.yml"],
         "qualification.yml": ["needs: [quality, artifacts, service, fuzz, optimized]",
