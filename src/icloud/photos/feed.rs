@@ -30,6 +30,9 @@ const ROOT_FOLDER: &str = "----Root-Folder----";
 const PROJECT_ROOT_FOLDER: &str = "----Project-Root-Folder----";
 /// `albumType` for a folder that holds other albums.
 const FOLDER_ALBUM_TYPE: i64 = 3;
+/// The index behind the Photos app's library view, and its count.
+const LIBRARY_VIEW_LIST: &str = "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted";
+const LIBRARY_VIEW_COUNT: &str = "CPLAssetByAssetDateWithoutHiddenOrDeleted";
 
 static DESIRED_KEY_SET: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| DESIRED_KEYS.iter().copied().collect());
@@ -153,13 +156,42 @@ impl PhotoLibrary {
 
     /// `CPLAsset` record names in a queried smart folder, from iCloud's index.
     pub(crate) async fn smart_folder_members(&self, name: &str) -> anyhow::Result<HashSet<String>> {
-        const PAGE: u64 = 200;
-        const MAX_PAGES: usize = 100_000;
         let folders = super::smart_folders::smart_folders();
         let (_, folder) = folders
             .iter()
             .find(|(known, _)| *known == name)
             .with_context(|| format!("Unknown smart folder {name}"))?;
+        self.index_members(folder.list_type, folder.query_filter.as_deref())
+            .await
+            .with_context(|| format!("Could not read smart folder {name}"))
+    }
+
+    /// `CPLAsset` record names in the Photos app's library view: what iCloud's
+    /// index lists as neither hidden nor deleted. That index also leaves out
+    /// duplicates merged into another photo and the burst frames nobody
+    /// picked, which `changes/zone` still returns.
+    ///
+    /// Fails unless the read covers every photo the index counts, so a short
+    /// read is never taken to mean a photo is not shown.
+    pub(crate) async fn library_view_members(&self) -> anyhow::Result<HashSet<String>> {
+        let counted = self.index_count(LIBRARY_VIEW_COUNT).await?;
+        let members = self.index_members(LIBRARY_VIEW_LIST, None).await?;
+        let listed = u64::try_from(members.len())?;
+        anyhow::ensure!(
+            listed >= counted,
+            "iCloud's library index listed {listed} of the {counted} photos it counts"
+        );
+        Ok(members)
+    }
+
+    /// Every `CPLAsset` record name an index lists, page by page.
+    async fn index_members(
+        &self,
+        list_type: &str,
+        query_filter: Option<&Value>,
+    ) -> anyhow::Result<HashSet<String>> {
+        const PAGE: u64 = 200;
+        const MAX_PAGES: usize = 100_000;
         let mut members = HashSet::new();
         let mut offset = 0u64;
         for _ in 0..MAX_PAGES {
@@ -167,11 +199,11 @@ impl PhotoLibrary {
                 json!({"fieldName": "startRank", "fieldValue": {"type": "INT64", "value": offset}, "comparator": "EQUALS"}),
                 json!({"fieldName": "direction", "fieldValue": {"type": "STRING", "value": "ASCENDING"}, "comparator": "EQUALS"}),
             ];
-            if let Some(extra) = folder.query_filter.as_deref().and_then(Value::as_array) {
+            if let Some(extra) = query_filter.and_then(Value::as_array) {
                 filter.extend(extra.iter().cloned());
             }
             let body = json!({
-                "query": {"filterBy": filter, "recordType": folder.list_type},
+                "query": {"filterBy": filter, "recordType": list_type},
                 "resultsLimit": PAGE * 2,
                 "desiredKeys": ["recordName", "recordType"],
                 "zoneID": self.zone_id(),
@@ -190,7 +222,7 @@ impl PhotoLibrary {
                     .cloned()
                     .unwrap_or(Value::Array(Vec::new())),
             )
-            .context("iCloud returned a malformed smart folder page")?;
+            .context("iCloud returned a malformed index page")?;
             let before = members.len();
             let assets = records
                 .into_iter()
@@ -200,13 +232,39 @@ impl PhotoLibrary {
             if assets == 0 {
                 return Ok(members);
             }
-            anyhow::ensure!(
-                members.len() > before,
-                "iCloud repeated a smart folder page"
-            );
+            anyhow::ensure!(members.len() > before, "iCloud repeated an index page");
             offset += u64::try_from(assets)?;
         }
-        anyhow::bail!("Smart folder {name} has more pages than kei reads")
+        anyhow::bail!("iCloud's index has more pages than kei reads")
+    }
+
+    /// How many photos an index holds, from `HyperionIndexCountLookup`.
+    async fn index_count(&self, index: &str) -> anyhow::Result<u64> {
+        let body = json!({"batch": [{
+            "resultsLimit": 1,
+            "query": {
+                "filterBy": {
+                    "fieldName": "indexCountID",
+                    "fieldValue": {"type": "STRING_LIST", "value": [index]},
+                    "comparator": "IN",
+                },
+                "recordType": "HyperionIndexCountLookup",
+            },
+            "zoneWide": true,
+            "zoneID": self.zone_id(),
+        }]});
+        let response = retry_post(
+            self.session(),
+            &self.endpoint_url("internal/records/query/batch"),
+            &body.to_string(),
+            &[("Content-type", "text/plain")],
+            self.retry_config(),
+        )
+        .await?;
+        response
+            .pointer("/batch/0/records/0/fields/itemCount/value")
+            .and_then(Value::as_u64)
+            .context("iCloud did not return a photo count for its library index")
     }
 
     /// Fetch current records by name, with download URLs. Names iCloud no

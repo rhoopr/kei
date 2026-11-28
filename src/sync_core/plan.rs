@@ -32,13 +32,24 @@ pub(crate) struct PlanStats {
     /// Assets that cannot be planned yet, such as one whose master or album
     /// iCloud has not reported. They stay marked and are retried.
     pub(crate) waiting: u64,
+    /// Merged duplicates and unpicked burst frames the Photos app does not
+    /// show. They get no copies; copies already saved stay on disk.
+    pub(crate) folded: u64,
 }
 
 /// Plan every marked asset in a zone.
+///
+/// `library_view` is the Photos app's library view for the zone, read this
+/// cycle (see [`PhotoLibrary::library_view_members`]). Without it, merged
+/// duplicates and burst frames are planned like any other photo, so nothing
+/// is left out on missing information.
+///
+/// [`PhotoLibrary::library_view_members`]: crate::icloud::photos::PhotoLibrary::library_view_members
 pub(crate) async fn plan_zone(
     state: &State,
     zone: &str,
     config: &CoreConfig,
+    library_view: Option<&HashSet<String>>,
 ) -> anyhow::Result<PlanStats> {
     let albums = Albums::new(state.albums().await?, &config.albums);
     let smart = selected_smart_folders(&config.smart_folders);
@@ -64,6 +75,12 @@ pub(crate) async fn plan_zone(
         let mut taken = HashSet::new();
         let mut plans = Vec::with_capacity(batch.len());
         for asset in batch {
+            // Its copies stop being wanted; files already saved stay.
+            if folded_away(&asset, library_view) {
+                stats.folded += 1;
+                plans.push((asset.name, Vec::new()));
+                continue;
+            }
             match plan_asset(state, zone, config, &albums, &smart, &asset, &mut taken).await? {
                 Some(wanted) => plans.push((asset.name, wanted)),
                 None => stats.waiting += 1,
@@ -90,6 +107,18 @@ struct Placement {
     /// The album whose folder this copy fixes, as `(zone, album)`.
     album: Option<(String, String)>,
     config: PathDerivationConfig,
+}
+
+/// A merged duplicate or burst frame that the Photos app does not show: it
+/// is in the library by its own flags, but iCloud's library view, read in
+/// full this cycle, leaves it out. Without that view nothing is folded.
+fn folded_away(asset: &DirtyAsset, library_view: Option<&HashSet<String>>) -> bool {
+    asset.foldable
+        && !asset.hidden
+        && !asset.deleted
+        && !asset.purged
+        && !asset.sparse
+        && library_view.is_some_and(|view| !view.contains(&asset.name))
 }
 
 /// Where one asset's copies go. `None` means it must wait for more facts.
