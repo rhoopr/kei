@@ -87,7 +87,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     if refresh_metadata_forces_one_shot(
         config.runtime.refresh_metadata,
         service_mode,
-        config.filters.narrows_enumeration(),
+        config.narrows_enumeration(),
     )? {
         config.watch.interval = None;
     }
