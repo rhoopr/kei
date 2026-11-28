@@ -25,6 +25,10 @@ struct World {
     /// Queried smart folder members, by the folder's `smartAlbum` value or index.
     smart: HashMap<String, Vec<String>>,
     smart_queries: usize,
+    /// What the library index count reports, when it disagrees with the
+    /// library view's members in `smart`.
+    library_count: Option<u64>,
+    library_count_reads: usize,
     current: HashMap<String, Value>,
     page_size: usize,
     /// Positions iCloud refuses with `BAD_REQUEST`.
@@ -39,6 +43,9 @@ struct World {
     /// Added to every record lookup, as network latency.
     lookup_delay: std::time::Duration,
 }
+
+/// The index behind the Photos app's library view, as a key of `World::smart`.
+const LIBRARY_VIEW: &str = "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted";
 
 #[derive(Clone)]
 struct FakeICloud(Arc<Mutex<World>>);
@@ -134,6 +141,17 @@ impl PhotosSession for FakeICloud {
                 "moreComing": end < world.log.len(),
                 "records": records,
             }]}));
+        }
+        if url.contains("/internal/records/query/batch") {
+            world.library_count_reads += 1;
+            let index = body["batch"][0]["query"]["filterBy"]["fieldValue"]["value"][0].clone();
+            assert_eq!(index, json!("CPLAssetByAssetDateWithoutHiddenOrDeleted"));
+            let listed = world.smart.get(LIBRARY_VIEW).map_or(0, Vec::len) as u64;
+            let count = world.library_count.unwrap_or(listed);
+            return Ok(json!({"batch": [{"records": [{
+                "recordName": "count", "recordType": "HyperionIndexCountLookup",
+                "fields": {"itemCount": {"value": count}}
+            }]}]}));
         }
         if url.contains("/records/query") {
             world.smart_queries += 1;
@@ -1789,6 +1807,181 @@ async fn smart_folders_take_their_photos_out_of_unfiled() {
     assert!(report.complete(), "{report:?}");
     assert!(sorted_files(&h.photos()).contains(&"2023/SHOT.JPG".to_owned()));
     assert!(sorted_files(&h.photos()).contains(&"Screenshots/SHOT.JPG".to_owned()));
+}
+
+fn merged_into(name: &str, master: &str, survivor: &str) -> Value {
+    with_fields(
+        asset(name, master),
+        json!({"remappedRef": {"value": {"recordName": survivor, "zoneID": {"zoneName": "PrimarySync"}}}}),
+    )
+}
+
+fn burst_frame(name: &str, master: &str, burst: &str, flags: i64) -> Value {
+    with_fields(
+        asset(name, master),
+        json!({"burstId": {"value": burst}, "burstFlags": {"value": flags}}),
+    )
+}
+
+/// Plain `KEEP`, `DUP` merged into it, and a burst of `PICK` and `FRAME`,
+/// with `FRAME` also in the album "Trip".
+async fn merged_and_burst_library(h: &Harness) {
+    h.push(album("AL", "Trip"));
+    for (master, file) in [
+        ("M1", "KEEP.JPG"),
+        ("M2", "DUP.JPG"),
+        ("M3", "PICK.JPG"),
+        ("M4", "FRAME.JPG"),
+    ] {
+        let record = h.master(master, file, &jpeg(file)).await;
+        h.push(record);
+    }
+    h.push(asset("A1", "M1"));
+    h.push(merged_into("A2", "M2", "A1"));
+    h.push(burst_frame("A3", "M3", "B1", 1));
+    h.push(burst_frame("A4", "M4", "B1", 0));
+    h.push(member("A4", "AL"));
+}
+
+fn set_library_view(h: &Harness, members: &[&str]) {
+    h.world.0.lock().unwrap().smart.insert(
+        LIBRARY_VIEW.into(),
+        members.iter().map(|name| (*name).to_owned()).collect(),
+    );
+}
+
+fn library_view_reads(h: &Harness) -> usize {
+    h.world.0.lock().unwrap().library_count_reads
+}
+
+#[tokio::test]
+async fn merged_duplicates_and_unpicked_burst_frames_follow_the_photos_library_view() {
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].plan.folded, 2);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
+    );
+    assert_eq!(report.completeness.done, 2);
+    assert_eq!(library_view_reads(&h), 1);
+
+    // Nothing changed: the library view is not read again.
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(quiet.zones[0].plan, plan::PlanStats::default());
+    assert_eq!(library_view_reads(&h), 1);
+
+    // Keeping the second frame in Photos changes its record and puts it in
+    // the library view. It is saved to its album, so it has no unfiled copy.
+    h.push(burst_frame("A4", "M4", "B1", 1));
+    set_library_view(&h, &["A1", "A3", "A4"]);
+    let picked = h.run().await;
+    assert!(picked.complete(), "{picked:?}");
+    assert_eq!(picked.zones[0].plan.folded, 0);
+    assert_eq!(picked.zones[0].drain.downloaded, 1);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG", "Trip/FRAME.JPG"]
+    );
+    assert_eq!(library_view_reads(&h), 2);
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(library_view_reads(&h), 2);
+}
+
+#[tokio::test]
+async fn merged_duplicates_and_burst_frames_are_saved_when_the_library_view_is_unconfirmed() {
+    // A short read: iCloud counts more photos than its index listed.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    h.world.0.lock().unwrap().library_count = Some(5);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].plan.folded, 0);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/DUP.JPG",
+            "2023/KEEP.JPG",
+            "2023/PICK.JPG",
+            "Trip/FRAME.JPG"
+        ]
+    );
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(library_view_reads(&h), 1);
+
+    // While iCloud is still indexing, the library view is not read at all.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    *h.indexing_finished.lock().unwrap() = false;
+    let report = h.run().await;
+    assert_eq!(report.zones[0].plan.folded, 0);
+    assert_eq!(report.zones[0].drain.downloaded, 4);
+    assert_eq!(library_view_reads(&h), 0);
+}
+
+#[tokio::test]
+async fn contract_sync_never_deletes_copies_saved_before_the_library_view_check_stay() {
+    // A catalog planned by a build that did not check the library view.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    h.world.0.lock().unwrap().library_count = Some(5);
+    let seeded = h.run().await;
+    assert_eq!(seeded.completeness.done, 4);
+    let before = snapshot(&h.photos());
+    let state = h.state().await;
+    state.delete_kv(LIBRARY_VIEW_KEY).await.unwrap();
+    state.close().await.unwrap();
+    h.world.0.lock().unwrap().library_count = None;
+
+    // The next cycle plans those photos again against the library view.
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    // Only the merged and burst records: both left out, and the picked frame.
+    assert_eq!(report.zones[0].plan.folded, 2);
+    assert_eq!(report.zones[0].plan.planned, 3);
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    // Their files stay as they were, and stop being wanted copies.
+    assert_eq!(snapshot(&h.photos()), before);
+    assert_eq!(report.completeness.done, 2);
+    let state = h.state().await;
+    let wanted: Vec<(String, bool)> = state
+        .list_files(&[])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|file| (file.path, file.wanted))
+        .collect();
+    state.close().await.unwrap();
+    assert_eq!(
+        wanted,
+        [
+            ("2023/DUP.JPG".to_owned(), false),
+            ("2023/KEEP.JPG".to_owned(), true),
+            ("2023/PICK.JPG".to_owned(), true),
+            ("Trip/FRAME.JPG".to_owned(), false),
+        ]
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].plan, plan::PlanStats::default());
+    assert_eq!(quiet.completeness.done, 2);
+    assert_eq!(snapshot(&h.photos()), before);
+    assert_eq!(library_view_reads(&h), 2);
 }
 
 #[tokio::test]

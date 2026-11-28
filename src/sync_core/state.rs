@@ -264,7 +264,16 @@ pub(crate) struct DirtyAsset {
     pub(crate) albums: Vec<(String, String)>,
     /// Queried smart folders that contain this photo.
     pub(crate) smart: Vec<String>,
+    /// The record is a merged duplicate or a burst frame, which the Photos
+    /// app may fold into another photo; see [`FOLDABLE`].
+    pub(crate) foldable: bool,
 }
+
+/// SQL over `assets a`: the record names another photo it was merged into
+/// (`remappedRef`) or belongs to a burst (`burstId`). Whether the Photos app
+/// shows it is then up to iCloud's library index, not the record alone.
+const FOLDABLE: &str = "(json_extract(a.body, '$.fields.remappedRef.value') IS NOT NULL
+     OR json_extract(a.body, '$.fields.burstId.value') IS NOT NULL)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AlbumRow {
@@ -673,12 +682,12 @@ impl State {
     ) -> anyhow::Result<Vec<DirtyAsset>> {
         let (zone, after) = (zone.to_owned(), after.to_owned());
         self.with(move |conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT a.name, a.body, m.body, a.deleted, a.hidden,
-                        a.purged OR COALESCE(m.purged, 0), a.sparse
+                        a.purged OR COALESCE(m.purged, 0), a.sparse, {FOLDABLE}
                  FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                 WHERE a.zone = ?1 AND a.dirty = 1 AND a.name > ?2 ORDER BY a.name LIMIT ?3",
-            )?;
+                 WHERE a.zone = ?1 AND a.dirty = 1 AND a.name > ?2 ORDER BY a.name LIMIT ?3"
+            ))?;
             // Several stand-ins for one shared photo, or several relation
             // records, can put the photo in the same album more than once.
             let mut albums = conn.prepare(
@@ -704,6 +713,7 @@ impl State {
                         sparse: row.get::<_, i64>(6)? != 0,
                         albums: Vec::new(),
                         smart: Vec::new(),
+                        foldable: row.get::<_, i64>(7)? != 0,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -720,6 +730,37 @@ impl State {
                     Ok(asset)
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Whether a marked photo in `zone` that the library may show waits for
+    /// planning and is [`FOLDABLE`], so planning needs iCloud's library view.
+    pub(crate) async fn foldable_waiting(&self, zone: &str) -> anyhow::Result<bool> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            Ok(conn.query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM assets a WHERE a.zone = ?1 AND a.dirty = 1
+                     AND a.deleted = 0 AND a.hidden = 0 AND a.purged = 0 AND a.sparse = 0
+                     AND {FOLDABLE})"
+                ),
+                [zone],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+        .await
+    }
+
+    /// Mark every [`FOLDABLE`] photo for planning, so copies planned before
+    /// kei checked the library view are planned again.
+    pub(crate) async fn mark_foldable_dirty(&self) -> anyhow::Result<u64> {
+        self.with(|conn| {
+            let marked = conn.execute(
+                &format!("UPDATE assets AS a SET dirty = 1 WHERE {FOLDABLE}"),
+                [],
+            )?;
+            Ok(u64::try_from(marked)?)
         })
         .await
     }
