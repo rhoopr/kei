@@ -248,7 +248,7 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `--save-password` | For sync and service runs, save a password supplied directly by command line or environment after login. Use `password set` for other sources. |
 | `[filters].libraries` | Select primary, shared, all, named, or excluded iCloud libraries. |
 | `[filters].smart_folders` | Sync Favorites, Screenshots, Hidden, Recently Deleted, and other Apple smart folders across visible libraries when explicitly set. |
-| `[filters].unfiled = false` | Skip photos and videos outside user albums. |
+| `[filters].unfiled = false` | Skip photos and videos that are in no selected album. |
 | `[download].bandwidth_limit` | Limit total download speed, for example `10M` or `1.5Mi`. |
 | `[metadata].set_exif_rating`, `.set_exif_gps`, `.set_exif_description` | Write more iCloud metadata into downloaded media. |
 | `[metadata].embed_xmp`, `[metadata].xmp_sidecar` | Embed XMP or write `.xmp` sidecars. |

@@ -232,17 +232,28 @@ impl std::fmt::Display for CreatedDateFilter {
     }
 }
 
-impl FilterConfig {
-    /// True when the resolved filters narrow a sync below a full sweep of the
-    /// selected libraries, so a `--refresh-metadata` repair cannot revisit
-    /// every downloaded asset in scope.
+impl Config {
+    /// True when the resolved selection narrows a sync below a full sweep of
+    /// the selected libraries, so a `--refresh-metadata` repair cannot
+    /// revisit every downloaded asset in scope.
+    ///
+    /// Only what the selection resolves to counts: `albums = ["all"]` and
+    /// `smart_folders = ["none"]` are the defaults whether written or not.
+    /// Excluding either half of Live Photos narrows it too, though the media
+    /// selection still counts Live Photos as selected.
     pub(crate) fn narrows_enumeration(&self) -> bool {
-        self.skip_created_before.is_some()
-            || self.skip_created_after.is_some()
-            || !self.media.is_all()
-            || self.selection.albums_explicit
-            || self.selection.smart_folders_explicit
-            || !self.selection.unfiled
+        use crate::selection::{AlbumSelector, SmartFolderSelector};
+        let filters = &self.filters;
+        filters.skip_created_before.is_some()
+            || filters.skip_created_after.is_some()
+            || !filters.media.is_all()
+            || self.photos.live_photo_mode != crate::types::LivePhotoMode::Both
+            || !matches!(
+                &filters.selection.albums,
+                AlbumSelector::All { excluded } if excluded.is_empty()
+            )
+            || !matches!(filters.selection.smart_folders, SmartFolderSelector::None)
+            || !filters.selection.unfiled
     }
 }
 
@@ -446,7 +457,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(!cfg.filters.narrows_enumeration());
+        assert!(!cfg.narrows_enumeration());
     }
     #[test]
     fn retired_count_cannot_create_runtime_policy() {
@@ -463,7 +474,7 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.filters.narrows_enumeration());
+        assert!(cfg.narrows_enumeration());
     }
     #[test]
     fn narrows_enumeration_true_for_media_subset() {
@@ -478,7 +489,67 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.filters.narrows_enumeration());
+        assert!(cfg.narrows_enumeration());
+    }
+    /// Written defaults select the same as omitted keys, before and after
+    /// `kei config show` drops them from the saved file.
+    #[test]
+    fn narrows_enumeration_false_for_written_default_selectors() {
+        for text in [
+            "[filters]\nalbums = [\"all\"]\n",
+            "[filters]\nsmart_folders = [\"none\"]\n",
+            "[filters]\nalbums = [\"all\"]\nsmart_folders = [\"none\"]\nunfiled = true\n",
+        ] {
+            let toml: TomlConfig = toml::from_str(text).unwrap();
+            let cfg = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&toml),
+            )
+            .unwrap();
+            assert!(!cfg.narrows_enumeration(), "{text}");
+            let saved = toml::to_string(&cfg.to_toml()).unwrap();
+            let reloaded = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&toml::from_str(&saved).unwrap()),
+            )
+            .unwrap();
+            assert!(!reloaded.narrows_enumeration(), "{saved}");
+        }
+    }
+    #[test]
+    fn narrows_enumeration_true_for_album_restrictions() {
+        for albums in ["[\"none\"]", "[\"all\", \"!Family\"]", "[\"!Family\"]"] {
+            let toml: TomlConfig =
+                toml::from_str(&format!("[filters]\nalbums = {albums}\n")).unwrap();
+            let cfg = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&toml),
+            )
+            .unwrap();
+            assert!(cfg.narrows_enumeration(), "{albums}");
+        }
+    }
+    #[test]
+    fn narrows_enumeration_true_for_one_live_photo_component() {
+        for exclude in ["['live-photo-videos']", "['live-photo-stills']"] {
+            let toml: TomlConfig =
+                toml::from_str(&format!("[filters]\nexclude = {exclude}\n")).unwrap();
+            let cfg = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&toml),
+            )
+            .unwrap();
+            assert!(cfg.filters.media.is_all(), "{exclude}");
+            assert!(cfg.narrows_enumeration(), "{exclude}");
+        }
     }
     #[test]
     fn narrows_enumeration_true_for_album_selection() {
@@ -490,7 +561,7 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.filters.narrows_enumeration());
+        assert!(cfg.narrows_enumeration());
     }
     #[test]
     fn narrows_enumeration_true_without_unfiled_pass() {
@@ -502,7 +573,7 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.filters.narrows_enumeration());
+        assert!(cfg.narrows_enumeration());
     }
     #[test]
     fn narrows_enumeration_true_for_smart_folder_selection() {
@@ -515,7 +586,7 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.filters.narrows_enumeration());
+        assert!(cfg.narrows_enumeration());
     }
     #[test]
     fn contradictory_window_detection_spans_date_and_instant_bounds() {
