@@ -39,6 +39,13 @@ jobs:
         env:
           KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/check-roundtrip-gate.sh
+      # Runs on description edits too, so a footer added after opening fails the PR.
+      - name: No Claude attribution in commits or the PR description
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/ci/attribution.py ci
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
