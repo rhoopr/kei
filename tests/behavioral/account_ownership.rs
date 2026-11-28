@@ -1246,7 +1246,7 @@ async fn a_stale_pre_namespace_file_does_not_block_state_after_the_upgrade_finis
     );
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("destination already exists"),
+        String::from_utf8_lossy(&out.stderr).contains("already has sync state"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

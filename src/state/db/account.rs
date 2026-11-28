@@ -155,6 +155,15 @@ async fn entry_exists(path: &Path) -> Result<bool, StateError> {
     }
 }
 
+/// Whether the sync core's file for `previous` exists. A link is followed,
+/// as the sync core opens it, so a dangling link is not state.
+async fn synced_state_exists(previous: &Path) -> Result<bool, StateError> {
+    let path = crate::sync_core::State::path_for(previous);
+    tokio::fs::try_exists(&path)
+        .await
+        .map_err(|source| StateError::TempPath { path, source })
+}
+
 /// Discover only the new namespace. An unowned legacy file is an explicit
 /// migration requirement, never automatic fallback or permission for fresh state.
 ///
@@ -174,7 +183,7 @@ pub(crate) async fn state_path(
         crate::auth::session::sanitize_username(username)
     ));
     if !entry_exists(&path).await?
-        && !entry_exists(&crate::sync_core::State::path_for(&path)).await?
+        && !synced_state_exists(&path).await?
         && entry_exists(&legacy).await?
     {
         return Err(StateError::LegacyAccountMigrationRequired);
@@ -210,6 +219,16 @@ pub(crate) async fn adopt_legacy(
         let stage = parent.join(format!(".account-adoption-{}.db", uuid::Uuid::new_v4()));
         let result = (|| {
             copy_and_bind_legacy(&source, &stage, &owner, &username, &realm)?;
+            // The caller holds the account lock, so a sync cannot create the
+            // sync core's file between this check and publication.
+            if std::fs::exists(crate::sync_core::State::path_for(&destination)).map_err(
+                |source| StateError::TempPath {
+                    path: destination.clone(),
+                    source,
+                },
+            )? {
+                return Err(StateError::AccountSyncStateExists);
+            }
             // Same-directory hard-link publication is atomic and refuses an
             // existing destination. No rename-overwrite or cross-device copy.
             std::fs::hard_link(&stage, &destination).map_err(|source| StateError::TempPath {
@@ -380,6 +399,70 @@ mod tests {
             assert_eq!(std::fs::read(&pre_namespace).unwrap(), b"stale");
             assert_eq!(std::fs::read(kept).unwrap(), b"namespaced");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dangling_sync_state_link_is_not_state() {
+        // The sync core follows the link and would find nothing, so this must
+        // not stand in for state beside an unowned pre-namespace file.
+        let directory = tempfile::tempdir().unwrap();
+        let (_, current, pre_namespace) = names(directory.path());
+        std::fs::write(&pre_namespace, b"unowned").unwrap();
+        std::os::unix::fs::symlink(directory.path().join("missing"), &current).unwrap();
+        assert!(matches!(
+            state_path(directory.path(), USER, "com").await,
+            Err(StateError::LegacyAccountMigrationRequired)
+        ));
+    }
+
+    /// A released, unowned previous-engine file, as `migrate-state` adopts.
+    fn unowned_legacy(path: &Path) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch(include_str!(
+                "../../../tests/data/released-v0240-schema.sql"
+            ))
+            .unwrap();
+    }
+
+    fn signed_in() -> AccountOwner {
+        AccountOwner::authenticated(
+            USER,
+            "com",
+            &serde_json::from_value(serde_json::json!({"dsInfo": {"dsid": "1"}})).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn adoption_refuses_beside_sync_state_created_after_the_first_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let (previous, current, pre_namespace) = names(directory.path());
+        unowned_legacy(&pre_namespace);
+        let source = std::fs::read(&pre_namespace).unwrap();
+        // A sync created the sync core's file after `migrate-state` checked.
+        std::fs::write(&current, b"sync state").unwrap();
+        assert!(matches!(
+            adopt_legacy(&pre_namespace, &previous, &signed_in(), USER, "com").await,
+            Err(StateError::AccountSyncStateExists)
+        ));
+        assert!(!previous.exists(), "nothing published");
+        assert_eq!(std::fs::read(&current).unwrap(), b"sync state");
+        assert_eq!(std::fs::read(&pre_namespace).unwrap(), source);
+        let entries: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 2, "stage removed: {entries:?}");
+
+        // Without it, the same adoption publishes.
+        std::fs::remove_file(&current).unwrap();
+        adopt_legacy(&pre_namespace, &previous, &signed_in(), USER, "com")
+            .await
+            .unwrap();
+        assert!(previous.exists());
+        assert_eq!(std::fs::read(&pre_namespace).unwrap(), source);
     }
 
     #[tokio::test]

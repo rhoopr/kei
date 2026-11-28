@@ -69,6 +69,10 @@ pub enum StateError {
     )]
     LegacyAccountMigrationRequired,
     #[error(
+        "This account already has sync state (its .sync.db file); adoption never merges state. A legacy file beside it is stale and stays untouched."
+    )]
+    AccountSyncStateExists,
+    #[error(
         "Legacy state changed or was busy during adoption. Stop other kei processes and retry; source files remain intact."
     )]
     AccountMigrationBusy,

@@ -24,16 +24,15 @@ pub(crate) async fn run_migrate_state(
         "{}.db",
         crate::account::namespace(&username, domain.as_str())
     ));
+    anyhow::ensure!(
+        matches!(tokio::fs::symlink_metadata(&destination).await, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "The account destination already exists; adoption never overwrites or merges state."
+    );
     // The sync core's file is the account's state once an upgrade has run;
     // adopting beside it would leave a second copy that nothing reads.
-    for existing in [
-        destination.clone(),
-        crate::sync_core::State::path_for(&destination),
-    ] {
-        anyhow::ensure!(
-            matches!(tokio::fs::symlink_metadata(&existing).await, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-            "The account destination already exists; adoption never overwrites or merges state."
-        );
+    // Refuse before signing in; adoption checks again under the account lock.
+    if tokio::fs::try_exists(crate::sync_core::State::path_for(&destination)).await? {
+        return Err(state::error::StateError::AccountSyncStateExists.into());
     }
     anyhow::ensure!(
         tokio::fs::metadata(&args.legacy_db).await?.is_file(),
