@@ -641,6 +641,7 @@ mod tests {
             attempts: 0,
             pending_sha: None,
             slot: String::new(),
+            wanted: true,
         }
     }
 
