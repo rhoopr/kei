@@ -25,6 +25,24 @@ env:
   RUSTFLAGS: "-Dwarnings"
 
 jobs:
+  # Picks the work this PR needs from the files it changes. The rule lives in
+  # scripts/ci/routing.py; the merge commit's first parent is the base.
+  route:
+    name: Route
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.route.outputs.build }}
+      platform: ${{ steps.route.outputs.platform }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: route
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/routing.py route
+
   # Formatting plus the workflow/script lint and Python guard tests that must
   # stay identical between the PR baseline and protected CI.
   quality:
@@ -74,6 +92,8 @@ jobs:
   # gate, but without building or running the wider test matrix.
   clippy:
     name: Clippy
+    needs: route
+    if: needs.route.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -91,6 +111,8 @@ jobs:
   # Match the protected workflow's dependency cache for the library test harness.
   smoke:
     name: Sync safety
+    needs: route
+    if: needs.route.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -105,17 +127,27 @@ jobs:
       - name: Run offline sync-safety suite
         run: bash scripts/ci/pr-smoke.sh
 
-  # Single required check. Fails unless every baseline job succeeded.
+  # The main-push macOS and Windows suites, before merge, for PRs that change
+  # file publication, metadata writers, platform cfg code or build inputs.
+  platform:
+    name: Platform tests
+    needs: route
+    if: needs.route.outputs.platform == 'true'
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      platforms: '["macos-latest", "windows-latest"]'
+
+  # Single required check. Fails unless every job the route selected succeeded.
   ci:
     name: CI
     if: always()
-    needs: [quality, clippy, smoke]
+    needs: [route, quality, clippy, smoke, platform]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Require quality, clippy, and smoke
+      - name: Require every job the route selected
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/gate.py quality clippy smoke
+        run: python3 scripts/ci/routing.py gate

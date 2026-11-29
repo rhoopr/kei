@@ -951,7 +951,8 @@ pub(crate) fn device_id(path: &Path) -> Option<u64> {
 
 /// Test seam: report `device` as the filesystem of `path`, as if another
 /// filesystem were mounted there, or remove the override with `None`.
-#[cfg(test)]
+/// Device ids are Unix-only, so only Unix tests use it.
+#[cfg(all(test, unix))]
 pub(crate) fn set_test_device(path: &Path, device: Option<u64>) {
     let mut devices = test_devices()
         .lock()
