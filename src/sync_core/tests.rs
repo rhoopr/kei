@@ -718,7 +718,7 @@ fn broken_master(h: &Harness, name: &str, filename: &str) -> Value {
     })
 }
 
-/// `(state, attempts)` of every row whose path contains `needle`.
+/// `(id, state, attempts)` of every row whose path contains `needle`, in id order.
 fn row_states(h: &Harness, needle: &str) -> Vec<(i64, String, i64)> {
     let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
     let mut statement = db
@@ -875,14 +875,21 @@ async fn contract_restart_resumes_owed_work_after_downloads_stop_part_way() {
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
     let photos = h.photos();
+    // Stop the cycle once the first copy is saved, or after 30 seconds.
     let watcher = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while sorted_files(&photos).iter().all(|f| !f.ends_with(".JPG")) {
+            if tokio::time::Instant::now() >= deadline {
+                stop.cancel();
+                return false;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         stop.cancel();
+        true
     });
     let first = h.run_with(&cancel).await;
-    watcher.await.unwrap();
+    assert!(watcher.await.unwrap(), "a copy was saved before the stop");
     let saved_first = first.zones[0].drain.downloaded;
     assert!((1..4).contains(&saved_first), "{first:?}");
     assert_eq!(first.completeness.done, saved_first);
@@ -4487,7 +4494,7 @@ mod metadata_pass {
     }
 
     #[tokio::test]
-    async fn contract_metadata_completes_after_restart_kei_bytes_published_before_a_simulated_crash_are_kept()
+    async fn contract_metadata_completes_after_restart_kei_bytes_published_before_a_simulated_crash_are_not_taken_for_an_edit()
      {
         let h = Harness::new().await;
         let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
@@ -4516,6 +4523,9 @@ mod metadata_pass {
             super::metadata_record(&h, "2023/IMG_0001.JPG").1.is_some(),
             "the interrupted metadata write was finished and recorded"
         );
+        // The published bytes carry no rating, so the pass writes it into
+        // them as kei's own copy rather than treating them as an edit.
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
         let saved = h.file("2023/IMG_0001.JPG").unwrap();
         let quiet = h.run().await;
         assert_eq!(quiet.zones[0].metadata, Default::default());

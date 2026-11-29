@@ -402,7 +402,7 @@ pub(crate) fn validate_download_url(raw: &str) -> Result<(), &'static str> {
     }
     let parsed = url::Url::parse(raw).map_err(|_e| "malformed URL")?;
     // Tests, and the kill-test build, serve media from a local HTTP server.
-    #[cfg(any(test, feature = "test-kill-points"))]
+    #[cfg(any(test, feature = "__test_kill_points"))]
     if parsed.scheme() == "http" && parsed.host_str().is_some_and(is_test_loopback_host) {
         return Ok(());
     }
@@ -420,7 +420,7 @@ pub(crate) fn validate_download_url(raw: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-kill-points"))]
+#[cfg(any(test, feature = "__test_kill_points"))]
 fn is_test_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "::1" | "[::1]" | "localhost")
 }

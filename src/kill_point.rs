@@ -1,6 +1,6 @@
 //! Named points where a kill test stops kei.
 //!
-//! Only builds with the non-default `test-kill-points` feature have them. In
+//! Only builds with the private, test-only `__test_kill_points` feature have them. In
 //! every other build [`reached`] is an empty inline function, so the call
 //! sites compile to nothing. With `KEI_TEST_KILL_AT=<point>` set, the first
 //! task to reach that point creates the file named by `KEI_TEST_KILL_MARKER`
@@ -9,7 +9,7 @@
 //! point and check what the next run recovers.
 
 /// Stop here when a kill test asked for `point`.
-#[cfg(feature = "test-kill-points")]
+#[cfg(feature = "__test_kill_points")]
 pub(crate) fn reached(point: &str) {
     if std::env::var("KEI_TEST_KILL_AT").as_deref() != Ok(point) {
         return;
@@ -24,7 +24,7 @@ pub(crate) fn reached(point: &str) {
     }
 }
 
-/// Without the `test-kill-points` feature this does nothing.
-#[cfg(not(feature = "test-kill-points"))]
+/// Without the `__test_kill_points` feature this does nothing.
+#[cfg(not(feature = "__test_kill_points"))]
 #[inline(always)]
 pub(crate) fn reached(_point: &str) {}

@@ -2,7 +2,7 @@
 //! iCloud, stopped with SIGKILL (TerminateProcess on Windows) at named points,
 //! then run again normally.
 //!
-//! Built only with the `test-kill-points` feature, which adds the named points
+//! Built only with the `__test_kill_points` feature, which adds the named points
 //! (`src/kill_point.rs`) and lets download URLs point at the local server.
 //! Authentication is a saved session and a fresh validation cache naming the
 //! local server as the CloudKit endpoint, so no login is attempted.
@@ -23,7 +23,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,8 @@ fn photo(name: &'static str, filename: &'static str, file: &str) -> Photo {
 #[derive(Default)]
 struct Served {
     media: BTreeMap<String, usize>,
+    /// The `Range` header of each media request, in order.
+    ranges: Vec<Option<String>>,
     lookups: usize,
     positions: Vec<Option<String>>,
     unexpected: Vec<String>,
@@ -184,9 +186,34 @@ impl Respond for FakeICloud {
         if let Some(name) = request.url.path().strip_prefix("/media/") {
             let mut served = self.served.lock().unwrap();
             *served.media.entry(name.to_owned()).or_default() += 1;
-            return match self.photos.iter().find(|photo| photo.name == name) {
-                Some(photo) => ResponseTemplate::new(200).set_body_bytes(photo.bytes.clone()),
-                None => ResponseTemplate::new(404),
+            let range = request
+                .headers
+                .get("range")
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned);
+            served.ranges.push(range.clone());
+            let Some(photo) = self.photos.iter().find(|photo| photo.name == name) else {
+                return ResponseTemplate::new(404);
+            };
+            // Like iCloud's CDN, answer `bytes=N-` with the rest of the file.
+            let start = range
+                .as_deref()
+                .and_then(|range| range.strip_prefix("bytes="))
+                .and_then(|range| range.strip_suffix('-'))
+                .and_then(|start| start.parse::<usize>().ok());
+            return match start {
+                Some(start) if start < photo.bytes.len() => ResponseTemplate::new(206)
+                    .insert_header(
+                        "Content-Range",
+                        format!(
+                            "bytes {start}-{}/{}",
+                            photo.bytes.len() - 1,
+                            photo.bytes.len()
+                        )
+                        .as_str(),
+                    )
+                    .set_body_bytes(photo.bytes[start..].to_vec()),
+                _ => ResponseTemplate::new(200).set_body_bytes(photo.bytes.clone()),
             };
         }
         ResponseTemplate::new(200).set_body_json(self.cloudkit(request))
@@ -325,28 +352,43 @@ impl Fixture {
     }
 
     /// Run `kei sync` until it reaches `point`, then kill it.
-    fn kill_at(&self, point: &str) {
+    ///
+    /// kei's output goes to files, never to a pipe nobody reads while the
+    /// test waits: a full pipe would block kei on a log write before it
+    /// reaches the point. `ready` is checked while kei waits at the point,
+    /// before the kill.
+    fn kill_at(&self, point: &str, ready: impl Fn(&Self) -> bool) {
         self.refresh_validation();
+        let dir = self.marker.parent().unwrap();
+        let (stdout, stderr) = (dir.join("killed-run.stdout"), dir.join("killed-run.stderr"));
         let mut child = self
             .command()
             .env("KEI_TEST_KILL_AT", point)
             .env("KEI_TEST_KILL_MARKER", &self.marker)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stdout(std::fs::File::create(&stdout).unwrap())
+            .stderr(std::fs::File::create(&stderr).unwrap())
             .spawn()
             .unwrap();
+        let output = || {
+            format!(
+                "stdout={}\nstderr={}",
+                std::fs::read_to_string(&stdout).unwrap_or_default(),
+                std::fs::read_to_string(&stderr).unwrap_or_default()
+            )
+        };
         let deadline = Instant::now() + Duration::from_secs(60);
-        while !self.marker.exists() {
+        while !(self.marker.exists() && ready(self)) {
             if let Some(status) = child.try_wait().unwrap() {
                 panic!(
                     "kei exited with {status} before reaching {point}: {}",
-                    stderr(&mut child)
+                    output()
                 );
             }
-            assert!(
-                Instant::now() < deadline,
-                "kei did not reach {point} in time"
-            );
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("kei did not reach {point} in time: {}", output());
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         // SIGKILL on Unix, TerminateProcess on Windows.
@@ -506,15 +548,6 @@ struct Row {
     meta_hash: Option<String>,
 }
 
-fn stderr(child: &mut Child) -> String {
-    use std::io::Read as _;
-    let mut text = String::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        pipe.read_to_string(&mut text).unwrap();
-    }
-    text
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -524,7 +557,8 @@ fn is_temporary(path: &str) -> bool {
 }
 
 /// Killed while the body was being written: nothing is at the final path,
-/// and the next run downloads the copy and leaves no temporary file.
+/// the next run resumes from the partial file with a `Range` request, and no
+/// temporary file is left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy() {
     let fixture = Fixture::new(
@@ -533,7 +567,14 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
     )
     .await;
     tokio::task::spawn_blocking(move || {
-        fixture.kill_at("download-body-partly-written");
+        // Kill once the chunk kei wrote before stopping is on disk.
+        fixture.kill_at("download-body-partly-written", |fixture| {
+            fixture
+                .files()
+                .iter()
+                .any(|(path, bytes)| is_temporary(path) && !bytes.is_empty())
+        });
+        let full = fixture.photo("still").bytes.clone();
         let files = fixture.files();
         assert_eq!(files.len(), 1, "{:?}", files.keys().collect::<Vec<_>>());
         let (staging, partial) = files.iter().next().unwrap();
@@ -541,7 +582,13 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
             is_temporary(staging),
             "only the download's temporary file exists"
         );
-        assert!(partial.len() < fixture.photo("still").bytes.len());
+        assert!(!partial.is_empty() && partial.len() < full.len());
+        assert_eq!(
+            partial[..],
+            full[..partial.len()],
+            "the partial is a prefix"
+        );
+        let resume_from = partial.len();
         let rows = fixture.rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(
@@ -551,15 +598,12 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
 
         fixture.sync();
         assert_eq!(
-            fixture.media_requests(),
-            2,
-            "the interrupted copy is downloaded again"
+            fixture.fake.served.lock().unwrap().ranges,
+            [None, Some(format!("bytes={resume_from}-"))],
+            "the next run resumed from the partial file"
         );
         let settled = fixture.assert_settled();
-        assert_eq!(
-            settled.values().collect::<Vec<_>>(),
-            [&fixture.photo("still").bytes]
-        );
+        assert_eq!(settled.values().collect::<Vec<_>>(), [&full]);
         fixture.assert_quiet_repeat(&settled);
     })
     .await
@@ -580,7 +624,7 @@ async fn contract_restart_resumes_owed_work_killed_after_publication_keeps_and_r
     )
     .await;
     tokio::task::spawn_blocking(move || {
-        fixture.kill_at("published-before-recorded");
+        fixture.kill_at("published-before-recorded", |_| true);
         let files = fixture.files();
         assert_eq!(files.len(), 1, "{:?}", files.keys().collect::<Vec<_>>());
         let (published, bytes) = files.iter().next().unwrap();
@@ -624,7 +668,7 @@ async fn contract_restart_resumes_owed_work_killed_after_publication_keeps_and_r
 async fn contract_metadata_completes_after_restart_killed_after_a_metadata_receipt() {
     let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
     tokio::task::spawn_blocking(move || {
-        fixture.kill_at("metadata-receipt-written");
+        fixture.kill_at("metadata-receipt-written", |_| true);
         let downloaded = fixture.photo("one").bytes.clone();
         let rows = fixture.rows();
         assert_eq!(rows.len(), 1);
@@ -667,7 +711,7 @@ async fn contract_metadata_completes_after_restart_killed_after_a_metadata_recei
 async fn contract_metadata_completes_after_restart_killed_after_an_embedded_publish() {
     let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
     tokio::task::spawn_blocking(move || {
-        fixture.kill_at("embedded-published-before-recorded");
+        fixture.kill_at("embedded-published-before-recorded", |_| true);
         let downloaded = fixture.photo("one").bytes.clone();
         let files = fixture.files();
         assert_eq!(files.len(), 1, "{:?}", files.keys().collect::<Vec<_>>());
@@ -713,7 +757,7 @@ async fn contract_restart_resumes_owed_work_killed_between_listing_pages() {
     )
     .await;
     tokio::task::spawn_blocking(move || {
-        fixture.kill_at("listing-page-committed");
+        fixture.kill_at("listing-page-committed", |_| true);
         assert_eq!(fixture.take_positions(), [None]);
         assert!(
             fixture.files().is_empty(),
