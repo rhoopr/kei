@@ -646,6 +646,8 @@ async fn contract_restart_resumes_owed_work_killed_after_publication_keeps_and_r
         assert_eq!(settled[published.as_str()], fixture.photo("one").bytes);
         let after = std::fs::metadata(fixture.photos_dir.join(published)).unwrap();
         assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        // Only Unix exposes a stable file identity (the inode); the modified
+        // time above is checked everywhere.
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
