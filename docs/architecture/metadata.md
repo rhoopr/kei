@@ -92,7 +92,7 @@ bytes or namespaces, other removal errors, and directory fsync failures remain
 errors. Empty journal recovery applies the same bounded cleanup. Historical
 prepared files are not swept by this path. NFS mounts with `nolock` do not
 provide cross-host locking; do not run kei on the same destination from
-multiple NFS clients. Recovery does not mark a copy saved by itself.
+multiple NFS clients. See [storage support](../storage.md). Recovery does not mark a copy saved by itself.
 
 ## Movie preparation
 

@@ -478,3 +478,112 @@ fn manifest_exports_every_copy() {
     let csv = stdout(&mut kei(dir.path(), &["manifest", "--format", "csv"]));
     assert!(csv.contains("\"Trip, 2024/a.jpg\""), "{csv}");
 }
+
+/// Startup does not create the download folder of a backup whose saved
+/// copies are recorded there, so a missing mount stays visible, and a
+/// one-time sync stops before signing in. Once
+/// `kei reconcile` owes the copies again, startup creates it as for a new
+/// backup. The debug-only report seam stops each sync before signing in.
+#[cfg(debug_assertions)]
+#[test]
+fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let photos = dir.path().join("photos");
+    std::fs::create_dir_all(&data).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 1\n[download]\ndirectory = {}\n[report]\njson = {}\n",
+            crate::common::toml_string(photos.to_str().unwrap()),
+            crate::common::toml_string(dir.path().join("report.json").to_str().unwrap()),
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = clean_cmd();
+        cmd.env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", &data)
+            .env("KEI_UNSTABLE_FAKE_SYNC_REPORT_FOR_TESTS", "1")
+            .args(args)
+            .args(["--config", config.to_str().unwrap()]);
+        cmd
+    };
+    drop(create_state_db(&data, USER));
+    std::fs::create_dir(&photos).unwrap();
+    run(&["status"]).assert().success();
+    std::fs::remove_dir(&photos).unwrap();
+    let state = data.join(format!("{}.sync.db", sanitize_username(USER)));
+    add_file(
+        &state,
+        "2024/a.jpg",
+        "done",
+        Some(&sha256_hex(b"aaaa")),
+        None,
+    );
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO kv (key, value) VALUES ('download_directory', ?1)",
+            [photos.to_str().unwrap()],
+        )
+        .unwrap();
+
+    // A one-time sync stops before signing in, with exit status 1.
+    let output = run(&["sync"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is missing, so it looks unmounted: kei has 1 saved copies recorded there"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Offline fake sync report"),
+        "it stops before the sign-in step: {stderr}"
+    );
+    assert!(!photos.exists(), "startup must not create the folder");
+
+    // An empty mount point stops it the same way.
+    std::fs::create_dir(&photos).unwrap();
+    let output = run(&["sync"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is empty, so it looks unmounted"),
+        "{stderr}"
+    );
+    assert!(std::fs::read_dir(&photos).unwrap().next().is_none());
+
+    // A folder an importer emptied but left its year folder in carries on.
+    std::fs::create_dir(photos.join("2024")).unwrap();
+    run(&["sync"]).assert().success();
+    std::fs::remove_dir(photos.join("2024")).unwrap();
+    std::fs::remove_dir(&photos).unwrap();
+
+    // State startup cannot read as this account's is no proof of a new
+    // backup: the folder is left for the cycle to check.
+    let conn = rusqlite::Connection::open(&state).unwrap();
+    conn.execute(
+        "UPDATE kv SET value = 'someone-else' WHERE key = 'account_key'",
+        [],
+    )
+    .unwrap();
+    let key = sanitize_username(USER);
+    run(&["sync"]).assert().success();
+    assert!(
+        !photos.exists(),
+        "unreadable state does not create the folder"
+    );
+    conn.execute("UPDATE kv SET value = ?1 WHERE key = 'account_key'", [key])
+        .unwrap();
+    drop(conn);
+
+    run(&["reconcile"]).assert().success();
+    assert_eq!(file_state(&state, "2024/a.jpg").0, "pending");
+    run(&["sync"]).assert().success();
+    assert!(
+        photos.is_dir(),
+        "with nothing saved there, startup creates it"
+    );
+}
