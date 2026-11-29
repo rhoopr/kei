@@ -82,6 +82,28 @@ pub fn sanitize_username(username: &str) -> String {
     }
 }
 
+/// Whether any of `paths` exists, probed on the blocking pool.
+async fn any_exists(paths: Vec<PathBuf>) -> std::io::Result<bool> {
+    crate::fs_util::run_blocking(move || paths.iter().any(|path| path.exists())).await
+}
+
+/// Read `path` on the blocking pool when its metadata satisfies `present`.
+///
+/// `None` means the path is missing, unreadable to `stat`, or rejected by
+/// `present`; the probe and the read share one trip to the blocking pool.
+async fn read_present(
+    path: &Path,
+    present: fn(&std::fs::Metadata) -> bool,
+) -> Option<std::io::Result<String>> {
+    let path = path.to_owned();
+    crate::fs_util::run_blocking(move || {
+        let metadata = std::fs::metadata(&path).ok()?;
+        present(&metadata).then(|| std::fs::read_to_string(&path))
+    })
+    .await
+    .unwrap_or_else(|error| Some(Err(error)))
+}
+
 pub(crate) fn persisted_auth_files(cookie_dir: &Path, username: &str, realm: &str) -> [PathBuf; 3] {
     let sanitized = crate::account::namespace(username, realm);
     [
@@ -202,8 +224,9 @@ impl SessionStateGuard {
         ]
     }
 
-    fn has_replayable_auth(&self) -> bool {
-        self.files()[..2].iter().any(|path| path.exists())
+    async fn has_replayable_auth(&self) -> std::io::Result<bool> {
+        let [cookies, session, _] = self.files();
+        any_exists(vec![cookies, session]).await
     }
 
     fn generation(&self) -> SessionGeneration {
@@ -593,7 +616,7 @@ impl Session {
             expected_generation,
         )
         .await?;
-        let loaded_persisted_auth = state_guard.has_replayable_auth();
+        let loaded_persisted_auth = state_guard.has_replayable_auth().await?;
 
         Self::build(
             cookie_dir,
@@ -615,9 +638,8 @@ impl Session {
     ) -> Result<Self> {
         let realm = realm_for_home(home_endpoint)?;
         let sanitized = crate::account::namespace(username, realm);
-        let loaded = persisted_auth_files(cookie_dir, username, realm)[..2]
-            .iter()
-            .any(|path| path.exists());
+        let [cookies, session, _] = persisted_auth_files(cookie_dir, username, realm);
+        let loaded = any_exists(vec![cookies, session]).await?;
         Self::build(
             cookie_dir.to_path_buf(),
             &sanitized,
@@ -644,8 +666,8 @@ impl Session {
         let mut validation_cache_usable = true;
 
         let cookiejar_path = cookie_dir.join(sanitized);
-        if cookiejar_path.is_file() {
-            match fs::read_to_string(&cookiejar_path).await {
+        if let Some(read) = read_present(&cookiejar_path, std::fs::Metadata::is_file).await {
+            match read {
                 Ok(contents) => match serde_json::from_str::<Vec<CookieEntry>>(&contents) {
                     Ok(entries) => {
                         let now = chrono::Utc::now();
@@ -709,8 +731,8 @@ impl Session {
         let (client, download_client) = build_clients(&cookie_jar, home_endpoint, timeout)?;
 
         let session_path = cookie_dir.join(format!("{sanitized}.session"));
-        let session_data = if session_path.exists() {
-            match fs::read_to_string(&session_path).await {
+        let session_data = if let Some(read) = read_present(&session_path, |_| true).await {
+            match read {
                 Ok(contents) => match serde_json::from_str::<HashMap<String, Value>>(&contents) {
                     Ok(map) => {
                         tracing::debug!(path = %session_path.display(), "Loaded session data");
@@ -1059,8 +1081,7 @@ impl Session {
 
         // Check if the cookie file already has the same content to avoid
         // redundant disk writes during high-frequency API calls.
-        if cookiejar_path.exists()
-            && let Ok(contents) = fs::read_to_string(&cookiejar_path).await
+        if let Some(Ok(contents)) = read_present(&cookiejar_path, |_| true).await
             && let Ok(existing) = serde_json::from_str::<Vec<CookieEntry>>(&contents)
             && existing == entries
         {
@@ -1969,7 +1990,7 @@ mod tests {
         let guard = SessionStateGuard::acquire(dir.path(), "user@test.com", "com")
             .await
             .unwrap();
-        assert!(!guard.has_replayable_auth());
+        assert!(!guard.has_replayable_auth().await.unwrap());
     }
 
     #[tokio::test]
@@ -2127,6 +2148,116 @@ mod tests {
             .expect("Should recover from corrupt session file");
 
         assert!(session.session_data.is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_auth_files_start_fresh_without_replayable_auth() {
+        let (_td, dir) = test_dir("missing_auth_files");
+        let session = Session::new(&dir, "user@test.com", "https://example.com", None)
+            .await
+            .unwrap();
+        assert!(!session.loaded_persisted_auth());
+        assert!(session.session_data.is_empty());
+        assert!(!session.cookiejar_path().exists());
+        drop(session);
+
+        let preview = Session::new_read_only(&dir, "user@test.com", "https://example.com", None)
+            .await
+            .unwrap();
+        assert!(!preview.loaded_persisted_auth());
+        assert!(preview.session_data.is_empty());
+    }
+
+    #[tokio::test]
+    async fn present_session_file_loads_and_counts_as_replayable_auth() {
+        let (_td, dir) = test_dir("present_session");
+        let files = persisted_auth_files(&dir, "user@test.com", "com");
+        std::fs::write(&files[1], r#"{"session_token":"token","count":3}"#).unwrap();
+
+        let session = Session::new(&dir, "user@test.com", "https://example.com", None)
+            .await
+            .unwrap();
+        assert!(session.loaded_persisted_auth());
+        assert_eq!(
+            session
+                .session_data
+                .get("session_token")
+                .map(String::as_str),
+            Some("token")
+        );
+        assert_eq!(
+            session.session_data.get("count").map(String::as_str),
+            Some("3")
+        );
+        drop(session);
+
+        let preview = Session::new_read_only(&dir, "user@test.com", "https://example.com", None)
+            .await
+            .unwrap();
+        assert!(preview.loaded_persisted_auth());
+        assert_eq!(
+            preview
+                .session_data
+                .get("session_token")
+                .map(String::as_str),
+            Some("token")
+        );
+    }
+
+    #[tokio::test]
+    async fn present_cookiejar_counts_as_replayable_auth_for_preview() {
+        let (_td, dir) = test_dir("present_cookiejar_preview");
+        let files = persisted_auth_files(&dir, "user@test.com", "com");
+        std::fs::write(
+            &files[0],
+            r#"[{"url":"https://setup.icloud.com/","cookie":"X-APPLE-WEBAUTH-TOKEN=abc"}]"#,
+        )
+        .unwrap();
+
+        let preview = Session::new_read_only(&dir, "user@test.com", "https://www.icloud.com", None)
+            .await
+            .unwrap();
+        assert!(preview.loaded_persisted_auth());
+        let setup_url: url::Url = "https://setup.icloud.com/".parse().unwrap();
+        let cookies = preview.cookie_jar.cookies(&setup_url).unwrap();
+        assert!(
+            cookies
+                .to_str()
+                .unwrap()
+                .contains("X-APPLE-WEBAUTH-TOKEN=abc")
+        );
+    }
+
+    #[tokio::test]
+    async fn session_path_directory_starts_fresh() {
+        let (_td, dir) = test_dir("session_dir");
+        let files = persisted_auth_files(&dir, "user@test.com", "com");
+        std::fs::create_dir(&files[1]).unwrap();
+
+        let session = Session::new(&dir, "user@test.com", "https://example.com", None)
+            .await
+            .expect("an unreadable session path starts a fresh session");
+        assert!(session.session_data.is_empty());
+        assert!(files[1].is_dir(), "the directory is left in place");
+    }
+
+    #[tokio::test]
+    async fn persist_jar_cookies_replaces_malformed_cookiejar() {
+        let (_td, dir) = test_dir("persist_malformed");
+        let session = Session::new(&dir, "user@test.com", "https://www.icloud.com", None)
+            .await
+            .unwrap();
+        std::fs::write(session.cookiejar_path(), "not valid json {{{").unwrap();
+
+        let setup_url: url::Url = "https://setup.icloud.com/".parse().unwrap();
+        session
+            .cookie_jar
+            .add_cookie_str("test_cookie=value1", &setup_url);
+        session.persist_jar_cookies().await.unwrap();
+
+        let contents = std::fs::read_to_string(session.cookiejar_path()).unwrap();
+        let entries: Vec<CookieEntry> = serde_json::from_str(&contents).unwrap();
+        assert!(entries.iter().any(|e| e.cookie == "test_cookie=value1"));
     }
 
     #[tokio::test]

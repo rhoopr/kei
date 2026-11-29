@@ -31,14 +31,20 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
 
     let toml_existed = toml_config.is_some();
     let cli_data_dir = globals.data_dir.clone();
-    let mut config = config::Config::build_inner(
-        globals,
-        &pw,
-        sync,
-        toml_config.as_ref(),
-        personality_mode,
-        friendly_request,
-    )?;
+    // Resolving the config discovers the data root and creates the cookie
+    // directory: keep that off the runtime workers.
+    let build_globals = globals.clone();
+    let mut config = crate::fs_util::run_blocking(move || {
+        config::Config::build_inner(
+            &build_globals,
+            &pw,
+            sync,
+            toml_config.as_ref(),
+            personality_mode,
+            friendly_request,
+        )
+    })
+    .await??;
     config.runtime.dry_run |= config.runtime.only_print_filenames;
     let capture_timestamp_repair = if config.runtime.repair_capture_timestamps {
         download::CaptureTimestampRepair::ReplaceWithCaptureLocal
@@ -67,7 +73,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         && config_explicitly_set
         && !defer_first_run_config
         && let Err(e) =
-            config::persist_first_run_config(&config_path, &config, cli_data_dir.as_deref())
+            config::persist_first_run_config(&config_path, &config, cli_data_dir.as_deref()).await
     {
         tracing::warn!(error = %e, "Failed to save first-run config");
     }
@@ -140,7 +146,13 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         anyhow::bail!(message);
     }
 
-    warn_if_network_data_directory(&config.auth.cookie_directory);
+    let data_dir = config.auth.cookie_directory.clone();
+    // A check the runtime cancelled at shutdown only skips a warning.
+    if let Err(error) =
+        crate::fs_util::run_blocking(move || warn_if_network_data_directory(&data_dir)).await
+    {
+        tracing::debug!(%error, "Skipped the data directory filesystem check");
+    }
 
     // An existing backup's folder that looks unmounted is not created,
     // probed or measured here. Each cycle checks it again and stops until it
@@ -357,7 +369,8 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
 }
 
 /// Warn when the data directory, which holds the sync state, is on a network
-/// or FUSE filesystem. kei keeps running.
+/// or FUSE filesystem. kei keeps running. Blocking: canonicalizes paths and
+/// reads the mount table, so async callers go through the blocking pool.
 fn warn_if_network_data_directory(data_dir: &std::path::Path) {
     let resolved = data_dir
         .ancestors()

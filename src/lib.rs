@@ -714,7 +714,14 @@ async fn run(
     if !matches!(cli.command, cli::Command::Doctor(_)) {
         *recovery_config = cli.config.as_deref().map(config::expand_tilde);
     }
-    let config = load_startup_config(&cli)?;
+    // Config discovery and loading stat and read files: keep them off the
+    // runtime workers.
+    let (cli, config) = fs_util::run_blocking(move || {
+        let config = load_startup_config(&cli);
+        (cli, config)
+    })
+    .await?;
+    let mut config = config?;
     if let Command::Config {
         action: cli::ConfigAction::Setup { output: Some(path) },
     } = &cli.command
@@ -745,7 +752,16 @@ async fn run(
                 }
         );
     let (recorder, support_guard) = if recording {
-        match support::initialize(&globals, config.toml.as_ref(), config.explicitly_set)? {
+        // Resolving the support history path discovers the data root.
+        let (returned_globals, returned_config, started) = fs_util::run_blocking(move || {
+            let started =
+                support::initialize(&globals, config.toml.as_ref(), config.explicitly_set);
+            (globals, config, started)
+        })
+        .await?;
+        globals = returned_globals;
+        config = returned_config;
+        match started? {
             Some((recorder, guard)) => (Some(recorder), Some(guard)),
             None => (None, None),
         }
@@ -1069,13 +1085,18 @@ async fn dispatch_command(
             }
             cli::ConfigAction::Setup { output } => {
                 let path = output.map_or_else(|| config_path.clone(), |o| config::expand_tilde(&o));
-                match setup::run_setup(&path, input_mode)? {
+                // The wizard reads the terminal and writes the config and
+                // credential files; run it on the blocking pool.
+                let setup = fs_util::run_blocking(move || setup::run_setup(&path, input_mode));
+                match setup.await?? {
                     setup::SetupResult::SyncNow {
                         config_path: cfg_path,
                     } => {
                         // Reload TOML from the newly written config
-                        let (loaded, source) =
-                            config::load_toml_config_with_source(&cfg_path, true)?;
+                        let (loaded, source) = fs_util::run_blocking(move || {
+                            config::load_toml_config_with_source(&cfg_path, true)
+                        })
+                        .await??;
                         toml_config = loaded;
                         globals.config_source = source;
                         // Setup "sync now" is a one-shot initial sync, not a daemon.
