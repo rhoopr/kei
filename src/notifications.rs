@@ -40,60 +40,28 @@ pub(crate) struct SyncNotificationData {
     pub assets_seen: u64,
     pub downloaded: usize,
     pub failed: usize,
-    pub skipped: usize,
     pub bytes_downloaded: u64,
-    pub disk_bytes_written: u64,
     pub elapsed_secs: f64,
     pub interrupted: bool,
     pub exif_failures: usize,
-    pub state_write_failures: usize,
-    pub enumeration_errors: usize,
-    pub pagination_shortfall_warnings: usize,
-    pub pagination_shortfall_assets: u64,
-    pub sync_token_blocked: bool,
-    pub sync_token_blocked_reason: Option<&'static str>,
-    pub skipped_by_state: usize,
-    pub skipped_on_disk: usize,
-    pub skipped_by_media_type: usize,
-    pub skipped_by_date_range: usize,
-    pub skipped_by_live_photo: usize,
-    pub skipped_by_filename: usize,
-    pub skipped_by_excluded_album: usize,
-    pub skipped_live_photo_variant: usize,
-    pub skipped_duplicates: usize,
-    pub skipped_retry_exhausted: usize,
-    pub skipped_retry_only: usize,
+    /// `complete` or `incomplete`, as `report.json` writes `backup`.
+    pub backup: &'static str,
+    /// `owed=3,failed=1`; empty when the backup is complete.
+    pub backup_reasons: String,
 }
 
-impl From<&crate::download::SyncStats> for SyncNotificationData {
-    fn from(s: &crate::download::SyncStats) -> Self {
+impl SyncNotificationData {
+    pub(crate) fn new(s: &crate::download::SyncStats, backup: &crate::sync_core::Backup) -> Self {
         Self {
             assets_seen: s.assets_seen,
             downloaded: s.downloaded,
             failed: s.failed,
-            skipped: s.skipped.total(),
             bytes_downloaded: s.bytes_downloaded,
-            disk_bytes_written: s.disk_bytes_written,
             elapsed_secs: s.elapsed_secs,
             interrupted: s.interrupted,
             exif_failures: s.exif_failures,
-            state_write_failures: s.state_write_failures,
-            enumeration_errors: s.enumeration_errors,
-            pagination_shortfall_warnings: s.pagination_shortfall_warnings,
-            pagination_shortfall_assets: s.pagination_shortfall_assets,
-            sync_token_blocked: s.sync_token_blocked,
-            sync_token_blocked_reason: s.sync_token_blocked_reason,
-            skipped_by_state: s.skipped.by_state,
-            skipped_on_disk: s.skipped.on_disk,
-            skipped_by_media_type: s.skipped.by_media_type,
-            skipped_by_date_range: s.skipped.by_date_range,
-            skipped_by_live_photo: s.skipped.by_live_photo,
-            skipped_by_filename: s.skipped.by_filename,
-            skipped_by_excluded_album: s.skipped.by_excluded_album,
-            skipped_live_photo_variant: s.skipped.ampm_variant,
-            skipped_duplicates: s.skipped.duplicates,
-            skipped_retry_exhausted: s.skipped.retry_exhausted,
-            skipped_retry_only: s.skipped.retry_only,
+            backup: backup.as_str(),
+            backup_reasons: backup.reasons_line(),
         }
     }
 }
@@ -247,58 +215,12 @@ async fn run_script(
         cmd.env("KEI_ASSETS_SEEN", d.assets_seen.to_string())
             .env("KEI_DOWNLOADED", d.downloaded.to_string())
             .env("KEI_FAILED", d.failed.to_string())
-            .env("KEI_SKIPPED", d.skipped.to_string())
             .env("KEI_INTERRUPTED", d.interrupted.to_string())
             .env("KEI_BYTES_DOWNLOADED", d.bytes_downloaded.to_string())
-            .env("KEI_DISK_BYTES", d.disk_bytes_written.to_string())
             .env("KEI_ELAPSED_SECS", format!("{:.1}", d.elapsed_secs))
             .env("KEI_EXIF_FAILURES", d.exif_failures.to_string())
-            .env(
-                "KEI_STATE_WRITE_FAILURES",
-                d.state_write_failures.to_string(),
-            )
-            .env("KEI_ENUMERATION_ERRORS", d.enumeration_errors.to_string())
-            .env(
-                "KEI_PAGINATION_SHORTFALL_WARNINGS",
-                d.pagination_shortfall_warnings.to_string(),
-            )
-            .env(
-                "KEI_PAGINATION_SHORTFALL_ASSETS",
-                d.pagination_shortfall_assets.to_string(),
-            )
-            .env("KEI_SYNC_TOKEN_BLOCKED", d.sync_token_blocked.to_string())
-            .env("KEI_SKIPPED_BY_STATE", d.skipped_by_state.to_string())
-            .env("KEI_SKIPPED_ON_DISK", d.skipped_on_disk.to_string())
-            .env(
-                "KEI_SKIPPED_BY_MEDIA_TYPE",
-                d.skipped_by_media_type.to_string(),
-            )
-            .env(
-                "KEI_SKIPPED_BY_DATE_RANGE",
-                d.skipped_by_date_range.to_string(),
-            )
-            .env(
-                "KEI_SKIPPED_BY_LIVE_PHOTO",
-                d.skipped_by_live_photo.to_string(),
-            )
-            .env("KEI_SKIPPED_BY_FILENAME", d.skipped_by_filename.to_string())
-            .env(
-                "KEI_SKIPPED_BY_EXCLUDED_ALBUM",
-                d.skipped_by_excluded_album.to_string(),
-            )
-            .env(
-                "KEI_SKIPPED_LIVE_PHOTO_VARIANT",
-                d.skipped_live_photo_variant.to_string(),
-            )
-            .env("KEI_SKIPPED_DUPLICATES", d.skipped_duplicates.to_string())
-            .env(
-                "KEI_SKIPPED_RETRY_EXHAUSTED",
-                d.skipped_retry_exhausted.to_string(),
-            )
-            .env("KEI_SKIPPED_RETRY_ONLY", d.skipped_retry_only.to_string());
-        if let Some(reason) = &d.sync_token_blocked_reason {
-            cmd.env("KEI_SYNC_TOKEN_BLOCK_REASON", reason);
-        }
+            .env("KEI_BACKUP", d.backup)
+            .env("KEI_BACKUP_REASONS", &d.backup_reasons);
     }
 
     if let Some(path) = report_path {
@@ -470,24 +392,27 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn notify_with_report_path_keeps_legacy_stats_env_vars() {
-        let dir = notification_test_dir("notify_with_report_path_keeps_legacy_stats_env_vars");
+    async fn notify_with_report_path_passes_stats_and_backup() {
+        let dir = notification_test_dir("notify_with_report_path_passes_stats_and_backup");
         let output_path = dir.path().join("test_data_output.txt");
         let report_path = dir.path().join("sync_report.json");
         let body = format!(
-            "#!/bin/sh\necho \"$KEI_REPORT_JSON|$KEI_ICLOUD_USERNAME|$KEI_DOWNLOADED|$KEI_FAILED|$KEI_SKIPPED|$KEI_BYTES_DOWNLOADED|$KEI_SKIPPED_BY_STATE|$KEI_SYNC_TOKEN_BLOCK_REASON\" > {}\n",
+            "#!/bin/sh\necho \"$KEI_REPORT_JSON|$KEI_ICLOUD_USERNAME|$KEI_DOWNLOADED|$KEI_FAILED|$KEI_BYTES_DOWNLOADED|$KEI_BACKUP|$KEI_BACKUP_REASONS|${{KEI_SKIPPED:-unset}}\" > {}\n",
             output_path.display()
         );
         let script_path = write_test_script(dir.path(), "test_data.sh", body.as_bytes());
-        let data = SyncNotificationData {
-            downloaded: 2,
-            failed: 3,
-            skipped: 5,
-            bytes_downloaded: 4096,
-            skipped_by_state: 4,
-            sync_token_blocked_reason: Some("pagination_shortfall"),
-            ..SyncNotificationData::default()
-        };
+        let mut report = crate::sync_core::CycleReport::default();
+        report.completeness.pending = 4;
+        report.completeness.failed = 3;
+        let data = SyncNotificationData::new(
+            &crate::download::SyncStats {
+                downloaded: 2,
+                failed: 3,
+                bytes_downloaded: 4096,
+                ..crate::download::SyncStats::default()
+            },
+            &report.backup(),
+        );
 
         let status = run_script(
             &script_path,
@@ -505,7 +430,7 @@ mod tests {
         assert_eq!(
             output.trim(),
             format!(
-                "{}|icloud@example.com|2|3|5|4096|4|pagination_shortfall",
+                "{}|icloud@example.com|2|3|4096|incomplete|owed=4,failed=3|unset",
                 report_path.display()
             )
         );

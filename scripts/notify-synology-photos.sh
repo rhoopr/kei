@@ -74,7 +74,7 @@ fi
 # 2. Send a DSM notification via the Notification.Mail send API. This
 # is documented and stable; reuses whatever notification channel the
 # user has configured in DSM (email, push, etc).
-MSG="kei sync complete: ${KEI_DOWNLOADED} downloaded, ${KEI_FAILED:-0} failed, ${KEI_SKIPPED:-0} skipped"
+MSG="kei sync complete: ${KEI_DOWNLOADED} downloaded, ${KEI_FAILED:-0} failed, backup ${KEI_BACKUP:-unknown}"
 
 curl "$@" "$SYNOLOGY_URL/webapi/entry.cgi" \
     --data-urlencode "api=SYNO.Core.Notification.Mail" \
