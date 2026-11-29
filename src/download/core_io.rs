@@ -194,6 +194,13 @@ pub(crate) async fn recover_replacement(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Test seam: the staging path a download of `checksum` (iCloud's base64
+/// checksum) to `path` uses.
+#[cfg(test)]
+pub(crate) fn staging_path_for_tests(path: &Path, checksum: &str, suffix: &str) -> PathBuf {
+    super::file::temp_download_path(path, checksum, suffix).unwrap()
+}
+
 pub(crate) use super::file::RecordedTemp;
 
 /// Remove the temporary file at `path` only while it is the file kei
@@ -216,6 +223,25 @@ pub(crate) async fn remove_recorded_temp(
             ExistingFileFingerprint { size, sha256 },
             identity,
         )
+    })
+    .await?
+}
+
+/// Remove the copies a finished replacement of `path` displaced to its
+/// staging paths and that kei did not get to remove before it stopped:
+/// only those holding `recorded` (lowercase hex SHA-256), the bytes the
+/// copy's row recorded before the replacement. Returns how many went.
+pub(crate) async fn remove_displaced_copies(
+    path: &Path,
+    temp_suffix: &str,
+    recorded: &str,
+) -> anyhow::Result<usize> {
+    let Some(recorded) = parse_sha256(recorded) else {
+        return Ok(0);
+    };
+    let (path, temp_suffix) = (path.to_path_buf(), temp_suffix.to_owned());
+    tokio::task::spawn_blocking(move || {
+        super::file::remove_displaced_copies_blocking(&path, &temp_suffix, recorded)
     })
     .await?
 }

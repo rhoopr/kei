@@ -5506,7 +5506,8 @@ mod metadata_pass {
 }
 
 #[tokio::test]
-async fn a_replacement_published_before_a_simulated_crash_is_not_downloaded_again() {
+async fn contract_temp_file_delete_requires_durable_ownership_a_replacement_published_before_a_crash_settles_its_displaced_copy()
+ {
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;
@@ -5520,12 +5521,30 @@ async fn a_replacement_published_before_a_simulated_crash_is_not_downloaded_agai
         .await
         .unwrap();
     drop(state);
-    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), jpeg("one v2")).unwrap();
+    let copy = h.photos().join("2023/IMG_0001.JPG");
+    std::fs::write(&copy, jpeg("one v2")).unwrap();
+    // The exchange left the displaced old copy at a staging path for this
+    // destination: the `.part` path on Linux and macOS, a `.repair-backup`
+    // beside it on Windows. Another staging file holds other bytes.
+    let staging =
+        crate::download::core_io::staging_path_for_tests(&copy, &row.checksum, ".kei-part");
+    let mut backup = staging.clone().into_os_string();
+    backup.push(".repair-backup");
+    let backup = PathBuf::from(backup);
+    let other = crate::download::core_io::staging_path_for_tests(&copy, "AAAA", ".kei-part");
+    std::fs::write(&staging, jpeg("one")).unwrap();
+    std::fs::write(&backup, jpeg("one")).unwrap();
+    std::fs::write(&other, jpeg("partial download")).unwrap();
 
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.completeness.modified, 0);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    // The displaced copies held the bytes the row recorded, so they go;
+    // the staging file with other bytes stays.
+    assert!(!staging.exists(), "the displaced copy is removed");
+    assert!(!backup.exists(), "the displaced backup is removed");
+    assert_eq!(std::fs::read(&other).unwrap(), jpeg("partial download"));
     let row = h
         .state()
         .await
@@ -5534,6 +5553,8 @@ async fn a_replacement_published_before_a_simulated_crash_is_not_downloaded_agai
         .unwrap()
         .unwrap();
     assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one v2"))));
+    assert_quiet(&h, 0).await;
+    assert_eq!(std::fs::read(&other).unwrap(), jpeg("partial download"));
 }
 
 #[tokio::test]
