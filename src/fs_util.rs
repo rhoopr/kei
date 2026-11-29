@@ -373,7 +373,7 @@ impl ConfinedPath {
         }
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(all(test, unix), target_os = "linux"))]
     pub(crate) fn create_new_regular(&self) -> std::io::Result<std::fs::File> {
         self.validate_namespace()?;
         #[cfg(unix)]
@@ -481,7 +481,7 @@ impl ConfinedPath {
         }
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn sync_parent(&self) -> std::io::Result<()> {
         #[cfg(unix)]
         {
