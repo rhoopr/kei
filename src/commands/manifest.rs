@@ -404,6 +404,12 @@ mod tests {
             ("A2", "M2", "{}".to_owned()),
             ("A3", "M3", "{}".to_owned()),
             ("A4", "M4", malformed.to_string()),
+            (
+                "A5",
+                "M5",
+                r#"{"fields":{"importedByDisplayNameEnc":5,"importedByBundleIdentifierEnc":[1]}}"#
+                    .to_owned(),
+            ),
         ] {
             db.execute(
                 "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
@@ -424,6 +430,7 @@ mod tests {
             ("A2", "2023/a2.jpg"),
             ("A3", "2023/a3.jpg"),
             ("A4", "2023/a4.jpg"),
+            ("A5", "2023/a5.jpg"),
         ] {
             db.execute(
                 "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
@@ -467,6 +474,7 @@ mod tests {
                 ),
                 ("2023/a3.jpg", None, None),
                 ("2023/a4.jpg", None, None),
+                ("2023/a5.jpg", None, None),
                 ("2023/old.jpg", None, None),
             ]
         );

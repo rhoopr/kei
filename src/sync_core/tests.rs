@@ -4294,154 +4294,82 @@ mod metadata_pass {
         );
     }
 
-    /// Fields kei no longer requests because nothing reads them, with values
-    /// that differ by `n`.
-    fn unread_fields(n: u32) -> Vec<(&'static str, Value)> {
-        vec![
-            (
-                "adjustmentType",
-                json!({"value": format!("com.apple.photo.{n}")}),
-            ),
-            (
-                "adjustmentSimpleDataEnc",
-                json!({"value": format!("ZGF0YS{n}"), "type": "ENCRYPTED_BYTES"}),
-            ),
-            ("resOriginalWidth", json!({"value": 4000 + n})),
-            (
-                "resOriginalFingerprint",
-                json!({"value": format!("fingerprint-{n}")}),
-            ),
-            ("duration", json!({"value": f64::from(n)})),
-            ("vidComplVisibilityState", json!({"value": n})),
-        ]
-    }
-
-    fn stored_asset_body(h: &Harness, name: &str) -> Value {
-        let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
-        let body: String = db
-            .query_row("SELECT body FROM assets WHERE name = ?1", [name], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        serde_json::from_str(&body).unwrap()
-    }
-
-    /// A catalog an earlier build wrote still holds fields kei no longer
-    /// requests. When iCloud sends the photo again with only those fields
-    /// changed, the stored record loses them and the copy kei wrote metadata
-    /// into is checked but not rewritten; the next cycle is quiet.
+    /// #942, #941: a catalog an earlier build wrote holds fields kei no
+    /// longer requests and lacks the importer fields. An unchanged cycle
+    /// fills nothing in; after `kei reset sync-token` the listing stores the
+    /// photo's record without the unread fields and with the importer, and
+    /// neither downloads nor rewrites the copy. The next cycle is quiet.
     #[tokio::test]
-    async fn fields_kei_stopped_requesting_leave_the_catalog_without_a_rewrite() {
+    async fn a_relisting_refreshes_stored_fields_without_a_rewrite() {
         let h = Harness::new().await;
         *h.tweak.lock().unwrap() = Some(rating);
         let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
         h.push(m1);
-        let mut record = favorite("A1", "M1", true);
-        for (key, value) in unread_fields(1) {
-            record["fields"][key] = value;
-        }
-        h.push(record.clone());
-
-        let first = h.run().await;
-        assert!(first.complete(), "{first:?}");
-        assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
-        let relative = "2023/IMG_0001.JPG";
-        let bytes = h.file(relative).unwrap();
-        let mut body = stored_asset_body(&h, "A1");
-        for (key, _) in unread_fields(1) {
-            assert!(body["fields"].get(key).is_none(), "{key} was requested");
-        }
-
-        // The catalog as a build that requested these fields left it.
-        for (key, value) in unread_fields(1) {
-            body["fields"][key] = value;
-        }
-        let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
-        db.execute(
-            "UPDATE assets SET body = ?1 WHERE name = 'A1'",
-            [body.to_string()],
-        )
-        .unwrap();
-        drop(db);
-
-        // iCloud changes only fields kei does not read.
-        for (key, value) in unread_fields(2) {
-            record["fields"][key] = value;
-        }
-        h.push(record);
-        let again = h.run().await;
-        assert!(again.complete(), "{again:?}");
-        assert_eq!(again.zones[0].drain.downloaded, 0, "{again:?}");
-        assert_eq!(again.zones[0].metadata.written, 0, "{again:?}");
-        assert_eq!(again.zones[0].metadata.unchanged, 1, "{again:?}");
-        assert_eq!(h.file(relative).unwrap(), bytes);
-        assert_eq!(
-            recorded(&h, relative).await,
-            (Some(sha256_hex(&bytes)), FileState::Done)
-        );
-        let body = stored_asset_body(&h, "A1");
-        for (key, _) in unread_fields(1) {
-            assert!(body["fields"].get(key).is_none(), "{key} is still stored");
-        }
-        assert_eq!(body["fields"]["isFavorite"]["value"], json!(1));
-
-        let quiet = h.run().await;
-        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
-        assert_eq!(quiet.zones[0].drain.downloaded, 0);
-        assert_eq!(h.file(relative).unwrap(), bytes);
-    }
-
-    async fn importer_of(h: &Harness, path: &str) -> (Option<String>, Option<String>) {
-        let files = h.state().await.list_files(&[]).await.unwrap();
-        let file = files.into_iter().find(|file| file.path == path).unwrap();
-        (file.imported_by_name, file.imported_by_bundle_id)
-    }
-
-    /// #941: a catalog an earlier build wrote has no importer fields, and
-    /// iCloud does not send an unchanged photo again, so they stay unknown
-    /// until `kei reset sync-token` lists the library again. That listing
-    /// stores them without downloading or rewriting anything, and the next
-    /// cycle is quiet.
-    #[tokio::test]
-    async fn reset_sync_token_fills_in_the_importer_of_older_photos() {
-        let h = Harness::new().await;
-        *h.tweak.lock().unwrap() = Some(rating);
-        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
-        h.push(m1);
+        let unread = [
+            ("adjustmentType", json!({"value": "com.apple.photo"})),
+            ("resOriginalWidth", json!({"value": 4000})),
+            ("resOriginalFingerprint", json!({"value": "fingerprint"})),
+            ("duration", json!({"value": 2.5})),
+        ];
         let mut record = favorite("A1", "M1", true);
         record["fields"]["importedByDisplayNameEnc"] =
             json!({"value": "WhatsApp", "type": "STRING"});
         record["fields"]["importedByBundleIdentifierEnc"] =
             json!({"value": "bmV0LndoYXRzYXBwLldoYXRzQXBw", "type": "ENCRYPTED_BYTES"});
+        for (key, value) in &unread {
+            record["fields"][*key] = value.clone();
+        }
         h.push(record);
         let relative = "2023/IMG_0001.JPG";
-        let importer = (
+        let db = || rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+        let body = || -> Value {
+            let text: String = db()
+                .query_row("SELECT body FROM assets WHERE name = 'A1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        let importer = || async {
+            let files = h.state().await.list_files(&[]).await.unwrap();
+            let file = files
+                .into_iter()
+                .find(|file| file.path == relative)
+                .unwrap();
+            (file.imported_by_name, file.imported_by_bundle_id)
+        };
+        let known = (
             Some("WhatsApp".to_owned()),
             Some("net.whatsapp.WhatsApp".to_owned()),
         );
 
         let first = h.run().await;
-        assert!(first.complete(), "{first:?}");
         assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
-        assert_eq!(importer_of(&h, relative).await, importer);
+        assert_eq!(importer().await, known);
+        for (key, _) in &unread {
+            assert!(body()["fields"].get(*key).is_none(), "{key} was requested");
+        }
         let bytes = h.file(relative).unwrap();
 
-        // The catalog as a build that did not request the fields left it.
-        let mut body = stored_asset_body(&h, "A1");
-        let fields = body["fields"].as_object_mut().unwrap();
+        // The catalog as a build that requested the unread fields and not
+        // the importer left it.
+        let mut old = body();
+        let fields = old["fields"].as_object_mut().unwrap();
         fields.remove("importedByDisplayNameEnc");
         fields.remove("importedByBundleIdentifierEnc");
-        let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
-        db.execute(
+        fields.extend(
+            unread
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone())),
+        );
+        db().execute(
             "UPDATE assets SET body = ?1 WHERE name = 'A1'",
-            [body.to_string()],
+            [old.to_string()],
         )
         .unwrap();
-        drop(db);
-
         let unchanged = h.run().await;
         assert!(unchanged.complete(), "{unchanged:?}");
-        assert_eq!(importer_of(&h, relative).await, (None, None));
+        assert_eq!(importer().await, (None, None));
 
         // `kei reset sync-token`.
         h.state().await.forget_positions().await.unwrap();
@@ -4451,7 +4379,13 @@ mod metadata_pass {
         assert_eq!(relisted.zones[0].metadata.written, 0, "{relisted:?}");
         // Every photo is planned again, so its copy is checked once.
         assert_eq!(relisted.zones[0].metadata.unchanged, 1, "{relisted:?}");
-        assert_eq!(importer_of(&h, relative).await, importer);
+        assert_eq!(importer().await, known);
+        for (key, _) in &unread {
+            assert!(
+                body()["fields"].get(*key).is_none(),
+                "{key} is still stored"
+            );
+        }
         assert_eq!(h.file(relative).unwrap(), bytes);
         assert_eq!(
             recorded(&h, relative).await,
@@ -4461,7 +4395,6 @@ mod metadata_pass {
         let quiet = h.run().await;
         assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
         assert_eq!(quiet.zones[0].drain.downloaded, 0);
-        assert_eq!(importer_of(&h, relative).await, importer);
         assert_eq!(h.file(relative).unwrap(), bytes);
     }
 

@@ -12,6 +12,7 @@ use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::download::paths;
+use crate::icloud::photos::enc::decode_stored_entry;
 use crate::icloud::photos::feed::Observation;
 
 pub(crate) const SCHEMA_VERSION: i64 = 7;
@@ -427,14 +428,14 @@ fn each_file(
     conn: &Connection,
     mut visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    // The importer fields are read from the photo record, then its master.
+    // The importer fields come from the photo record, then its master.
     let mut stmt = conn.prepare(
         "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
              f.wanted, f.last_error, f.held IS NOT NULL,
-             COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
-                      json_extract(m.body, '$.fields.importedByDisplayNameEnc')),
-             COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
-                      json_extract(m.body, '$.fields.importedByBundleIdentifierEnc'))
+             CAST(COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
+                      json_extract(m.body, '$.fields.importedByDisplayNameEnc')) AS TEXT),
+             CAST(COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
+                      json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT)
          FROM files f
          LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
          LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
@@ -454,19 +455,11 @@ fn each_file(
             wanted: row.get::<_, i64>(8)? != 0,
             last_error: row.get(9)?,
             held: row.get(10)?,
-            imported_by_name: stored_string(row.get_ref(11)?),
-            imported_by_bundle_id: stored_string(row.get_ref(12)?),
+            imported_by_name: decode_stored_entry(row.get(11)?),
+            imported_by_bundle_id: decode_stored_entry(row.get(12)?),
         })?;
     }
     Ok(())
-}
-
-/// A stored `fieldEnc` entry, as `json_extract` returns it, decoded. A value
-/// of another shape is unknown rather than an error.
-fn stored_string(value: rusqlite::types::ValueRef<'_>) -> Option<String> {
-    let text = value.as_str().ok()?;
-    let entry: serde_json::Value = serde_json::from_str(text).ok()?;
-    crate::icloud::photos::enc::decode_string_entry(&entry)
 }
 
 fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
