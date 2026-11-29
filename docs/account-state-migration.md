@@ -60,5 +60,5 @@ provider identity stops binding rather than manufacturing ownership proof.
 
 This migration does not alter checkpoint policy, authorize media deletion,
 resolve unknown source identities, or promise an atomic provider snapshot.
-Normal sync retains SQLite WAL/NORMAL durability. Migration fsync and
+Normal sync keeps SQLite in WAL mode with `synchronous=FULL`. Migration fsync and
 staging do not add a general power-loss or filesystem support guarantee.

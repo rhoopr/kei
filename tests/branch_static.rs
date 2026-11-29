@@ -569,6 +569,7 @@ fn full_test_source_package_uses_fresh_archive_and_preserves_shared_cache() {
     for script in [
         "scripts/fixtures/check-package.sh",
         "scripts/full-test/cargo_target_dir.sh",
+        "scripts/require-tests.sh",
     ] {
         write_executable(&root.join(script), &repo_file(script));
     }
@@ -606,6 +607,9 @@ else
     printf '%s\n' "$*" >> "$CALL_LOG"
     [[ "$(cat fresh-package)" == 'fresh bytes' ]]
     [[ "$CARGO_TARGET_DIR" == "$EXPECTED_TARGET/fixture-package" ]]
+    if [[ "$1" == test ]]; then
+        echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+    fi
 fi
 "#,
     );
@@ -640,9 +644,9 @@ fi
                 "package --target-dir <fresh> --allow-dirty --no-verify --offline",
                 "clean --offline --release --package kei",
                 "test --offline --release --all-features --test media_fixtures",
-                "test --offline --release --all-features --lib bundled_ -- --test-threads=1",
+                "test --offline --release --all-features --lib -- download::heif download::metadata --test-threads=1",
                 "test --offline --release --no-default-features --test media_fixtures",
-                "test --offline --release --no-default-features --lib bundled_ -- --test-threads=1",
+                "test --offline --release --no-default-features --lib -- download::heif download::metadata --test-threads=1",
             ]
         );
         assert_eq!(std::fs::read_to_string(&sibling).unwrap(), "retain sibling");
@@ -882,6 +886,25 @@ fn safety_contract_checker_rejects_missing_links() {
     }
 }
 
+#[test]
+fn scripted_test_filters_go_through_the_zero_match_guard() {
+    let justfile = repo_file("justfile");
+    assert!(
+        justfile.contains("scripts/require-tests.sh cargo test \"$mode\""),
+        "`just test PATTERN` must reject a pattern that runs no test"
+    );
+    let package = repo_file("scripts/fixtures/check-package.sh");
+    for line in package.lines().filter(|line| line.contains("cargo test")) {
+        assert!(
+            line.trim_start()
+                .starts_with("\"$require_tests\" cargo test"),
+            "package check runs a filtered test without the guard: {line}"
+        );
+    }
+    let scenarios = repo_file("scripts/test-scenarios/lib.sh");
+    assert!(scenarios.contains("require-tests.sh\" \"$cargo_bin\" test"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn scenario_runner_rejects_filters_that_match_no_tests() {
@@ -891,13 +914,13 @@ fn scenario_runner_rejects_filters_that_match_no_tests() {
         &cargo_stub,
         r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ " $* " == *" list_failure "* ]]; then exit 23; fi
-if [[ " $* " == *" --list "* ]]; then
-  if [[ " $* " == *" known_filter "* || " $* " == *" run_failure "* ]]; then
-    echo "module::known_filter: test"
-  fi
-elif [[ " $* " == *" run_failure "* ]]; then
-  exit 23
+if [[ " $* " == *" run_failure "* ]]; then exit 23; fi
+if [[ " $* " == *" known_filter "* ]]; then
+  echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.01s"
+elif [[ " $* " == *" ignored_only "* ]]; then
+  echo "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 4 filtered out; finished in 0.01s"
+else
+  echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s"
 fi
 "#,
     );
@@ -925,15 +948,19 @@ fi
     );
 
     assert_eq!(run_filter("").status.code(), Some(2));
-    assert_eq!(run_filter("list_failure").status.code(), Some(1));
     assert_eq!(run_filter("run_failure").status.code(), Some(23));
+    assert_eq!(
+        run_filter("ignored_only").status.code(),
+        Some(2),
+        "a filter that selects only ignored tests runs nothing"
+    );
 
     let missing = run_filter("missing_filter");
     assert_eq!(missing.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&missing.stderr);
     assert!(
-        stderr.contains("no tests matched target=lib filter=missing_filter"),
-        "zero-match failure should identify the target and filter: {stderr}"
+        stderr.contains("require-tests: no tests ran for:") && stderr.contains("missing_filter"),
+        "zero-match failure should identify the command and filter: {stderr}"
     );
 
     let list = Command::new("bash")
@@ -2759,6 +2786,10 @@ fn full_test_offline_dispatch_preserves_features_and_checks_scenario_filters() {
     std::fs::create_dir_all(&scripts).unwrap();
     std::fs::create_dir(&bin).unwrap();
     std::fs::write(root.join("justfile"), repo_file("justfile")).unwrap();
+    write_executable(
+        &root.join("scripts/require-tests.sh"),
+        &repo_file("scripts/require-tests.sh"),
+    );
     let mut catalog = String::new();
     for entry in std::fs::read_dir(repo_path("scripts/test-scenarios")).unwrap() {
         let entry = entry.unwrap();
@@ -2787,6 +2818,10 @@ fi
 if [[ "$call" == *--list ]]; then
     [[ "${EMPTY_CATALOG:-0}" != 1 ]] || exit 0
     cat "$CATALOG"
+elif [[ "$call" == *removed_test* ]]; then
+    echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s"
+else
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
 fi
 "#,
     );
@@ -2866,12 +2901,13 @@ fi
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!calls.is_empty());
-    assert_eq!(calls.len() % 2, 0);
-    for pair in calls.chunks_exact(2) {
-        assert_eq!(pair[0], format!("{}\t--\t--list", pair[1]));
-        assert!(!pair[1].contains("--features"));
+    for call in &calls {
+        // Each scenario filter is one guarded run; require-tests.sh rejects
+        // a filter that runs nothing, so no separate listing call is needed.
+        assert!(!call.ends_with("--list"), "unexpected listing: {call}");
+        assert!(!call.contains("--features"));
     }
-    let first_run = &calls[1];
+    let first_run = &calls[0];
     let (output, failed_calls) = run(&["test", "scenarios"], first_run, false);
     assert!(!output.status.success());
     assert_eq!(failed_calls.last(), Some(first_run));
@@ -2886,6 +2922,16 @@ fi
     let (output, _) = run(&["test", "offline"], "", false);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("filter=removed_test"));
+    let (output, _) = run(&["test", "scenarios"], "", false);
+    assert!(
+        !output.status.success(),
+        "a run that selects nothing must fail"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("require-tests: no tests ran for:") && stderr.contains("removed_test"),
+        "{stderr}"
+    );
     std::fs::write(&scenario, original).unwrap();
     for body in ["#!/bin/bash\nexit 23\n", "#!/bin/bash\nexit 0\n"] {
         write_executable(&scripts.join("list.sh"), body);
