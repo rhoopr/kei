@@ -101,9 +101,14 @@ pub(crate) async fn bind(state: &State, key: &str, provider: Option<&str>) -> an
     Ok(())
 }
 
+/// The provider identity the state is bound to, if a sync has signed in.
+pub(super) async fn bound_provider(state: &State) -> anyhow::Result<Option<String>> {
+    state.get_kv(PROVIDER_KEY).await
+}
+
 /// Refuse state bound to another account. An authenticated owner binds its
 /// provider identity the first time it opens state that lacks one.
-async fn check(state: &State, owner: &AccountOwner) -> anyhow::Result<()> {
+pub(super) async fn check(state: &State, owner: &AccountOwner) -> anyhow::Result<()> {
     let key = state.get_kv(ACCOUNT_KEY).await?;
     if key.as_deref() != Some(owner.key()) {
         return Err(StateError::AccountOwnerMismatch.into());

@@ -27,8 +27,8 @@ The state lives in `<account>.sync.db` next to the account's old state file.
 | `albums` | Album ID, current name, parent, whether it is a folder, deleted, and the folder fixed at first use. |
 | `memberships` | One row per album relation: album, asset, present or departed. |
 | `smart_members` | Members of the queried smart folders, replaced each cycle. |
-| `imported` | Copies carried over from the previous engine that no row has taken over yet. Emptied when the upgrade finishes. |
-| `leftovers` | Files the previous engine saved that no row took over, still on disk when the upgrade finished. Report only; dismissed by `reset leftovers`. |
+| `imported` | Copies carried over from the previous engine, or by `reset state`, that no row has taken over yet. Emptied when the upgrade or reset finishes. |
+| `leftovers` | Carried-over copies no row took over, still on disk when the upgrade or reset finished. Report only; dismissed by `reset leftovers`. |
 | `files` | One row per local copy: asset, rendition, album or unfiled, the primary-naming slot it fills, relative path, iCloud checksum and size, recorded SHA-256, state (pending, adopt, done, failed, modified), whether it is still wanted, attempts, last error and when a failed copy is next tried. A receipt holds the bytes kei is about to publish over the copy, so a restart can tell kei's own replacement or metadata write from a local edit. Metadata bookkeeping: the downloaded bytes' SHA-256, whether metadata needs a check, the last payload hash, and the embedded fields kei owns. |
 | `runs` | One row per cycle for status and reports. |
 | `kv` | Small settings: the bound account, the download folder, the planning and metadata config fingerprints, which queried smart folders have been read, and which zones owe a listing after indexing. |
@@ -93,7 +93,7 @@ Every command that reads state uses `src/sync_core/access.rs`. It resolves `<acc
 | `verify` | Checks every saved copy exists; `--checksums` compares it with its recorded SHA-256. Paths are under the configured download folder, or without a config the folder the last sync recorded. |
 | `manifest` | Exports every copy row as JSON or CSV: library, photo, version, relative path, album, size, SHA-256, state and whether it is still selected. |
 | `reconcile` | Uses the configured download folder, or without one the folder the last sync recorded, as `verify` does. Owes again every saved, selected copy whose file is missing (`--dry-run` only lists them). `--inspect-path` prints a copy's fingerprint; `--confirm-damage` owes it again so the next sync replaces exactly those bytes. |
-| `reset state` | Deletes the previous and current state files after checking ownership of each. |
+| `reset state` | Starts the state over after checking ownership of the previous and current state files. The new state keeps the account binding, the download folder, the leftover list and the saved copies kei recorded, carried over as after an upgrade; everything iCloud reported, every position and every album folder is forgotten. The next sync takes over a carried-over copy in its photo's planned folder whatever its name, and once a cycle lists every library the rest become leftovers. When only a previous release's state exists, its copies are read against the configured download folder; without one, the file is deleted and nothing is kept. The new state is built under its own name and renamed over the current file. |
 | `reset leftovers` | Forgets the leftover list. The files stay. |
 | `reset sync-token` | Forgets every library's position, so the next sync lists each again. Saved copies stay. |
 | `import-existing` | Runs one cycle that adopts local files at planned paths with the expected size and downloads nothing. `--dry-run` plans into a scratch copy of the current state, as `sync --dry-run` does, and reports matches without writing state. |

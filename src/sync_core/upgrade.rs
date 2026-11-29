@@ -18,6 +18,9 @@ use super::state::{ImportedCopy, State};
 
 /// `kv` key naming the old state file while its cleanup is pending.
 const LEGACY_KEY: &str = "legacy_state";
+/// `kv` key set while copies `kei reset state` carried over wait to be
+/// taken over.
+const RESET_KEY: &str = "reset_carried";
 const BUNDLE_PREFIX: &str = ".kei-schema-backup-";
 const BUNDLE_MEMBERS: [&str; 5] = [
     "manifest.json",
@@ -93,26 +96,34 @@ pub(crate) async fn prepare(
 /// What finishing the upgrade removed and left behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Finished {
+    /// The previous release's state file was removed.
+    pub(crate) removed_previous: bool,
     /// Bytes of the old state file, its companions and backups.
     pub(crate) freed: u64,
-    /// Files the previous release saved that no copy took over. They stay
-    /// on disk, and `kei status` lists them until they are dismissed.
+    /// Files the previous release saved, or that `kei reset state` carried
+    /// over, that no copy took over. They stay on disk, and `kei status`
+    /// lists them until they are dismissed.
     pub(crate) leftovers: u64,
 }
 
 /// After a cycle that listed every zone completely, delete the old state
-/// file, its companions and its schema backups, and record which of its
-/// copies nothing took over. Returns `None` when no cleanup was pending.
+/// file, its companions and its schema backups, and record which of the
+/// carried-over copies nothing took over. Returns `None` when no cleanup
+/// was pending.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
 // The caller runs this only after a cycle in which every zone listed to the
 // end without error; the new state was integrity-checked before it was used.
 pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Option<Finished>> {
-    let Some(legacy) = state.get_kv(LEGACY_KEY).await? else {
+    let legacy = state.get_kv(LEGACY_KEY).await?.map(PathBuf::from);
+    let reset = state.get_kv(RESET_KEY).await?.is_some();
+    if legacy.is_none() && !reset {
         return Ok(None);
-    };
-    let legacy = PathBuf::from(legacy);
-    let mut freed = remove_sqlite_files(&legacy).await?;
-    freed += remove_backups(&legacy).await?;
+    }
+    let mut freed = 0;
+    if let Some(legacy) = &legacy {
+        freed += remove_sqlite_files(legacy).await?;
+        freed += remove_backups(legacy).await?;
+    }
     // Only a file still there is worth reporting; a missing one has nothing
     // to clean up.
     let mut on_disk = Vec::new();
@@ -126,7 +137,130 @@ pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Op
     }
     let leftovers = state.retire_imported(on_disk).await?;
     state.delete_kv(LEGACY_KEY).await?;
-    Ok(Some(Finished { freed, leftovers }))
+    state.delete_kv(RESET_KEY).await?;
+    Ok(Some(Finished {
+        removed_previous: legacy.is_some(),
+        freed,
+        leftovers,
+    }))
+}
+
+/// What `kei reset state` kept for the next sync.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResetReport {
+    /// Saved copies handed to the new state. The next sync takes over each
+    /// one still in its photo's planned folder, as after an upgrade.
+    pub(crate) carried: u64,
+    /// Files already listed as leftovers, still listed.
+    pub(crate) leftovers: u64,
+    /// Only a previous release's state existed and no download folder is
+    /// configured, so its copies could not be read and were not kept.
+    pub(crate) previous_not_read: bool,
+}
+
+/// Start the account's state over, keeping the record of saved copies
+/// (#1168).
+///
+/// Everything iCloud reported, every saved position and every album
+/// folder is forgotten, so the next sync lists every library again. The
+/// saved copies kei recorded, and the leftover list, go into the new state
+/// as carried-over copies, the way an upgrade hands over the previous
+/// release's. The next sync takes over a copy still in its photo's planned
+/// folder whatever its name, and after a cycle that lists every zone, the
+/// rest are listed as leftovers. A previous release's state is read first
+/// when it is the only state, which needs `directory`.
+///
+/// The new state is built and checked under its own name, then renamed
+/// over the current file. Until that rename the current state is unchanged.
+pub(crate) async fn reset(
+    location: &super::access::Location,
+    owner: &AccountOwner,
+    directory: Option<&Path>,
+) -> anyhow::Result<ResetReport> {
+    super::access::check_existing(location, owner).await?;
+    if !exists(&location.current).await? {
+        if !exists(&location.legacy).await? {
+            return Ok(ResetReport::default());
+        }
+        let Some(directory) = directory else {
+            super::access::delete(location, owner).await?;
+            return Ok(ResetReport {
+                previous_not_read: true,
+                ..ResetReport::default()
+            });
+        };
+        prepare(&location.legacy, &location.current, owner, directory).await?;
+    }
+
+    let old = State::open(&location.current).await?;
+    super::access::check(&old, owner).await?;
+    let provider = super::access::bound_provider(&old).await?;
+    let recorded_directory = super::recorded_directory(&old).await?;
+    // A saved copy comes first: its path cannot also be a carried-over one,
+    // and the insert keeps the first copy of a path.
+    let mut copies = old.saved_copies().await?;
+    copies.extend(old.list_imported().await?);
+    let leftovers = old.leftover_records().await?;
+    old.close().await?;
+
+    let building = resetting_path(&location.current);
+    remove_sqlite_files(&building).await?;
+    let state = State::open(&building).await?;
+    super::access::bind(&state, owner.key(), provider.as_deref()).await?;
+    let carried = state.insert_imported(copies).await?;
+    let leftovers = state.insert_leftovers(leftovers).await?;
+    if let Some(recorded) = recorded_directory {
+        state
+            .set_kv(super::DIRECTORY_KEY, &recorded.to_string_lossy())
+            .await?;
+    }
+    if carried > 0 {
+        state.set_kv(RESET_KEY, "1").await?;
+    }
+    state.validate().await?;
+    state.close().await?;
+
+    // Closing folded the current state's log into its file, so only the file
+    // is left to replace. A stale log beside it would be read as the new
+    // file's, so the companions go first.
+    remove_sqlite_files(&location.legacy).await?;
+    remove_companions(&location.current).await?;
+    tokio::fs::rename(&building, &location.current)
+        .await
+        .with_context(|| {
+            format!(
+                "Could not install reset state at {}",
+                location.current.display()
+            )
+        })?;
+    crate::fs_util::fsync_parent_dir_async(&location.current).await?;
+    Ok(ResetReport {
+        carried,
+        leftovers,
+        previous_not_read: false,
+    })
+}
+
+fn resetting_path(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".resetting");
+    PathBuf::from(name)
+}
+
+/// Remove a SQLite file's `-wal`, `-shm` and `-journal` companions.
+async fn remove_companions(path: &Path) -> anyhow::Result<()> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let file = PathBuf::from(name);
+        match tokio::fs::symlink_metadata(&file).await {
+            Ok(meta) if meta.is_file() => tokio::fs::remove_file(&file).await?,
+            Ok(_) => anyhow::bail!("{} is not a regular file", file.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 /// The files the upgrade left over that are still on disk under

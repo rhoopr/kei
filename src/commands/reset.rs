@@ -8,9 +8,11 @@ use crate::cli;
 use crate::config;
 use crate::state::db::account::AccountOwner;
 use crate::sync_core::access::{self, Location};
+use crate::sync_core::upgrade;
 
-/// Run the reset-state command: delete the account's state, previous and
-/// current, after checking it belongs to this account.
+/// Run the reset-state command: start the account's state over after
+/// checking it belongs to this account. The record of saved copies is kept,
+/// so the next sync takes them over instead of downloading them again.
 pub(crate) async fn run_reset_state(
     yes: bool,
     globals: &config::GlobalArgs,
@@ -29,6 +31,9 @@ pub(crate) async fn run_reset_state(
     }
     let owner = AccountOwner::configured(&username, domain.as_str());
     access::check_existing(&location, &owner).await?;
+    let directory = super::download_directory(toml);
+    // A previous release's state is read against the download folder.
+    let keeps_copies = location.current.exists() || directory.is_some();
 
     if !yes {
         use std::io::Write;
@@ -38,13 +43,23 @@ pub(crate) async fn run_reset_state(
                 cli::command_for_config("reset state", globals.config_source.recovery_path())
             );
         }
-        println!("This will delete the state database at:");
+        println!("This will start over the state database at:");
         for path in [&location.current, &location.legacy] {
             if path.exists() {
                 println!("  {}", path.display());
             }
         }
         println!();
+        println!("The next sync lists every library again.");
+        if keeps_copies {
+            println!(
+                "The list of saved files is kept, so the next sync takes them over instead of downloading them again."
+            );
+        } else {
+            println!(
+                "The previous release's list of saved files is not kept: set [download].directory to keep it."
+            );
+        }
         print!("Are you sure? [y/N] ");
         std::io::stdout().flush()?;
 
@@ -56,8 +71,19 @@ pub(crate) async fn run_reset_state(
         }
     }
 
-    access::delete(&location, &owner).await?;
-    println!("State database deleted.");
+    let report = upgrade::reset(&location, &owner, directory.as_deref()).await?;
+    if report.previous_not_read {
+        println!(
+            "State database deleted. The previous release's list of saved files was not kept, because no download directory is configured."
+        );
+        return Ok(());
+    }
+    println!(
+        "State database reset. {} saved file{} kept for the next sync to take over; any it does not take over are listed by `{}`.",
+        report.carried,
+        if report.carried == 1 { " is" } else { "s are" },
+        cli::command_for_config("status --leftovers", globals.config_source.recovery_path())
+    );
     Ok(())
 }
 

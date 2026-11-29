@@ -261,6 +261,17 @@ pub(crate) struct ImportedCopy {
     pub(crate) source_sha: Option<String>,
 }
 
+/// A row of the leftover list as stored, carried as is into the new state
+/// by `kei reset state`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftoverRecord {
+    pub(crate) path: String,
+    pub(crate) zone: String,
+    pub(crate) rendition: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: Option<String>,
+}
+
 /// A file the previous release saved that no copy took over after the
 /// upgrade. It stays on disk; kei no longer tracks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1191,6 +1202,109 @@ impl State {
                     })
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Every saved copy whose bytes kei recorded, as a carried-over copy for
+    /// new state to take over (#1168). Only finished copies count: an owed
+    /// row's checksum already names a version its file does not hold.
+    pub(crate) async fn saved_copies(&self) -> anyhow::Result<Vec<ImportedCopy>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, zone, asset, rendition, size, sha256, checksum, source_sha FROM files
+                 WHERE state = 'done' AND sha256 IS NOT NULL ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(
+                    |(path, zone, master, rendition, size, sha256, checksum, source_sha)| {
+                        Ok(ImportedCopy {
+                            path,
+                            zone,
+                            master,
+                            rendition,
+                            size: u64::try_from(size)?,
+                            sha256,
+                            checksum,
+                            source_sha,
+                        })
+                    },
+                )
+                .collect()
+        })
+        .await
+    }
+
+    /// The leftover list as stored, whether or not a row claims a path.
+    pub(crate) async fn leftover_records(&self) -> anyhow::Result<Vec<LeftoverRecord>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, zone, rendition, size, sha256 FROM leftovers ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(path, zone, rendition, size, sha256)| {
+                    Ok(LeftoverRecord {
+                        path,
+                        zone,
+                        rendition,
+                        size: u64::try_from(size)?,
+                        sha256,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Add rows to the leftover list. Existing rows with the same path are
+    /// kept. Returns the number added.
+    pub(crate) async fn insert_leftovers(
+        &self,
+        leftovers: Vec<LeftoverRecord>,
+    ) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut inserted = 0u64;
+            for leftover in leftovers {
+                inserted += u64::try_from(tx.execute(
+                    "INSERT OR IGNORE INTO leftovers (path, zone, rendition, size, sha256)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        leftover.path,
+                        leftover.zone,
+                        leftover.rendition,
+                        i64::try_from(leftover.size)?,
+                        leftover.sha256
+                    ],
+                )?)?;
+            }
+            tx.commit()?;
+            Ok(inserted)
         })
         .await
     }
