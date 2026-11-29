@@ -144,6 +144,9 @@ bitflags = "2"
 
 # Misc
 url = "2"
+# NFC normalisation for the key new paths are compared by (#1048). Already
+# in the tree through `url`'s IDNA support; the version matches Cargo.lock.
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 dirs = "6"
 async-trait = "0.1"
 

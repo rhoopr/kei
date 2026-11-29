@@ -69,11 +69,11 @@ kei takes an exclusive lock on `<account>.lock` in the data directory while a sy
 
 ### Names, case and Unicode
 
-kei writes names as iCloud sends them, after removing characters that are not allowed in file names. It does not change Unicode normalization. Album folders compare without case, so two albums whose names differ only in case get different folders. File paths compare exactly.
+kei writes names as iCloud sends them, after removing characters that are not allowed in file names. It does not change Unicode normalization. On every platform, new file paths and album folders compare by a key: the name in Unicode NFC, lower-cased and simply case-folded. Two photos or albums whose names differ only by case or Unicode form get different names, the later one with a collision suffix. Paths already saved keep their names, even when two of them share a key.
 
 | Tier | What holds |
 |------|------------|
-| Supported | On a case-sensitive filesystem (ext4, xfs, btrfs, ZFS by default), names that differ only in case or normalization are different files. On a case-insensitive filesystem (APFS and NTFS by default), they are the same file: when kei plans the second name and finds the first file there, a file of a different size is left alone and the copy gets a suffixed name, and a file of the same size is taken over as that copy. APFS also treats different normalizations of a name as one name. |
+| Supported | On a case-sensitive filesystem (ext4, xfs, btrfs, ZFS by default), names that differ only in case or normalization are different files. On a case-insensitive filesystem (APFS and NTFS by default), they are the same file, and APFS also treats different normalizations of a name as one name. Because new names never share a key, two new copies are never given one file on either kind. A file already at a new copy's name with the expected size is taken over only when the folder lists it under that exact spelling; otherwise it is left alone and the copy gets the next suffixed name. |
 | Unverified | SMB shares, exFAT and FAT are usually case-insensitive, with the same results. Some servers and FUSE layers change normalization when they store a name. Moving a backup between filesystems with different rules can make saved copies look missing to `kei reconcile`. |
 | Unsupported | Not applicable. |
 
