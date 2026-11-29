@@ -476,6 +476,16 @@ fn log_report(report: &CycleReport) {
              backed up. Add it with [filters] libraries = [\"all\"] in the config file."
         );
     }
+    if report.unselected_imported > 0 {
+        tracing::warn!(
+            copies = report.unselected_imported,
+            "Some copies the previous release saved are in a library that is not selected, so \
+             they are no longer synced. Earlier releases saved selected albums and smart folders \
+             from every library; this release uses only the libraries in [filters] libraries. \
+             The files stay on disk. To keep syncing them, select that library, for example \
+             libraries = [\"all\"]; `kei list libraries` shows the libraries."
+        );
+    }
     let c = report.completeness;
     tracing::info!(
         saved = c.done,

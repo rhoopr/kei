@@ -1585,6 +1585,27 @@ impl State {
         .await
     }
 
+    /// Copies carried over from the previous state, recorded under a zone
+    /// outside `zones`, that no planned copy has taken over.
+    pub(crate) async fn imported_outside(&self, zones: Vec<String>) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let mut stmt = conn.prepare("SELECT zone, COUNT(*) FROM imported GROUP BY zone")?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut outside = 0u64;
+            for (zone, count) in rows {
+                if !zones.contains(&zone) {
+                    outside += u64::try_from(count)?;
+                }
+            }
+            Ok(outside)
+        })
+        .await
+    }
+
     pub(crate) async fn completeness(&self) -> anyhow::Result<Completeness> {
         self.with(|conn| {
             let mut out = Completeness::default();

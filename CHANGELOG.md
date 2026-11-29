@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The first sync after an upgrade warned when copies the previous state recorded were in a library `[filters].libraries` did not select, with their count. Earlier releases saved selected albums and smart folders from every library, so those copies stopped syncing while the cycle still reported complete. The count waited until every selected library had been listed and planned, so a copy a selected library took over was not counted. The files stayed on disk, and selecting the library took them over without downloading them again ([#1074](https://github.com/rhoopr/kei/issues/1074)).
+
 ### Changed
 
 - Since beta.4, albums and smart folders were saved only from the libraries `[filters].libraries` selected. Earlier releases looked for named albums and smart folders in every library, so `libraries = ["shared"]` with `smart_folders = ["Hidden"]` also saved the personal library's Hidden photos; beta.4 stopped saving them, and the cycle still reported complete. The [upgrade checklist](docs/upgrade.md), the [icloudpd migration guide](docs/migration-from-icloudpd.md) and `example.config.toml` now say so. Set `libraries = ["all"]` to keep both libraries.

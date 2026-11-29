@@ -3971,6 +3971,120 @@ async fn an_upgrade_takes_over_a_copy_recorded_under_another_zone_in_the_same_fo
     assert_eq!(snapshot(&photos), before);
 }
 
+/// #1074: earlier releases saved selected smart folders from every
+/// library, so an upgrade can carry over copies from a library that is not
+/// selected. They are counted, and selecting the library takes them over.
+#[tokio::test]
+async fn copies_carried_over_from_an_unselected_library_are_counted_until_it_is_selected() {
+    let h = Harness::new().await;
+    *h.zones.lock().unwrap() = vec![SHARED.into()];
+    let personal = h.master("M1", "IMG_0001.JPG", &jpeg("personal")).await;
+    let personal_checksum = checksum_of(&personal);
+    h.push(personal);
+    h.push(asset("A1", "M1"));
+    // A Shared Library photo the old state recorded under the personal
+    // library: the Shared Library's plan takes it over, so it is not counted.
+    let shared = h.master("MS1", "IMG_9999.JPG", &jpeg("shared")).await;
+    let shared_checksum = checksum_of(&shared);
+    h.push_to(SHARED, shared);
+    h.push_to(SHARED, asset("S1", "MS1"));
+    write_files(
+        &h,
+        &[
+            ("2023/IMG_0001.JPG", jpeg("personal")),
+            ("2023/IMG_9999.JPG", jpeg("shared")),
+        ],
+    );
+    let photos = h.photos();
+    let import = upgrade_from(
+        &h,
+        &[
+            (
+                "PrimarySync",
+                "A1",
+                photos.join("2023/IMG_0001.JPG"),
+                jpeg("personal"),
+                personal_checksum,
+            ),
+            (
+                "PrimarySync",
+                "S1",
+                photos.join("2023/IMG_9999.JPG"),
+                jpeg("shared"),
+                shared_checksum,
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(import.imported, 2);
+    let before = snapshot(&photos);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    assert_eq!(report.unselected_imported, 1);
+    assert_eq!(snapshot(&photos), before, "no file was added or changed");
+
+    h.zones.lock().unwrap().insert(0, "PrimarySync".into());
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 2);
+    assert_eq!(report.unselected_imported, 0);
+    assert_eq!(snapshot(&photos), before);
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.unselected_imported, 0);
+    assert_eq!(snapshot(&photos), before);
+}
+
+/// A copy recorded under an unselected library may still be taken over by
+/// a selected one, so nothing is counted until every selected library has
+/// been planned.
+#[tokio::test]
+async fn carried_over_copies_are_not_counted_before_every_selected_library_is_planned() {
+    let h = Harness::new().await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    let checksum = checksum_of(&record);
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    // Two more records make the listing two pages long.
+    h.push(album("AL1", "One"));
+    h.push(album("AL2", "Two"));
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("one"))]);
+    let photos = h.photos();
+    upgrade_from(
+        &h,
+        &[(
+            SHARED,
+            "A1",
+            photos.join("2023/IMG_0001.JPG"),
+            jpeg("one"),
+            checksum,
+        )],
+    )
+    .await;
+
+    let cancel = CancellationToken::new();
+    h.world.0.lock().unwrap().cancel_after_pages = Some((1, cancel.clone()));
+    let report = h.run_with(&cancel).await;
+    assert!(!report.zones[0].caught_up);
+    assert_eq!(report.unselected_imported, 0);
+    h.world.0.lock().unwrap().cancel_after_pages = None;
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    assert_eq!(report.unselected_imported, 0);
+}
+
 /// #1146: albums that share a name never share a folder, whatever the case.
 #[tokio::test]
 async fn albums_with_the_same_name_get_their_own_folders() {
