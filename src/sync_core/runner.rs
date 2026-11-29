@@ -66,6 +66,12 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         let report = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await?;
         log_report(&report);
         publish(&run, &state, &report, started.elapsed(), &mut health).await;
+        if config.watch.interval.is_none()
+            && !run.shutdown.is_cancelled()
+            && let Some(error) = cycle_failure(&report)
+        {
+            return Err(error);
+        }
         if report.session_expired && !run.shutdown.is_cancelled() {
             if let Some(metrics) = run.metrics {
                 metrics.record_session_expiration();
@@ -149,8 +155,8 @@ async fn publish(
 ) {
     let config = run.config;
     let interrupted = run.shutdown.is_cancelled();
-    let error = report.zones.iter().find_map(|zone| zone.error.clone());
-    let ok = !interrupted && error.is_none() && report.completeness.failed == 0;
+    let status = cycle_status(report, interrupted);
+    let ok = status == "success";
     let assets_seen = match state.asset_count().await {
         Ok(count) => count,
         Err(error) => {
@@ -203,13 +209,6 @@ async fn publish(
         metrics.update(&stats, health).await;
         metrics.update_db_stats(&report.completeness, assets_seen);
     }
-    let status = if interrupted {
-        "interrupted"
-    } else if ok {
-        "success"
-    } else {
-        "partial_failure"
-    };
     if let Some(path) = &config.report.json {
         let failed = state
             .list_files(&[super::state::FileState::Failed])
@@ -398,6 +397,30 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
         ),
         refresh_metadata: config.runtime.refresh_metadata,
     }
+}
+
+/// The cycle's `status` in the JSON report and support history.
+pub(super) fn cycle_status(report: &CycleReport, interrupted: bool) -> &'static str {
+    if interrupted {
+        "interrupted"
+    } else if report.stopped.is_some()
+        || report.zones.iter().any(|zone| zone.error.is_some())
+        || report.completeness.failed > 0
+    {
+        "partial_failure"
+    } else {
+        "success"
+    }
+}
+
+/// A cycle kei could not run, such as one stopped because the download
+/// folder looks unmounted, fails a one-time sync with exit status 1, ahead
+/// of [`exit_problem`]: no library was read, so the run is not partial.
+pub(super) fn cycle_failure(report: &CycleReport) -> Option<anyhow::Error> {
+    report
+        .stopped
+        .as_ref()
+        .map(|problem| anyhow::anyhow!("{problem}"))
 }
 
 /// Why a one-shot sync exits unsuccessfully, if it does: a library that

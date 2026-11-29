@@ -220,50 +220,14 @@ fn filesystem(raw_directory: Option<&str>) -> Value {
     #[cfg(target_os = "linux")]
     let mut result = result;
     #[cfg(target_os = "linux")]
-    if let Some(bytes) = read_bytes(Path::new("/proc/self/mountinfo"), 256 * 1024)
-        && let Ok(text) = std::str::from_utf8(&bytes)
+    if let Some((fstype, read_only)) = crate::fs_util::linux_mount(&directory)
+        && let Some(map) = result.as_object_mut()
     {
-        let mut longest = 0;
-        for line in text.lines() {
-            let Some((left, right)) = line.split_once(" - ") else {
-                continue;
-            };
-            let columns: Vec<_> = left.split_whitespace().collect();
-            let Some(mount) = columns.get(4) else {
-                continue;
-            };
-            let mount = mount
-                .replace("\\040", " ")
-                .replace("\\011", "\t")
-                .replace("\\134", "\\");
-            if !directory.starts_with(&mount) || mount.len() < longest {
-                continue;
-            }
-            longest = mount.len();
-            let family = match right.split_whitespace().next() {
-                Some("ext4" | "ext3" | "ext2") => "ext",
-                Some("btrfs") => "btrfs",
-                Some("xfs") => "xfs",
-                Some("zfs") => "zfs",
-                Some("nfs" | "nfs4") => "nfs",
-                Some("cifs" | "smb3") => "smb",
-                Some("fuse" | "fuseblk" | "fuse.sshfs" | "fuse.rclone") => "fuse",
-                Some("overlay") => "overlay",
-                Some("tmpfs") => "memory",
-                _ => "other",
-            };
-            if let Some(map) = result.as_object_mut() {
-                map.insert("family".into(), json!(family));
-                map.insert(
-                    "mount_read_only".into(),
-                    json!(
-                        columns
-                            .get(5)
-                            .is_some_and(|v| v.split(',').any(|v| v == "ro"))
-                    ),
-                );
-            }
-        }
+        map.insert(
+            "family".into(),
+            json!(crate::fs_util::filesystem_family(&fstype)),
+        );
+        map.insert("mount_read_only".into(), json!(read_only));
     }
     result
 }

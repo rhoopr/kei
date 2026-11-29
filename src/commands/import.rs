@@ -137,6 +137,9 @@ pub(crate) async fn run_import_existing(
     let client = shared_session.read().await.download_client().clone();
     let report =
         crate::sync_core::run_cycle(&state, &libraries, &core, &client, &shutdown_token).await?;
+    if let Some(problem) = &report.stopped {
+        anyhow::bail!("{problem}");
+    }
     if let Some(zone) = report
         .zones
         .iter()

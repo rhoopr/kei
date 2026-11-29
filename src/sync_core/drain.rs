@@ -545,7 +545,9 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
     } = job;
     let path = config.directory.join(&row.path);
     let parent_ready = match path.parent() {
-        Some(parent) => tokio::fs::create_dir_all(parent).await,
+        // New folders are synced into their parents, so a power loss
+        // cannot drop a folder whose file was synced and marked saved.
+        Some(parent) => crate::fs_util::create_dir_all_durable_async(parent).await,
         None => Ok(()),
     };
     let result = match parent_ready {

@@ -6225,3 +6225,264 @@ async fn a_reset_during_an_upgrade_leaves_the_backups_for_the_first_full_listing
     assert!(finished.removed_previous);
     assert!(!bundle.exists());
 }
+
+/// Twenty photos, planned in name order, so the sample has rows to spread across.
+async fn twenty_photos(h: &Harness) {
+    for index in 1..=20 {
+        let file = format!("IMG_{index:04}.JPG");
+        let record = h
+            .master(
+                &format!("M{index:02}"),
+                &file,
+                &jpeg(&format!("photo {index}")),
+            )
+            .await;
+        h.push(record);
+        h.push(asset(&format!("A{index:02}"), &format!("M{index:02}")));
+    }
+}
+
+/// Owner of the harness's state, as the startup check reads it.
+async fn bound_location(h: &Harness) -> (access::Location, AccountOwner) {
+    let owner = AccountOwner::configured("me@example.invalid", "com");
+    let state = h.state().await;
+    access::bind(&state, owner.key(), None).await.unwrap();
+    state.close().await.unwrap();
+    let location = access::Location {
+        legacy: h.root.path().join("state.db"),
+        current: h.root.path().join("state.sync.db"),
+    };
+    (location, owner)
+}
+
+fn entries(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The folder stop fails the cycle as a whole: health and the JSON report
+/// count it as a failure, and a one-time sync exits 1 ("kei could not run
+/// the cycle"). No library carries the error, so it is not reported as a
+/// library that could not be read, and no library is caught up.
+fn assert_cycle_failed(report: &CycleReport, problem: &str) {
+    assert!(
+        report
+            .zones
+            .iter()
+            .all(|zone| zone.error.is_none() && !zone.caught_up),
+        "{report:?}"
+    );
+    assert_eq!(report.health_problem().as_deref(), Some(problem));
+    assert!(!report.complete());
+    assert_eq!(
+        super::runner::cycle_status(report, false),
+        "partial_failure"
+    );
+    let failure = super::runner::cycle_failure(report).expect("the cycle failed");
+    assert_eq!(failure.to_string(), problem);
+    assert_eq!(crate::classify_exit_error(&failure).exit_code(), 1);
+}
+
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_missing_folder_stops_the_cycle() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    // The share is unmounted, and its mount point is gone with it.
+    let away = h.root.path().join("unmounted");
+    std::fs::rename(h.photos(), &away).unwrap();
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+
+    let (location, owner) = bound_location(&h).await;
+    let before_start =
+        super::unmounted_folder_before_start(location.clone(), owner.clone(), h.photos())
+            .await
+            .expect("startup sees the missing folder");
+    assert!(before_start.contains("is missing"), "{before_start}");
+
+    let report = h.run().await;
+    let error = report.stopped.clone().unwrap();
+    assert!(error.contains("is missing"), "{error}");
+    assert!(error.contains("2 saved copies"), "{error}");
+    assert!(error.contains("kei reconcile"), "{error}");
+    assert_cycle_failed(&report, &error);
+    assert!(!h.photos().exists(), "the folder is not created");
+    assert_eq!(h.pages_served(), pages, "iCloud is not read");
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    let state = h.state().await;
+    let run = state.last_run().await.unwrap().unwrap();
+    assert_eq!(run.outcome.as_deref(), Some("failed"));
+    assert_eq!(state.completeness().await.unwrap().done, 2);
+    assert_eq!(
+        state
+            .file_at("2023/IMG_0001.JPG")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        state::FileState::Done,
+        "saved copies are not owed again"
+    );
+    state.close().await.unwrap();
+
+    // The share is back: the cycle runs and saves only the new photo.
+    std::fs::rename(&away, h.photos()).unwrap();
+    assert_eq!(
+        super::unmounted_folder_before_start(location, owner, h.photos()).await,
+        None
+    );
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/IMG_0001.JPG",
+            "2023/IMG_0003.JPG",
+            "Trip/IMG_0002.JPG"
+        ]
+    );
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_an_empty_mount_point_stops_the_cycle() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    // The share is unmounted; the empty mount point stays.
+    let share = h.root.path().join("share");
+    std::fs::rename(h.photos(), &share).unwrap();
+    std::fs::create_dir(h.photos()).unwrap();
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    let media = media_requests(&h).await;
+
+    let report = h.run().await;
+    let error = report.stopped.clone().unwrap();
+    assert!(error.contains("looks unmounted or empty"), "{error}");
+    assert!(error.contains("none of the 2 it checked"), "{error}");
+    assert_cycle_failed(&report, &error);
+    assert!(entries(&h.photos()).is_empty(), "nothing is written there");
+    assert_eq!(media_requests(&h).await, media);
+
+    // The share is mounted again.
+    std::fs::remove_dir(h.photos()).unwrap();
+    std::fs::rename(&share, h.photos()).unwrap();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1, "only the new photo");
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/IMG_0001.JPG",
+            "2023/IMG_0003.JPG",
+            "Trip/IMG_0002.JPG"
+        ]
+    );
+    let before = snapshot(&h.photos());
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_is_skipped_when_the_folder_setting_changes()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    *h.tweak.lock().unwrap() = Some(|config| {
+        let moved = config.directory.with_file_name("new-folder");
+        config.directory = moved.clone();
+        config.paths.directory = std::sync::Arc::from(moved.as_path());
+    });
+    let moved = h.root.path().join("new-folder");
+    let (location, owner) = bound_location(&h).await;
+    assert_eq!(
+        super::unmounted_folder_before_start(location, owner, moved.clone()).await,
+        None,
+        "startup creates and probes the new folder as before"
+    );
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 2);
+    assert_eq!(
+        sorted_files(&moved),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
+    );
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+}
+
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_one_sampled_copy_is_enough() {
+    let h = Harness::new().await;
+    twenty_photos(&h).await;
+    assert!(h.run().await.complete());
+    let state = h.state().await;
+    let (saved, sample) = state.saved_copy_sample(8).await.unwrap();
+    state.close().await.unwrap();
+    assert_eq!(saved, 20);
+    // Spread across the table: the first copy and one of the last few.
+    assert_eq!(sample.len(), 7, "{sample:?}");
+    assert_eq!(sample[0], "2023/IMG_0001.JPG");
+    assert_eq!(sample.last().unwrap(), "2023/IMG_0019.JPG");
+    // Every copy is deleted on purpose except one that the sample checks.
+    let keep = sample.last().unwrap().clone();
+    for file in sorted_files(&h.photos()) {
+        if file != keep {
+            std::fs::remove_file(h.photos().join(&file)).unwrap();
+        }
+    }
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].error, None);
+    // A normal sync does not check saved copies; `kei reconcile` does.
+    assert_eq!(report.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(sorted_files(&h.photos()), std::slice::from_ref(&keep));
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(sorted_files(&h.photos()), [keep]);
+}
+
+#[tokio::test]
+async fn the_startup_folder_check_reads_only_its_own_account() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let (location, _owner) = bound_location(&h).await;
+    std::fs::rename(h.photos(), h.root.path().join("unmounted")).unwrap();
+    let other = AccountOwner::configured("other@example.invalid", "com");
+    assert_eq!(
+        super::unmounted_folder_before_start(location.clone(), other, h.photos()).await,
+        None
+    );
+    let missing = access::Location {
+        legacy: h.root.path().join("none.db"),
+        current: h.root.path().join("none.sync.db"),
+    };
+    assert_eq!(
+        super::unmounted_folder_before_start(
+            missing,
+            AccountOwner::configured("me@example.invalid", "com"),
+            h.photos()
+        )
+        .await,
+        None
+    );
+}

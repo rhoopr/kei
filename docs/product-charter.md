@@ -18,8 +18,9 @@ destructive cleanup, provider-to-provider sync, or downstream upload workflows.
 
 ## Who kei is for
 
-- People backing up iCloud Photos to a local disk, NAS, server, or external
-  drive.
+- People backing up iCloud Photos to a local disk of a computer, server or
+  NAS, or to an external drive. [Storage support](storage.md) lists which
+  filesystems are supported, unverified or unsupported.
 - Docker, systemd, launchd, Windows service, and other headless users.
 - Large-library users who need retryable sync, progress, reports, and clear
   failure states.
