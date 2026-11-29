@@ -424,8 +424,10 @@ fn verify_reports_non_file_as_unreadable_without_checksums() {
     );
 }
 
+/// A reset of a previous release's state removes it; with a download folder
+/// configured its saved copies go into a fresh state (#1168).
 #[test]
-fn reset_state_deletes_db() {
+fn reset_state_replaces_the_previous_state() {
     let dir = tempfile::tempdir().unwrap();
     let username = "test@example.com";
     let conn = create_state_db(dir.path(), username);
@@ -458,11 +460,17 @@ fn reset_state_deletes_db() {
         .clone();
     let stdout = String::from_utf8_lossy(&out.stdout);
 
-    assert!(!db_path.exists(), "DB file should be deleted after reset");
+    assert!(!db_path.exists(), "the previous state file is removed");
+    assert!(
+        dir.path()
+            .join(format!("{}.sync.db", sanitize_username(username)))
+            .exists(),
+        "a fresh state holds the saved copies"
+    );
     assert_eq!(std::fs::read(&media).unwrap(), b"synthetic media");
     assert!(
-        stdout.contains("deleted"),
-        "should print 'deleted', stdout: {stdout}"
+        stdout.contains("State database reset. 1 saved file is kept"),
+        "stdout: {stdout}"
     );
     clean_cmd()
         .env("ICLOUD_USERNAME", username)
@@ -471,9 +479,41 @@ fn reset_state_deletes_db() {
         .args(["reset", "state", "--yes"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("No state database found"));
+        .stdout(predicate::str::contains(
+            "State database reset. 1 saved file is kept",
+        ));
     assert_eq!(std::fs::read(&media).unwrap(), b"synthetic media");
 }
+/// #1168: without a download folder kei cannot read a previous release's
+/// saved files, so the reset refuses and leaves the state as it was.
+#[test]
+fn reset_state_keeps_a_previous_state_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let username = "test@example.com";
+    drop(create_state_db(dir.path(), username));
+    let db_path = dir
+        .path()
+        .join(format!("{}.db", sanitize_username(username)));
+    let before = std::fs::read(&db_path).unwrap();
+    let config = dir.path().with_extension("no-directory.toml");
+    std::fs::write(&config, "config_version = 1\n").unwrap();
+
+    clean_cmd()
+        .env("ICLOUD_USERNAME", username)
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["--config", config.to_str().unwrap()])
+        .args(["reset", "state", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("[download].directory"));
+    assert_eq!(std::fs::read(&db_path).unwrap(), before);
+    assert!(
+        !dir.path()
+            .join(format!("{}.sync.db", sanitize_username(username)))
+            .exists()
+    );
+}
+
 #[test]
 fn reset_state_without_yes_on_non_tty() {
     assert_reset_state_requires_yes("");

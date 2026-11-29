@@ -197,7 +197,7 @@ fn status_after_sync_shows_counts() {
 
 #[test]
 #[ignore]
-fn reset_state_deletes_db_after_sync() {
+fn reset_state_starts_over_after_sync() {
     let (username, password, cookie_dir) = common::require_preauth();
 
     common::with_auth_retry(|| {
@@ -218,12 +218,14 @@ fn reset_state_deletes_db_after_sync() {
             .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
             .assert()
             .success()
-            .stdout(predicate::str::contains("State database deleted"));
+            .stdout(predicate::str::contains("State database reset"));
 
+        // A fresh state file holds the saved files for the next sync to
+        // take over (#1168).
         assert_eq!(
             db_file_count(cookie_dir.as_path()),
-            0,
-            "DB file should be deleted after reset-state"
+            1,
+            "only the fresh state file should remain after reset-state"
         );
     });
 }

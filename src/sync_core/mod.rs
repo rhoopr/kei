@@ -121,6 +121,12 @@ pub(crate) struct CycleReport {
     /// Photos moved to a Shared Library that is not selected. They are
     /// not saved; selecting that library saves them.
     pub(crate) unselected_shared: u64,
+    /// Copies carried over from the previous state that nothing took over,
+    /// recorded under a library that is not selected, whose photo the
+    /// selected libraries do not hold and whose file is still on disk.
+    /// Counted once every selected library has been listed. They stop
+    /// syncing; the upgrade's cleanup lists them as leftovers.
+    pub(crate) unselected_imported: u64,
     /// Folders that more than one live album shares. An earlier beta fixed
     /// same-named albums to one folder; kei reports it and moves nothing.
     pub(crate) shared_album_folders: u64,
@@ -288,6 +294,9 @@ pub(crate) async fn run_cycle(
     for library in libraries {
         all_listed &= state.listed(library.zone_name()).await?;
     }
+    // Until every selected zone is listed, a carried-over copy may belong to
+    // a photo not observed yet.
+    let count_unselected = all_listed && !cancel.is_cancelled();
     if all_listed && !cancel.is_cancelled() {
         // Every album is known now, so a named album that matches none is a
         // mistake in the selection, not one still to arrive.
@@ -439,14 +448,23 @@ pub(crate) async fn run_cycle(
 
     report.completeness = state.completeness().await?;
     report.shared_album_folders = u64::try_from(plan::shared_album_folders(state).await?.len())?;
-    report.unselected_shared = state
-        .uncovered_stand_ins(
-            libraries
-                .iter()
-                .map(|library| library.zone_name().to_owned())
-                .collect(),
-        )
-        .await?;
+    let selected: Vec<String> = libraries
+        .iter()
+        .map(|library| library.zone_name().to_owned())
+        .collect();
+    if count_unselected {
+        for (path, size) in state.untaken_outside(selected.clone()).await? {
+            // Only a file still there, as the upgrade recorded it, is worth
+            // reporting; the cleanup lists the same files as leftovers.
+            if matches!(
+                tokio::fs::symlink_metadata(config.directory.join(&path)).await,
+                Ok(meta) if meta.is_file() && meta.len() == size
+            ) {
+                report.unselected_imported += 1;
+            }
+        }
+    }
+    report.unselected_shared = state.uncovered_stand_ins(selected).await?;
     let downloaded = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
     let failed = report.completeness.failed;
     let outcome = if cancel.is_cancelled() {

@@ -122,7 +122,9 @@ CREATE TABLE IF NOT EXISTS imported (
     size INTEGER NOT NULL,
     sha256 TEXT,
     checksum TEXT NOT NULL,
-    source_sha TEXT
+    source_sha TEXT,
+    meta_fields TEXT,
+    meta_hash TEXT
 ) STRICT;
 DROP INDEX IF EXISTS imported_by_asset;
 CREATE INDEX IF NOT EXISTS imported_by_identity ON imported (master, rendition);
@@ -266,6 +268,53 @@ pub(crate) struct ImportedCopy {
     /// The previous state proved these are the bytes it downloaded, as
     /// opposed to bytes a metadata write may have changed since.
     pub(crate) source_sha: Option<String>,
+    /// The embedded values kei wrote into these bytes, and the payload hash
+    /// they came from. Only `kei reset state` carries them; an upgrade
+    /// starts without.
+    pub(crate) meta_fields: Option<String>,
+    pub(crate) meta_hash: Option<String>,
+}
+
+/// `imported` columns in the order [`imported_from_row`] reads them.
+const IMPORTED_COLUMNS: &str =
+    "path, zone, master, rendition, size, sha256, checksum, source_sha, meta_fields, meta_hash";
+
+/// The `iCloud` checksum a carried-over copy gets when its row was owed or
+/// locally modified. iCloud never sends an empty checksum, so the takeover
+/// leaves the copy owed with its recorded bytes, as it was.
+pub(crate) const OWED_CHECKSUM: &str = "";
+
+fn imported_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportedCopy> {
+    let size: i64 = row.get(4)?;
+    Ok(ImportedCopy {
+        path: row.get(0)?,
+        zone: row.get(1)?,
+        master: row.get(2)?,
+        rendition: row.get(3)?,
+        size: u64::try_from(size).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                4,
+                rusqlite::types::Type::Integer,
+                Box::new(error),
+            )
+        })?,
+        sha256: row.get(5)?,
+        checksum: row.get(6)?,
+        source_sha: row.get(7)?,
+        meta_fields: row.get(8)?,
+        meta_hash: row.get(9)?,
+    })
+}
+
+/// A row of the leftover list as stored, carried as is into the new state
+/// by `kei reset state`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftoverRecord {
+    pub(crate) path: String,
+    pub(crate) zone: String,
+    pub(crate) rendition: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: Option<String>,
 }
 
 /// A leftover file given back to the photo deleted in iCloud it belongs to.
@@ -471,6 +520,14 @@ impl State {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(FILES_TABLE)?;
         conn.execute_batch(SCHEMA_TAIL)?;
+        // Added without a schema bump, like `leftovers`: older builds name
+        // the columns they read and write, so they open the file and ignore
+        // these. `kei reset state` fills them (#1168).
+        for column in ["meta_fields", "meta_hash"] {
+            if !has_column(&conn, "imported", column)? {
+                conn.execute_batch(&format!("ALTER TABLE imported ADD COLUMN {column} TEXT"))?;
+            }
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1227,8 +1284,10 @@ impl State {
             let mut inserted = 0u64;
             for copy in copies {
                 inserted += u64::try_from(tx.execute(
-                    "INSERT OR IGNORE INTO imported (path, zone, master, rendition, size, sha256, checksum, source_sha)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    &format!(
+                        "INSERT OR IGNORE INTO imported ({IMPORTED_COLUMNS})
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                    ),
                     params![
                         copy.path,
                         copy.zone,
@@ -1237,7 +1296,9 @@ impl State {
                         i64::try_from(copy.size)?,
                         copy.sha256,
                         copy.checksum,
-                        copy.source_sha
+                        copy.source_sha,
+                        copy.meta_fields,
+                        copy.meta_hash
                     ],
                 )?)?;
             }
@@ -1269,46 +1330,26 @@ impl State {
                 .rsplit_once('/')
                 .map_or("", |(parent, _)| parent)
                 .to_owned();
-            let mut stmt = conn.prepare(
-                "SELECT path, zone, master, rendition, size, sha256, checksum, source_sha FROM imported i
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {IMPORTED_COLUMNS} FROM imported i
                  WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
                    AND i.master IN (?2, ?3) AND i.rendition = ?4
-                 ORDER BY i.path = ?1 DESC, i.path",
-            )?;
+                 ORDER BY i.path = ?1 DESC, i.path"
+            ))?;
             let rows = stmt
-                .query_map(params![path, ids[0], ids[1], rendition], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                    ))
-                })?
+                .query_map(params![path, ids[0], ids[1], rendition], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
-            for (candidate, zone, master, rendition, size, sha256, checksum, source_sha) in rows {
+            for copy in rows {
                 let same_folder =
-                    candidate.rsplit_once('/').map_or("", |(parent, _)| parent) == parent;
+                    copy.path.rsplit_once('/').map_or("", |(parent, _)| parent) == parent;
                 // Only a copy of this photo and rendition is taken over. The
                 // recorded zone may differ, at the planned path or under an
                 // older name: schemas without a library column recorded every
                 // copy under the primary one, and some releases recorded a
                 // Shared Library copy under the zone it was planned from.
-                let same_copy = ids.contains(&master) && rendition == want_rendition;
-                if same_copy && (candidate == path || same_folder) {
-                    return Ok(Some(ImportedCopy {
-                        path: candidate,
-                        zone,
-                        master,
-                        rendition,
-                        size: u64::try_from(size)?,
-                        sha256,
-                        checksum,
-                        source_sha,
-                    }));
+                let same_copy = ids.contains(&copy.master) && copy.rendition == want_rendition;
+                if same_copy && (copy.path == path || same_folder) {
+                    return Ok(Some(copy));
                 }
             }
             Ok(None)
@@ -1364,6 +1405,109 @@ impl State {
                     })
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Every copy whose bytes kei recorded, as a carried-over copy for new
+    /// state to take over (#1168). A saved copy keeps its checksum, so it is
+    /// saved again if iCloud still serves that version. An owed, failed or
+    /// locally modified copy gets [`OWED_CHECKSUM`], so it comes back owed
+    /// with its recorded bytes: a new version replaces it only while it
+    /// still holds them, and is otherwise kept and marked locally modified.
+    pub(crate) async fn saved_copies(&self) -> anyhow::Result<Vec<ImportedCopy>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, zone, asset, rendition, size, sha256,
+                     CASE WHEN state = 'done' THEN checksum ELSE ?1 END,
+                     source_sha, meta_fields, meta_hash
+                 FROM files
+                 WHERE sha256 IS NOT NULL AND state IN ('done', 'pending', 'failed', 'modified')
+                 ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([OWED_CHECKSUM], imported_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// Copies with a publication receipt: kei was replacing the file, for a
+    /// download or a metadata write, and had not recorded the result. As
+    /// `(id, path, receipt SHA-256)`.
+    pub(crate) async fn receipts(&self) -> anyhow::Result<Vec<(i64, String, String)>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, path, pending_sha FROM files WHERE pending_sha IS NOT NULL ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// The leftover list as stored, leaving out any path a copy row has
+    /// claimed since: that file is the copy's, not a leftover.
+    pub(crate) async fn leftover_records(&self) -> anyhow::Result<Vec<LeftoverRecord>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, zone, rendition, size, sha256 FROM leftovers l
+                 WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)
+                 ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(path, zone, rendition, size, sha256)| {
+                    Ok(LeftoverRecord {
+                        path,
+                        zone,
+                        rendition,
+                        size: u64::try_from(size)?,
+                        sha256,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Add rows to the leftover list. Existing rows with the same path are
+    /// kept. Returns the number added.
+    pub(crate) async fn insert_leftovers(
+        &self,
+        leftovers: Vec<LeftoverRecord>,
+    ) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut inserted = 0u64;
+            for leftover in leftovers {
+                inserted += u64::try_from(tx.execute(
+                    "INSERT OR IGNORE INTO leftovers (path, zone, rendition, size, sha256)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        leftover.path,
+                        leftover.zone,
+                        leftover.rendition,
+                        i64::try_from(leftover.size)?,
+                        leftover.sha256
+                    ],
+                )?)?;
+            }
+            tx.commit()?;
+            Ok(inserted)
         })
         .await
     }
@@ -1539,6 +1683,55 @@ impl State {
                 }
             }
             Ok(uncovered)
+        })
+        .await
+    }
+
+    /// Carried-over copies that no planned copy took over, recorded under a
+    /// zone outside `zones`, whose photo is not in those zones' catalog:
+    /// `(path, size)`. A copy of a photo the selected libraries hold is left
+    /// out even when it is untaken, since the recorded zone is not reliable
+    /// (schemas without a library column recorded every copy under the
+    /// primary one).
+    pub(crate) async fn untaken_outside(
+        &self,
+        zones: Vec<String>,
+    ) -> anyhow::Result<Vec<(String, u64)>> {
+        self.with(move |conn| {
+            let mut stmt =
+                conn.prepare("SELECT path, zone, master, size FROM imported ORDER BY path")?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut known = conn.prepare(
+                "SELECT 1 FROM assets WHERE zone = ?1 AND name = ?2
+                 UNION ALL SELECT 1 FROM assets WHERE zone = ?1 AND master = ?2
+                 LIMIT 1",
+            )?;
+            let mut outside = Vec::new();
+            for (path, zone, master, size) in rows {
+                if zones.contains(&zone) {
+                    continue;
+                }
+                let mut in_catalog = false;
+                for selected in &zones {
+                    if known.exists(params![selected, master])? {
+                        in_catalog = true;
+                        break;
+                    }
+                }
+                if !in_catalog {
+                    outside.push((path, u64::try_from(size)?));
+                }
+            }
+            Ok(outside)
         })
         .await
     }
@@ -1748,37 +1941,13 @@ impl State {
     /// over yet.
     pub(crate) async fn list_imported(&self) -> anyhow::Result<Vec<ImportedCopy>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT path, zone, master, rendition, size, sha256, checksum, source_sha FROM imported ORDER BY path",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {IMPORTED_COLUMNS} FROM imported ORDER BY path"
+            ))?;
             let rows = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                    ))
-                })?
+                .query_map([], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter()
-                .map(|(path, zone, master, rendition, size, sha256, checksum, source_sha)| {
-                    Ok(ImportedCopy {
-                        path,
-                        zone,
-                        master,
-                        rendition,
-                        size: u64::try_from(size)?,
-                        sha256,
-                        checksum,
-                        source_sha,
-                    })
-                })
-                .collect()
+            Ok(rows)
         })
         .await
     }
@@ -2138,6 +2307,8 @@ fn apply_one(
                 // replaced only while untouched if it does not.
                 // Only bytes the previous state proved it downloaded count
                 // as original; a carried-over hash alone does not.
+                // The embedded values kei wrote into those bytes stay kei's,
+                // so later writes can still update them (#1168).
                 let (state, sha256, source_sha) = match &file.imported {
                     Some(copy) => {
                         tx.execute("DELETE FROM imported WHERE path = ?1", [&copy.path])?;
@@ -2156,9 +2327,15 @@ fn apply_one(
                     None if file.adopt => (FileState::Adopt, None, None),
                     None => (FileState::Pending, None, None),
                 };
+                let (meta_fields, meta_hash) = match &file.imported {
+                    Some(copy) if sha256.is_some() => {
+                        (copy.meta_fields.clone(), copy.meta_hash.clone())
+                    }
+                    _ => (None, None),
+                };
                 tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted, meta_fields, meta_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         zone,
                         asset,
@@ -2171,7 +2348,9 @@ fn apply_one(
                         state.as_str(),
                         sha256,
                         source_sha,
-                        i64::from(!file.kept)
+                        i64::from(!file.kept),
+                        meta_fields,
+                        meta_hash
                     ],
                 )?;
             }
