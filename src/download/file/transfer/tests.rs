@@ -18,6 +18,20 @@ use super::{
     attempt_download, download_file_with_mode, temp_download_path,
 };
 
+/// A download that fails before any response does not put its URL, whose
+/// path and query are tokens for one file, in the error text that is logged
+/// and saved as the copy's last error.
+#[tokio::test]
+async fn download_request_errors_leave_the_url_out() {
+    const CANARY: &str = "CANARY-c7d2";
+    let url = format!("http://127.0.0.1:1/B/{CANARY}/IMG_0001.JPG?o={CANARY}");
+    let Err(error) = DownloadClient::fetch(&reqwest::Client::new(), &url, None).await else {
+        panic!("nothing listens on port 1");
+    };
+    let text = format!("{error} | {error:?}");
+    assert!(!text.contains(CANARY), "{text}");
+}
+
 #[test]
 fn test_base32_encode() {
     // Verify data-encoding produces expected RFC 4648 no-pad output

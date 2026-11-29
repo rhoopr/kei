@@ -666,39 +666,21 @@ These fields are on CPLContainerRelation records, not CPLAsset, but are included
 
 ## DESIRED_KEYS
 
-When making `records/query` requests, the `desiredKeys` array specifies which fields to include in the response. The complete list of field names requested by kei:
+When making `records/query` requests, the `desiredKeys` array specifies which fields to include in the response. The fields kei requests (`DESIRED_KEYS` in `src/icloud/photos/queries.rs`):
 
 ```
-resJPEGFullWidth, resJPEGFullHeight, resJPEGFullFileType, resJPEGFullFingerprint, resJPEGFullRes,
-resJPEGLargeWidth, resJPEGLargeHeight, resJPEGLargeFileType, resJPEGLargeFingerprint, resJPEGLargeRes,
-resJPEGMedWidth, resJPEGMedHeight, resJPEGMedFileType, resJPEGMedFingerprint, resJPEGMedRes,
-resJPEGThumbWidth, resJPEGThumbHeight, resJPEGThumbFileType, resJPEGThumbFingerprint, resJPEGThumbRes,
-resVidFullWidth, resVidFullHeight, resVidFullFileType, resVidFullFingerprint, resVidFullRes,
-resVidMedWidth, resVidMedHeight, resVidMedFileType, resVidMedFingerprint, resVidMedRes,
-resVidSmallWidth, resVidSmallHeight, resVidSmallFileType, resVidSmallFingerprint, resVidSmallRes,
-resSidecarWidth, resSidecarHeight, resSidecarFileType, resSidecarFingerprint, resSidecarRes,
-itemType, dataClassType, filenameEnc, originalOrientation,
-resOriginalWidth, resOriginalHeight, resOriginalFileType, resOriginalFingerprint, resOriginalRes,
-resOriginalAltWidth, resOriginalAltHeight, resOriginalAltFileType, resOriginalAltFingerprint, resOriginalAltRes,
-resOriginalVidComplWidth, resOriginalVidComplHeight, resOriginalVidComplFileType,
-resOriginalVidComplFingerprint, resOriginalVidComplRes,
-resVidComplWidth, resVidComplHeight, resVidComplFileType, resVidComplFingerprint, resVidComplRes,
-isDeleted, isExpunged, dateExpunged, remappedRef,
-recordName, recordType, recordChangeTag,
-masterRef, adjustmentRenderType,
-assetDate, addedDate, isFavorite, isHidden,
-orientation, duration,
-assetSubtype, assetSubtypeV2, assetHDRType,
-burstFlags, burstFlagsExt, burstId,
-captionEnc, locationEnc, locationV2Enc, locationLatitude, locationLongitude,
-adjustmentType, timeZoneOffset,
-vidComplDurValue, vidComplDurScale, vidComplDispValue, vidComplDispScale,
-keywordsEnc, extendedDescEnc, adjustedMediaMetaDataEnc, adjustmentSimpleDataEnc,
-vidComplVisibilityState, customRenderedValue,
-containerId, itemId, position, isKeyAsset
+resJPEGFullFileType, resJPEGFullRes, resJPEGMedFileType, resJPEGMedRes, resJPEGThumbFileType,
+resJPEGThumbRes, resVidFullFileType, resVidFullRes, resVidMedFileType, resVidMedRes,
+resVidSmallFileType, resVidSmallRes, itemType, filenameEnc, originalOrientation,
+resOriginalFileType, resOriginalRes, resOriginalAltFileType, resOriginalAltRes,
+resOriginalVidComplFileType, resOriginalVidComplRes, resVidComplFileType, resVidComplRes, isDeleted,
+dateExpunged, remappedRef, recordName, recordType, recordChangeTag, masterRef, assetDate, addedDate,
+isFavorite, isHidden, assetSubtype, assetSubtypeV2, burstFlags, burstId, captionEnc, locationEnc,
+locationV2Enc, locationLatitude, locationLongitude, timeZoneOffset, keywordsEnc, extendedDescEnc,
+adjustmentTimestampEnc, containerId, itemId
 ```
 
-113 fields total. This list covers both CPLAsset and CPLMaster fields - the same `desiredKeys` array is sent for all queries regardless of record type. Fields that don't apply to a given record type are returned as null or absent.
+49 fields total. Each one has a reader in kei; a field nothing reads is not requested, and the catalog stores only these fields. The same `desiredKeys` array is sent for all queries regardless of record type. Fields that don't apply to a given record type are returned as null or absent. The change feed adds the sparse-share fields (`isSparsePrivateRecord`, `linkedShareRecordName`, `linkedShareZoneName`, `linkedShareZoneOwner`) and the album fields (`albumNameEnc`, `albumName`, `albumType`, `parentId`).
 
 ## Deleted Records
 

@@ -68,7 +68,7 @@ impl PhotosSession for reqwest::Client {
         let (response, _dump) = post_response(self, url, body, headers).await?;
         // Keep reqwest's decode error type and the existing retry classification
         // for ordinary JSON requests such as bounded resource lookups.
-        let json: Value = response.json().await?;
+        let json: Value = response.json().await.map_err(reqwest::Error::without_url)?;
         #[cfg(debug_assertions)]
         if let Some((dir, id)) = &_dump {
             dump_body(dir, *id, "res", &json.to_string()).await;
@@ -107,37 +107,39 @@ async fn post_response(
     for &(k, v) in headers {
         builder = builder.header(k, v);
     }
-    let resp = builder.send().await?;
+    // reqwest's error text includes the full URL, query string and all.
+    let resp = builder.send().await.map_err(reqwest::Error::without_url)?;
     let status = resp.status();
 
     if status.is_client_error() || status.is_server_error() {
-        let url = resp.url().to_string();
+        // The query string carries the account's dsid and client ID.
+        let url = crate::redact::endpoint(resp.url().as_str());
         let retry_after = parse_retry_after_header(resp.headers(), RETRY_AFTER_MAX);
         let resp_body = read_bounded_error_body(resp, &url).await;
         #[cfg(debug_assertions)]
         if let Some((dir, id)) = &dump {
             dump_body(dir, *id, "res", &resp_body).await;
         }
-        if !resp_body.is_empty() {
-            // 421 bodies are the most diagnostic signal for distinguishing
-            // ADP-class from session-class misdirected requests (e.g. the
-            // "Missing X-APPLE-WEBAUTH-USER cookie" string from issue
-            // #199). Surface at WARN so reporters don't need RUST_LOG=debug.
-            if status.as_u16() == 421 {
-                tracing::warn!(
-                    status = %status,
-                    url = %url,
-                    body = %resp_body,
-                    "CloudKit 421 Misdirected Request response body"
-                );
-            } else {
-                tracing::debug!(
-                    status = %status,
-                    url = %url,
-                    body = %resp_body,
-                    "CloudKit error response body"
-                );
-            }
+        // The body can carry account and record details, so logs get a
+        // classification of it instead. 421 is logged at WARN because the
+        // reason tells a session problem (such as the missing web-auth
+        // cookie from #199) from Advanced Data Protection or an account
+        // that is not set up, without RUST_LOG=debug.
+        let reason = error_reason(status.as_u16(), &resp_body);
+        if status.as_u16() == 421 {
+            tracing::warn!(
+                status = %status,
+                endpoint = %url,
+                reason,
+                "CloudKit 421 Misdirected Request"
+            );
+        } else {
+            tracing::debug!(
+                status = %status,
+                endpoint = %url,
+                reason,
+                "CloudKit error response"
+            );
         }
         let preserved = if resp_body.is_empty() {
             None
@@ -179,7 +181,9 @@ impl PhotosSession for crate::auth::SharedSession {
 }
 
 /// HTTP error with structured status code for typed error handling.
-/// Wraps non-success HTTP responses from CloudKit endpoints.
+/// Wraps non-success HTTP responses from CloudKit endpoints. `url` is the
+/// endpoint without its query string ([`crate::redact::endpoint`]), since the
+/// error's text reaches logs and the state file.
 ///
 /// `retry_after` is populated from the `Retry-After` response header when
 /// present, so callers can honor the server-provided delay on 429/503
@@ -195,6 +199,31 @@ pub(crate) struct HttpStatusError {
     pub url: String,
     pub retry_after: Option<Duration>,
     pub body: Option<String>,
+}
+
+/// What an HTTP error response says, as a fixed label that is safe to log in
+/// place of the body.
+fn error_reason(status: u16, body: &str) -> &'static str {
+    let lower = body.to_ascii_lowercase();
+    if lower.contains("no auth method found") {
+        "no_auth_method"
+    } else if lower.contains("x-apple-webauth") {
+        "missing_web_auth_cookie"
+    } else if lower.contains("private db access disabled")
+        || SERVICE_NOT_ACTIVATED_ERRORS
+            .iter()
+            .chain(&["ACCESS_DENIED"])
+            .any(|code| body.contains(code))
+    {
+        "service_not_activated"
+    } else {
+        match status {
+            401 | 403 | 421 => "session_rejected",
+            429 => "rate_limited",
+            500.. => "server_error",
+            _ => "client_error",
+        }
+    }
 }
 
 /// Recognize provider session failures without inspecting provider text or URLs.
@@ -246,8 +275,8 @@ async fn read_bounded_error_body(resp: reqwest::Response, url: &str) -> String {
             }
             Err(e) => {
                 tracing::debug!(
-                    error = %e,
-                    url = %url,
+                    error = %e.without_url(),
+                    endpoint = %url,
                     "CloudKit error-response body read failed; proceeding with partial body"
                 );
                 break;
@@ -356,7 +385,7 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
                     let service_not_activated = is_service_not_activated(code, reason);
                     if retryable {
                         tracing::warn!(
-                            record_name,
+                            record = %crate::redact::alias(record_name),
                             error_code = code,
                             retryable,
                             service_not_activated,
@@ -370,7 +399,7 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
                         });
                     } else {
                         tracing::error!(
-                            record_name,
+                            record = %crate::redact::alias(record_name),
                             error_code = code,
                             retryable,
                             service_not_activated,
@@ -559,6 +588,94 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.is::<reqwest::Error>());
+        assert!(matches!(classify_api_error(&error), RetryAction::Retry));
+    }
+
+    /// Canaries in a CloudKit URL's query string and in an error response
+    /// body reach neither the logs, at any level, nor the error's text. The
+    /// WARN line for a 421 names the endpoint and a reason instead, and the
+    /// body stays on the error for kei's own classification.
+    #[tokio::test]
+    async fn http_errors_log_a_reason_not_the_query_string_or_body() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        const CANARY: &str = "CANARY-5e1d";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(421)
+                    .set_body_string(format!("Missing X-APPLE-WEBAUTH-USER cookie {CANARY}")),
+            )
+            .mount(&server)
+            .await;
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
+        let url = format!(
+            "{}/database/1/records/query?dsid={CANARY}&clientId={CANARY}",
+            server.uri()
+        );
+
+        let error = PhotosSession::post(&reqwest::Client::new(), &url, "{}".into(), &[])
+            .await
+            .unwrap_err();
+
+        let text = format!("{error:#} | {error:?}");
+        assert!(!text.contains(CANARY), "{text}");
+        assert!(text.contains("/database/1/records/query"), "{text}");
+        let events = capture.events();
+        assert!(!format!("{events:?}").contains(CANARY), "{events:?}");
+        assert!(
+            capture.contains_event(|event| event.level == tracing::Level::WARN
+                && event.field("reason") == Some("missing_web_auth_cookie")),
+            "{events:?}"
+        );
+        let http = error.downcast_ref::<HttpStatusError>().unwrap();
+        assert_eq!(http.status, 421);
+        assert!(
+            http.body
+                .as_deref()
+                .is_some_and(|body| body.contains(CANARY))
+        );
+    }
+
+    #[test]
+    fn error_reasons_come_from_the_status_and_known_markers() {
+        for (status, body, reason) in [
+            (401, "no auth method found", "no_auth_method"),
+            (
+                421,
+                "Missing X-APPLE-WEBAUTH-USER cookie",
+                "missing_web_auth_cookie",
+            ),
+            (
+                403,
+                r#"{"serverErrorCode":"ZONE_NOT_FOUND"}"#,
+                "service_not_activated",
+            ),
+            (403, "Private DB access disabled", "service_not_activated"),
+            (421, "", "session_rejected"),
+            (429, "slow down", "rate_limited"),
+            (503, "<html>", "server_error"),
+            (404, "", "client_error"),
+        ] {
+            assert_eq!(error_reason(status, body), reason, "{status} {body}");
+        }
+    }
+
+    /// A request that fails before any response (here, nothing listens)
+    /// does not put its URL in the error text.
+    #[tokio::test]
+    async fn connection_errors_leave_the_url_out() {
+        const CANARY: &str = "CANARY-9b42";
+        let error = PhotosSession::post(
+            &reqwest::Client::new(),
+            &format!("http://127.0.0.1:1/records/query?dsid={CANARY}"),
+            "{}".into(),
+            &[],
+        )
+        .await
+        .unwrap_err();
+        let text = format!("{error:#} | {error:?}");
+        assert!(!text.contains(CANARY), "{text}");
         assert!(matches!(classify_api_error(&error), RetryAction::Retry));
     }
 

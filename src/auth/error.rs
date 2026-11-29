@@ -85,8 +85,10 @@ pub enum AuthError {
 }
 
 impl From<reqwest::Error> for AuthError {
+    // reqwest's error text includes the request URL, whose query string
+    // carries the account's dsid.
     fn from(e: reqwest::Error) -> Self {
-        Self::Http(Box::new(e))
+        Self::Http(Box::new(e.without_url()))
     }
 }
 

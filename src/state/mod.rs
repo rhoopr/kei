@@ -5,4 +5,4 @@ pub mod db;
 pub mod error;
 pub mod types;
 
-pub use types::{AssetMetadata, RenditionMetadata, VersionSizeKey};
+pub use types::{AssetMetadata, VersionSizeKey};

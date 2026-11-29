@@ -4294,6 +4294,103 @@ mod metadata_pass {
         );
     }
 
+    /// Fields kei no longer requests because nothing reads them, with values
+    /// that differ by `n`.
+    fn unread_fields(n: u32) -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "adjustmentType",
+                json!({"value": format!("com.apple.photo.{n}")}),
+            ),
+            (
+                "adjustmentSimpleDataEnc",
+                json!({"value": format!("ZGF0YS{n}"), "type": "ENCRYPTED_BYTES"}),
+            ),
+            ("resOriginalWidth", json!({"value": 4000 + n})),
+            (
+                "resOriginalFingerprint",
+                json!({"value": format!("fingerprint-{n}")}),
+            ),
+            ("duration", json!({"value": f64::from(n)})),
+            ("vidComplVisibilityState", json!({"value": n})),
+        ]
+    }
+
+    fn stored_asset_body(h: &Harness, name: &str) -> Value {
+        let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+        let body: String = db
+            .query_row("SELECT body FROM assets WHERE name = ?1", [name], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        serde_json::from_str(&body).unwrap()
+    }
+
+    /// A catalog an earlier build wrote still holds fields kei no longer
+    /// requests. When iCloud sends the photo again with only those fields
+    /// changed, the stored record loses them and the copy kei wrote metadata
+    /// into is checked but not rewritten; the next cycle is quiet.
+    #[tokio::test]
+    async fn fields_kei_stopped_requesting_leave_the_catalog_without_a_rewrite() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        let mut record = favorite("A1", "M1", true);
+        for (key, value) in unread_fields(1) {
+            record["fields"][key] = value;
+        }
+        h.push(record.clone());
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
+        let relative = "2023/IMG_0001.JPG";
+        let bytes = h.file(relative).unwrap();
+        let mut body = stored_asset_body(&h, "A1");
+        for (key, _) in unread_fields(1) {
+            assert!(body["fields"].get(key).is_none(), "{key} was requested");
+        }
+
+        // The catalog as a build that requested these fields left it.
+        for (key, value) in unread_fields(1) {
+            body["fields"][key] = value;
+        }
+        let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+        db.execute(
+            "UPDATE assets SET body = ?1 WHERE name = 'A1'",
+            [body.to_string()],
+        )
+        .unwrap();
+        drop(db);
+
+        // iCloud changes only fields kei does not read.
+        for (key, value) in unread_fields(2) {
+            record["fields"][key] = value;
+        }
+        h.push(record);
+        let again = h.run().await;
+        assert!(again.complete(), "{again:?}");
+        assert_eq!(again.zones[0].drain.downloaded, 0, "{again:?}");
+        assert_eq!(again.zones[0].metadata.written, 0, "{again:?}");
+        assert_eq!(again.zones[0].metadata.unchanged, 1, "{again:?}");
+        assert_eq!(h.file(relative).unwrap(), bytes);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&bytes)), FileState::Done)
+        );
+        let body = stored_asset_body(&h, "A1");
+        for (key, _) in unread_fields(1) {
+            assert!(body["fields"].get(key).is_none(), "{key} is still stored");
+        }
+        assert_eq!(body["fields"]["isFavorite"]["value"], json!(1));
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(h.file(relative).unwrap(), bytes);
+    }
+
     /// An undated photo gets no made-up capture date, embedded or in its
     /// sidecar; its other fields are still written, once.
     #[tokio::test]
