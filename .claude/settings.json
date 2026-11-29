@@ -16,17 +16,6 @@
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "mcp__github__.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/ci/attribution.py\" post-tool-use"
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
