@@ -2,8 +2,8 @@
 # Run a cargo test command and fail when it ran no test.
 #
 # `cargo test FILTER` exits 0 when FILTER matches nothing, so a renamed or
-# deleted test silently turns a check into a no-op. Every scripted test
-# selection goes through this wrapper instead.
+# deleted test silently turns a check into a no-op. The scripted selections
+# named in tests/README.md go through this wrapper.
 #
 # Usage: scripts/require-tests.sh cargo test [ARGS...]
 # Exit status: the command's own status when it fails, 2 when it passed
@@ -19,7 +19,8 @@ output=$(mktemp "${TMPDIR:-/tmp}/kei-require-tests-XXXXXX")
 trap 'rm -f "$output"' EXIT
 
 set +e
-"$@" 2>&1 | tee "$output"
+# libtest prints `test result:` on stdout; stderr stays on stderr.
+"$@" | tee "$output"
 status=${PIPESTATUS[0]}
 set -e
 if [[ $status -ne 0 ]]; then
