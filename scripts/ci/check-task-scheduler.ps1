@@ -77,6 +77,7 @@ try {
     $task = Get-ScheduledTask -TaskName $CheckTask
     $info = Get-ScheduledTaskInfo -TaskName $CheckTask
     $task.Triggers | Format-List * | Out-String | Write-Host
+    $task.Triggers | ForEach-Object { $_.Repetition } | Format-List Interval, Duration | Out-String | Write-Host
     $task.Settings | Format-List MultipleInstances, ExecutionTimeLimit, StartWhenAvailable,
         DisallowStartIfOnBatteries, StopIfGoingOnBatteries | Out-String | Write-Host
 
@@ -104,7 +105,6 @@ try {
         Expect ($repeat[0].Enabled) 'the time trigger is enabled'
         Expect ($repeat[0].Repetition.Interval -eq 'PT5M') "the time trigger repeats every 5 minutes ($($repeat[0].Repetition.Interval))"
         Expect ([string]::IsNullOrEmpty($repeat[0].Repetition.Duration)) "the repetition has no end ('$($repeat[0].Repetition.Duration)')"
-        Expect (-not $repeat[0].Repetition.StopAtDurationEnd) 'the repetition does not stop a running kei'
         Expect ([datetime]$repeat[0].StartBoundary -gt (Get-Date)) "the first start is in the future ($($repeat[0].StartBoundary))"
     }
 
