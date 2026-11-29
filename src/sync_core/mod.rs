@@ -138,10 +138,52 @@ pub(crate) struct CycleReport {
     /// iCloud refused the session. Sign in again and repeat the cycle;
     /// everything already observed stays recorded.
     pub(crate) session_expired: bool,
+    /// A shutdown request stopped the cycle before it finished.
+    pub(crate) interrupted: bool,
     /// Why the cycle stopped before reading any library, if it did. kei
     /// could not run the cycle: it counts against health and fails a
     /// one-time sync, whatever state the backup is in.
     pub(crate) stopped: Option<String>,
+}
+
+/// Whether the backup is complete after a cycle, and what is left if not.
+/// `runs.outcome`, `report.json`, notifications and the cycle log all read
+/// it from [`CycleReport::backup`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Backup {
+    pub(crate) reasons: Vec<BackupReason>,
+}
+
+/// One reason a backup is incomplete, with how many copies or libraries it
+/// covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct BackupReason {
+    pub(crate) reason: &'static str,
+    pub(crate) count: u64,
+}
+
+impl Backup {
+    pub(crate) fn is_complete(&self) -> bool {
+        self.reasons.is_empty()
+    }
+
+    /// `complete` or `incomplete`, as reports and notifications write it.
+    pub(crate) fn as_str(&self) -> &'static str {
+        if self.is_complete() {
+            "complete"
+        } else {
+            "incomplete"
+        }
+    }
+
+    /// `owed=3,failed=1`: the reasons in one line for notification scripts.
+    pub(crate) fn reasons_line(&self) -> String {
+        self.reasons
+            .iter()
+            .map(|reason| format!("{}={}", reason.reason, reason.count))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -191,13 +233,33 @@ impl CycleReport {
             .then(|| format!("{newly_failed} downloads failed and none succeeded"))
     }
 
-    /// Every zone caught up and no owed copy is left.
+    /// The backup is complete when the cycle ran to the end, every zone
+    /// finished its listing without an error and is not waiting on iCloud's
+    /// index, and no wanted copy is owed or failed.
+    pub(crate) fn backup(&self) -> Backup {
+        let count = |test: fn(&ZoneReport) -> bool| {
+            u64::try_from(self.zones.iter().filter(|zone| test(zone)).count()).unwrap_or(u64::MAX)
+        };
+        let reasons = [
+            ("interrupted", u64::from(self.interrupted)),
+            (
+                "listing_unfinished",
+                count(|zone| !zone.caught_up || zone.error.is_some()),
+            ),
+            ("indexing", count(|zone| zone.indexing)),
+            ("owed", self.completeness.pending),
+            ("failed", self.completeness.failed),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(reason, count)| BackupReason { reason, count })
+        .collect();
+        Backup { reasons }
+    }
+
+    /// See [`Self::backup`].
     pub(crate) fn complete(&self) -> bool {
-        self.zones
-            .iter()
-            .all(|zone| zone.caught_up && zone.error.is_none() && !zone.indexing)
-            && self.completeness.pending == 0
-            && self.completeness.failed == 0
+        self.backup().is_complete()
     }
 }
 
@@ -543,7 +605,8 @@ pub(crate) async fn run_cycle(
     report.unselected_shared = state.uncovered_stand_ins(selected).await?;
     let downloaded = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
     let failed = report.completeness.failed;
-    let outcome = if cancel.is_cancelled() {
+    report.interrupted = cancel.is_cancelled();
+    let outcome = if report.interrupted {
         "interrupted"
     } else if report.stopped.is_some() {
         "failed"

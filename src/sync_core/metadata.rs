@@ -239,7 +239,22 @@ async fn visit(
 /// What `meta_hash` holds after the writer refused `payload_hash` for a
 /// file's layout. Naming the kei version retries the write after an upgrade.
 fn refusal_marker(payload_hash: &str) -> String {
-    format!("refused:{}:{payload_hash}", env!("CARGO_PKG_VERSION"))
+    format!("{}{payload_hash}", refusal_prefix())
+}
+
+fn refusal_prefix() -> String {
+    format!("refused:{}:", env!("CARGO_PKG_VERSION"))
+}
+
+/// Metadata writes still due on saved copies in `zones`, the selected
+/// libraries, from durable state. Only a refusal from this kei version
+/// counts as refused; an older one is retried by the next pass, so it is
+/// owed.
+pub(crate) async fn backlog(
+    state: &State,
+    zones: Vec<String>,
+) -> anyhow::Result<super::state::MetadataBacklog> {
+    state.metadata_backlog(&refusal_prefix(), zones).await
 }
 
 fn settings_writes_sidecar(settings: &Settings) -> bool {

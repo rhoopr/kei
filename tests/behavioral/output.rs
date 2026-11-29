@@ -65,7 +65,7 @@ friendly = false
 
     let body = std::fs::read_to_string(&report_path).expect("sync_report.json");
     let json: serde_json::Value = serde_json::from_str(&body).expect("valid report JSON");
-    assert_eq!(json["version"], "5", "schema version");
+    assert_eq!(json["version"], "6", "schema version");
     assert!(json["kei_version"].as_str().is_some_and(|v| !v.is_empty()));
     assert!(
         json["timestamp"]
@@ -75,6 +75,14 @@ friendly = false
         json["timestamp"]
     );
     assert_eq!(json["status"], "success");
+    assert_eq!(json["backup"], "complete");
+    assert_eq!(json["backup_reasons"], serde_json::json!([]));
+    assert_eq!(json["scope"], "partial");
+    assert_eq!(
+        json["scope_reasons"],
+        serde_json::json!([{"reason": "excludes"}])
+    );
+    assert!(json.get("metadata").is_none(), "{json}");
     assert_eq!(json["options"]["username"], username);
     assert_eq!(
         json["options"]["download_dir"],
@@ -133,5 +141,5 @@ fn status_pending_empty_when_none_pending() {
         .get_output()
         .clone();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(!stdout.contains("Pending assets:"), "stdout: {stdout}");
+    assert!(!stdout.contains("Owed copies:"), "stdout: {stdout}");
 }
