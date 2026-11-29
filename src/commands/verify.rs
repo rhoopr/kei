@@ -79,10 +79,14 @@ pub(crate) async fn run_verify(
         }
         match inspect_local_path(&path).await {
             LocalPathState::File => {}
-            // A locally modified copy is the user's; its absence is reported
-            // with it, not as a backup problem.
+            // A locally modified copy is the user's; its absence or an
+            // unreadable file is reported with it, not as a backup problem.
             LocalPathState::Missing if target.modified => {
                 modified.missing += 1;
+                continue;
+            }
+            LocalPathState::Unreadable(_) if target.modified => {
+                modified.unreadable += 1;
                 continue;
             }
             LocalPathState::Missing => {
@@ -115,6 +119,7 @@ pub(crate) async fn run_verify(
             Ok(true) if target.modified => modified.matching += 1,
             Ok(true) => checksum_verified += 1,
             Ok(false) if target.modified => modified.different += 1,
+            Err(_) if target.modified => modified.unreadable += 1,
             Ok(false) => {
                 report(format!(
                     "DIFFERENT: {} ({asset}){label} - does not match the SHA-256 kei recorded",
@@ -148,16 +153,21 @@ pub(crate) async fn run_verify(
         println!("  Missing:                        {missing}");
         println!(
             "  Locally modified:               {} ({} differ from the recorded SHA-256, {} match \
-             it again, {} missing; kept as you changed them)",
-            modified.total, modified.different, modified.matching, modified.missing
+             it again, {} missing, {} unreadable; kept as you changed them)",
+            modified.total,
+            modified.different,
+            modified.matching,
+            modified.missing,
+            modified.unreadable
         );
     } else {
         println!("  Present, not checksum-verified: {present_unchecked}");
         println!("  Unreadable:                     {unreadable}");
         println!("  Missing:                        {missing}");
         println!(
-            "  Locally modified:               {} ({} missing; kept as you changed them)",
-            modified.total, modified.missing
+            "  Locally modified:               {} ({} missing, {} unreadable; kept as you changed \
+             them)",
+            modified.total, modified.missing, modified.unreadable
         );
     }
     if not_selected > 0 {
@@ -220,6 +230,7 @@ struct Modified {
     different: usize,
     matching: usize,
     missing: usize,
+    unreadable: usize,
 }
 
 /// Classify a recorded local path without treating a stat failure as absence.

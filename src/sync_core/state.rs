@@ -173,7 +173,7 @@ impl FileState {
         }
     }
 
-    fn parse(value: &str) -> anyhow::Result<Self> {
+    pub(crate) fn parse(value: &str) -> anyhow::Result<Self> {
         Ok(match value {
             "pending" => Self::Pending,
             "adopt" => Self::Adopt,
@@ -1786,25 +1786,33 @@ impl State {
     /// retried by the next pass; `refused` hold a refusal from this kei
     /// version, which is retried only when the file, its values, the
     /// settings or kei change. `refusal_prefix` is the marker's start,
-    /// `refused:<version>:`.
+    /// `refused:<version>:`. Only copies the pass visits count: those in
+    /// `zones` (the selected libraries) with a catalog record, as
+    /// [`Self::metadata_work`] selects them.
     pub(crate) async fn metadata_backlog(
         &self,
         refusal_prefix: &str,
+        zones: Vec<String>,
     ) -> anyhow::Result<MetadataBacklog> {
         let prefix = refusal_prefix.to_owned();
         self.with(move |conn| {
-            let (owed, refused): (i64, i64) = conn.query_row(
+            let mut stmt = conn.prepare(
                 "SELECT COUNT(*) - COUNT(refused), COUNT(refused) FROM (
-                     SELECT CASE WHEN substr(meta_hash, 1, length(?1)) = ?1 THEN 1 END AS refused
-                     FROM files WHERE meta_dirty = 1 AND state = 'done' AND wanted = 1
+                     SELECT CASE WHEN substr(f.meta_hash, 1, length(?1)) = ?1 THEN 1 END AS refused
+                     FROM files f
+                     JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+                     WHERE f.zone = ?2 AND f.meta_dirty = 1
+                       AND f.state = 'done' AND f.wanted = 1
                  )",
-                [prefix],
-                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            Ok(MetadataBacklog {
-                owed: u64::try_from(owed)?,
-                refused: u64::try_from(refused)?,
-            })
+            let mut out = MetadataBacklog::default();
+            for zone in zones {
+                let (owed, refused): (i64, i64) =
+                    stmt.query_row(params![prefix, zone], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                out.owed += u64::try_from(owed)?;
+                out.refused += u64::try_from(refused)?;
+            }
+            Ok(out)
         })
         .await
     }

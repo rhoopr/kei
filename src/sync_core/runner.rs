@@ -28,6 +28,8 @@ pub(crate) struct Run<'a> {
     pub(crate) password: &'a crate::password::PasswordProvider,
     pub(crate) input_mode: crate::InputMode,
     pub(crate) systemd: crate::systemd::SystemdNotifier,
+    /// `kei service run`: a requested stop is clean even for a dry run.
+    pub(crate) service_mode: bool,
 }
 
 /// Run one cycle, or cycles at the watch interval until shutdown.
@@ -42,7 +44,7 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
     if config.runtime.dry_run {
         preview(&run, &location).await?;
         if run.shutdown.is_cancelled() {
-            return crate::shutdown::stop_result(false);
+            return crate::shutdown::stop_result(run.service_mode);
         }
         return Ok(());
     }
@@ -68,8 +70,17 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         let started = std::time::Instant::now();
         let client = run.session.read().await.download_client().clone();
         let report = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await?;
-        log_report(&report, &config.backup_scope(report.unselected_shared));
-        publish(&run, &state, &report, started.elapsed(), &mut health).await;
+        let scope = cycle_scope(config, &state, &run.libraries, &report).await;
+        log_report(&report, &scope);
+        publish(
+            &run,
+            &state,
+            &report,
+            &scope,
+            started.elapsed(),
+            &mut health,
+        )
+        .await;
         if report.session_expired && !run.shutdown.is_cancelled() {
             if let Some(metrics) = run.metrics {
                 metrics.record_session_expiration();
@@ -113,7 +124,10 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             }
         }
         let Some(interval) = config.watch.interval else {
-            return one_shot_end(&report, run.shutdown.is_cancelled());
+            // The cycle's own record of the stop, as publish and the run's
+            // outcome read it; a signal after the cycle finished does not
+            // turn a finished run into a stopped one.
+            return one_shot_end(&report);
         };
         // Let another kei process use the session while this one sleeps.
         if let Err(error) = run.session.read().await.release_lock() {
@@ -142,6 +156,7 @@ async fn publish(
     run: &Run<'_>,
     state: &super::State,
     report: &CycleReport,
+    scope: &crate::config::Scope,
     elapsed: Duration,
     health: &mut crate::health::HealthStatus,
 ) {
@@ -216,8 +231,8 @@ async fn publish(
         let outcome = Outcome {
             status,
             backup: &backup,
-            scope: &config.backup_scope(report.unselected_shared),
-            metadata: metadata_backlog(config, state).await,
+            scope,
+            metadata: metadata_backlog(config, state, &run.libraries).await,
         };
         write_report(config, path, &stats, &outcome, &failed).await;
     }
@@ -246,17 +261,43 @@ async fn publish(
 async fn metadata_backlog(
     config: &Config,
     state: &super::State,
+    libraries: &[PhotoLibrary],
 ) -> Option<super::state::MetadataBacklog> {
     if !config.metadata.writes_anything() {
         return None;
     }
-    match super::metadata::backlog(state).await {
+    match super::metadata::backlog(state, zone_names(libraries)).await {
         Ok(backlog) => Some(backlog),
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "Could not count owed metadata writes for the report");
             None
         }
     }
+}
+
+fn zone_names(libraries: &[PhotoLibrary]) -> Vec<String> {
+    libraries
+        .iter()
+        .map(|library| library.zone_name().to_owned())
+        .collect()
+}
+
+/// What the backup covers after a cycle. The libraries kei knows of are the
+/// ones selected now and the ones the state recorded earlier.
+async fn cycle_scope(
+    config: &Config,
+    state: &super::State,
+    libraries: &[PhotoLibrary],
+    report: &CycleReport,
+) -> crate::config::Scope {
+    let mut known = zone_names(libraries);
+    match state.zones().await {
+        Ok(zones) => known.extend(zones.into_iter().map(|zone| zone.zone)),
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "Could not read the recorded libraries for the backup scope");
+        }
+    }
+    config.backup_scope(report.unselected_shared, &known)
 }
 
 /// The cycle's outcome as the JSON report states it.
@@ -297,9 +338,12 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     core.transfer = super::Transfer::None;
     let client = run.session.read().await.download_client().clone();
     let result = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await;
-    let owed = match &result {
-        Ok(_) => state.list_files(&[super::state::FileState::Pending]).await,
-        Err(_) => Ok(Vec::new()),
+    let (owed, scope) = match &result {
+        Ok(report) => (
+            state.list_files(&[super::state::FileState::Pending]).await,
+            Some(cycle_scope(config, &state, &run.libraries, report).await),
+        ),
+        Err(_) => (Ok(Vec::new()), None),
     };
     state.close().await?;
     super::upgrade::remove_sqlite_files(&scratch).await?;
@@ -310,7 +354,7 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
             println!("{}", config.download.directory.join(&file.path).display());
         }
     } else {
-        log_report(&report, &config.backup_scope(report.unselected_shared));
+        log_report(&report, &scope.unwrap_or_default());
         tracing::info!(
             would_download = owed.len(),
             "Dry run: no files or state were changed"
@@ -379,7 +423,7 @@ pub(crate) async fn maybe_write_offline_fake_report(config: &Config) -> anyhow::
     let outcome = Outcome {
         status: "success",
         backup: &super::Backup::default(),
-        scope: &config.backup_scope(0),
+        scope: &config.backup_scope(0, &[]),
         metadata: None,
     };
     write_report(config, path, &stats, &outcome, &[]).await;
@@ -445,9 +489,10 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
 
 /// How a one-shot run ends after its cycle: stopped by a signal, partial
 /// when copies failed or a library could not be read, otherwise success,
-/// even with copies still owed.
-fn one_shot_end(report: &CycleReport, stopped: bool) -> anyhow::Result<()> {
-    if stopped {
+/// even with copies still owed. The stop is the cycle's own record of it,
+/// as the report and `runs.outcome` read it.
+fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
+    if report.interrupted {
         return crate::shutdown::stop_result(false);
     }
     match exit_problem(report) {
@@ -596,7 +641,9 @@ mod tests {
     #[test]
     fn a_one_shot_run_ends_with_the_documented_exit_code() {
         let code = |report: &CycleReport, stopped: bool| {
-            one_shot_end(report, stopped)
+            let mut report = report.clone();
+            report.interrupted = stopped;
+            one_shot_end(&report)
                 .err()
                 .map_or(0, |error| crate::classify_exit_error(&error).exit_code())
         };

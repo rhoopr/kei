@@ -1623,6 +1623,39 @@ async fn the_backup_is_complete_exactly_when_the_run_is_recorded_complete() {
     );
 }
 
+/// The metadata backlog counts only copies the pass visits: in a selected
+/// library and with a catalog record. Others are not "retried on its own".
+#[tokio::test]
+async fn the_metadata_backlog_counts_only_copies_the_pass_visits() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("state.sync.db");
+    let state = State::open(&path).await.unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO assets (zone, name, body, deleted, hidden) VALUES
+             ('PrimarySync', 'A1', '{}', 0, 0),
+             ('SharedSync-X', 'S1', '{}', 0, 0);
+         INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256, state)
+             VALUES ('PrimarySync', 'A1', 'original', '', 'a.jpg', 4, 'c', 's', 'done'),
+                    ('PrimarySync', 'GONE', 'original', '', 'b.jpg', 4, 'c', 's', 'done'),
+                    ('SharedSync-X', 'S1', 'original', '', 'c.jpg', 4, 'c', 's', 'done');",
+    )
+    .unwrap();
+    let backlog = |zones: &[&str]| {
+        let state = state.clone();
+        let zones = zones.iter().map(|zone| (*zone).to_owned()).collect();
+        async move { super::metadata::backlog(&state, zones).await.unwrap() }
+    };
+    let counts = |owed, refused| super::state::MetadataBacklog { owed, refused };
+    assert_eq!(backlog(&["PrimarySync"]).await, counts(1, 0));
+    assert_eq!(
+        backlog(&["PrimarySync", "SharedSync-X"]).await,
+        counts(2, 0)
+    );
+    assert_eq!(backlog(&[]).await, counts(0, 0));
+    assert_eq!(backlog(&["PrimarySync"]).await, counts(1, 0), "unchanged");
+}
+
 #[test]
 fn an_owed_copy_leaves_the_backup_incomplete_with_its_count() {
     let mut report = CycleReport::default();
@@ -4015,7 +4048,9 @@ mod metadata_pass {
         assert_eq!(refused.zones[0].metadata.written, 0, "{refused:?}");
         let backlog = |owed, refused| crate::sync_core::state::MetadataBacklog { owed, refused };
         assert_eq!(
-            super::metadata::backlog(&h.state().await).await.unwrap(),
+            super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
+                .await
+                .unwrap(),
             backlog(0, 1),
             "the refusal is recorded as needing the user"
         );
@@ -4035,7 +4070,9 @@ mod metadata_pass {
         assert_eq!(unchanged.zones[0].metadata.failed, 1, "{unchanged:?}");
         assert_eq!(unchanged.zones[0].metadata.written, 0, "{unchanged:?}");
         assert_eq!(
-            super::metadata::backlog(&h.state().await).await.unwrap(),
+            super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
+                .await
+                .unwrap(),
             backlog(0, 1)
         );
         assert_eq!(unchanged.zones[0].drain.downloaded, 0, "{unchanged:?}");
@@ -4066,7 +4103,9 @@ mod metadata_pass {
         );
 
         assert_eq!(
-            super::metadata::backlog(&h.state().await).await.unwrap(),
+            super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
+                .await
+                .unwrap(),
             backlog(0, 0)
         );
 
@@ -4075,7 +4114,9 @@ mod metadata_pass {
         assert_eq!(quiet.zones[0].drain.downloaded, 0);
         assert_eq!(h.file(relative).unwrap(), written);
         assert_eq!(
-            super::metadata::backlog(&h.state().await).await.unwrap(),
+            super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
+                .await
+                .unwrap(),
             backlog(0, 0)
         );
     }

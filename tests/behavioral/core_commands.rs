@@ -129,7 +129,10 @@ fn status_states_the_selection_scope_and_owed_metadata() {
     rusqlite::Connection::open(&state)
         .unwrap()
         .execute_batch(&format!(
-            "UPDATE files SET meta_dirty = 0 WHERE path = 'a.jpg';
+            "INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'p1', 1);
+             INSERT INTO assets (zone, name, body, deleted, hidden)
+                 SELECT zone, asset, '{{}}', 0, 0 FROM files;
+             UPDATE files SET meta_dirty = 0 WHERE path = 'a.jpg';
              UPDATE files SET meta_hash = 'refused:{}:abc' WHERE path = 'b.jpg';
              UPDATE files SET meta_hash = 'refused:0.0.1:abc' WHERE path = 'c.jpg';",
             env!("CARGO_PKG_VERSION")
@@ -173,6 +176,101 @@ fn status_states_the_selection_scope_and_owed_metadata() {
         "{out}"
     );
     assert!(!out.contains("Metadata:"), "{out}");
+}
+
+/// A Shared Library the state recorded but the config no longer selects is
+/// out of scope, and photos moved to it count against the libraries the
+/// config selects now, as sync counts them.
+#[test]
+fn status_scope_follows_the_libraries_the_config_selects_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    let shared = "SharedSync-A1B2C3D4-0000-0000-0000-000000000000";
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO zones (zone, position, listed) VALUES
+                 ('PrimarySync', 'p1', 1), ('{shared}', 's1', 1);
+             INSERT INTO assets (zone, name, body, deleted, hidden, sparse, link_zone, link_name)
+                 VALUES ('PrimarySync', 'STAND', '{{}}', 0, 0, 1, '{shared}', 'S1');"
+        ))
+        .unwrap();
+    let status = |libraries: &str| {
+        let config = dir.path().with_extension(format!("{libraries}.toml"));
+        std::fs::write(
+            &config,
+            format!(
+                "config_version = 1\n[download]\ndirectory = {:?}\n[filters]\nlibraries = [\"{libraries}\"]\n",
+                dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let mut cmd = clean_cmd();
+        cmd.env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", dir.path())
+            .args(["--config", config.to_str().unwrap(), "status"]);
+        stdout(&mut cmd)
+    };
+    let out = status("primary");
+    assert!(
+        out.contains(
+            "  Scope: partial: a library is not selected, a Shared Library that is not \
+             selected holds 1 photo\n"
+        ),
+        "{out}"
+    );
+    let out = status("all");
+    assert!(out.contains("  Scope: whole library\n"), "{out}");
+}
+
+/// A locally modified copy is the user's: whether it differs, is missing or
+/// cannot be read, `kei verify` reports it on its own line and still passes.
+#[test]
+fn verify_never_fails_on_locally_modified_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    std::fs::write(dir.path().join("edited.jpg"), b"mine").unwrap();
+    add_file(
+        &state,
+        "edited.jpg",
+        "modified",
+        Some(&sha256_hex(b"kei!")),
+        None,
+    );
+    add_file(
+        &state,
+        "gone.jpg",
+        "modified",
+        Some(&sha256_hex(b"gone")),
+        None,
+    );
+    std::fs::create_dir(dir.path().join("folder.jpg")).unwrap();
+    add_file(
+        &state,
+        "folder.jpg",
+        "modified",
+        Some(&sha256_hex(b"dir!")),
+        None,
+    );
+
+    let out = stdout(&mut kei(dir.path(), &["verify", "--checksums"]));
+    assert!(
+        out.contains(
+            "Locally modified:               3 (1 differ from the recorded SHA-256, 0 match it \
+             again, 1 missing, 1 unreadable; kept as you changed them)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("Unreadable:                     0"), "{out}");
+    assert!(
+        !out.contains("UNREADABLE:") && !out.contains("MISSING:"),
+        "{out}"
+    );
+    let out = stdout(&mut kei(dir.path(), &["verify"]));
+    assert!(
+        out.contains("Locally modified:               3 (1 missing, 1 unreadable;"),
+        "{out}"
+    );
 }
 
 #[test]

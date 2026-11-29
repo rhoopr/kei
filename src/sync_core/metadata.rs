@@ -246,11 +246,15 @@ fn refusal_prefix() -> String {
     format!("refused:{}:", env!("CARGO_PKG_VERSION"))
 }
 
-/// Metadata writes still due on saved copies, from durable state. Only a
-/// refusal from this kei version counts as refused; an older one is retried
-/// by the next pass, so it is owed.
-pub(crate) async fn backlog(state: &State) -> anyhow::Result<super::state::MetadataBacklog> {
-    state.metadata_backlog(&refusal_prefix()).await
+/// Metadata writes still due on saved copies in `zones`, the selected
+/// libraries, from durable state. Only a refusal from this kei version
+/// counts as refused; an older one is retried by the next pass, so it is
+/// owed.
+pub(crate) async fn backlog(
+    state: &State,
+    zones: Vec<String>,
+) -> anyhow::Result<super::state::MetadataBacklog> {
+    state.metadata_backlog(&refusal_prefix(), zones).await
 }
 
 fn settings_writes_sidecar(settings: &Settings) -> bool {

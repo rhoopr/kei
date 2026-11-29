@@ -45,7 +45,7 @@ impl ManifestRow {
             album: file.album,
             size_bytes: file.size,
             local_checksum: file.sha256,
-            status: status_word(file.state).to_owned(),
+            status: status_word(file.state),
             selected: file.wanted,
             is_deleted: deleted.is_some(),
             deleted_at: deleted.flatten(),
@@ -92,18 +92,18 @@ impl Deletions {
 
 /// The `kei status` word for a recorded copy state: `saved`, `owed`,
 /// `failed` or `locally_modified`. A file waiting to be checked and taken
-/// over is owed, as `kei status` counts it.
-fn status_word(state: &str) -> &'static str {
+/// over is owed, as `kei status` counts it. A state this kei does not know
+/// is passed through unchanged rather than guessed.
+fn status_word(state: &str) -> String {
     use crate::sync_core::state::FileState;
-    if state == FileState::Done.as_str() {
-        "saved"
-    } else if state == FileState::Failed.as_str() {
-        "failed"
-    } else if state == FileState::Modified.as_str() {
-        "locally_modified"
-    } else {
-        "owed"
+    match FileState::parse(state) {
+        Ok(FileState::Done) => "saved",
+        Ok(FileState::Pending | FileState::Adopt) => "owed",
+        Ok(FileState::Failed) => "failed",
+        Ok(FileState::Modified) => "locally_modified",
+        Err(_) => return state.to_owned(),
     }
+    .to_owned()
 }
 
 pub(crate) async fn run_manifest(
@@ -364,6 +364,7 @@ mod tests {
         ] {
             assert_eq!(status_word(state.as_str()), word);
         }
+        assert_eq!(status_word("archived"), "archived");
     }
 
     #[test]

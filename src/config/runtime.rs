@@ -248,7 +248,7 @@ pub(crate) enum ScopeReason {
     Excludes,
     /// `skip_created_before` or `skip_created_after` is set.
     DateRange,
-    /// `libraries` leaves out the personal library or excludes a library.
+    /// `libraries` leaves out the personal library or a library kei knows.
     LibraryNotSelected,
     /// Photos were moved to a Shared Library that is not selected.
     UnselectedSharedLibrary { photos: u64 },
@@ -383,18 +383,18 @@ impl Config {
     }
 
     /// What the backup covers: the selection's narrowing, plus libraries
-    /// left out. `unselected_shared` counts photos moved to a Shared Library
-    /// that is not selected; kei learns of such a library only that way.
-    pub(crate) fn backup_scope(&self, unselected_shared: u64) -> Scope {
+    /// left out. A library counts as not selected when the selection leaves
+    /// out the personal library or one of `known_zones`, the libraries kei
+    /// has recorded or resolved; an exclusion that matches no known library
+    /// changes nothing. `unselected_shared` counts photos moved to a Shared
+    /// Library that is not selected; kei learns of a Shared Library it never
+    /// synced only that way.
+    pub(crate) fn backup_scope(&self, unselected_shared: u64, known_zones: &[String]) -> Scope {
         let mut reasons = self.selection_narrowing();
         let libraries = &self.filters.selection.libraries;
-        let primary = crate::icloud::photos::PRIMARY_ZONE_NAME;
-        let primary_selected = libraries.primary
-            || libraries
-                .named
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(primary));
-        if !primary_selected || !libraries.excluded.is_empty() {
+        if !libraries.selects_zone(crate::icloud::photos::PRIMARY_ZONE_NAME)
+            || known_zones.iter().any(|zone| !libraries.selects_zone(zone))
+        {
             reasons.push(ScopeReason::LibraryNotSelected);
         }
         if unselected_shared > 0 {
@@ -707,6 +707,9 @@ mod tests {
         assert!(cfg.narrows_enumeration());
     }
     fn scope_of(text: &str, unselected_shared: u64) -> Scope {
+        scope_with_zones(text, unselected_shared, &[])
+    }
+    fn scope_with_zones(text: &str, unselected_shared: u64, zones: &[&str]) -> Scope {
         let toml: TomlConfig = toml::from_str(text).unwrap();
         Config::build(
             &default_globals(),
@@ -715,7 +718,13 @@ mod tests {
             Some(&toml),
         )
         .unwrap()
-        .backup_scope(unselected_shared)
+        .backup_scope(
+            unselected_shared,
+            &zones
+                .iter()
+                .map(|zone| (*zone).to_owned())
+                .collect::<Vec<_>>(),
+        )
     }
     /// The backup scope starts from the same narrowing `--refresh-metadata`
     /// refuses on, then adds libraries left out.
@@ -753,7 +762,7 @@ mod tests {
                 ScopeReason::LibraryNotSelected,
             ),
             (
-                "[filters]\nlibraries = [\"all\", \"!shared\"]\n",
+                "[filters]\nlibraries = [\"!primary\", \"shared\"]\n",
                 ScopeReason::LibraryNotSelected,
             ),
         ] {
@@ -761,6 +770,15 @@ mod tests {
             assert_eq!(scope.reasons, [reason], "{text}");
             assert_eq!(scope.as_str(), "partial", "{text}");
         }
+        // An exclusion counts only against a library kei knows of.
+        let shared = "SharedSync-A1B2C3D4-0000-0000-0000-000000000000";
+        let excluding = "[filters]\nlibraries = [\"all\", \"!shared\"]\n";
+        assert!(scope_with_zones(excluding, 0, &["PrimarySync"]).is_whole());
+        assert_eq!(
+            scope_with_zones(excluding, 0, &["PrimarySync", shared]).reasons,
+            [ScopeReason::LibraryNotSelected]
+        );
+        assert!(scope_with_zones("[filters]\nlibraries = [\"all\"]\n", 0, &[shared]).is_whole());
         let scope = scope_of("[filters]\nalbums = [\"Trip\"]\nunfiled = false\n", 12);
         assert_eq!(
             scope.to_string(),

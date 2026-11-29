@@ -55,8 +55,9 @@ pub(crate) async fn run_status(
         "  Locally modified: {}",
         noted(
             completeness.modified,
-            "needs you: kei keeps your changes and never overwrites them; \
-             `kei reconcile --inspect-path PATH` hands one back"
+            "needs you: kei keeps your changes and never overwrites them; to hand one \
+             back, run `kei reconcile --inspect-path PATH`, then confirm its fingerprint \
+             with `--confirm-damage SHA256:SIZE`"
         )
     );
     if !carried_over.is_empty() {
@@ -75,7 +76,8 @@ pub(crate) async fn run_status(
     if let Ok(config) = &config
         && config.metadata.writes_anything()
     {
-        let metadata = crate::sync_core::metadata::backlog(&state).await?;
+        let zones = selected_zones(config, &state.zones().await?);
+        let metadata = crate::sync_core::metadata::backlog(&state, zones).await?;
         println!();
         println!("Metadata:");
         println!(
@@ -138,10 +140,7 @@ pub(crate) async fn run_status(
         }
     }
     println!("{}", backup_line(last.as_ref(), completeness));
-    let unselected_shared = state
-        .uncovered_stand_ins(zones.iter().map(|zone| zone.zone.clone()).collect())
-        .await?;
-    println!("  Scope: {}", scope_line(&config, unselected_shared));
+    println!("  Scope: {}", scope_line(&state, &config, &zones).await?);
     println!("  {BACKUP_RECORD_BASIS}");
 
     let sections: [(bool, &str, &[FileState]); 3] = [
@@ -271,13 +270,38 @@ fn status_config(
     .map_err(|error| format!("the config could not be read: {error:#}"))
 }
 
+/// The recorded libraries the config selects now, as sync would resolve
+/// them.
+fn selected_zones(
+    config: &config::Config,
+    zones: &[crate::sync_core::state::ZoneRow],
+) -> Vec<String> {
+    zones
+        .iter()
+        .filter(|zone| config.filters.selection.libraries.selects_zone(&zone.zone))
+        .map(|zone| zone.zone.clone())
+        .collect()
+}
+
 /// Whether the selection covers the whole library, from the same owner the
-/// sync summary and `report.json` use.
-fn scope_line(config: &Result<config::Config, String>, unselected_shared: u64) -> String {
-    match config {
-        Ok(config) => config.backup_scope(unselected_shared).to_string(),
+/// sync summary and `report.json` use. Photos moved to an unselected Shared
+/// Library are counted against the libraries the config selects, as sync
+/// counts them; without a config nothing is counted.
+async fn scope_line(
+    state: &crate::sync_core::State,
+    config: &Result<config::Config, String>,
+    zones: &[crate::sync_core::state::ZoneRow],
+) -> anyhow::Result<String> {
+    Ok(match config {
+        Ok(config) => {
+            let unselected_shared = state
+                .uncovered_stand_ins(selected_zones(config, zones))
+                .await?;
+            let known: Vec<String> = zones.iter().map(|zone| zone.zone.clone()).collect();
+            config.backup_scope(unselected_shared, &known).to_string()
+        }
         Err(why) => format!("unknown ({why})"),
-    }
+    })
 }
 
 fn count_phrase(count: u64, singular: &str, plural: &str) -> String {
