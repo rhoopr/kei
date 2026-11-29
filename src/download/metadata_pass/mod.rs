@@ -225,22 +225,8 @@ pub(crate) async fn prepare_embed(
     source_sha256: Option<&str>,
     payload: &Payload,
 ) -> Outcome<PreparedEmbed> {
+    let request = embed_request(settings, expected, source_sha256, payload);
     let path = path.to_path_buf();
-    let expected = ExistingFileFingerprint {
-        size: expected.0,
-        sha256: expected.1,
-    };
-    let original_bytes =
-        source_sha256.is_some_and(|source| super::core_io::hex(&expected.sha256) == source);
-    let request = EmbedRequest {
-        expected,
-        original_bytes,
-        payload: payload.embed.clone(),
-        created_local: payload.created_local,
-        flags: settings.embed,
-        repair: settings.repair,
-        temp_suffix: settings.temp_suffix.clone(),
-    };
     let dispatcher = tracing::dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&dispatcher, || prepare_embed_blocking(&path, &request))
@@ -250,6 +236,59 @@ pub(crate) async fn prepare_embed(
         tracing::warn!(error = %error, "Metadata preparation task panicked");
         Outcome::Failed
     })
+}
+
+/// Whether an embedded rewrite of `path` would change it, without preparing
+/// one: `Written(())` when it would. Reads the file only.
+pub(crate) async fn embed_needed(
+    settings: &Settings,
+    path: &Path,
+    expected: (u64, [u8; 32]),
+    source_sha256: Option<&str>,
+    payload: &Payload,
+) -> Outcome<()> {
+    let request = embed_request(settings, expected, source_sha256, payload);
+    let path = path.to_path_buf();
+    let dispatcher = tracing::dispatcher::get_default(Clone::clone);
+    tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&dispatcher, || {
+            match plan_embed_blocking(&path, &request) {
+                Outcome::Written(_) => Outcome::Written(()),
+                Outcome::Unchanged => Outcome::Unchanged,
+                Outcome::Changed => Outcome::Changed,
+                Outcome::Failed => Outcome::Failed,
+                Outcome::Refused => Outcome::Refused,
+            }
+        })
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "Metadata planning task panicked");
+        Outcome::Failed
+    })
+}
+
+fn embed_request(
+    settings: &Settings,
+    expected: (u64, [u8; 32]),
+    source_sha256: Option<&str>,
+    payload: &Payload,
+) -> EmbedRequest {
+    let expected = ExistingFileFingerprint {
+        size: expected.0,
+        sha256: expected.1,
+    };
+    let original_bytes =
+        source_sha256.is_some_and(|source| super::core_io::hex(&expected.sha256) == source);
+    EmbedRequest {
+        expected,
+        original_bytes,
+        payload: payload.embed.clone(),
+        created_local: payload.created_local,
+        flags: settings.embed,
+        repair: settings.repair,
+        temp_suffix: settings.temp_suffix.clone(),
+    }
 }
 
 struct EmbedRequest {
@@ -262,15 +301,18 @@ struct EmbedRequest {
     temp_suffix: String,
 }
 
-fn prepare_embed_blocking(path: &Path, request: &EmbedRequest) -> Outcome<PreparedEmbed> {
+/// The embedded write `request` asks of `path`, from reading it only.
+fn plan_embed_blocking(
+    path: &Path,
+    request: &EmbedRequest,
+) -> Outcome<super::metadata::MetadataWrite> {
     let EmbedRequest {
-        expected,
         original_bytes,
         payload,
         created_local,
         flags,
         repair,
-        temp_suffix,
+        ..
     } = request;
     let repair_requested = matches!(repair, CaptureTimestampRepair::ReplaceWithCaptureLocal);
     let repair_offset = repair_requested
@@ -334,6 +376,22 @@ fn prepare_embed_blocking(path: &Path, request: &EmbedRequest) -> Outcome<Prepar
     if write.is_empty() {
         return Outcome::Unchanged;
     }
+    Outcome::Written(write)
+}
+
+fn prepare_embed_blocking(path: &Path, request: &EmbedRequest) -> Outcome<PreparedEmbed> {
+    let write = match plan_embed_blocking(path, request) {
+        Outcome::Written(write) => write,
+        Outcome::Unchanged => return Outcome::Unchanged,
+        Outcome::Changed => return Outcome::Changed,
+        Outcome::Failed => return Outcome::Failed,
+        Outcome::Refused => return Outcome::Refused,
+    };
+    let EmbedRequest {
+        expected,
+        temp_suffix,
+        ..
+    } = request;
     match super::metadata::prepare_metadata_with_expected_fingerprint(
         path,
         &write,

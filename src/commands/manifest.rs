@@ -45,7 +45,7 @@ impl ManifestRow {
             album: file.album,
             size_bytes: file.size,
             local_checksum: file.sha256,
-            status: status_word(file.state),
+            status: status_word(file.state, file.held),
             selected: file.wanted,
             is_deleted: deleted.is_some(),
             deleted_at: deleted.flatten(),
@@ -91,15 +91,18 @@ impl Deletions {
 }
 
 /// The `kei status` word for a recorded copy state: `saved`, `owed`,
-/// `failed` or `locally_modified`. A file waiting to be checked and taken
-/// over is owed, as `kei status` counts it. A state this kei does not know
-/// is passed through unchanged rather than guessed.
-fn status_word(state: &str) -> String {
+/// `failed`, `locally_modified` or `needs_you`. A file waiting to be checked
+/// and taken over is owed, as `kei status` counts it. A copy kept from a new
+/// version because kei may not replace it (`held`) needs you, as metrics
+/// count it, rather than being locally modified. A state this kei does not
+/// know is passed through unchanged rather than guessed.
+fn status_word(state: &str, held: bool) -> String {
     use crate::sync_core::state::FileState;
     match FileState::parse(state) {
         Ok(FileState::Done) => "saved",
         Ok(FileState::Pending | FileState::Adopt) => "owed",
         Ok(FileState::Failed) => "failed",
+        Ok(FileState::Modified) if held => "needs_you",
         Ok(FileState::Modified) => "locally_modified",
         Err(_) => return state.to_owned(),
     }
@@ -362,9 +365,11 @@ mod tests {
             (FileState::Failed, "failed"),
             (FileState::Modified, "locally_modified"),
         ] {
-            assert_eq!(status_word(state.as_str()), word);
+            assert_eq!(status_word(state.as_str(), false), word);
         }
-        assert_eq!(status_word("archived"), "archived");
+        assert_eq!(status_word(FileState::Modified.as_str(), true), "needs_you");
+        assert_eq!(status_word(FileState::Done.as_str(), true), "saved");
+        assert_eq!(status_word("archived", false), "archived");
     }
 
     #[test]

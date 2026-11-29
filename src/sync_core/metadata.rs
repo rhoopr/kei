@@ -2,9 +2,11 @@
 //! up to date with the catalog.
 //!
 //! Only copies kei saved and that still hold the bytes kei recorded are
-//! written. An embedded rewrite changes the file, so its new SHA-256 is
-//! recorded as kei's own bytes, with a receipt written first so a restart
-//! can tell kei's write from a local edit. Nothing here reads or moves a
+//! written. The media of a copy kei did not write, or of a read-only copy,
+//! is left as it is; its sidecar is still written. An embedded rewrite
+//! changes the file, so its new SHA-256 is recorded as kei's own bytes, with
+//! a receipt written first so a restart can tell kei's write from a local
+//! edit. Nothing here reads or moves a
 //! zone's sync position, and a failure leaves only that copy to retry.
 
 use futures_util::StreamExt;
@@ -15,7 +17,7 @@ use crate::download::metadata_pass::{self as writers, Outcome, Settings};
 use crate::icloud::photos::feed::stored_asset;
 use crate::state::types::EmbeddedMetadataFields;
 
-use super::state::{MetadataRow, State};
+use super::state::{Hold, MetadataRow, State};
 
 const ROWS_PER_QUERY: usize = 200;
 /// Kv key holding the settings fingerprint the stored hashes were made with.
@@ -31,6 +33,9 @@ pub(crate) struct MetadataStats {
     pub(crate) modified: u64,
     /// Copies to retry next cycle.
     pub(crate) failed: u64,
+    /// Copies whose embedded metadata kei left out because kei did not
+    /// write the file or it is read-only. They need the user.
+    pub(crate) held: u64,
 }
 
 /// Visit copies whose metadata may be stale when the settings changed since
@@ -81,6 +86,7 @@ pub(crate) async fn run_zone(
                 Visit::Unchanged => stats.unchanged += 1,
                 Visit::Modified => stats.modified += 1,
                 Visit::Failed => stats.failed += 1,
+                Visit::Held => stats.held += 1,
                 Visit::Skipped => {}
             }
             if progress.due() {
@@ -95,6 +101,14 @@ pub(crate) async fn run_zone(
             }
         }
     }
+    if stats.held > 0 {
+        tracing::warn!(
+            zone,
+            copies = stats.held,
+            "Some copies did not get their embedded metadata because kei did not write them or \
+             they are read-only; their sidecars were still written. `kei status` counts them."
+        );
+    }
     Ok(stats)
 }
 
@@ -105,6 +119,8 @@ enum Visit {
     /// Changed locally; left as it is.
     Modified,
     Failed,
+    /// The media was left as it is for a [`Hold`]; see [`super::drain::hold_for`].
+    Held,
     /// Nothing to do yet, such as a missing file or master record.
     Skipped,
 }
@@ -160,23 +176,66 @@ async fn visit(
         return Ok(Visit::Failed);
     }
 
+    let embeds = writers::embeds_into(settings, &path);
+    // CONTRACT: ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT
+    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+    // An embedded rewrite replaces the media, so it needs the same
+    // permission as a new version. Sidecars are not affected.
+    let hold = if embeds {
+        super::drain::hold_for(row.may_replace, &path).await?
+    } else {
+        None
+    };
+    let held = held_marker(&payload.hash);
+    if let Some(hold) = hold
+        && row.meta_hash.as_deref() == Some(held.as_str())
+    {
+        // Left as it is for these values before, and its sidecar written.
+        state.hold_metadata(row.id, hold, &held).await?;
+        return Ok(Visit::Skipped);
+    }
+
     let mut written = None;
     let mut embed_refused = false;
-    if writers::embeds_into(settings, &path) {
+    let mut embed_held: Option<Hold> = None;
+    if embeds {
         let expected = (
             size,
             core_io::parse_sha256(&sha256)
                 .ok_or_else(|| anyhow::anyhow!("Recorded SHA-256 is malformed"))?,
         );
-        match writers::prepare_embed(
-            settings,
-            &path,
-            expected,
-            row.source_sha.as_deref(),
-            &payload,
-        )
-        .await
-        {
+        let outcome = match hold {
+            // Only ask whether kei would change the media; prepare nothing.
+            Some(_) => match writers::embed_needed(
+                settings,
+                &path,
+                expected,
+                row.source_sha.as_deref(),
+                &payload,
+            )
+            .await
+            {
+                Outcome::Written(()) => {
+                    embed_held = hold;
+                    Outcome::Unchanged
+                }
+                Outcome::Unchanged => Outcome::Unchanged,
+                Outcome::Changed => Outcome::Changed,
+                Outcome::Failed => Outcome::Failed,
+                Outcome::Refused => Outcome::Refused,
+            },
+            None => {
+                writers::prepare_embed(
+                    settings,
+                    &path,
+                    expected,
+                    row.source_sha.as_deref(),
+                    &payload,
+                )
+                .await
+            }
+        };
+        match outcome {
             Outcome::Written(prepared) => {
                 let output = prepared.output_sha256();
                 let fields = prepared.fields_json()?;
@@ -226,6 +285,10 @@ async fn visit(
         state.metadata_refused(row.id, &refused).await?;
         return Ok(Visit::Failed);
     }
+    if let Some(hold) = embed_held {
+        state.hold_metadata(row.id, hold, &held).await?;
+        return Ok(Visit::Held);
+    }
     let embedded = written.is_some();
     state
         .metadata_written(row.id, &payload.hash, written)
@@ -256,6 +319,12 @@ pub(crate) async fn backlog(
     zones: Vec<String>,
 ) -> anyhow::Result<super::state::MetadataBacklog> {
     state.metadata_backlog(&refusal_prefix(), zones).await
+}
+
+/// What `meta_hash` holds after kei left a copy's media as it is for a
+/// [`Hold`] instead of embedding `payload_hash`.
+fn held_marker(payload_hash: &str) -> String {
+    format!("held:{payload_hash}")
 }
 
 fn settings_writes_sidecar(settings: &Settings) -> bool {

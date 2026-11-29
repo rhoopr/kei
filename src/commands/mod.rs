@@ -1,6 +1,6 @@
 mod config_cmd;
 mod doctor;
-mod import;
+pub(crate) mod import;
 mod list;
 mod login;
 mod manifest;

@@ -20,7 +20,7 @@ use crate::icloud::photos::PhotoLibrary;
 use crate::icloud::photos::feed::{LOOKUP_BATCH, current_asset};
 
 use super::CoreConfig;
-use super::state::{FileRow, FileState, State};
+use super::state::{FileRow, FileState, Hold, State};
 
 /// Distinct assets per lookup: each needs its asset and master record.
 const ASSETS_PER_BATCH: usize = LOOKUP_BATCH / 2;
@@ -39,6 +39,9 @@ pub(crate) struct DrainStats {
     pub(crate) modified: u64,
     /// Copies whose photo or version iCloud did not return; still owed.
     pub(crate) waiting: u64,
+    /// Copies owed a new version that kei kept as they are, because kei
+    /// did not write them or they are read-only. They need the user.
+    pub(crate) held: u64,
 }
 
 pub(crate) async fn drain_zone(
@@ -50,6 +53,7 @@ pub(crate) async fn drain_zone(
     device: Option<u64>,
 ) -> anyhow::Result<DrainStats> {
     let zone = library.zone_name().to_owned();
+    release_holds(state, &zone, &config.directory).await?;
     let mut stats = Tally::start(&zone, state.owed(&zone).await?);
     let ctx = Ctx {
         state,
@@ -115,6 +119,7 @@ pub(crate) async fn drain_zone(
                     Ok(prepared) => {
                         stats.waiting += prepared.waiting;
                         stats.modified += prepared.modified;
+                        stats.held += prepared.held;
                         stats.downloaded += prepared.accepted;
                         ready.extend(prepared.jobs.into_iter().map(Work::Download));
                     }
@@ -144,6 +149,10 @@ pub(crate) async fn drain_zone(
                         }
                     }
                     Ok(Err(FetchError::Interrupted)) => {}
+                    Ok(Err(FetchError::ReadOnly)) => {
+                        stats.held += 1;
+                        stats.tick();
+                    }
                     Ok(Err(FetchError::Failed(_))) => {
                         stats.fail(&row);
                         stats.tick();
@@ -173,7 +182,51 @@ pub(crate) async fn drain_zone(
         return Err(error);
     }
     stats.finish();
+    if stats.held > 0 {
+        tracing::warn!(
+            zone = %zone,
+            copies = stats.held,
+            "Some copies have a new version in iCloud, but kei did not write them or they are \
+             read-only, so they were kept as they are. `kei status` counts them."
+        );
+    }
     Ok(stats.stats)
+}
+
+/// Owe again the kept copies whose reason went away: a read-only file that
+/// is writable now, or any kept file that is gone, so kei saves it again.
+/// Each is still replaced only while it holds the bytes kei recorded.
+async fn release_holds(state: &State, zone: &str, directory: &Path) -> anyhow::Result<()> {
+    for (id, path, hold) in state.held(zone).await? {
+        let release = match core_io::read_only(&directory.join(&path)).await {
+            Ok(None) => true,
+            Ok(Some(read_only)) => hold == Hold::ReadOnly && !read_only,
+            Err(error) => {
+                tracing::debug!(path = %path, error = %format!("{error:#}"), "Could not check a copy kept as it was");
+                false
+            }
+        };
+        if release {
+            state.release_hold(id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Why kei may not replace or rewrite the copy at `path` in place, if it
+/// may not.
+// CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+// A read-only copy is never replaced or rewritten in place, whoever wrote
+// it; it is kept and reported. Hardlinks are not checked: a replacement
+// renames over one link and the other links keep their bytes.
+pub(crate) async fn hold_for(may_replace: bool, path: &Path) -> anyhow::Result<Option<Hold>> {
+    if !may_replace {
+        return Ok(Some(Hold::NotWritten));
+    }
+    Ok(match core_io::read_only(path).await? {
+        Some(true) => Some(Hold::ReadOnly),
+        _ => None,
+    })
 }
 
 /// What a drain step needs, shared by every step.
@@ -214,6 +267,7 @@ struct Prepared {
     jobs: Vec<Job>,
     waiting: u64,
     modified: u64,
+    held: u64,
     /// Replacements a crash interrupted after publishing; now recorded.
     accepted: u64,
 }
@@ -335,13 +389,14 @@ impl Tally {
 
     fn report(&self, message: &'static str) {
         let s = self.stats;
-        let settled = s.downloaded + s.adopted + s.failed + s.modified;
+        let settled = s.downloaded + s.adopted + s.failed + s.modified + s.held;
         tracing::info!(
             zone = %self.zone,
             downloaded = s.downloaded,
             adopted = s.adopted,
             failed = s.failed,
             locally_modified = s.modified,
+            needs_you = s.held,
             bytes = s.bytes,
             remaining = self.owed.saturating_sub(settled),
             "{message}"
@@ -363,11 +418,14 @@ impl std::ops::DerefMut for Tally {
 }
 
 /// Hash a file already at a new copy's path and take ownership of it.
+/// `kei import-existing` also lets kei replace or rewrite it later; a file
+/// sync finds on its own stays the user's.
 async fn adopt(state: &State, config: &CoreConfig, row: &FileRow) -> anyhow::Result<Adopted> {
+    let grant = config.transfer == super::Transfer::AdoptOnly;
     Ok(
         match core_io::hash_file(&config.directory.join(&row.path)).await {
             Ok(Some((size, sha256))) if size == row.size => {
-                state.mark_adopted(row.id, &sha256).await?;
+                state.mark_adopted(row.id, &sha256, grant).await?;
                 Adopted::Done
             }
             Ok(Some(_)) => {
@@ -482,7 +540,19 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
             None => None,
             Some(recorded) => match untouched(&path, recorded, row.pending_sha.as_deref()).await? {
                 Untouched::Missing => None,
-                Untouched::Same(recorded) => Some(recorded),
+                Untouched::Same(recorded) => {
+                    // CONTRACT: ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT
+                    // A file sync found in place is not replaced until
+                    // `kei import-existing` or `kei reconcile --confirm-damage`
+                    // hands it to kei. Like a locally modified copy it
+                    // leaves the queue, so nothing is downloaded for it.
+                    if let Some(hold) = hold_for(row.may_replace, &path).await? {
+                        state.hold(row.id, hold).await?;
+                        out.held += 1;
+                        continue;
+                    }
+                    Some(recorded)
+                }
                 Untouched::AlreadyReplaced => {
                     // The replacement finished before kei last stopped.
                     state.accept_pending(row.id).await?;
@@ -595,6 +665,10 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
             state.mark_done(row.id, &fetched.sha256).await?;
             Ok(fetched.bytes)
         }
+        Err(FetchError::ReadOnly) => {
+            state.hold(row.id, Hold::ReadOnly).await?;
+            Err(FetchError::ReadOnly)
+        }
         Err(FetchError::Failed(error)) => {
             tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Download failed; it will be retried");
             state.mark_failed(row.id, &format!("{error:#}")).await?;
@@ -665,6 +739,7 @@ mod tests {
             pending_sha: None,
             slot: String::new(),
             wanted: true,
+            may_replace: true,
         }
     }
 
