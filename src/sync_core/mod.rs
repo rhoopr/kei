@@ -34,9 +34,18 @@ pub(crate) use state::State;
 /// Pages read before a zone yields to planning and downloads.
 const MAX_PAGES_PER_CYCLE: usize = 100_000;
 const PLAN_CONFIG_KEY: &str = "plan_config";
-/// Kv key set once every merged duplicate and burst frame planned before
-/// kei checked the library view has been marked for planning again.
+/// Kv key holding the [`LIBRARY_VIEW_RULES`] every merged duplicate and
+/// burst frame was last marked for planning under.
 const LIBRARY_VIEW_KEY: &str = "library_view_rule";
+/// Bumped when the rule for leaving out merged duplicates and burst frames
+/// changes, so the next cycle plans every such record again. 1: the library
+/// view decides (#1155). 2: and another saved record holds the photo. The
+/// selected zones are stored with it: a merged copy can stand for a photo
+/// in another zone only while that zone is selected.
+const LIBRARY_VIEW_RULES: &str = "2";
+/// Kv key set once photos deleted in iCloud were marked for planning, so
+/// they keep the copies the previous release carried over (#1166).
+const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
 
@@ -112,6 +121,12 @@ pub(crate) struct CycleReport {
     /// Photos moved to a Shared Library that is not selected. They are
     /// not saved; selecting that library saves them.
     pub(crate) unselected_shared: u64,
+    /// Copies carried over from the previous state that nothing took over,
+    /// recorded under a library that is not selected, whose photo the
+    /// selected libraries do not hold and whose file is still on disk.
+    /// Counted once every selected library has been listed. They stop
+    /// syncing; the upgrade's cleanup lists them as leftovers.
+    pub(crate) unselected_imported: u64,
     /// Folders that more than one live album shares. An earlier beta fixed
     /// same-named albums to one folder; kei reports it and moves nothing.
     pub(crate) shared_album_folders: u64,
@@ -188,7 +203,10 @@ pub(crate) async fn run_cycle(
         state.mark_all_dirty().await?;
         state.set_kv(PLAN_CONFIG_KEY, &fingerprint).await?;
     }
-    if state.get_kv(LIBRARY_VIEW_KEY).await?.is_none() {
+    let mut selected: Vec<&str> = libraries.iter().map(PhotoLibrary::zone_name).collect();
+    selected.sort_unstable();
+    let library_view_rule = format!("{LIBRARY_VIEW_RULES}:{}", selected.join(","));
+    if state.get_kv(LIBRARY_VIEW_KEY).await?.as_deref() != Some(library_view_rule.as_str()) {
         let marked = state.mark_foldable_dirty().await?;
         if marked > 0 {
             tracing::info!(
@@ -196,7 +214,15 @@ pub(crate) async fn run_cycle(
                 "Checking merged duplicates and burst frames against the Photos library view"
             );
         }
-        state.set_kv(LIBRARY_VIEW_KEY, "1").await?;
+        state.set_kv(LIBRARY_VIEW_KEY, &library_view_rule).await?;
+    }
+    if state.get_kv(DELETED_COPIES_KEY).await?.is_none() {
+        // Only carried-over copies can be kept; without any there is
+        // nothing to plan again.
+        if state.has_imported().await? {
+            state.mark_gone_dirty().await?;
+        }
+        state.set_kv(DELETED_COPIES_KEY, "1").await?;
     }
 
     // Observe every zone before planning any: a photo in one zone can be
@@ -268,6 +294,9 @@ pub(crate) async fn run_cycle(
     for library in libraries {
         all_listed &= state.listed(library.zone_name()).await?;
     }
+    // Until every selected zone is listed, a carried-over copy may belong to
+    // a photo not observed yet.
+    let count_unselected = all_listed && !cancel.is_cancelled();
     if all_listed && !cancel.is_cancelled() {
         // Every album is known now, so a named album that matches none is a
         // mistake in the selection, not one still to arrive.
@@ -293,13 +322,19 @@ pub(crate) async fn run_cycle(
                 }
             );
         }
-        for ((library, zone_report), indexed) in libraries
+        // Every zone's ordinary photos first: a merged duplicate or burst
+        // frame is left out only while another saved record, possibly in
+        // another library, holds its photo.
+        let mut planned_every_zone = true;
+        let mut ready = vec![false; libraries.len()];
+        for ((library, zone_report), ready) in libraries
             .iter()
             .zip(report.zones.iter_mut())
-            .zip(indexed.iter().copied())
+            .zip(ready.iter_mut())
         {
             let zone = library.zone_name();
             if !smart_folders_read(state, zone, config).await? {
+                planned_every_zone = false;
                 // Placing a photo before its queried folder is known would
                 // file it as unfiled, and that copy would stay.
                 tracing::warn!(
@@ -308,17 +343,61 @@ pub(crate) async fn run_cycle(
                 );
                 continue;
             }
+            zone_report.plan = plan::plan_zone(state, zone, config, plan::Pass::Ordinary).await?;
+            *ready = true;
+        }
+        let planned: std::collections::HashSet<String> = libraries
+            .iter()
+            .zip(&ready)
+            .filter(|(_, ready)| **ready)
+            .map(|(library, _)| library.zone_name().to_owned())
+            .collect();
+        let selected: std::collections::HashSet<String> = libraries
+            .iter()
+            .map(|library| library.zone_name().to_owned())
+            .collect();
+        for (((library, zone_report), indexed), ready) in libraries
+            .iter()
+            .zip(report.zones.iter_mut())
+            .zip(indexed.iter().copied())
+            .zip(ready)
+        {
+            if !ready {
+                continue;
+            }
+            let zone = library.zone_name();
             let view = match library_view(state, library, indexed).await {
                 Ok(view) => view,
                 Err(error) => {
                     // Planning waits for a new session rather than save
                     // copies the library view would have left out.
+                    planned_every_zone = false;
                     report.session_expired = true;
                     tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while reading the library view");
                     continue;
                 }
             };
-            zone_report.plan = plan::plan_zone(state, zone, config, view.as_ref()).await?;
+            let pass = plan::Pass::Foldable {
+                view: view.as_ref(),
+                zones: plan::Zones {
+                    planned: &planned,
+                    selected: &selected,
+                },
+            };
+            let stats = plan::plan_zone(state, zone, config, pass).await?;
+            zone_report.plan.add(stats);
+        }
+        // A leftover may belong to a deleted photo in any zone, so every
+        // zone must be planned first.
+        if planned_every_zone {
+            let zones: Vec<String> = libraries
+                .iter()
+                .map(|library| library.zone_name().to_owned())
+                .collect();
+            let linked = plan::link_leftovers(state, &zones, config).await?;
+            for zone_report in &mut report.zones {
+                zone_report.plan.linked = linked.get(&zone_report.zone).copied().unwrap_or(0);
+            }
         }
     }
 
@@ -369,14 +448,23 @@ pub(crate) async fn run_cycle(
 
     report.completeness = state.completeness().await?;
     report.shared_album_folders = u64::try_from(plan::shared_album_folders(state).await?.len())?;
-    report.unselected_shared = state
-        .uncovered_stand_ins(
-            libraries
-                .iter()
-                .map(|library| library.zone_name().to_owned())
-                .collect(),
-        )
-        .await?;
+    let selected: Vec<String> = libraries
+        .iter()
+        .map(|library| library.zone_name().to_owned())
+        .collect();
+    if count_unselected {
+        for (path, size) in state.untaken_outside(selected.clone()).await? {
+            // Only a file still there, as the upgrade recorded it, is worth
+            // reporting; the cleanup lists the same files as leftovers.
+            if matches!(
+                tokio::fs::symlink_metadata(config.directory.join(&path)).await,
+                Ok(meta) if meta.is_file() && meta.len() == size
+            ) {
+                report.unselected_imported += 1;
+            }
+        }
+    }
+    report.unselected_shared = state.uncovered_stand_ins(selected).await?;
     let downloaded = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
     let failed = report.completeness.failed;
     let outcome = if cancel.is_cancelled() {

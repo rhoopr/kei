@@ -101,9 +101,14 @@ pub(crate) async fn bind(state: &State, key: &str, provider: Option<&str>) -> an
     Ok(())
 }
 
+/// The provider identity the state is bound to, if a sync has signed in.
+pub(super) async fn bound_provider(state: &State) -> anyhow::Result<Option<String>> {
+    state.get_kv(PROVIDER_KEY).await
+}
+
 /// Refuse state bound to another account. An authenticated owner binds its
 /// provider identity the first time it opens state that lacks one.
-async fn check(state: &State, owner: &AccountOwner) -> anyhow::Result<()> {
+pub(super) async fn check(state: &State, owner: &AccountOwner) -> anyhow::Result<()> {
     let key = state.get_kv(ACCOUNT_KEY).await?;
     if key.as_deref() != Some(owner.key()) {
         return Err(StateError::AccountOwnerMismatch.into());
@@ -138,28 +143,6 @@ pub(crate) async fn check_existing(
         .await??;
     }
     Ok(())
-}
-
-/// Delete an account's state files, previous and current, after checking
-/// ownership of each. Returns the files removed.
-pub(crate) async fn delete(
-    location: &Location,
-    owner: &AccountOwner,
-) -> anyhow::Result<Vec<PathBuf>> {
-    check_existing(location, owner).await?;
-    let mut removed = Vec::new();
-    for base in [&location.current, &location.legacy] {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut name = base.as_os_str().to_owned();
-            name.push(suffix);
-            let path = PathBuf::from(name);
-            if tokio::fs::symlink_metadata(&path).await.is_ok() {
-                tokio::fs::remove_file(&path).await?;
-                removed.push(path);
-            }
-        }
-    }
-    Ok(removed)
 }
 
 #[cfg(test)]
@@ -215,9 +198,10 @@ mod tests {
         .unwrap_err();
         assert!(format!("{error:#}").contains("account ownership does not match"));
         assert!(
-            delete(
+            super::super::upgrade::reset(
                 &theirs,
-                &AccountOwner::configured("them@example.invalid", "com")
+                &AccountOwner::configured("them@example.invalid", "com"),
+                None,
             )
             .await
             .is_err()
@@ -226,7 +210,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delete_removes_both_state_files_after_checking_them() {
+    async fn reset_replaces_both_state_files_after_checking_them() {
         let root = tempfile::tempdir().unwrap();
         let owner = signed_in("me@example.invalid", "1");
         let mine = location(root.path(), "me@example.invalid").await;
@@ -237,13 +221,12 @@ mod tests {
             .unwrap();
         upgraded.close().await.unwrap();
         assert!(mine.current.exists() && mine.legacy.exists());
-        let removed = delete(
-            &mine,
-            &AccountOwner::configured("me@example.invalid", "com"),
-        )
-        .await
-        .unwrap();
-        assert!(removed.contains(&mine.current) && removed.contains(&mine.legacy));
-        assert!(!mine.exists());
+        let configured = AccountOwner::configured("me@example.invalid", "com");
+        super::super::upgrade::reset(&mine, &configured, None)
+            .await
+            .unwrap();
+        assert!(mine.current.exists() && !mine.legacy.exists());
+        let state = open(&mine, &owner, None).await.unwrap().unwrap();
+        assert!(state.zones().await.unwrap().is_empty());
     }
 }

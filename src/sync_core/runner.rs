@@ -92,17 +92,19 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         if listed_everywhere
             && let Some(finished) = super::upgrade::finish(&state, &core.directory).await?
         {
-            tracing::info!(
-                freed_bytes = finished.freed,
-                "Removed the previous state file and its backups"
-            );
+            if finished.removed_previous {
+                tracing::info!(
+                    freed_bytes = finished.freed,
+                    "Removed the previous state file and its backups"
+                );
+            }
             if finished.leftovers > 0 {
                 tracing::warn!(
                     files = finished.leftovers,
-                    "Some files the previous release saved were not taken over, usually because \
-                     this release places them in another folder or under another name. They \
-                     stay on disk and kei no longer tracks them. `kei status --leftovers` \
-                     lists them; `kei reset leftovers` dismisses the list."
+                    "Some files saved before the upgrade or the state reset were not taken over, \
+                     usually because kei now places them in another folder or under another \
+                     name. They stay on disk and kei no longer tracks them. \
+                     `kei status --leftovers` lists them; `kei reset leftovers` dismisses the list."
                 );
             }
         }
@@ -427,6 +429,7 @@ fn log_report(report: &CycleReport) {
             indexing = zone.indexing,
             planned = zone.plan.planned,
             merged_or_burst_left_out = zone.plan.folded,
+            merged_or_burst_kept = zone.plan.unmatched,
             downloaded = zone.drain.downloaded,
             adopted = zone.drain.adopted,
             failed = zone.drain.failed,
@@ -472,6 +475,18 @@ fn log_report(report: &CycleReport) {
             photos = report.unselected_shared,
             "Some photos were moved to a Shared Library that is not selected, so they are not \
              backed up. Add it with [filters] libraries = [\"all\"] in the config file."
+        );
+    }
+    if report.unselected_imported > 0 {
+        tracing::warn!(
+            copies = report.unselected_imported,
+            "Some copies the previous release saved are not in the selected libraries, so they \
+             are no longer synced. Earlier releases saved selected albums and smart folders from \
+             every library; this release uses only the libraries in [filters] libraries. Some \
+             may also be gone from iCloud. The files stay on disk and are listed as leftovers \
+             once the previous state is removed. To keep syncing a library, add it, for example \
+             libraries = [\"all\"]; files still at the path kei plans for them are adopted, \
+             and the others are downloaded again. `kei list libraries` shows the libraries."
         );
     }
     let c = report.completeness;

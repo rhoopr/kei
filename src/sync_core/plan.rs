@@ -15,18 +15,28 @@ use std::path::Path;
 use crate::download::core_io::{ExpectedFile, expected_files};
 use crate::download::filter::PathDerivationConfig;
 use crate::download::paths;
+use crate::icloud::photos::asset::PhotoAsset;
 use crate::icloud::photos::feed::{SmartRule, in_derived_smart_folder, smart_rule, stored_asset};
 use crate::icloud::photos::smart_folders::{sensitive_smart_folder_names, smart_folder_names};
 use crate::selection::{AlbumSelector, SmartFolderSelector};
 
 use super::CoreConfig;
-use super::state::{AlbumRow, DirtyAsset, FileRow, FileState, ImportedCopy, State, WantedFile};
+use super::state::{
+    AlbumRow, DirtyAsset, DirtyPart, FileRow, FileState, ImportedCopy, LeftoverLink, State,
+    WantedFile,
+};
 
 const BATCH: usize = 256;
 /// `files.album` prefix for smart folder copies.
 pub(crate) const SMART_KEY_PREFIX: &str = "smart:";
 /// Upper bound on collision suffixes tried for one path.
 const MAX_ORDINAL: u64 = 1000;
+/// `burstFlags` bits of a frame the user kept and of a burst's key frame.
+/// The meanings are read from libraries compared with the Photos app; a
+/// frame with either bit, or with no flags, is never left out because of
+/// another frame of its burst, only as a merged copy.
+const BURST_KEPT: i64 = 8;
+const BURST_KEY: i64 = 16;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanStats {
@@ -35,11 +45,76 @@ pub(crate) struct PlanStats {
     /// iCloud has not reported. They stay marked and are retried.
     pub(crate) waiting: u64,
     /// Merged duplicates and unpicked burst frames the Photos app does not
-    /// show. They get no copies; copies already saved stay on disk.
+    /// show, whose photo another saved record holds. They get no copies;
+    /// copies already saved stay on disk.
     pub(crate) folded: u64,
+    /// Merged duplicates and burst frames the library view leaves out but
+    /// no other saved record stands for, so they are saved.
+    pub(crate) unmatched: u64,
     /// Planned photos that iCloud sent without a capture date. Their copies
     /// go to `unknown-date` folders and get no capture date written.
     pub(crate) undated: u64,
+    /// Leftover files given back to the photos deleted in iCloud they
+    /// belong to (#1166).
+    pub(crate) linked: u64,
+}
+
+impl PlanStats {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.planned += other.planned;
+        self.waiting += other.waiting;
+        self.folded += other.folded;
+        self.unmatched += other.unmatched;
+        self.undated += other.undated;
+        self.linked += other.linked;
+    }
+}
+
+/// Which of a zone's marked assets [`plan_zone`] plans.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Pass<'a> {
+    /// Every asset except live merged duplicates and burst frames. It runs
+    /// for every zone before [`Pass::Foldable`], so the photos those records
+    /// stand for are planned first.
+    Ordinary,
+    /// Live merged duplicates and burst frames, against the zone's library
+    /// view when it was read in full this cycle.
+    Foldable {
+        view: Option<&'a HashSet<String>>,
+        zones: Zones<'a>,
+    },
+}
+
+/// The zones of this cycle, for the records a merged copy names.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Zones<'a> {
+    /// Zones whose ordinary photos were planned this cycle: only their
+    /// records can stand for a merged copy.
+    pub(crate) planned: &'a HashSet<String>,
+    /// Selected zones. A merged copy naming a record in one that was not
+    /// planned this cycle waits for it.
+    pub(crate) selected: &'a HashSet<String>,
+}
+
+/// One walk over a zone's marked assets.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Ordinary,
+    /// Merged and burst records the library view lists, or all of them
+    /// without a view.
+    Shown(Option<&'a HashSet<String>>),
+    /// Merged and burst records the library view leaves out.
+    LeftOut(&'a HashSet<String>, Zones<'a>),
+}
+
+/// Whether another saved record holds a left-out record's photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stood {
+    For,
+    Not,
+    /// Not known this cycle: the record it names is in a selected zone that
+    /// was not planned.
+    Unknown,
 }
 
 /// One asset's planned copies.
@@ -47,21 +122,26 @@ struct Planned {
     wanted: Vec<WantedFile>,
     /// iCloud sent no capture date, and the asset has copies.
     undated: bool,
+    /// Plan the asset again next cycle: a carried-over copy of the deleted
+    /// photo may still be kept once its album's name is known.
+    again: bool,
 }
 
-/// Plan every marked asset in a zone.
+/// Plan the marked assets of a zone that `pass` covers.
 ///
-/// `library_view` is the Photos app's library view for the zone, read this
-/// cycle (see [`PhotoLibrary::library_view_members`]). Without it, merged
-/// duplicates and burst frames are planned like any other photo, so nothing
-/// is left out on missing information.
+/// A merged duplicate or burst frame is left out only when iCloud's library
+/// view, read in full this cycle (see
+/// [`PhotoLibrary::library_view_members`]), leaves it out and another saved
+/// record holds its photo: the record its `remappedRef` names, or another
+/// frame of its burst that the view lists. Otherwise it is planned like any
+/// other photo, so nothing is left out on missing information.
 ///
 /// [`PhotoLibrary::library_view_members`]: crate::icloud::photos::PhotoLibrary::library_view_members
 pub(crate) async fn plan_zone(
     state: &State,
     zone: &str,
     config: &CoreConfig,
-    library_view: Option<&HashSet<String>>,
+    pass: Pass<'_>,
 ) -> anyhow::Result<PlanStats> {
     let mut albums = Albums::new(state.albums().await?, &config.albums);
     albums
@@ -69,46 +149,29 @@ pub(crate) async fn plan_zone(
         .await?;
     let smart = selected_smart_folders(&config.smart_folders);
     let mut stats = PlanStats::default();
-    let mut after = String::new();
-    let mut progress = super::progress::Progress::start();
-    loop {
-        if progress.due() && stats != PlanStats::default() {
-            tracing::info!(
-                zone,
-                planned = stats.planned,
-                waiting = stats.waiting,
-                "Planning copies"
-            );
-        }
-        let batch = state.dirty_assets(zone, &after, BATCH).await?;
-        let Some(last) = batch.last() else {
-            break;
-        };
-        after.clone_from(&last.name);
-        // One transaction per batch. Paths chosen earlier in the batch are
-        // not in the state yet, so the batch tracks them itself.
-        let mut taken = HashSet::new();
-        let mut plans = Vec::with_capacity(batch.len());
-        for asset in batch {
-            // Its copies stop being wanted; files already saved stay.
-            if folded_away(&asset, library_view) {
-                stats.folded += 1;
-                plans.push((asset.name, Vec::new()));
-                continue;
-            }
-            match plan_asset(state, zone, config, &albums, &smart, &asset, &mut taken).await? {
-                Some(planned) => {
-                    stats.undated += u64::from(planned.undated);
-                    plans.push((asset.name, planned.wanted));
-                }
-                None => stats.waiting += 1,
+    let walk = Walk {
+        state,
+        zone,
+        config,
+        albums: &albums,
+        smart: &smart,
+    };
+    match pass {
+        Pass::Ordinary => walk.plan(Step::Ordinary, &mut stats).await?,
+        Pass::Foldable { view, zones } => {
+            // Listed records first: a listed frame stands for the frames
+            // of its burst that the view leaves out.
+            walk.plan(Step::Shown(view), &mut stats).await?;
+            if let Some(view) = view {
+                walk.plan(Step::LeftOut(view, zones), &mut stats).await?;
             }
         }
-        stats.planned += plans.len() as u64;
-        state.apply_plans(zone, plans).await?;
     }
     let unresolved = albums.unresolved();
-    if unresolved > 0 && !matches!(config.albums, AlbumSelector::None) {
+    if matches!(pass, Pass::Ordinary)
+        && unresolved > 0
+        && !matches!(config.albums, AlbumSelector::None)
+    {
         tracing::warn!(
             zone,
             albums = unresolved,
@@ -117,6 +180,101 @@ pub(crate) async fn plan_zone(
         );
     }
     Ok(stats)
+}
+
+/// What one walk over a zone's marked assets plans with.
+struct Walk<'a> {
+    state: &'a State,
+    zone: &'a str,
+    config: &'a CoreConfig,
+    albums: &'a Albums,
+    smart: &'a [(String, SmartRule)],
+}
+
+impl Walk<'_> {
+    async fn plan(&self, step: Step<'_>, stats: &mut PlanStats) -> anyhow::Result<()> {
+        let (state, zone) = (self.state, self.zone);
+        let part = match step {
+            Step::Ordinary => DirtyPart::Ordinary,
+            Step::Shown(_) | Step::LeftOut(..) => DirtyPart::Foldable,
+        };
+        let mut after = String::new();
+        let mut progress = super::progress::Progress::start();
+        loop {
+            if progress.due() && *stats != PlanStats::default() {
+                tracing::info!(
+                    zone,
+                    planned = stats.planned,
+                    waiting = stats.waiting,
+                    "Planning copies"
+                );
+            }
+            let batch = state
+                .dirty_assets_in(zone, &after, BATCH, Some(part))
+                .await?;
+            let Some(last) = batch.last() else {
+                break;
+            };
+            after.clone_from(&last.name);
+            // One transaction per batch. Paths chosen earlier in the batch
+            // are not in the state yet, so the batch tracks them itself.
+            let mut taken = HashSet::new();
+            let mut plans = Vec::with_capacity(batch.len());
+            for asset in batch {
+                let mut unmatched = false;
+                match step {
+                    Step::Ordinary => {}
+                    Step::Shown(view) => {
+                        if left_out(&asset, view) {
+                            continue;
+                        }
+                    }
+                    Step::LeftOut(view, zones) => {
+                        if !left_out(&asset, Some(view)) {
+                            continue;
+                        }
+                        match stood_for(state, zone, &asset, view, zones).await? {
+                            // Its copies stop being wanted; files already
+                            // saved stay.
+                            Stood::For => {
+                                stats.folded += 1;
+                                plans.push((asset.name, Vec::new(), false));
+                                continue;
+                            }
+                            Stood::Not => unmatched = true,
+                            Stood::Unknown => {
+                                stats.waiting += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                match plan_asset(
+                    state,
+                    zone,
+                    self.config,
+                    self.albums,
+                    self.smart,
+                    &asset,
+                    &mut taken,
+                )
+                .await?
+                {
+                    Some(planned) => {
+                        stats.undated += u64::from(planned.undated);
+                        stats.unmatched += u64::from(unmatched);
+                        plans.push((asset.name, planned.wanted, planned.again));
+                    }
+                    None => stats.waiting += 1,
+                }
+            }
+            stats.planned += plans.len() as u64;
+            // A record the view leaves out never stands for another.
+            let stand_in = !matches!(step, Step::LeftOut(..));
+            state.apply_plans(zone, plans, stand_in).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Where a copy goes: its key in `files` and the path rules for it.
@@ -129,14 +287,88 @@ struct Placement {
 
 /// A merged duplicate or burst frame that the Photos app does not show: it
 /// is in the library by its own flags, but iCloud's library view, read in
-/// full this cycle, leaves it out. Without that view nothing is folded.
-fn folded_away(asset: &DirtyAsset, library_view: Option<&HashSet<String>>) -> bool {
+/// full this cycle, leaves it out. Without that view nothing is left out.
+fn left_out(asset: &DirtyAsset, library_view: Option<&HashSet<String>>) -> bool {
     asset.foldable
         && !asset.hidden
         && !asset.deleted
         && !asset.purged
         && !asset.sparse
         && library_view.is_some_and(|view| !view.contains(&asset.name))
+}
+
+/// What a merged or burst record says about the photo it stands for.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FoldFacts {
+    /// `burstId`, when `burstFlags` marks the frame as one nobody kept.
+    unpicked_burst: Option<String>,
+    /// The record `remappedRef` names, as `(zone, name)`.
+    remap: Option<(String, String)>,
+}
+
+impl FoldFacts {
+    fn of(zone: &str, body: &str) -> Self {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(body) else {
+            return Self::default();
+        };
+        let text = |pointer: &str| record.pointer(pointer).and_then(serde_json::Value::as_str);
+        let flags = record
+            .pointer("/fields/burstFlags/value")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let unpicked = flags != 0 && flags & (BURST_KEPT | BURST_KEY) == 0;
+        Self {
+            unpicked_burst: text("/fields/burstId/value")
+                .filter(|_| unpicked)
+                .map(str::to_owned),
+            remap: text("/fields/remappedRef/value/recordName").map(|name| {
+                let target_zone = text("/fields/remappedRef/value/zoneID/zoneName").unwrap_or(zone);
+                (target_zone.to_owned(), name.to_owned())
+            }),
+        }
+    }
+}
+
+/// Whether another saved record holds the photo that `asset`, left out of
+/// the library view, stands for: the record its `remappedRef` names in a
+/// zone planned this cycle, or, for an unpicked burst frame, another frame
+/// of its burst. A stand-in that is itself a merged or burst record counts
+/// only while the view lists it, so two left-out records never stand for
+/// each other.
+async fn stood_for(
+    state: &State,
+    zone: &str,
+    asset: &DirtyAsset,
+    view: &HashSet<String>,
+    zones: Zones<'_>,
+) -> anyhow::Result<Stood> {
+    let mut facts = FoldFacts::of(zone, &asset.asset_body);
+    // A selected zone that was not planned this cycle may not be up to
+    // date yet, and an unselected one holds copies no longer kept up.
+    let waits = facts.remap.as_ref().is_some_and(|(target_zone, _)| {
+        !zones.planned.contains(target_zone) && zones.selected.contains(target_zone)
+    });
+    facts.remap = facts
+        .remap
+        .filter(|(target_zone, _)| zones.planned.contains(target_zone));
+    if facts.unpicked_burst.is_none() && facts.remap.is_none() {
+        return Ok(if waits { Stood::Unknown } else { Stood::Not });
+    }
+    let covers = state
+        .fold_covers(zone, &asset.name, facts.unpicked_burst, facts.remap.clone())
+        .await?;
+    if let (Some(foldable), Some((target_zone, target))) = (covers.target, &facts.remap)
+        && (!foldable || (target_zone == zone && view.contains(target)))
+    {
+        return Ok(Stood::For);
+    }
+    if covers.frames.iter().any(|frame| view.contains(frame)) {
+        Ok(Stood::For)
+    } else if waits {
+        Ok(Stood::Unknown)
+    } else {
+        Ok(Stood::Not)
+    }
 }
 
 /// Where one asset's copies go. `None` means it must wait for more facts.
@@ -149,94 +381,57 @@ async fn plan_asset(
     asset: &DirtyAsset,
     taken: &mut HashSet<String>,
 ) -> anyhow::Result<Option<Planned>> {
-    if asset.purged || asset.sparse {
-        return Ok(Some(Planned {
-            wanted: Vec::new(),
-            undated: false,
-        }));
+    let nothing = Planned {
+        wanted: Vec::new(),
+        undated: false,
+        again: false,
+    };
+    if asset.sparse {
+        return Ok(Some(nothing));
     }
     // CONTRACT: UNKNOWN_PROVIDER_IDENTITY_REMAINS_PENDING
     // Without its master record a photo stays dirty and is planned later.
     let Some(master) = &asset.master_body else {
-        return Ok(None);
+        return Ok(if asset.purged { Some(nothing) } else { None });
     };
     let photo = match stored_asset(master, &asset.asset_body) {
         Ok(photo) => photo,
         Err(error) => {
             tracing::warn!(error = %error, "Could not read a stored photo record");
-            return Ok(None);
+            return Ok(if asset.purged { Some(nothing) } else { None });
         }
     };
-    // Hidden and recently deleted photos appear only in their own smart folders.
-    let in_library = !asset.hidden && !asset.deleted;
-
-    let mut placements: Vec<Placement> = Vec::new();
-    // Only a selected album takes a photo out of the unfiled pass, as in
-    // earlier releases: a photo whose albums are all unselected or
-    // excluded still gets its unfiled copy (#1150).
-    let mut in_selected_album = false;
-    for (album_zone, album) in &asset.albums {
-        let Some(row) = albums.rows.get(&(album_zone.clone(), album.clone())) else {
-            return Ok(None);
-        };
-        if row.deleted || row.is_folder {
-            continue;
+    let live = if asset.purged {
+        Vec::new()
+    } else {
+        match placements(config, zone, albums, smart, asset, &photo, asset.deleted) {
+            Some(live) => live,
+            None => return Ok(None),
         }
-        // An album whose name iCloud has not reported cannot be matched
-        // against the selection or given a folder. Hold the photo rather
-        // than leave it out of every placement.
-        if in_library
-            && !matches!(config.albums, AlbumSelector::None)
-            && !albums.resolved(album_zone, album)
-        {
-            return Ok(None);
+    };
+    // A photo deleted in iCloud keeps the copies the previous release saved
+    // where it would be placed if it were not deleted. They stay in the
+    // catalog, not wanted, instead of becoming leftovers (#1166).
+    let gone = asset.deleted || asset.purged;
+    let (kept_placements, again) = if gone {
+        match placements(config, zone, albums, smart, asset, &photo, false) {
+            Some(mut kept) => {
+                kept.retain(|placement| live.iter().all(|other| other.key != placement.key));
+                (kept, false)
+            }
+            // An album's name is not known yet. The photo's copies stop
+            // being wanted now; while a carried-over copy could still be
+            // kept, the photo is planned again next cycle.
+            None => (Vec::new(), state.has_imported().await?),
         }
-        if !in_library || !albums.selected(album_zone, album) {
-            continue;
-        }
-        in_selected_album = true;
-        let Some(folder) = albums.folder(album_zone, album) else {
-            return Ok(None);
-        };
-        // `files.album` is the album's record name alone, so one key gets
-        // one placement.
-        if placements.iter().any(|placement| placement.key == *album) {
-            continue;
-        }
-        placements.push(Placement {
-            key: album.clone(),
-            album: Some((album_zone.clone(), album.clone())),
-            config: album_config(config, zone, &folder),
-        });
-    }
-    let mut in_selected_smart = false;
-    for (name, rule) in smart {
-        let member = if *rule == SmartRule::Queried {
-            in_library && asset.smart.contains(name)
-        } else {
-            in_derived_smart_folder(*rule, &photo, asset.hidden, asset.deleted)
-        };
-        if member {
-            in_selected_smart = true;
-            placements.push(Placement {
-                key: format!("{SMART_KEY_PREFIX}{name}"),
-                album: None,
-                config: smart_config(config, zone, name),
-            });
-        }
-    }
-    if config.unfiled && in_library && !in_selected_album && !in_selected_smart {
-        placements.push(Placement {
-            key: String::new(),
-            album: None,
-            config: unfiled_config(config, zone),
-        });
-    }
+    } else {
+        (Vec::new(), false)
+    };
 
     let existing = state.files_for_asset(zone, &asset.name).await?;
     let mut claimed = HashSet::new();
     let mut wanted = Vec::new();
-    for placement in placements {
+    for placement in live {
         let files = expected_files(&photo, &placement.config);
         if !files.is_empty()
             && let Some((album_zone, album)) = &placement.album
@@ -294,13 +489,292 @@ async fn plan_asset(
                 adopt,
                 missing,
                 imported,
+                kept: false,
+            });
+        }
+    }
+    for placement in kept_placements {
+        for file in expected_files(&photo, &placement.config) {
+            // A row this placement already has stays as it is: not wanted.
+            if let Some(existing) = matching_row(&existing, &claimed, &placement.key, &file) {
+                claimed.insert(existing.id);
+                continue;
+            }
+            let relative = relative_path(&config.directory, &file.path)?;
+            let Some(copy) = carried_over(
+                state,
+                &config.directory,
+                [photo.id(), photo.asset_record_name()],
+                file.rendition,
+                &relative,
+                taken,
+            )
+            .await?
+            else {
+                continue;
+            };
+            if let Some((album_zone, album)) = &placement.album
+                && let Some(folder) = albums.folder(album_zone, album)
+            {
+                state.fix_album_folder(album_zone, album, &folder).await?;
+            }
+            taken.insert(copy.path.clone());
+            wanted.push(WantedFile {
+                rendition: file.rendition.to_owned(),
+                album: placement.key.clone(),
+                slot: file.slot.to_owned(),
+                row: None,
+                path: copy.path.clone(),
+                size: file.size,
+                checksum: file.checksum,
+                adopt: false,
+                missing: false,
+                imported: Some(copy),
+                kept: true,
             });
         }
     }
     Ok(Some(Planned {
-        undated: photo.created().is_none() && !wanted.is_empty(),
+        undated: photo.created().is_none() && wanted.iter().any(|file| !file.kept),
         wanted,
+        again,
     }))
+}
+
+/// The placements a photo's copies go to. `deleted` is whether to treat the
+/// photo as deleted in iCloud. `None` means it must wait for more facts.
+fn placements(
+    config: &CoreConfig,
+    zone: &str,
+    albums: &Albums,
+    smart: &[(String, SmartRule)],
+    asset: &DirtyAsset,
+    photo: &PhotoAsset,
+    deleted: bool,
+) -> Option<Vec<Placement>> {
+    // Hidden and recently deleted photos appear only in their own smart folders.
+    let in_library = !asset.hidden && !deleted;
+
+    let mut placements: Vec<Placement> = Vec::new();
+    // Only a selected album takes a photo out of the unfiled pass, as in
+    // earlier releases: a photo whose albums are all unselected or
+    // excluded still gets its unfiled copy (#1150).
+    let mut in_selected_album = false;
+    for (album_zone, album) in &asset.albums {
+        let row = albums.rows.get(&(album_zone.clone(), album.clone()))?;
+        if row.deleted || row.is_folder {
+            continue;
+        }
+        // An album whose name iCloud has not reported cannot be matched
+        // against the selection or given a folder. Hold the photo rather
+        // than leave it out of every placement.
+        if in_library
+            && !matches!(config.albums, AlbumSelector::None)
+            && !albums.resolved(album_zone, album)
+        {
+            return None;
+        }
+        if !in_library || !albums.selected(album_zone, album) {
+            continue;
+        }
+        in_selected_album = true;
+        let folder = albums.folder(album_zone, album)?;
+        // `files.album` is the album's record name alone, so one key gets
+        // one placement.
+        if placements.iter().any(|placement| placement.key == *album) {
+            continue;
+        }
+        placements.push(Placement {
+            key: album.clone(),
+            album: Some((album_zone.clone(), album.clone())),
+            config: album_config(config, zone, &folder),
+        });
+    }
+    let mut in_selected_smart = false;
+    for (name, rule) in smart {
+        let member = if *rule == SmartRule::Queried {
+            in_library && asset.smart.contains(name)
+        } else {
+            in_derived_smart_folder(*rule, photo, asset.hidden, deleted)
+        };
+        if member {
+            in_selected_smart = true;
+            placements.push(Placement {
+                key: format!("{SMART_KEY_PREFIX}{name}"),
+                album: None,
+                config: smart_config(config, zone, name),
+            });
+        }
+    }
+    if config.unfiled && in_library && !in_selected_album && !in_selected_smart {
+        placements.push(Placement {
+            key: String::new(),
+            album: None,
+            config: unfiled_config(config, zone),
+        });
+    }
+    Some(placements)
+}
+
+/// `kv` key set once the leftovers were checked against the photos deleted
+/// in iCloud.
+const LEFTOVERS_LINKED_KEY: &str = "leftovers_linked";
+
+/// A deleted photo whose copy would be at a leftover's path.
+struct LeftoverClaim {
+    zone: String,
+    asset: String,
+    file: WantedFile,
+    /// The album whose folder the copy is in, as `(zone, album)`.
+    album: Option<(String, String)>,
+}
+
+/// Give leftovers back to the photos deleted in iCloud they belong to.
+///
+/// beta.4 did not keep the carried-over copies of photos deleted in iCloud
+/// and listed their files as leftovers, which record no photo (#1166). A
+/// leftover is linked to a deleted photo when it is at the exact path that
+/// photo's copy would have if the photo were not deleted, with the same
+/// rendition and size, the file is still there with that size, and no other
+/// deleted photo in `zones` claims the path. The zone the leftover recorded
+/// is not compared, as in the upgrade's takeover (#1146). The link becomes a
+/// copy that is not wanted and waits to be hashed. Anything else stays a
+/// leftover, and no file is touched.
+///
+/// Call it only after every zone in `zones` was planned this cycle. It runs
+/// once, when there are leftovers. While a deleted photo cannot be placed
+/// yet, such as one whose master record or album name has not arrived,
+/// nothing is linked and the check runs again next cycle, since that photo
+/// could claim a path too. Returns the links made per zone.
+pub(crate) async fn link_leftovers(
+    state: &State,
+    zones: &[String],
+    config: &CoreConfig,
+) -> anyhow::Result<HashMap<String, u64>> {
+    if state.get_kv(LEFTOVERS_LINKED_KEY).await?.is_some() {
+        return Ok(HashMap::new());
+    }
+    let leftovers = state.unclaimed_leftovers().await?;
+    if leftovers.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut albums = Albums::new(state.albums().await?, &config.albums);
+    albums
+        .assign_folders(state, &config.paths.folder_structure_albums)
+        .await?;
+    let smart = selected_smart_folders(&config.smart_folders);
+    let mut claims: BTreeMap<String, Vec<LeftoverClaim>> = BTreeMap::new();
+    let mut unplaced = 0u64;
+    for zone in zones {
+        let mut after = String::new();
+        loop {
+            let batch = state.gone_assets(zone, &after, BATCH).await?;
+            let Some(last) = batch.last() else {
+                break;
+            };
+            after.clone_from(&last.name);
+            for asset in batch {
+                // A purged photo whose master never arrived has no copy to
+                // place, now or later.
+                let Some(master) = &asset.master_body else {
+                    unplaced += u64::from(!asset.purged);
+                    continue;
+                };
+                let Ok(photo) = stored_asset(master, &asset.asset_body) else {
+                    unplaced += 1;
+                    continue;
+                };
+                let Some(placements) =
+                    placements(config, zone, &albums, &smart, &asset, &photo, false)
+                else {
+                    unplaced += 1;
+                    continue;
+                };
+                for placement in placements {
+                    for file in expected_files(&photo, &placement.config) {
+                        let relative = relative_path(&config.directory, &file.path)?;
+                        let Some((rendition, size)) = leftovers.get(&relative) else {
+                            continue;
+                        };
+                        if rendition != file.rendition || *size != file.size {
+                            continue;
+                        }
+                        claims
+                            .entry(relative.clone())
+                            .or_default()
+                            .push(LeftoverClaim {
+                                zone: zone.clone(),
+                                asset: asset.name.clone(),
+                                file: WantedFile {
+                                    rendition: file.rendition.to_owned(),
+                                    album: placement.key.clone(),
+                                    slot: file.slot.to_owned(),
+                                    row: None,
+                                    path: relative,
+                                    size: file.size,
+                                    checksum: file.checksum,
+                                    adopt: false,
+                                    missing: false,
+                                    imported: None,
+                                    kept: true,
+                                },
+                                album: placement.album.clone(),
+                            });
+                    }
+                }
+            }
+        }
+    }
+    if unplaced > 0 {
+        tracing::debug!(
+            photos = unplaced,
+            "Some deleted photos cannot be placed yet; leftovers are checked again next cycle"
+        );
+        return Ok(HashMap::new());
+    }
+    let mut links = Vec::new();
+    let mut ambiguous = 0u64;
+    for (path, claims) in claims {
+        let mut claims = claims.into_iter();
+        let Some(claim) = claims.next() else {
+            continue;
+        };
+        // Another placement of the same photo is the same claim.
+        if claims.any(|other| other.zone != claim.zone || other.asset != claim.asset) {
+            ambiguous += 1;
+            continue;
+        }
+        match tokio::fs::symlink_metadata(config.directory.join(&path)).await {
+            Ok(meta) if meta.is_file() && meta.len() == claim.file.size => {}
+            _ => continue,
+        }
+        let folder = claim.album.and_then(|(album_zone, album)| {
+            albums
+                .folder(&album_zone, &album)
+                .map(|folder| (album_zone, album, folder))
+        });
+        links.push(LeftoverLink {
+            zone: claim.zone,
+            asset: claim.asset,
+            file: claim.file,
+            folder,
+        });
+    }
+    if ambiguous > 0 {
+        tracing::info!(
+            files = ambiguous,
+            "Some leftover files could belong to more than one deleted photo; they stay leftovers"
+        );
+    }
+    let linked = state.link_leftovers(links, LEFTOVERS_LINKED_KEY).await?;
+    let total: u64 = linked.values().sum();
+    if total > 0 {
+        tracing::info!(
+            files = total,
+            "Gave leftover files back to the photos deleted in iCloud they belong to"
+        );
+    }
+    Ok(linked)
 }
 
 /// A saved copy that was not wanted is wanted again, and its file is gone.
@@ -625,8 +1099,8 @@ impl Albums {
     /// no two live albums share one. An album takes its name's folder unless
     /// another album holds it; albums with the same name share out that
     /// folder and its ` (N)` variants, and a variant that is another
-    /// unfixed album's own name is left for that album. After an upgrade
-    /// each album takes the variant most of its carried-over copies are in,
+    /// unfixed album's own name is left for that album. After an upgrade or
+    /// a reset each album takes the variant most of its carried-over copies are in,
     /// found where `template` puts album folders; the rest take the lowest
     /// free variant in record-name order.
     async fn assign_folders(&mut self, state: &State, template: &str) -> anyhow::Result<()> {

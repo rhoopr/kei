@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS assets_by_master ON assets (zone, master);
 CREATE INDEX IF NOT EXISTS assets_by_link ON assets (link_zone, link_name);
 CREATE INDEX IF NOT EXISTS assets_dirty ON assets (zone) WHERE dirty = 1;
+-- Added without a schema bump: they find the burst frames and merged
+-- duplicates that depend on a photo, and older builds ignore them.
+CREATE INDEX IF NOT EXISTS assets_by_burst ON assets (zone, json_extract(body, '$.fields.burstId.value'));
+CREATE INDEX IF NOT EXISTS assets_by_remap ON assets (json_extract(body, '$.fields.remappedRef.value.recordName'));
 CREATE TABLE IF NOT EXISTS masters (
     zone TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -118,7 +122,9 @@ CREATE TABLE IF NOT EXISTS imported (
     size INTEGER NOT NULL,
     sha256 TEXT,
     checksum TEXT NOT NULL,
-    source_sha TEXT
+    source_sha TEXT,
+    meta_fields TEXT,
+    meta_hash TEXT
 ) STRICT;
 DROP INDEX IF EXISTS imported_by_asset;
 CREATE INDEX IF NOT EXISTS imported_by_identity ON imported (master, rendition);
@@ -242,6 +248,9 @@ pub(crate) struct WantedFile {
     pub(crate) missing: bool,
     /// A copy recorded by the previous engine that this row takes over.
     pub(crate) imported: Option<ImportedCopy>,
+    /// A copy of a photo deleted in iCloud, kept on record: its new row is
+    /// created not wanted, so nothing is downloaded for it.
+    pub(crate) kept: bool,
 }
 
 /// A verified local copy carried over from the previous engine's state.
@@ -259,6 +268,76 @@ pub(crate) struct ImportedCopy {
     /// The previous state proved these are the bytes it downloaded, as
     /// opposed to bytes a metadata write may have changed since.
     pub(crate) source_sha: Option<String>,
+    /// The embedded values kei wrote into these bytes, and the payload hash
+    /// they came from. Only `kei reset state` carries them; an upgrade
+    /// starts without.
+    pub(crate) meta_fields: Option<String>,
+    pub(crate) meta_hash: Option<String>,
+}
+
+/// `imported` columns in the order [`imported_from_row`] reads them.
+const IMPORTED_COLUMNS: &str =
+    "path, zone, master, rendition, size, sha256, checksum, source_sha, meta_fields, meta_hash";
+
+/// The `iCloud` checksum a carried-over copy gets when its row was owed or
+/// locally modified. iCloud never sends an empty checksum, so the takeover
+/// leaves the copy owed with its recorded bytes, as it was.
+pub(crate) const OWED_CHECKSUM: &str = "";
+
+fn imported_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportedCopy> {
+    let size: i64 = row.get(4)?;
+    Ok(ImportedCopy {
+        path: row.get(0)?,
+        zone: row.get(1)?,
+        master: row.get(2)?,
+        rendition: row.get(3)?,
+        size: u64::try_from(size).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                4,
+                rusqlite::types::Type::Integer,
+                Box::new(error),
+            )
+        })?,
+        sha256: row.get(5)?,
+        checksum: row.get(6)?,
+        source_sha: row.get(7)?,
+        meta_fields: row.get(8)?,
+        meta_hash: row.get(9)?,
+    })
+}
+
+/// A row of the leftover list as stored, carried as is into the new state
+/// by `kei reset state`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftoverRecord {
+    pub(crate) path: String,
+    pub(crate) zone: String,
+    pub(crate) rendition: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: Option<String>,
+}
+
+/// A leftover file given back to the photo deleted in iCloud it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftoverLink {
+    /// The photo's zone, which the new row is recorded under.
+    pub(crate) zone: String,
+    pub(crate) asset: String,
+    pub(crate) file: WantedFile,
+    /// The album whose folder the copy is in, as `(zone, album, folder)`.
+    pub(crate) folder: Option<(String, String, Vec<String>)>,
+}
+
+/// A photo deleted in iCloud, for exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Deletion {
+    pub(crate) zone: String,
+    pub(crate) name: String,
+    /// The photo's master record name, when no photo still in iCloud uses
+    /// that master.
+    pub(crate) master: Option<String>,
+    /// iCloud's `dateExpunged`, when the record carries one.
+    pub(crate) deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// A file the previous release saved that no copy took over after the
@@ -296,6 +375,39 @@ pub(crate) struct DirtyAsset {
 /// shows it is then up to iCloud's library index, not the record alone.
 const FOLDABLE: &str = "(json_extract(a.body, '$.fields.remappedRef.value') IS NOT NULL
      OR json_extract(a.body, '$.fields.burstId.value') IS NOT NULL)";
+
+/// SQL over `assets a`: a [`FOLDABLE`] record that is neither hidden, deleted,
+/// purged nor a stand-in, so only iCloud's library view decides whether the
+/// Photos app shows it.
+const FOLD_CANDIDATE: &str = "(a.deleted = 0 AND a.hidden = 0 AND a.purged = 0 AND a.sparse = 0
+     AND (json_extract(a.body, '$.fields.remappedRef.value') IS NOT NULL
+         OR json_extract(a.body, '$.fields.burstId.value') IS NOT NULL))";
+
+/// SQL over `assets a`: the record is planned and has a wanted copy, so the
+/// photo it holds is saved.
+const SAVED: &str = "(a.dirty = 0 AND EXISTS (SELECT 1 FROM files f
+     WHERE f.zone = a.zone AND f.asset = a.name AND f.wanted = 1))";
+
+/// Which marked assets [`State::dirty_assets_in`] returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirtyPart {
+    /// Every asset except fold candidates (see [`FOLD_CANDIDATE`]).
+    Ordinary,
+    /// Only fold candidates: live merged duplicates and burst frames.
+    Foldable,
+}
+
+/// The saved records that hold the photo a merged duplicate or burst frame
+/// stands for. Only records planned this cycle or earlier and not waiting to
+/// be planned again count.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct FoldCovers {
+    /// Saved frames of the same burst, other than the record itself.
+    pub(crate) frames: Vec<String>,
+    /// The record `remappedRef` names, when it is saved: `Some(true)` when
+    /// that record is itself a merged duplicate or burst frame.
+    pub(crate) target: Option<bool>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AlbumRow {
@@ -408,6 +520,14 @@ impl State {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(FILES_TABLE)?;
         conn.execute_batch(SCHEMA_TAIL)?;
+        // Added without a schema bump, like `leftovers`: older builds name
+        // the columns they read and write, so they open the file and ignore
+        // these. `kei reset state` fills them (#1168).
+        for column in ["meta_fields", "meta_hash"] {
+            if !has_column(&conn, "imported", column)? {
+                conn.execute_batch(&format!("ALTER TABLE imported ADD COLUMN {column} TEXT"))?;
+            }
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -696,11 +816,56 @@ impl State {
     }
 
     /// Assets awaiting planning after `after`, in name order.
+    #[cfg(test)]
     pub(crate) async fn dirty_assets(
         &self,
         zone: &str,
         after: &str,
         limit: usize,
+    ) -> anyhow::Result<Vec<DirtyAsset>> {
+        self.dirty_assets_in(zone, after, limit, None).await
+    }
+
+    /// [`Self::dirty_assets`], limited to one [`DirtyPart`] when given.
+    pub(crate) async fn dirty_assets_in(
+        &self,
+        zone: &str,
+        after: &str,
+        limit: usize,
+        part: Option<DirtyPart>,
+    ) -> anyhow::Result<Vec<DirtyAsset>> {
+        let filter = match part {
+            None => "a.dirty = 1".to_owned(),
+            Some(DirtyPart::Ordinary) => format!("a.dirty = 1 AND NOT {FOLD_CANDIDATE}"),
+            Some(DirtyPart::Foldable) => format!("a.dirty = 1 AND {FOLD_CANDIDATE}"),
+        };
+        self.assets_where(zone, after, limit, filter).await
+    }
+
+    /// Photos deleted in iCloud, or purged since, after `after` in name
+    /// order. Shared Library stand-ins are left out.
+    pub(crate) async fn gone_assets(
+        &self,
+        zone: &str,
+        after: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<DirtyAsset>> {
+        self.assets_where(
+            zone,
+            after,
+            limit,
+            "a.sparse = 0 AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)"
+                .to_owned(),
+        )
+        .await
+    }
+
+    async fn assets_where(
+        &self,
+        zone: &str,
+        after: &str,
+        limit: usize,
+        filter: String,
     ) -> anyhow::Result<Vec<DirtyAsset>> {
         let (zone, after) = (zone.to_owned(), after.to_owned());
         self.with(move |conn| {
@@ -708,7 +873,7 @@ impl State {
                 "SELECT a.name, a.body, m.body, a.deleted, a.hidden,
                         a.purged OR COALESCE(m.purged, 0), a.sparse, {FOLDABLE}
                  FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                 WHERE a.zone = ?1 AND a.dirty = 1 AND a.name > ?2 ORDER BY a.name LIMIT ?3"
+                 WHERE a.zone = ?1 AND {filter} AND a.name > ?2 ORDER BY a.name LIMIT ?3"
             ))?;
             // Several stand-ins for one shared photo, or several relation
             // records, can put the photo in the same album more than once.
@@ -764,12 +929,27 @@ impl State {
             Ok(conn.query_row(
                 &format!(
                     "SELECT EXISTS (SELECT 1 FROM assets a WHERE a.zone = ?1 AND a.dirty = 1
-                     AND a.deleted = 0 AND a.hidden = 0 AND a.purged = 0 AND a.sparse = 0
-                     AND {FOLDABLE})"
+                     AND {FOLD_CANDIDATE})"
                 ),
                 [zone],
                 |row| row.get::<_, bool>(0),
             )?)
+        })
+        .await
+    }
+
+    /// Mark every photo deleted in iCloud, or purged since, for planning, so
+    /// one planned before kei kept their carried-over copies keeps them.
+    pub(crate) async fn mark_gone_dirty(&self) -> anyhow::Result<u64> {
+        self.with(|conn| {
+            let marked = conn.execute(
+                "UPDATE assets AS a SET dirty = 1
+                 WHERE a.sparse = 0 AND (a.deleted = 1 OR a.purged = 1 OR EXISTS
+                     (SELECT 1 FROM masters m WHERE m.zone = a.zone AND m.name = a.master
+                      AND m.purged = 1))",
+                [],
+            )?;
+            Ok(u64::try_from(marked)?)
         })
         .await
     }
@@ -783,6 +963,46 @@ impl State {
                 [],
             )?;
             Ok(u64::try_from(marked)?)
+        })
+        .await
+    }
+
+    /// The saved records that hold the photo `name` in `zone` stands for:
+    /// other frames of `burst`, and the record `remap` names as
+    /// `(zone, name)`.
+    pub(crate) async fn fold_covers(
+        &self,
+        zone: &str,
+        name: &str,
+        burst: Option<String>,
+        remap: Option<(String, String)>,
+    ) -> anyhow::Result<FoldCovers> {
+        let (zone, name) = (zone.to_owned(), name.to_owned());
+        self.with(move |conn| {
+            let mut covers = FoldCovers::default();
+            if let Some(burst) = burst {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT a.name FROM assets a
+                     WHERE a.zone = ?1 AND json_extract(a.body, '$.fields.burstId.value') = ?2
+                     AND a.name <> ?3 AND {SAVED} ORDER BY a.name"
+                ))?;
+                covers.frames = stmt
+                    .query_map(params![zone, burst, name], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+            }
+            if let Some((target_zone, target)) = remap {
+                covers.target = conn
+                    .query_row(
+                        &format!(
+                            "SELECT {FOLDABLE} FROM assets a
+                             WHERE a.zone = ?1 AND a.name = ?2 AND {SAVED}"
+                        ),
+                        params![target_zone, target],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()?;
+            }
+            Ok(covers)
         })
         .await
     }
@@ -878,15 +1098,25 @@ impl State {
         asset: &str,
         wanted: Vec<WantedFile>,
     ) -> anyhow::Result<()> {
-        self.apply_plans(zone, vec![(asset.to_owned(), wanted)])
+        self.apply_plans(zone, vec![(asset.to_owned(), wanted, false)], true)
             .await
     }
 
-    /// [`Self::apply_plan`] for several assets in one transaction.
+    /// [`Self::apply_plan`] for several assets in one transaction. An asset
+    /// whose flag is set keeps its dirty mark, so it is planned again next
+    /// cycle.
+    ///
+    /// `stand_in` says whether the planned records can stand in for merged
+    /// duplicates and burst frames: a record the library view leaves out
+    /// never does. A record that was saved and afterwards is not saved, or
+    /// cannot stand in, marks the records left out because of it; a record
+    /// that starts being saved and can stand in marks the saved records it
+    /// may now stand in for. Either way they are planned again.
     pub(crate) async fn apply_plans(
         &self,
         zone: &str,
-        plans: Vec<(String, Vec<WantedFile>)>,
+        plans: Vec<(String, Vec<WantedFile>, bool)>,
+        stand_in: bool,
     ) -> anyhow::Result<()> {
         if plans.is_empty() {
             return Ok(());
@@ -894,8 +1124,8 @@ impl State {
         let zone = zone.to_owned();
         self.with(move |conn| {
             let tx = conn.transaction()?;
-            for (asset, wanted) in plans {
-                apply_one(&tx, &zone, &asset, wanted)?;
+            for (asset, wanted, again) in plans {
+                apply_one(&tx, &zone, &asset, wanted, again, stand_in)?;
             }
             tx.commit()?;
             Ok(())
@@ -1054,8 +1284,10 @@ impl State {
             let mut inserted = 0u64;
             for copy in copies {
                 inserted += u64::try_from(tx.execute(
-                    "INSERT OR IGNORE INTO imported (path, zone, master, rendition, size, sha256, checksum, source_sha)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    &format!(
+                        "INSERT OR IGNORE INTO imported ({IMPORTED_COLUMNS})
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                    ),
                     params![
                         copy.path,
                         copy.zone,
@@ -1064,7 +1296,9 @@ impl State {
                         i64::try_from(copy.size)?,
                         copy.sha256,
                         copy.checksum,
-                        copy.source_sha
+                        copy.source_sha,
+                        copy.meta_fields,
+                        copy.meta_hash
                     ],
                 )?)?;
             }
@@ -1096,46 +1330,26 @@ impl State {
                 .rsplit_once('/')
                 .map_or("", |(parent, _)| parent)
                 .to_owned();
-            let mut stmt = conn.prepare(
-                "SELECT path, zone, master, rendition, size, sha256, checksum, source_sha FROM imported i
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {IMPORTED_COLUMNS} FROM imported i
                  WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
                    AND i.master IN (?2, ?3) AND i.rendition = ?4
-                 ORDER BY i.path = ?1 DESC, i.path",
-            )?;
+                 ORDER BY i.path = ?1 DESC, i.path"
+            ))?;
             let rows = stmt
-                .query_map(params![path, ids[0], ids[1], rendition], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                    ))
-                })?
+                .query_map(params![path, ids[0], ids[1], rendition], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
-            for (candidate, zone, master, rendition, size, sha256, checksum, source_sha) in rows {
+            for copy in rows {
                 let same_folder =
-                    candidate.rsplit_once('/').map_or("", |(parent, _)| parent) == parent;
+                    copy.path.rsplit_once('/').map_or("", |(parent, _)| parent) == parent;
                 // Only a copy of this photo and rendition is taken over. The
                 // recorded zone may differ, at the planned path or under an
                 // older name: schemas without a library column recorded every
                 // copy under the primary one, and some releases recorded a
                 // Shared Library copy under the zone it was planned from.
-                let same_copy = ids.contains(&master) && rendition == want_rendition;
-                if same_copy && (candidate == path || same_folder) {
-                    return Ok(Some(ImportedCopy {
-                        path: candidate,
-                        zone,
-                        master,
-                        rendition,
-                        size: u64::try_from(size)?,
-                        sha256,
-                        checksum,
-                        source_sha,
-                    }));
+                let same_copy = ids.contains(&copy.master) && copy.rendition == want_rendition;
+                if same_copy && (copy.path == path || same_folder) {
+                    return Ok(Some(copy));
                 }
             }
             Ok(None)
@@ -1191,6 +1405,218 @@ impl State {
                     })
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Every copy whose bytes kei recorded, as a carried-over copy for new
+    /// state to take over (#1168). A saved copy keeps its checksum, so it is
+    /// saved again if iCloud still serves that version. An owed, failed or
+    /// locally modified copy gets [`OWED_CHECKSUM`], so it comes back owed
+    /// with its recorded bytes: a new version replaces it only while it
+    /// still holds them, and is otherwise kept and marked locally modified.
+    pub(crate) async fn saved_copies(&self) -> anyhow::Result<Vec<ImportedCopy>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, zone, asset, rendition, size, sha256,
+                     CASE WHEN state = 'done' THEN checksum ELSE ?1 END,
+                     source_sha, meta_fields, meta_hash
+                 FROM files
+                 WHERE sha256 IS NOT NULL AND state IN ('done', 'pending', 'failed', 'modified')
+                 ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([OWED_CHECKSUM], imported_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// Copies with a publication receipt: kei was replacing the file, for a
+    /// download or a metadata write, and had not recorded the result. As
+    /// `(id, path, receipt SHA-256)`.
+    pub(crate) async fn receipts(&self) -> anyhow::Result<Vec<(i64, String, String)>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, path, pending_sha FROM files WHERE pending_sha IS NOT NULL ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// The leftover list as stored, leaving out any path a copy row has
+    /// claimed since: that file is the copy's, not a leftover.
+    pub(crate) async fn leftover_records(&self) -> anyhow::Result<Vec<LeftoverRecord>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, zone, rendition, size, sha256 FROM leftovers l
+                 WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)
+                 ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(path, zone, rendition, size, sha256)| {
+                    Ok(LeftoverRecord {
+                        path,
+                        zone,
+                        rendition,
+                        size: u64::try_from(size)?,
+                        sha256,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Add rows to the leftover list. Existing rows with the same path are
+    /// kept. Returns the number added.
+    pub(crate) async fn insert_leftovers(
+        &self,
+        leftovers: Vec<LeftoverRecord>,
+    ) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut inserted = 0u64;
+            for leftover in leftovers {
+                inserted += u64::try_from(tx.execute(
+                    "INSERT OR IGNORE INTO leftovers (path, zone, rendition, size, sha256)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        leftover.path,
+                        leftover.zone,
+                        leftover.rendition,
+                        i64::try_from(leftover.size)?,
+                        leftover.sha256
+                    ],
+                )?)?;
+            }
+            tx.commit()?;
+            Ok(inserted)
+        })
+        .await
+    }
+
+    /// The leftovers no row has claimed, as path to recorded rendition and
+    /// size. The zone a leftover recorded is left out: older releases could
+    /// record a copy under another zone than its photo's (#1146).
+    pub(crate) async fn unclaimed_leftovers(
+        &self,
+    ) -> anyhow::Result<std::collections::HashMap<String, (String, u64)>> {
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, rendition, size FROM leftovers l
+                 WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(path, rendition, size)| Ok((path, (rendition, u64::try_from(size)?))))
+                .collect()
+        })
+        .await
+    }
+
+    /// Give leftover files back to the photos deleted in iCloud they belong
+    /// to, as copies that are not wanted, and set `done_key`, in one
+    /// transaction. A link is skipped when its leftover changed or went, or
+    /// when its path or its copy already has a row. A linked copy waits to
+    /// be hashed: only its path and size were matched. An album's folder is
+    /// fixed only for a link that is made. Returns the links made per zone.
+    // Sync never deletes: only the leftover record of a linked file goes;
+    // the file stays where it is.
+    pub(crate) async fn link_leftovers(
+        &self,
+        links: Vec<LeftoverLink>,
+        done_key: &str,
+    ) -> anyhow::Result<std::collections::HashMap<String, u64>> {
+        let done_key = done_key.to_owned();
+        let links = links
+            .into_iter()
+            .map(|link| {
+                let folder = link
+                    .folder
+                    .map(|(zone, album, folder)| {
+                        anyhow::Ok((zone, album, serde_json::to_string(&folder)?))
+                    })
+                    .transpose()?;
+                anyhow::Ok((link.zone, link.asset, link.file, folder))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut linked = std::collections::HashMap::new();
+            for (zone, asset, file, folder) in links {
+                let size = i64::try_from(file.size)?;
+                let present: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM leftovers
+                         WHERE path = ?1 AND rendition = ?2 AND size = ?3)",
+                    params![file.path, file.rendition, size],
+                    |row| row.get(0),
+                )?;
+                let claimed: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1
+                         OR (zone = ?2 AND asset = ?3 AND rendition = ?4 AND album = ?5 AND slot = ?6))",
+                    params![file.path, zone, asset, file.rendition, file.album, file.slot],
+                    |row| row.get(0),
+                )?;
+                if !present || claimed {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, wanted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
+                    params![
+                        zone,
+                        asset,
+                        file.rendition,
+                        file.album,
+                        file.slot,
+                        file.path,
+                        size,
+                        file.checksum,
+                        FileState::Adopt.as_str()
+                    ],
+                )?;
+                if let Some((album_zone, album, folder)) = folder {
+                    tx.execute(
+                        "UPDATE albums SET folder = ?3
+                         WHERE zone = ?1 AND name = ?2 AND folder IS NULL",
+                        params![album_zone, album, folder],
+                    )?;
+                }
+                tx.execute("DELETE FROM leftovers WHERE path = ?1", [&file.path])?;
+                *linked.entry(zone).or_insert(0u64) += 1;
+            }
+            tx.execute(
+                "INSERT INTO kv (key, value) VALUES (?1, '1')
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [&done_key],
+            )?;
+            tx.commit()?;
+            Ok(linked)
         })
         .await
     }
@@ -1257,6 +1683,55 @@ impl State {
                 }
             }
             Ok(uncovered)
+        })
+        .await
+    }
+
+    /// Carried-over copies that no planned copy took over, recorded under a
+    /// zone outside `zones`, whose photo is not in those zones' catalog:
+    /// `(path, size)`. A copy of a photo the selected libraries hold is left
+    /// out even when it is untaken, since the recorded zone is not reliable
+    /// (schemas without a library column recorded every copy under the
+    /// primary one).
+    pub(crate) async fn untaken_outside(
+        &self,
+        zones: Vec<String>,
+    ) -> anyhow::Result<Vec<(String, u64)>> {
+        self.with(move |conn| {
+            let mut stmt =
+                conn.prepare("SELECT path, zone, master, size FROM imported ORDER BY path")?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut known = conn.prepare(
+                "SELECT 1 FROM assets WHERE zone = ?1 AND name = ?2
+                 UNION ALL SELECT 1 FROM assets WHERE zone = ?1 AND master = ?2
+                 LIMIT 1",
+            )?;
+            let mut outside = Vec::new();
+            for (path, zone, master, size) in rows {
+                if zones.contains(&zone) {
+                    continue;
+                }
+                let mut in_catalog = false;
+                for selected in &zones {
+                    if known.exists(params![selected, master])? {
+                        in_catalog = true;
+                        break;
+                    }
+                }
+                if !in_catalog {
+                    outside.push((path, u64::try_from(size)?));
+                }
+            }
+            Ok(outside)
         })
         .await
     }
@@ -1425,41 +1900,54 @@ impl State {
         .await
     }
 
+    /// Photos deleted in iCloud, or purged since, with when iCloud says
+    /// each was deleted, if it says. Shared Library stand-ins are left out.
+    pub(crate) async fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
+        self.with(|conn| {
+            // A master is named only when no photo still in iCloud uses it.
+            let mut stmt = conn.prepare(
+                "SELECT a.zone, a.name,
+                        CASE WHEN COALESCE(m.purged, 0) = 1 OR NOT EXISTS (
+                            SELECT 1 FROM assets o
+                            WHERE o.zone = a.zone AND o.master = a.master AND o.sparse = 0
+                              AND o.deleted = 0 AND o.purged = 0)
+                        THEN a.master END,
+                        json_extract(a.body, '$.fields.dateExpunged.value')
+                 FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+                 WHERE a.sparse = 0
+                   AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(Deletion {
+                        zone: row.get(0)?,
+                        name: row.get(1)?,
+                        master: row.get(2)?,
+                        // A value of another type is no date.
+                        deleted_at: row
+                            .get::<_, Option<f64>>(3)
+                            .ok()
+                            .flatten()
+                            .and_then(crate::icloud::photos::asset::f64_to_millis_datetime),
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     /// Copies carried over from the previous engine that no row has taken
     /// over yet.
     pub(crate) async fn list_imported(&self) -> anyhow::Result<Vec<ImportedCopy>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT path, zone, master, rendition, size, sha256, checksum, source_sha FROM imported ORDER BY path",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {IMPORTED_COLUMNS} FROM imported ORDER BY path"
+            ))?;
             let rows = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, i64>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, String>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                    ))
-                })?
+                .query_map([], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter()
-                .map(|(path, zone, master, rendition, size, sha256, checksum, source_sha)| {
-                    Ok(ImportedCopy {
-                        path,
-                        zone,
-                        master,
-                        rendition,
-                        size: u64::try_from(size)?,
-                        sha256,
-                        checksum,
-                        source_sha,
-                    })
-                })
-                .collect()
+            Ok(rows)
         })
         .await
     }
@@ -1752,7 +2240,17 @@ fn apply_one(
     zone: &str,
     asset: &str,
     wanted: Vec<WantedFile>,
+    again: bool,
+    stand_in: bool,
 ) -> anyhow::Result<()> {
+    let saved = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<bool> {
+        tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE zone = ?1 AND asset = ?2 AND wanted = 1)",
+            params![zone, asset],
+            |row| row.get(0),
+        )
+    };
+    let saved_before = saved(tx)?;
     // CONTRACT: SYNC_NEVER_DELETES
     // A copy that is no longer planned only stops being wanted; its
     // row and its file stay.
@@ -1809,6 +2307,8 @@ fn apply_one(
                 // replaced only while untouched if it does not.
                 // Only bytes the previous state proved it downloaded count
                 // as original; a carried-over hash alone does not.
+                // The embedded values kei wrote into those bytes stay kei's,
+                // so later writes can still update them (#1168).
                 let (state, sha256, source_sha) = match &file.imported {
                     Some(copy) => {
                         tx.execute("DELETE FROM imported WHERE path = ?1", [&copy.path])?;
@@ -1827,9 +2327,15 @@ fn apply_one(
                     None if file.adopt => (FileState::Adopt, None, None),
                     None => (FileState::Pending, None, None),
                 };
+                let (meta_fields, meta_hash) = match &file.imported {
+                    Some(copy) if sha256.is_some() => {
+                        (copy.meta_fields.clone(), copy.meta_hash.clone())
+                    }
+                    _ => (None, None),
+                };
                 tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted, meta_fields, meta_hash)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         zone,
                         asset,
@@ -1841,16 +2347,27 @@ fn apply_one(
                         file.checksum,
                         state.as_str(),
                         sha256,
-                        source_sha
+                        source_sha,
+                        i64::from(!file.kept),
+                        meta_fields,
+                        meta_hash
                     ],
                 )?;
             }
         }
     }
     tx.execute(
-        "UPDATE assets SET dirty = 0 WHERE zone = ?1 AND name = ?2",
-        params![zone, asset],
+        "UPDATE assets SET dirty = ?3 WHERE zone = ?1 AND name = ?2",
+        params![zone, asset, i64::from(again)],
     )?;
+    // Compared by rows, not by the plan: a deleted photo's plan can keep
+    // copies on record that are not wanted.
+    let saved_after = saved(tx)?;
+    if saved_before && (!saved_after || !stand_in) {
+        mark_fold_dependents(tx, zone, asset, Dependents::LeftOut)?;
+    } else if !saved_before && saved_after && stand_in {
+        mark_fold_dependents(tx, zone, asset, Dependents::Saved)?;
+    }
     Ok(())
 }
 
@@ -1927,6 +2444,62 @@ pub(crate) fn retry_delay(attempts: i64) -> i64 {
     }
     let doublings = u32::try_from((attempts - RETRIES_EVERY_CYCLE - 1).min(5)).unwrap_or(5);
     (HOUR << doublings).min(DAY)
+}
+
+/// Which records that depend on a photo [`mark_fold_dependents`] marks.
+#[derive(Clone, Copy)]
+enum Dependents {
+    /// Left out: no wanted copy. The photo stopped standing in for them.
+    LeftOut,
+    /// Saved: a wanted copy. The photo may now stand in for them. Of a
+    /// burst, only frames nobody kept can be left out, so only those count;
+    /// a kept frame marking another would plan them both again each cycle.
+    Saved,
+}
+
+/// Mark for planning the live merged duplicates and burst frames that depend
+/// on `asset`: another frame of its burst, or a record naming it in
+/// `remappedRef`. Called in the transaction that changes whether `asset` is
+/// saved, so a restart cannot lose the mark.
+fn mark_fold_dependents(
+    tx: &rusqlite::Transaction<'_>,
+    zone: &str,
+    asset: &str,
+    which: Dependents,
+) -> anyhow::Result<()> {
+    let (copies, frames) = match which {
+        Dependents::LeftOut => ("NOT EXISTS", ""),
+        Dependents::Saved => (
+            "EXISTS",
+            "AND COALESCE(json_extract(a.body, '$.fields.burstFlags.value'), 0) <> 0
+             AND (json_extract(a.body, '$.fields.burstFlags.value') & 24) = 0",
+        ),
+    };
+    let live = format!(
+        "a.dirty = 0 AND a.deleted = 0 AND a.hidden = 0 AND a.purged = 0
+         AND a.sparse = 0 AND {copies} (SELECT 1 FROM files f
+             WHERE f.zone = a.zone AND f.asset = a.name AND f.wanted = 1)"
+    );
+    tx.execute(
+        &format!(
+            "UPDATE assets AS a SET dirty = 1 WHERE a.zone = ?1 AND a.name <> ?2
+             AND json_extract(a.body, '$.fields.burstId.value') =
+                 (SELECT json_extract(b.body, '$.fields.burstId.value') FROM assets b
+                  WHERE b.zone = ?1 AND b.name = ?2)
+             AND {live} {frames}"
+        ),
+        params![zone, asset],
+    )?;
+    tx.execute(
+        &format!(
+            "UPDATE assets AS a SET dirty = 1
+             WHERE json_extract(a.body, '$.fields.remappedRef.value.recordName') = ?2
+             AND COALESCE(json_extract(a.body, '$.fields.remappedRef.value.zoneID.zoneName'), a.zone) = ?1
+             AND {live}"
+        ),
+        params![zone, asset],
+    )?;
+    Ok(())
 }
 
 /// Mark the photo a stand-in links to for planning.
@@ -2294,6 +2867,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_photo_that_changes_whether_it_is_saved_marks_the_records_it_stands_for() {
+        let state = State::open_in_memory().unwrap();
+        let record = |name: &str, fields: serde_json::Value| Observation::Asset {
+            name: name.into(),
+            master: Some(format!("M-{name}")),
+            body: serde_json::json!({ "fields": fields }).to_string(),
+            deleted: false,
+            hidden: false,
+            sparse: None,
+        };
+        let frame = |flags: i64| serde_json::json!({"burstId": {"value": "B1"}, "burstFlags": {"value": flags}});
+        state
+            .commit_page(
+                "Z",
+                vec![
+                    record("KEY", frame(16)),
+                    record("FRAME", frame(2)),
+                    record("KEPT", frame(8)),
+                    record("UNPICKED", frame(2)),
+                    record(
+                        "COPY",
+                        serde_json::json!({"remappedRef": {"value": {"recordName": "KEY"}}}),
+                    ),
+                    record(
+                        "ELSEWHERE",
+                        serde_json::json!({"remappedRef": {"value": {
+                        "recordName": "KEY", "zoneID": {"zoneName": "OTHER"}}}}),
+                    ),
+                ],
+                "t1".into(),
+                true,
+            )
+            .await
+            .unwrap();
+        let wanted = |path: &str| WantedFile {
+            rendition: "original".into(),
+            album: String::new(),
+            slot: String::new(),
+            row: None,
+            path: path.into(),
+            size: 3,
+            checksum: "c1".into(),
+            adopt: false,
+            missing: false,
+            imported: None,
+            kept: false,
+        };
+        let plan = |name: &str, files: Vec<WantedFile>| (name.to_owned(), files, false);
+        let dirty = |state: State| async move {
+            let names: Vec<String> = state
+                .dirty_assets("Z", "", 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|asset| asset.name)
+                .collect();
+            (state, names)
+        };
+        let key_again = |state: &State| {
+            let state = state.clone();
+            async move {
+                let rows = state.files_for_asset("Z", "KEY").await.unwrap();
+                let key = rows.into_iter().find(|row| row.path == "key.jpg").unwrap();
+                let mut again = wanted("key.jpg");
+                again.row = Some(key.id);
+                again
+            }
+        };
+        // KEY, KEPT and UNPICKED saved; FRAME, COPY and ELSEWHERE left out.
+        state
+            .apply_plans(
+                "Z",
+                vec![
+                    plan("KEY", vec![wanted("key.jpg")]),
+                    plan("KEPT", vec![wanted("kept.jpg")]),
+                    plan("UNPICKED", vec![wanted("unpicked.jpg")]),
+                    plan("FRAME", Vec::new()),
+                    plan("COPY", Vec::new()),
+                    plan("ELSEWHERE", Vec::new()),
+                ],
+                true,
+            )
+            .await
+            .unwrap();
+        let (state, names) = dirty(state).await;
+        assert!(names.is_empty(), "{names:?}");
+
+        // KEY stays saved but drops out of the library view, so it can no
+        // longer stand in: the records left out because of it are marked.
+        let again = key_again(&state).await;
+        state
+            .apply_plans("Z", vec![plan("KEY", vec![again])], false)
+            .await
+            .unwrap();
+        let (state, names) = dirty(state).await;
+        assert_eq!(names, ["COPY", "FRAME"]);
+        state
+            .apply_plans(
+                "Z",
+                vec![plan("COPY", Vec::new()), plan("FRAME", Vec::new())],
+                false,
+            )
+            .await
+            .unwrap();
+
+        // KEY is deleted in iCloud and stops being saved, though its plan
+        // keeps a copy on record: in the plan's own transaction, its
+        // left-out frame and the copy merged into it are marked. A frame
+        // with a wanted copy and a copy merged into another library's
+        // record of the same name are not.
+        let mut kept = wanted("Trip/kept.jpg");
+        kept.album = "AL".into();
+        kept.kept = true;
+        state
+            .apply_plans("Z", vec![plan("KEY", vec![kept])], true)
+            .await
+            .unwrap();
+        let (state, names) = dirty(state).await;
+        assert_eq!(names, ["COPY", "FRAME"]);
+        state
+            .apply_plans(
+                "Z",
+                vec![plan("COPY", Vec::new()), plan("FRAME", Vec::new())],
+                false,
+            )
+            .await
+            .unwrap();
+
+        // KEY is saved again and can stand in: the saved frame nobody kept
+        // is marked, as it may now be left out. The kept frame is not.
+        let again = key_again(&state).await;
+        state
+            .apply_plans("Z", vec![plan("KEY", vec![again])], true)
+            .await
+            .unwrap();
+        let (_state, names) = dirty(state).await;
+        assert_eq!(names, ["UNPICKED"]);
+    }
+
+    #[tokio::test]
     async fn plans_keep_paths_and_replace_only_through_pending() {
         let state = State::open_in_memory().unwrap();
         state
@@ -2311,6 +3024,7 @@ mod tests {
             adopt: false,
             missing: false,
             imported: None,
+            kept: false,
         };
         state
             .apply_plan("Z", "A1", vec![wanted("c1", "a.jpg", None)])
@@ -2355,6 +3069,7 @@ mod tests {
             adopt: false,
             missing,
             imported: None,
+            kept: false,
         };
         state
             .apply_plan("Z", "A1", vec![wanted(None, false)])
@@ -2418,6 +3133,7 @@ mod tests {
             adopt: false,
             missing: false,
             imported: None,
+            kept: false,
         };
         state
             .apply_plan("Z", "A1", vec![wanted("c1", None)])
