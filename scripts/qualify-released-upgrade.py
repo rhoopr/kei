@@ -3,10 +3,12 @@
 
 For each pin: get the Linux x86_64 archive and the release's SHA256SUMS.txt,
 check the archive against both the pin and the published checksums, extract
-only the kei binary, and check its --version. Then the released binary
-creates and checks its own state, and the candidate upgrades it, runs a first
-cycle and two quiet repeats, inside a network-disabled Linux namespace
-(tests/behavioral/released_upgrade.rs).
+only the kei binary, and check its --version. Then, inside a network-disabled
+Linux namespace (tests/behavioral/released_upgrade.rs), the released binary
+creates its own state, which must match the pin's checked-in schema file if
+it has one. For the stable and beta pins the released binary then checks that
+state, and the candidate upgrades it and runs a first cycle and two quiet
+repeats.
 
 Use a disk-backed scratch directory outside /tmp. `--download` fetches the
 assets with `gh release download`; `--assets DIR` reads DIR/<tag>/ instead.
@@ -25,7 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PINS = ROOT / "scripts/ci/upgrade-pins.json"
 TEST = "released_upgrade::released_binary_history_upgrades_and_repeats_quietly"
-FIELDS = {"role", "tag", "archive", "sha256", "version", "state", "schema", "config_version"}
+FIELDS = {"role", "tag", "archive", "sha256", "version", "state", "schema", "schema_file", "config_version",
+          "verified_label", "changed_label"}
 
 
 class QualificationError(Exception):
@@ -33,9 +36,11 @@ class QualificationError(Exception):
 
 
 def load_pins(path: Path = PINS) -> list[dict]:
+    """`stable` and `beta` pins are upgraded from; `schema` pins only prove a
+    checked-in schema file matches what that release creates."""
     releases = json.loads(path.read_text())["releases"]
     roles = [pin.get("role") for pin in releases]
-    if sorted(roles) != ["beta", "stable"]:
+    if sorted(role for role in roles if role != "schema") != ["beta", "stable"]:
         raise QualificationError(f"pins need one stable and one beta release, not {roles}")
     for pin in releases:
         if set(pin) != FIELDS:
@@ -43,7 +48,9 @@ def load_pins(path: Path = PINS) -> list[dict]:
         tag = pin["tag"]
         if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-beta\.\d+)?", tag):
             raise QualificationError(f"{tag}: not a release tag")
-        if ("-beta." in tag) != (pin["role"] == "beta"):
+        if pin["role"] not in {"stable", "beta", "schema"}:
+            raise QualificationError(f"{tag}: role must be stable, beta or schema")
+        if pin["role"] != "schema" and ("-beta." in tag) != (pin["role"] == "beta"):
             raise QualificationError(f"{tag}: role {pin['role']} does not match the tag")
         if not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]):
             raise QualificationError(f"{tag}: sha256 must be the archive's 64-digit hex digest")
@@ -51,10 +58,21 @@ def load_pins(path: Path = PINS) -> list[dict]:
             raise QualificationError(f"{tag}: version must be 'kei {tag[1:]}'")
         if pin["archive"] != "kei-linux-x86_64.tar.gz":
             raise QualificationError(f"{tag}: only the Linux x86_64 archive runs here")
-        if pin["state"] not in {"legacy", "sync"} or not isinstance(pin["schema"], int):
-            raise QualificationError(f"{tag}: state must be legacy or sync with an integer schema")
+        states = {"legacy", "sync"} | ({"legacy-unowned"} if pin["role"] == "schema" else set())
+        if pin["state"] not in states or not isinstance(pin["schema"], int):
+            raise QualificationError(f"{tag}: state must be one of {sorted(states)} with an integer schema")
         if pin["config_version"] not in (None, 1, 2):
             raise QualificationError(f"{tag}: config_version must be null, 1 or 2")
+        schema_file = pin["schema_file"]
+        if pin["role"] == "schema" and schema_file is None:
+            raise QualificationError(f"{tag}: a schema pin needs a schema_file")
+        if schema_file is not None and not (schema_file.startswith("tests/data/") and (ROOT / schema_file).is_file()):
+            raise QualificationError(f"{tag}: schema_file {schema_file} is not a file under tests/data/")
+        labels = [pin["verified_label"], pin["changed_label"]]
+        if pin["role"] == "schema" and labels != [None, None]:
+            raise QualificationError(f"{tag}: a schema pin does not run verify; leave its labels null")
+        if pin["role"] != "schema" and not all(isinstance(label, str) and label for label in labels):
+            raise QualificationError(f"{tag}: verified_label and changed_label name what its verify prints")
     return releases
 
 

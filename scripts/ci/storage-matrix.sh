@@ -16,7 +16,11 @@
 # old copy stays and the new version is not saved.
 #
 # Linux only. Needs passwordless sudo for mkfs, mount and the share servers;
-# the nightly workflow installs the tools. Tests run as the invoking user,
+# the nightly workflow installs the tools. `unverified` changes host services:
+# it replaces /etc/samba/smb.conf, adds a Samba user, restarts smbd and adds
+# an NFS export. It refuses to run outside GitHub Actions unless
+# KEI_STORAGE_MATRIX_HOST_SERVICES=1, and on exit it restores smb.conf and
+# removes the export and the Samba user it added. Tests run as the invoking user,
 # which must not be root, with TMPDIR inside the volume under test. Only the
 # lazy-unmount test runs as root, because it unmounts its volume. Each run
 # appends a result table to $GITHUB_STEP_SUMMARY when it is set.
@@ -44,6 +48,9 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 uid="$(id -u)"
 gid="$(id -g)"
 results=()
+smb_conf_backup=""
+smb_user_added=""
+nfs_export_added=""
 
 # Build once, outside every volume, and print the library test binary.
 test_binary() {
@@ -131,6 +138,7 @@ mount_share() {
     mkdir -p "$export" "$mnt" || return 1
     case $kind in
         nfs)
+            nfs_export_added=1
             sudo mkdir -p /etc/exports.d &&
                 echo "$export 127.0.0.1(rw,sync,no_subtree_check,insecure,all_squash,anonuid=$uid,anongid=$gid)" |
                 sudo tee /etc/exports.d/kei-storage.exports >/dev/null &&
@@ -142,6 +150,13 @@ mount_share() {
             # A throwaway account on a localhost-only share.
             local password="kei-storage-$RANDOM$RANDOM" user
             user="$(id -un)"
+            if [ -z "$smb_conf_backup" ] && [ -e /etc/samba/smb.conf ]; then
+                smb_conf_backup="$work/smb.conf.orig"
+                sudo cp -a /etc/samba/smb.conf "$smb_conf_backup" || return 1
+            fi
+            if [ -z "$smb_user_added" ] && ! sudo pdbedit -u "$user" >/dev/null 2>&1; then
+                smb_user_added="$user"
+            fi
             printf '[global]\n   bind interfaces only = yes\n   interfaces = lo\n[kei]\n   path = %s\n   read only = no\n   valid users = %s\n   force user = %s\n' \
                 "$export" "$user" "$user" | sudo tee /etc/samba/smb.conf >/dev/null &&
                 printf '%s\n%s\n' "$password" "$password" | sudo smbpasswd -a -s "$user" >/dev/null &&
@@ -155,10 +170,40 @@ mount_share() {
     esac
 }
 
+# Undo what mount_share changed on the host. Runs on exit, so a failed or
+# interrupted run cleans up too.
+restore_host_services() {
+    local mnt
+    for mnt in "$work/mnt/nfs" "$work/mnt/smb"; do
+        if mountpoint -q "$mnt"; then sudo umount "$mnt" || true; fi
+    done
+    if [ -n "$nfs_export_added" ]; then
+        sudo rm -f /etc/exports.d/kei-storage.exports
+        sudo exportfs -ra || true
+    fi
+    if [ -n "$smb_user_added" ]; then sudo smbpasswd -x "$smb_user_added" >/dev/null || true; fi
+    if [ -n "$smb_conf_backup" ]; then
+        sudo cp -a "$smb_conf_backup" /etc/samba/smb.conf && sudo systemctl restart smbd || true
+    fi
+    rm -f "$work/smb-credentials"
+}
+
+# `unverified` changes host services; allow it only where that is expected.
+allow_host_services() {
+    if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${KEI_STORAGE_MATRIX_HOST_SERVICES:-}" != 1 ]; then
+        echo "storage matrix: unverified replaces smb.conf, adds a Samba user and an NFS export;" \
+            "set KEI_STORAGE_MATRIX_HOST_SERVICES=1 to run it outside GitHub Actions" >&2
+        return 1
+    fi
+}
+
 # Run the suites with TMPDIR inside MOUNTPOINT. NAME MOUNTPOINT BINARY
 run_suites() {
     local name=$1 mnt=$2 bin=$3 log="$work/$1.log" tmp="$2/tmp"
-    mkdir "$tmp" || return 1
+    if ! mkdir -p "$tmp"; then
+        record "$name" "could not create $tmp"
+        return 1
+    fi
     if [ "$name" = ext4-casefold ]; then
         # Case folding applies to empty directories that ask for it.
         if ! sudo chattr +F "$tmp" || ! lsattr -d "$tmp" | awk '{print $1}' | grep -q F; then
@@ -244,7 +289,11 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     esac
     case "${1:-}" in
         verified) tier verified "${VERIFIED[@]}" ;;
-        unverified) tier unverified "${UNVERIFIED[@]}" ;;
+        unverified)
+            allow_host_services
+            trap restore_host_services EXIT
+            tier unverified "${UNVERIFIED[@]}"
+            ;;
         faults) faults ;;
         list)
             echo "verified: ${VERIFIED[*]}"

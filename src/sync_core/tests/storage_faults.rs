@@ -104,19 +104,27 @@ async fn storage_read_only_folder_fails_the_copy_and_recovers_when_writable() {
     assert_fault_then_recovery(&h, Some(fault), || mode(0o755).unwrap()).await;
 }
 
-/// The decided behaviour for a download folder that looks unmounted: when
-/// the state records saved copies there and none of a sample exists, the
-/// cycle stops and creates nothing.
+/// The decided behaviour for a download folder on a volume that went away:
+/// while the state records saved copies there, a folder that is missing,
+/// empty or unreadable stops the cycle before it writes anything, and kei
+/// does not create the missing folder again. One backup keeps its photos in
+/// a folder on the volume, which disappears with it; the other uses the
+/// mountpoint itself, which is left empty.
 #[tokio::test]
 #[ignore = "needs root and a mounted volume it may unmount; run by scripts/ci/storage-matrix.sh faults"]
 async fn storage_lazy_unmount_between_cycles_writes_nothing_to_the_bare_mountpoint() {
     let mountpoint = volume("KEI_TEST_STORAGE_UNMOUNT");
-    let mut h = Harness::new().await;
-    h.photos_at = Some(mountpoint.clone());
-    photo(&h, "1", "IMG_0001.JPG").await;
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), large_jpeg("1"));
+    let mut in_folder = Harness::new().await;
+    in_folder.photos_at = Some(mountpoint.join("photos"));
+    std::fs::create_dir(in_folder.photos()).unwrap();
+    let mut at_mountpoint = Harness::new().await;
+    at_mountpoint.photos_at = Some(mountpoint.clone());
+    for h in [&in_folder, &at_mountpoint] {
+        photo(h, "1", "IMG_0001.JPG").await;
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), large_jpeg("1"));
+    }
 
     // The disk or share goes away between cycles, while iCloud gains a photo.
     let status = std::process::Command::new("umount")
@@ -125,29 +133,38 @@ async fn storage_lazy_unmount_between_cycles_writes_nothing_to_the_bare_mountpoi
         .status()
         .unwrap();
     assert!(status.success(), "umount -l {}", mountpoint.display());
-    assert_eq!(sorted_files(&mountpoint), Vec::<String>::new());
-    photo(&h, "2", "IMG_0002.JPG").await;
+    assert_eq!(std::fs::read_dir(&mountpoint).unwrap().count(), 0);
 
-    let second = h.try_run(&CancellationToken::new()).await;
-    if let Ok(report) = &second {
+    for (h, folder) in [(&in_folder, "missing"), (&at_mountpoint, "empty")] {
+        photo(h, "2", "IMG_0002.JPG").await;
+        let second = h.try_run(&CancellationToken::new()).await;
+        if let Ok(report) = &second {
+            assert!(
+                report
+                    .zones
+                    .iter()
+                    .all(|zone| !zone.caught_up && zone.drain.downloaded == 0),
+                "a {folder} download folder: {report:?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&mountpoint)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>(),
+            Vec::<std::ffi::OsString>::new(),
+            "with a {folder} download folder, kei wrote into the bare mountpoint"
+        );
+        let state = h.state().await;
+        let saved = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+        assert_eq!(saved.state, FileState::Done, "a {folder} download folder");
         assert!(
-            report.zones.iter().all(|zone| !zone.caught_up),
-            "{report:?}"
+            state
+                .file_at("2023/IMG_0002.JPG")
+                .await
+                .unwrap()
+                .is_none_or(|row| row.state != FileState::Done),
+            "a {folder} download folder"
         );
     }
-    assert_eq!(
-        std::fs::read_dir(&mountpoint).unwrap().count(),
-        0,
-        "kei wrote into the bare mountpoint"
-    );
-    let state = h.state().await;
-    let saved = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
-    assert_eq!(saved.state, FileState::Done);
-    assert!(
-        state
-            .file_at("2023/IMG_0002.JPG")
-            .await
-            .unwrap()
-            .is_none_or(|row| row.state != FileState::Done)
-    );
 }

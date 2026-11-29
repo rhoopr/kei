@@ -41,7 +41,9 @@ PLATFORM_FILES = frozenset({
 # Build inputs, wherever they are.
 PLATFORM_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "build.rs"})
 # `cfg(windows)`, `cfg(not(unix))`, `cfg!(windows)`, `cfg_attr(unix, ...)`,
-# and any `target_os` or `target_family` condition.
+# any `target_os`, `target_family`, `target_env` or `target_vendor` condition,
+# and platform-only standard library paths such as `std::os::unix::fs`.
+PLATFORM_ANYWHERE = re.compile(r"\btarget_(?:os|family|env|vendor)\b|\bstd::os::(?:unix|windows|macos|linux|wasi)\b")
 CFG_START = re.compile(r"\bcfg(?:_attr)?!?\s*\(")
 PLATFORM_TOKEN = re.compile(r"\b(?:windows|unix|target_os|target_family)\b")
 
@@ -66,7 +68,7 @@ def is_docs(path: str) -> bool:
 
 
 def has_platform_cfg(text: str) -> bool:
-    if re.search(r"\btarget_(?:os|family)\b", text):
+    if PLATFORM_ANYWHERE.search(text):
         return True
     for start in CFG_START.finditer(text):
         depth, end = 1, start.end()

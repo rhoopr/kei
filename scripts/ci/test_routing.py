@@ -61,11 +61,16 @@ class ClassifyTests(unittest.TestCase):
         for text in ["#[cfg(windows)]\nfn a() {}", "#[cfg(unix)]\nuse std::os::unix::fs::PermissionsExt;",
                      "#[cfg(not(any(unix, test)))]\nfn a() {}", "if cfg!(windows) { 1 } else { 2 }",
                      '#[cfg_attr(target_os = "macos", allow(dead_code))]', "#[cfg(target_family = \"wasm\")]",
-                     "#[cfg(all(\n    test,\n    unix\n))]"]:
+                     "#[cfg(all(\n    test,\n    unix\n))]", '#[cfg(target_env = "musl")]',
+                     '#[cfg(target_vendor = "apple")]', "use std::os::unix::fs::PermissionsExt;",
+                     "let mode = std::os::unix::fs::MetadataExt::mode(&meta);",
+                     "use std::os::windows::fs::OpenOptionsExt;", "use std::os::macos::fs::MetadataExt;",
+                     "std::os::linux::fs::MetadataExt::st_ino(&meta)", "use std::os::wasi::ffi::OsStrExt;"]:
             with self.subTest(text=text):
                 self.assertTrue(route("src/x.rs", sources={"src/x.rs": [text]}).platform)
         for text in ["#[cfg(test)]\nmod tests { const OS: &str = \"windows\"; }", "use windows_sys as _;",
-                     "// unix paths", '#[cfg(feature = "xmp")]\nfn a() {}']:
+                     "// unix paths", '#[cfg(feature = "xmp")]\nfn a() {}', "use std::os::fd::AsRawFd;",
+                     "let target_environment = 1;", "mod os { pub mod unix {} } use crate::os::unix;"]:
             with self.subTest(text=text):
                 self.assertFalse(route("src/x.rs", sources={"src/x.rs": [text]}).platform)
         # Removing the only platform cfg code is a platform change too.
@@ -143,9 +148,11 @@ class RouteCommandTests(unittest.TestCase):
     def run_route(self):
         output = self.repo / "github-output"
         result = subprocess.run(["python3", str(SCRIPT.resolve()), "route"], cwd=self.repo, env={
-            **os.environ, "GITHUB_OUTPUT": str(output), "BASE_SHA": "0" * 40},
+            **os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(self.repo / "summary"),
+            "BASE_SHA": "0" * 40},
             capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("## PR routing", (self.repo / "summary").read_text())
         return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
     def setUp(self):

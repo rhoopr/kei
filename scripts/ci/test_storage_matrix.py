@@ -1,5 +1,6 @@
 """The nightly storage matrix: its filesystem tiers, suites, faults and wiring."""
 
+import os
 import re
 import subprocess
 import tempfile
@@ -42,6 +43,8 @@ class StorageMatrixTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertRegex(source, rf"#\[ignore = [^\]]*storage-matrix\.sh faults\"\]\nasync fn {name}\(\)")
         self.assertIn('#[cfg(target_os = "linux")]\nmod storage_faults;', (ROOT / "src/sync_core/tests.rs").read_text())
+        # They are ignored, and the PR sync suite requires `0 ignored`.
+        self.assertIn("--skip sync_core::tests::storage_faults::", (ROOT / "scripts/ci/pr-smoke.sh").read_text())
         for var in ("KEI_TEST_STORAGE_FULL", "KEI_TEST_STORAGE_PERMISSION", "KEI_TEST_STORAGE_UNMOUNT"):
             self.assertIn(var, source)
             self.assertIn(var, SCRIPT.read_text())
@@ -72,6 +75,42 @@ class StorageMatrixTests(unittest.TestCase):
         self.assertIn("is not a ext4 mount", result.stderr)
         script = SCRIPT.read_text()
         self.assertEqual(script.count('mounted_as "$mnt"'), 3)
+
+    def test_host_services_need_actions_or_an_explicit_opt_in(self):
+        env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_ACTIONS", "KEI_STORAGE_MATRIX_HOST_SERVICES"}}
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(["bash", str(SCRIPT), "unverified"], env={**env, "KEI_STORAGE_WORK": directory},
+                                    capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("KEI_STORAGE_MATRIX_HOST_SERVICES=1", result.stderr)
+        script = SCRIPT.read_text()
+        # Whatever happens, the run puts the host back.
+        self.assertIn("trap restore_host_services EXIT", script)
+        restore = re.search(r"(?ms)^restore_host_services\(\) \{\n(.*?)^\}", script).group(1)
+        for undo in ('sudo cp -a "$smb_conf_backup" /etc/samba/smb.conf', 'sudo smbpasswd -x "$smb_user_added"',
+                     "sudo rm -f /etc/exports.d/kei-storage.exports", "sudo exportfs -ra"):
+            self.assertIn(undo, restore)
+
+    def test_restoring_host_services_undoes_only_what_the_run_changed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir, log = Path(directory) / "bin", Path(directory) / "sudo.log"
+            bin_dir.mkdir()
+            (bin_dir / "sudo").write_text(f'#!/bin/sh\necho "$*" >>{log}\n')
+            (bin_dir / "mountpoint").write_text("#!/bin/sh\nexit 1\n")
+            for tool in ("sudo", "mountpoint"):
+                (bin_dir / tool).chmod(0o755)
+            env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "KEI_STORAGE_WORK": directory}
+            for flags, expected in [
+                (":", []),
+                ('nfs_export_added=1 smb_user_added=runner smb_conf_backup="$work/smb.conf.orig"', [
+                    "rm -f /etc/exports.d/kei-storage.exports", "exportfs -ra", "smbpasswd -x runner",
+                    f"cp -a {directory}/smb.conf.orig /etc/samba/smb.conf", "systemctl restart smbd"]),
+            ]:
+                log.unlink(missing_ok=True)
+                with self.subTest(flags=flags):
+                    subprocess.run(["bash", "-c", f'source "$1"; {flags}; restore_host_services', "test", str(SCRIPT)],
+                                   env=env, check=True, capture_output=True)
+                    self.assertEqual(log.read_text().splitlines() if log.exists() else [], expected)
 
     def test_nightly_gates_the_verified_tier_and_reports_the_unverified_one(self):
         workflow = NIGHTLY.read_text()

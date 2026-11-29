@@ -1,5 +1,5 @@
 {
-  "comment": "Released binaries the candidate must upgrade from. Update at each release: see docs/ci.md, Local release prerequisites.",
+  "comment": "Released binaries the candidate must upgrade from (stable, beta) and releases whose checked-in schema must match what they create (schema). Update at each release: see docs/ci.md, Local release prerequisites.",
   "releases": [
     {
       "role": "stable",
@@ -9,7 +9,10 @@
       "version": "kei 0.26.0",
       "state": "legacy",
       "schema": 36,
-      "config_version": null
+      "schema_file": null,
+      "config_version": null,
+      "verified_label": "Verified:",
+      "changed_label": "CORRUPTED:"
     },
     {
       "role": "beta",
@@ -19,7 +22,36 @@
       "version": "kei 0.30.0-beta.4",
       "state": "sync",
       "schema": 4,
-      "config_version": 1
+      "schema_file": null,
+      "config_version": 1,
+      "verified_label": "Checksum verified:",
+      "changed_label": "DIFFERENT:"
+    },
+    {
+      "role": "schema",
+      "tag": "v0.24.0",
+      "archive": "kei-linux-x86_64.tar.gz",
+      "sha256": "0402df3eff13904ca1417d5b52758ccbe98a2d7f5360b84cb04cde5972a5c4f3",
+      "version": "kei 0.24.0",
+      "state": "legacy-unowned",
+      "schema": 25,
+      "schema_file": "tests/data/released-v0240-schema.sql",
+      "config_version": null,
+      "verified_label": null,
+      "changed_label": null
+    },
+    {
+      "role": "schema",
+      "tag": "v0.30.0-beta.3",
+      "archive": "kei-linux-x86_64.tar.gz",
+      "sha256": "dcc4796c92a6cfe23783bb6bc422279ce80429ffcced94bd6d82d418dc67cc31",
+      "version": "kei 0.30.0-beta.3",
+      "state": "legacy",
+      "schema": 49,
+      "schema_file": "tests/data/released-v0300-beta3-schema.sql",
+      "config_version": 1,
+      "verified_label": null,
+      "changed_label": null
     }
   ]
 }

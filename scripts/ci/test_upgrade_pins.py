@@ -30,20 +30,32 @@ def tarball(members):
 class UpgradePinTests(unittest.TestCase):
     def test_checked_in_pins_name_one_stable_and_one_beta(self):
         pins = qualify.load_pins()
-        self.assertEqual(sorted(pin["role"] for pin in pins), ["beta", "stable"])
+        self.assertEqual(sorted(pin["role"] for pin in pins if pin["role"] != "schema"), ["beta", "stable"])
         for pin in pins:
             self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$", pin["tag"])
+
+    def test_every_checked_in_released_schema_has_a_pin(self):
+        # The default gate seeds upgrade tests from these files; a release
+        # binary must prove each one.
+        files = {f"tests/data/{path.name}" for path in (ROOT / "tests/data").glob("released-*-schema.sql")}
+        self.assertEqual({pin["schema_file"] for pin in qualify.load_pins()} - {None}, files)
 
     def test_malformed_pins_are_refused(self):
         good = json.loads(qualify.PINS.read_text())
         changes = [
-            lambda pins: pins["releases"].pop(),
+            lambda pins: pins["releases"].pop(1),
             lambda pins: pins["releases"][0].update(sha256="TODO"),
             lambda pins: pins["releases"][0].update(version="kei 0.0.1"),
             lambda pins: pins["releases"][1].update(role="stable"),
             lambda pins: pins["releases"][0].update(state="other"),
             lambda pins: pins["releases"][0].update(archive="kei-macos-aarch64.tar.gz"),
             lambda pins: pins["releases"][0].pop("schema"),
+            lambda pins: pins["releases"][0].update(verified_label=None),
+            lambda pins: pins["releases"][0].update(state="legacy-unowned"),
+            lambda pins: pins["releases"][2].update(schema_file=None),
+            lambda pins: pins["releases"][2].update(schema_file="tests/data/missing.sql"),
+            lambda pins: pins["releases"][2].update(changed_label="CORRUPTED:"),
+            lambda pins: pins["releases"][2].update(role="other"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "pins.json"

@@ -3,7 +3,9 @@
 //! The default gate seeds the checked-in v0.24.0 schema. Release
 //! qualification runs `released_binary_history_upgrades_and_repeats_quietly`
 //! once per release in `scripts/ci/upgrade-pins.json`: that release's own
-//! binary creates the state, then the candidate upgrades it. Both run inside a
+//! binary creates the state and, for a checked-in schema, proves the file
+//! still matches it; for the stable and beta pins the candidate then
+//! upgrades that state. Both run inside a
 //! Linux network namespace, and neither contacts iCloud, so a cycle here is
 //! the offline `reconcile` and `verify --checksums` pair.
 use std::path::{Path, PathBuf};
@@ -161,21 +163,47 @@ fn seed_sync(db: &Path, media: &Path) {
 }
 
 /// The released binary checks the history it was given: every copy
-/// verifies, and an external edit is reported without changing state.
-fn released_checks(old: &Path, root: &Path, db: &Path, table: &str) {
+/// verifies, and an external edit is reported, by name, without changing
+/// state. Each release words its report differently; the pin names the
+/// labels it prints.
+fn released_checks(old: &Path, root: &Path, db: &Path, table: &str, pin: &serde_json::Value) {
+    let verified = pin["verified_label"].as_str().unwrap();
+    let changed = pin["changed_label"].as_str().unwrap();
+    // Column widths differ between releases; compare words, not spacing.
+    let words = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let all = format!("SELECT * FROM {table} ORDER BY rowid");
     let before = rows(db, &all);
-    run(old, root, &["verify", "--checksums"], true);
+    let intact = words(run(old, root, &["verify", "--checksums"], true));
+    assert!(intact.contains(&format!("{verified} 4")), "{intact}");
     let edited = root.join("media/edited.jpg");
     let bytes = std::fs::read(&edited).unwrap();
     std::fs::write(&edited, b"external edit").unwrap();
-    run(old, root, &["verify", "--checksums"], false);
+    let report = words(run(old, root, &["verify", "--checksums"], false));
+    assert!(
+        report.contains(&format!("{changed} {}", edited.display())),
+        "{report}"
+    );
+    assert!(report.contains(&format!("{verified} 3")), "{report}");
     std::fs::write(&edited, bytes).unwrap();
     assert_eq!(
         rows(db, &all),
         before,
         "the released verify changed {table}"
     );
+}
+
+/// The tables, indexes and triggers in `db`, without the account header
+/// that `kei migrate-state` adds and the checked-in schemas leave out.
+fn schema_objects(conn: &Connection) -> Vec<(String, String, String, String)> {
+    conn.prepare(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite_%' AND name != 'account_owner' ORDER BY type, name",
+    )
+    .unwrap()
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    .unwrap()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap()
 }
 
 /// What the candidate does with a released history: upgrade it on the first
@@ -272,9 +300,12 @@ fn released_v0240_history_upgrades_without_changing_the_released_file() {
     candidate_cycles(root, &legacy.with_extension("sync.db"), Some(&legacy));
 }
 
-/// A release from `scripts/ci/upgrade-pins.json` creates and checks its own
-/// state, then the candidate upgrades it. `scripts/qualify-released-upgrade.py`
-/// verifies the binary against the release's checksums and the pin first.
+/// A release from `scripts/ci/upgrade-pins.json` creates its own state,
+/// which must match the pin's checked-in schema file, if it has one. A
+/// `schema` pin stops there. A `stable` or `beta` pin then checks the state
+/// with the released binary, and the candidate upgrades it.
+/// `scripts/qualify-released-upgrade.py` verifies the binary against the
+/// release's checksums and the pin first.
 #[test]
 #[ignore = "needs a released kei binary; run by scripts/qualify-released-upgrade.py"]
 fn released_binary_history_upgrades_and_repeats_quietly() {
@@ -321,26 +352,30 @@ fn released_binary_history_upgrades_and_repeats_quietly() {
     let state_db = legacy.with_extension("sync.db");
     let schema = i32::try_from(pin["schema"].as_i64().unwrap()).unwrap();
 
-    let legacy = match pin["state"].as_str().unwrap() {
+    // The released binary creates the state with its own migrations.
+    let created = match pin["state"].as_str().unwrap() {
+        "legacy-unowned" => {
+            // Before account-bound filenames, an empty file named after the
+            // username; v0.24.0 migrates it without an owner header.
+            let unowned = root.join("upgradeexampleinvalid.db");
+            std::fs::write(&unowned, []).unwrap();
+            run(&old, root, &["verify"], true);
+            unowned
+        }
         "legacy" => {
-            // The header `kei migrate-state` writes on an empty file; the
-            // released binary's own migrations create every table.
+            // The header `kei migrate-state` writes on an empty file.
             let conn = Connection::open(&legacy).unwrap();
             super::support::bind_synthetic_owner(&conn, USERNAME);
             drop(conn);
             run(&old, root, &["verify"], true);
-            assert_eq!(schema_version(&legacy), schema, "released schema");
-            seed_legacy(&legacy, &media);
-            released_checks(&old, root, &legacy, "assets");
             assert!(!state_db.exists());
-            Some(legacy)
+            legacy.clone()
         }
         "sync" => {
-            // The released binary creates its schema on an empty file and
-            // refuses it until the file records the account, as a sync would.
+            // Created on an empty file, then refused until the file records
+            // the account, as a sync would.
             std::fs::write(&state_db, []).unwrap();
             run(&old, root, &["verify"], false);
-            assert_eq!(schema_version(&state_db), schema, "released schema");
             Connection::open(&state_db)
                 .unwrap()
                 .execute(
@@ -349,11 +384,42 @@ fn released_binary_history_upgrades_and_repeats_quietly() {
                 )
                 .unwrap();
             run(&old, root, &["verify"], true);
-            seed_sync(&state_db, &media);
-            released_checks(&old, root, &state_db, "files");
-            None
+            state_db.clone()
         }
         other => panic!("unknown released state {other:?} for {tag}"),
+    };
+    assert_eq!(schema_version(&created), schema, "released schema");
+    // The default gate seeds upgrade tests from checked-in schemas; each
+    // must match what its release really creates.
+    if let Some(file) = pin["schema_file"].as_str() {
+        let expected = Connection::open_in_memory().unwrap();
+        expected
+            .execute_batch(
+                &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            schema_objects(&Connection::open(&created).unwrap()),
+            schema_objects(&expected),
+            "released schema drift: {file} differs from what {tag} creates"
+        );
+    }
+    if pin["role"] == "schema" {
+        return;
+    }
+
+    let legacy = match pin["state"].as_str().unwrap() {
+        "legacy" => {
+            seed_legacy(&legacy, &media);
+            released_checks(&old, root, &legacy, "assets", pin);
+            Some(legacy)
+        }
+        "sync" => {
+            seed_sync(&state_db, &media);
+            released_checks(&old, root, &state_db, "files", pin);
+            None
+        }
+        other => panic!("{tag}: a {other} state is checked for its schema only"),
     };
 
     // Upgrading starts by adding the marker the current config requires.
