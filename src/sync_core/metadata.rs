@@ -34,8 +34,12 @@ pub(crate) struct MetadataStats {
     pub(crate) unchanged: u64,
     /// Copies changed locally; left as they are.
     pub(crate) modified: u64,
-    /// Copies to retry next cycle.
+    /// Copies whose write failed, retried next cycle. They fail the cycle.
     pub(crate) failed: u64,
+    /// Embedded writes refused for the file's layout; they need the user.
+    pub(crate) refused: u64,
+    /// Embedded writes waiting for a temporary file to be settled.
+    pub(crate) deferred: u64,
     /// Copies whose embedded metadata kei left out because kei did not
     /// write the file or it is read-only. They need the user.
     pub(crate) held: u64,
@@ -58,7 +62,8 @@ pub(crate) async fn prepare(
 }
 
 /// Run the pass over one zone's copies, up to `concurrency` at a time.
-/// Each copy's work touches only its own file and row.
+/// Each copy's work touches only its own file and row. `stats` keeps what
+/// was done before an error stopped the pass.
 pub(crate) async fn run_zone(
     state: &State,
     zone: &str,
@@ -66,8 +71,8 @@ pub(crate) async fn run_zone(
     settings: &Settings,
     concurrency: usize,
     cancel: &CancellationToken,
-) -> anyhow::Result<MetadataStats> {
-    let mut stats = MetadataStats::default();
+    stats: &mut MetadataStats,
+) -> anyhow::Result<()> {
     let mut after = 0;
     let mut progress = super::progress::Progress::start();
     loop {
@@ -89,6 +94,8 @@ pub(crate) async fn run_zone(
                 Visit::Unchanged => stats.unchanged += 1,
                 Visit::Modified => stats.modified += 1,
                 Visit::Failed => stats.failed += 1,
+                Visit::Refused => stats.refused += 1,
+                Visit::Deferred => stats.deferred += 1,
                 Visit::Held => stats.held += 1,
                 Visit::Skipped => {}
             }
@@ -99,6 +106,7 @@ pub(crate) async fn run_zone(
                     unchanged = stats.unchanged,
                     locally_modified = stats.modified,
                     failed = stats.failed,
+                    refused = stats.refused,
                     "Updating metadata"
                 );
             }
@@ -112,7 +120,7 @@ pub(crate) async fn run_zone(
              they are read-only; their sidecars were still written. `kei status` counts them."
         );
     }
-    Ok(stats)
+    Ok(())
 }
 
 /// What visiting one copy did.
@@ -122,6 +130,9 @@ enum Visit {
     /// Changed locally; left as it is.
     Modified,
     Failed,
+    Refused,
+    /// The embedded write waits for an unsettled temporary file.
+    Deferred,
     /// The media was left as it is for a [`Hold`]; see [`super::drain::hold_for`].
     Held,
     /// Nothing to do yet, such as a missing file or master record.
@@ -188,7 +199,7 @@ async fn visit(
         // would come back. Still due and counted, but not redone until the
         // file, the values, the settings or kei change.
         tracing::debug!(path = %row.path, "Embedded metadata write was refused for this file; not retrying until it or its metadata changes");
-        return Ok(Visit::Failed);
+        return Ok(Visit::Refused);
     }
 
     let embeds = writers::embeds_into(settings, &path);
@@ -329,11 +340,11 @@ async fn visit(
     }
     if embed_refused {
         state.metadata_refused(row.id, &refused).await?;
-        return Ok(Visit::Failed);
+        return Ok(Visit::Refused);
     }
     if embed_deferred {
         // Still due; the embedded write is retried next cycle.
-        return Ok(Visit::Failed);
+        return Ok(Visit::Deferred);
     }
     if let Some(hold) = embed_held {
         state.hold_metadata(row.id, hold, &held).await?;

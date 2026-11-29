@@ -1252,6 +1252,17 @@ fn health_counts_new_failures_without_progress_not_repeated_ones() {
             .as_deref(),
         Some("iCloud refused")
     );
+
+    // #1117: a copy whose metadata write failed does not count, however
+    // often it fails; a metadata pass that stopped early does.
+    let mut metadata_failed = zone(None, drain::DrainStats::default());
+    metadata_failed.metadata.failed = 4;
+    assert_eq!(report(vec![metadata_failed.clone()]).health_problem(), None);
+    let mut metadata_stopped = metadata_failed;
+    metadata_stopped.metadata_error = Some("database is locked".into());
+    let problem = report(vec![metadata_stopped]).health_problem().unwrap();
+    assert!(problem.contains("Metadata writes for"), "{problem}");
+    assert!(problem.contains("database is locked"), "{problem}");
 }
 
 /// The asset record with an adjusted rendition served as `bytes`, as iCloud
@@ -4382,7 +4393,13 @@ mod metadata_pass {
 
         let refused = h.run().await;
         assert_eq!(refused.zones[0].drain.downloaded, 1, "{refused:?}");
-        assert_eq!(refused.zones[0].metadata.failed, 1, "{refused:?}");
+        assert_eq!(refused.zones[0].metadata.refused, 1, "{refused:?}");
+        assert_eq!(refused.zones[0].metadata.failed, 0, "{refused:?}");
+        assert_eq!(
+            super::runner::cycle_status(&refused, false),
+            "success",
+            "a refusal needs the user but is not a failed cycle"
+        );
         assert_eq!(refused.zones[0].metadata.written, 0, "{refused:?}");
         let backlog = |owed, refused| crate::sync_core::state::MetadataBacklog { owed, refused };
         assert_eq!(
@@ -4405,7 +4422,8 @@ mod metadata_pass {
         // Unchanged: still counted, but the toolkit is not run again.
         crate::download::metadata::after_toolkit_write(&destination, damage_track_handler());
         let unchanged = h.run().await;
-        assert_eq!(unchanged.zones[0].metadata.failed, 1, "{unchanged:?}");
+        assert_eq!(unchanged.zones[0].metadata.refused, 1, "{unchanged:?}");
+        assert_eq!(unchanged.zones[0].metadata.failed, 0, "{unchanged:?}");
         assert_eq!(unchanged.zones[0].metadata.written, 0, "{unchanged:?}");
         assert_eq!(
             super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
@@ -4541,6 +4559,66 @@ mod metadata_pass {
         let refreshed = h.run().await;
         assert_eq!(refreshed.zones[0].metadata.written, 0, "{refreshed:?}");
         assert_eq!(refreshed.zones[0].metadata.unchanged, 1, "{refreshed:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
+    /// #1117: a metadata write that keeps failing after the copy is saved
+    /// fails the cycle and a one-shot sync, every cycle until it succeeds,
+    /// but leaves health and the backup alone. The copy stays saved and its
+    /// metadata owed; once the write can succeed it is written, and the
+    /// next cycle is quiet.
+    #[tokio::test]
+    async fn a_metadata_write_that_keeps_failing_fails_the_run_until_it_is_written() {
+        // The JSON report's status, and a one-shot sync's exit code.
+        let outcome = |report: &CycleReport| {
+            let exit = super::runner::one_shot_end(report).err();
+            let code = exit.map_or(0, |error| crate::classify_exit_error(&error).exit_code());
+            (super::runner::cycle_status(report, false), code)
+        };
+        async fn owed(h: &Harness) -> u64 {
+            let state = h.state().await;
+            let backlog = super::metadata::backlog(&state, vec!["PrimarySync".into()]);
+            backlog.await.unwrap().owed
+        }
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(sidecar);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        // A directory where the sidecar goes: the writer cannot read or
+        // replace it, on any platform, until it is gone.
+        let obstacle = h.photos().join("2023/IMG_0001.JPG.xmp");
+        std::fs::create_dir_all(&obstacle).unwrap();
+
+        for cycle in ["first", "repeated"] {
+            let report = h.run().await;
+            let m = report.zones[0].metadata;
+            assert_eq!((m.failed, m.written), (1, 0), "{cycle}: {report:?}");
+            assert_eq!(outcome(&report), ("partial_failure", 5), "{cycle}");
+            assert_eq!(report.health_problem(), None, "{cycle}: {report:?}");
+            assert!(report.complete(), "metadata never holds back the backup");
+            assert_eq!(
+                recorded(&h, "2023/IMG_0001.JPG").await,
+                (Some(sha256_hex(&small_jpeg())), FileState::Done),
+                "{cycle}"
+            );
+            assert_eq!(owed(&h).await, 1, "{cycle}: the write stays owed");
+            assert!(obstacle.is_dir(), "{cycle}: nothing replaced it");
+        }
+
+        std::fs::remove_dir(&obstacle).unwrap();
+        let fixed = h.run().await;
+        let m = fixed.zones[0].metadata;
+        assert_eq!((m.failed, m.written), (0, 1), "{fixed:?}");
+        assert_eq!(fixed.zones[0].drain.downloaded, 0, "{fixed:?}");
+        assert_eq!(outcome(&fixed), ("success", 0));
+        assert!(h.file("2023/IMG_0001.JPG.xmp").is_some());
+        assert_eq!(owed(&h).await, 0);
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
         assert_eq!(snapshot(&h.photos()), before);
     }
 
@@ -4685,7 +4763,8 @@ mod metadata_pass {
         crate::download::metadata::after_toolkit_write(&destination, mismatch());
 
         let refused = h.run().await;
-        assert_eq!(refused.zones[0].metadata.failed, 1, "{refused:?}");
+        assert_eq!(refused.zones[0].metadata.refused, 1, "{refused:?}");
+        assert_eq!(refused.zones[0].metadata.failed, 0, "{refused:?}");
         assert_eq!(refused.zones[0].metadata.written, 0, "{refused:?}");
         assert_eq!(h.file(relative).unwrap(), original);
         let backlog = |owed, refused| crate::sync_core::state::MetadataBacklog { owed, refused };
@@ -4698,7 +4777,8 @@ mod metadata_pass {
 
         crate::download::metadata::after_toolkit_write(&destination, mismatch());
         let unchanged = h.run().await;
-        assert_eq!(unchanged.zones[0].metadata.failed, 1, "{unchanged:?}");
+        assert_eq!(unchanged.zones[0].metadata.refused, 1, "{unchanged:?}");
+        assert_eq!(unchanged.zones[0].metadata.failed, 0, "{unchanged:?}");
         assert_eq!(unchanged.zones[0].metadata.written, 0, "{unchanged:?}");
         assert!(
             crate::download::metadata::take_after_toolkit_write(&destination),
@@ -5060,8 +5140,14 @@ mod metadata_pass {
 
         *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
         let report = h.run().await;
-        assert_eq!(report.zones[0].metadata.failed, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.deferred, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.failed, 0, "{report:?}");
         assert_eq!(report.zones[0].metadata.written, 0, "{report:?}");
+        assert_eq!(
+            super::runner::cycle_status(&report, false),
+            "success",
+            "a write that waits is not a failure"
+        );
         assert_eq!(
             h.file("2023/IMG_0001.JPG").unwrap(),
             small_jpeg(),

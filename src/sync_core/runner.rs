@@ -196,7 +196,7 @@ async fn publish(
             report
                 .zones
                 .iter()
-                .map(|zone| zone.metadata.failed)
+                .map(|zone| zone.metadata.failed + zone.metadata.refused + zone.metadata.deferred)
                 .sum::<u64>(),
         )
         .unwrap_or(usize::MAX),
@@ -502,10 +502,10 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
 }
 
 /// How a one-shot run ends after its cycle: stopped by a signal, partial
-/// when copies failed or a library could not be read, otherwise success,
-/// even with copies still owed. The stop is the cycle's own record of it,
-/// as the report and `runs.outcome` read it.
-fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
+/// when copies or metadata writes failed or a library could not be read,
+/// otherwise success, even with copies still owed. The stop is the cycle's
+/// own record of it, as the report and `runs.outcome` read it.
+pub(super) fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
     if report.interrupted {
         return crate::shutdown::stop_result(false);
     }
@@ -522,6 +522,7 @@ pub(super) fn cycle_status(report: &CycleReport, interrupted: bool) -> &'static 
     } else if report.stopped.is_some()
         || report.zones.iter().any(|zone| zone.error.is_some())
         || report.completeness.failed > 0
+        || report.metadata_failed() > 0
     {
         "partial_failure"
     } else {
@@ -541,7 +542,8 @@ pub(super) fn cycle_failure(report: &CycleReport) -> Option<anyhow::Error> {
 
 /// Why a one-shot sync exits unsuccessfully, if it does: a library that
 /// could not be read or written comes first, since it says more than a
-/// download count.
+/// download count, then failed downloads, then metadata. A refused or
+/// deferred metadata write is not a failure.
 fn exit_problem(report: &CycleReport) -> Option<String> {
     if let Some(zone) = report.zones.iter().find(|zone| zone.error.is_some()) {
         return Some(format!(
@@ -550,10 +552,16 @@ fn exit_problem(report: &CycleReport) -> Option<String> {
             zone.error.as_deref().unwrap_or_default()
         ));
     }
-    (report.completeness.failed > 0).then(|| {
-        format!(
+    if report.completeness.failed > 0 {
+        return Some(format!(
             "Sync finished with {} failed downloads; they are retried every run at first, then up to once a day",
             report.completeness.failed
+        ));
+    }
+    let failed = report.metadata_failed();
+    (failed > 0).then(|| {
+        format!(
+            "Sync finished with {failed} failed metadata writes; the copies are saved and the next run retries their metadata"
         )
     })
 }
@@ -607,6 +615,8 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
                 locally_modified = m.modified,
                 needs_you = m.held,
                 failed = m.failed,
+                refused = m.refused,
+                waiting = m.deferred,
                 "Metadata updated"
             );
         }
@@ -681,11 +691,21 @@ mod tests {
                 .unwrap()
                 .contains("2 failed downloads")
         );
+        // Metadata comes after downloads (#1117).
+        report.zones[0].metadata.failed = 3;
+        assert!(
+            exit_problem(&report)
+                .unwrap()
+                .contains("2 failed downloads")
+        );
+        report.completeness.failed = 0;
+        let message = exit_problem(&report).unwrap();
+        assert!(message.contains("3 failed metadata writes"), "{message}");
     }
 
     /// A one-shot run exits 0 with copies still owed, 5 when the cycle ran
-    /// but copies failed or a library could not be read, and 128 + the
-    /// signal when a signal stopped it.
+    /// but copies or metadata writes failed or a library could not be read,
+    /// and 128 + the signal when a signal stopped it.
     #[test]
     fn a_one_shot_run_ends_with_the_documented_exit_code() {
         let code = |report: &CycleReport, stopped: bool| {
@@ -708,5 +728,16 @@ mod tests {
         });
         assert_eq!(code(&report, false), 5);
         assert_eq!(code(&report, true), 130, "a stop outranks failures");
+        // #1117: failed metadata writes exit 5; refused or waiting ones,
+        // and copies held from a metadata write, do not.
+        report.zones[0].error = None;
+        report.zones[0].metadata.refused = 1;
+        report.zones[0].metadata.deferred = 1;
+        report.zones[0].metadata.held = 1;
+        assert_eq!(code(&report, false), 0);
+        assert_eq!(cycle_status(&report, false), "success");
+        report.zones[0].metadata.failed = 1;
+        assert_eq!(code(&report, false), 5);
+        assert_eq!(cycle_status(&report, false), "partial_failure");
     }
 }

@@ -205,6 +205,8 @@ pub(crate) struct ZoneReport {
     pub(crate) plan: plan::PlanStats,
     pub(crate) drain: drain::DrainStats,
     pub(crate) metadata: metadata::MetadataStats,
+    /// Why the metadata pass stopped early, if it did.
+    pub(crate) metadata_error: Option<String>,
     /// Why observation stopped early, if it did.
     pub(crate) error: Option<String>,
 }
@@ -216,6 +218,8 @@ impl CycleReport {
     /// copy that keeps failing the same way is reported in the run report
     /// and metrics, but does not count again every cycle. New failures with
     /// nothing saved alongside them do, since nothing is getting through.
+    /// A metadata pass that stopped early counts; a failed metadata write
+    /// does not, or one bad file would keep health failing.
     pub(crate) fn health_problem(&self) -> Option<String> {
         if let Some(error) = self
             .stopped
@@ -223,6 +227,13 @@ impl CycleReport {
             .or_else(|| self.zones.iter().find_map(|zone| zone.error.clone()))
         {
             return Some(error);
+        }
+        if let Some(zone) = self.zones.iter().find(|zone| zone.metadata_error.is_some()) {
+            return Some(format!(
+                "Metadata writes for {} stopped early: {}",
+                zone.zone,
+                zone.metadata_error.as_deref().unwrap_or_default()
+            ));
         }
         let newly_failed: u64 = self.zones.iter().map(|zone| zone.drain.newly_failed).sum();
         let saved: u64 = self
@@ -266,6 +277,12 @@ impl CycleReport {
     /// See [`Self::backup`].
     pub(crate) fn complete(&self) -> bool {
         self.backup().is_complete()
+    }
+
+    /// Failed metadata writes, a stopped pass counting as one. Refused and
+    /// deferred writes are not failures.
+    pub(crate) fn metadata_failed(&self) -> u64 {
+        self.zones.iter().map(|zone| zone.metadata.failed).sum()
     }
 }
 
@@ -572,21 +589,20 @@ pub(crate) async fn run_cycle(
             if cancel.is_cancelled() {
                 break;
             }
-            match metadata::run_zone(
+            let result = metadata::run_zone(
                 state,
                 library.zone_name(),
                 &config.directory,
                 settings,
                 config.concurrency,
                 cancel,
+                &mut zone_report.metadata,
             )
-            .await
-            {
-                Ok(stats) => zone_report.metadata = stats,
-                Err(error) => {
-                    tracing::warn!(zone = %zone_report.zone, error = %format!("{error:#}"), "Metadata writes stopped early; they are retried next cycle");
-                    zone_report.metadata.failed += 1;
-                }
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(zone = %zone_report.zone, error = %format!("{error:#}"), "Metadata writes stopped early; they are retried next cycle");
+                zone_report.metadata.failed += 1;
+                zone_report.metadata_error = Some(format!("{error:#}"));
             }
         }
     }
