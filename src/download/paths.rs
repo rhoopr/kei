@@ -268,6 +268,62 @@ pub(crate) fn clean_filename(filename: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(cleaned[..cleaned.floor_char_boundary(MAX_FILENAME_BYTES)].to_string())
 }
 
+/// The key a relative path is compared by when kei chooses a new one: NFC
+/// normalised, lower-cased, then folded with the Unicode simple case-fold
+/// mappings that differ from lower case (final sigma, Greek symbol forms,
+/// long s and a few others), then NFC normalised again. Case-insensitive or
+/// normalisation-insensitive storage (APFS, NTFS, SMB shares) treats two paths
+/// with one key as the same file, so no new path may share a key with a path
+/// already taken. This approximates full Unicode case folding: mappings that
+/// change a character's length, such as `ß` to `ss`, are not applied.
+///
+/// Changing what this returns needs a new [`PATH_KEY_VERSION`], so stored
+/// keys are computed again.
+pub(crate) fn path_key(path: &str) -> String {
+    const NFC: icu_normalizer::ComposingNormalizerBorrowed<'static> =
+        icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let folded: String = NFC
+        .normalize(path)
+        .to_lowercase()
+        .chars()
+        .map(simple_fold)
+        .collect();
+    // Folding can leave a string that is not in NFC; normalise again.
+    NFC.normalize(&folded).into_owned()
+}
+
+/// The version of [`path_key`] stored keys were computed with.
+pub(crate) const PATH_KEY_VERSION: i64 = 2;
+
+/// The Unicode 15.1 simple case folds (CaseFolding.txt status C) of
+/// characters that are already lower case, so `to_lowercase` leaves them.
+/// Cherokee folds to upper case, but lower-casing already joins both forms.
+fn simple_fold(c: char) -> char {
+    match c {
+        '\u{b5}' => '\u{3bc}',
+        '\u{17f}' => 's',
+        '\u{345}' | '\u{1fbe}' => '\u{3b9}',
+        '\u{3c2}' => '\u{3c3}',
+        '\u{3d0}' => '\u{3b2}',
+        '\u{3d1}' => '\u{3b8}',
+        '\u{3d5}' => '\u{3c6}',
+        '\u{3d6}' => '\u{3c0}',
+        '\u{3f0}' => '\u{3ba}',
+        '\u{3f1}' => '\u{3c1}',
+        '\u{3f5}' => '\u{3b5}',
+        '\u{1c80}' => '\u{432}',
+        '\u{1c81}' => '\u{434}',
+        '\u{1c82}' => '\u{43e}',
+        '\u{1c83}' => '\u{441}',
+        '\u{1c84}' | '\u{1c85}' => '\u{442}',
+        '\u{1c86}' => '\u{44a}',
+        '\u{1c87}' => '\u{463}',
+        '\u{1c88}' => '\u{a64b}',
+        '\u{1e9b}' => '\u{1e61}',
+        other => other,
+    }
+}
+
 /// Sanitize a path component (e.g. album name) to prevent path traversal
 /// and invalid directory names.
 ///
@@ -576,6 +632,29 @@ pub(crate) fn live_photo_mov_path_original(filename: &str) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn path_keys_ignore_case_and_unicode_form() {
+        assert_eq!(path_key("2023/IMG_0001.JPG"), path_key("2023/img_0001.jpg"));
+        // "é" precomposed (NFC) and as "e" plus a combining accent (NFD).
+        assert_eq!(
+            path_key("2023/Caf\u{e9}.jpg"),
+            path_key("2023/Cafe\u{301}.jpg")
+        );
+        assert_eq!(path_key("2023/CAFE\u{301}.JPG"), "2023/caf\u{e9}.jpg");
+        assert_ne!(path_key("2023/IMG_0001.JPG"), path_key("2023/IMG_0002.JPG"));
+        assert_eq!(path_key("Trip/IMG_0001-1234.JPG"), "trip/img_0001-1234.jpg");
+        // Simple case folds that lower case leaves apart.
+        assert_eq!(
+            path_key("\u{3a3}\u{39f}\u{3a3}"),
+            path_key("\u{3c3}\u{3bf}\u{3c2}")
+        );
+        assert_eq!(path_key("Mi\u{17f}s"), path_key("MISS"));
+        assert_eq!(path_key("\u{b5}m"), path_key("\u{39c}M"));
+        assert_eq!(path_key("\u{1e9b}"), path_key("\u{1e60}"));
+        // Full folds that change length are not applied.
+        assert_ne!(path_key("Stra\u{df}e"), path_key("STRASSE"));
+    }
 
     #[test]
     fn truncate_library_zone_passes_through_primary() {

@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::download::paths;
 use crate::icloud::photos::feed::Observation;
 
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS kv (
@@ -85,7 +86,9 @@ CREATE TABLE IF NOT EXISTS smart_members (
 /// while the rendition that fills it changes, so `slot` is part of its key.
 /// `may_replace` says whether kei may replace or rewrite the copy in place;
 /// a file sync found already in place may not until the user says so.
-/// `held` says why kei last kept the copy as it was instead.
+/// `held` says why kei last kept the copy as it was instead. `path_key` is
+/// the path's [`paths::path_key`], which new paths are compared by; two
+/// rows may share one, since paths already chosen never move.
 const FILES_TABLE: &str = "
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -111,6 +114,7 @@ CREATE TABLE IF NOT EXISTS files (
     meta_fields TEXT,
     may_replace INTEGER NOT NULL DEFAULT 1,
     held TEXT CHECK (held IN ('not_written', 'read_only')),
+    path_key TEXT NOT NULL DEFAULT '',
     UNIQUE (zone, asset, rendition, album, slot)
 ) STRICT;
 ";
@@ -130,7 +134,8 @@ CREATE TABLE IF NOT EXISTS imported (
     source_sha TEXT,
     meta_fields TEXT,
     meta_hash TEXT,
-    may_replace INTEGER NOT NULL DEFAULT 1
+    may_replace INTEGER NOT NULL DEFAULT 1,
+    path_key TEXT NOT NULL DEFAULT ''
 ) STRICT;
 DROP INDEX IF EXISTS imported_by_asset;
 CREATE INDEX IF NOT EXISTS imported_by_identity ON imported (master, rendition);
@@ -619,6 +624,19 @@ impl State {
                 "ALTER TABLE imported ADD COLUMN may_replace INTEGER NOT NULL DEFAULT 1",
             )?;
         }
+        for table in ["files", "imported"] {
+            if !has_column(&conn, table, "path_key")? {
+                // Schema 6 compares new paths with taken ones by key (#1048).
+                conn.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN path_key TEXT NOT NULL DEFAULT ''"
+                ))?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS files_by_path_key ON files (path_key);
+             CREATE INDEX IF NOT EXISTS imported_by_path_key ON imported (path_key);",
+        )?;
+        fill_path_keys(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1136,27 +1154,17 @@ impl State {
         .await
     }
 
-    /// Paths already claimed by any file row.
-    /// A carried-over copy not yet taken over holds `path`.
-    pub(crate) async fn imported_at(&self, path: &str) -> anyhow::Result<bool> {
-        let path = path.to_owned();
+    /// Whether a copy row, or a carried-over copy not yet taken over, holds
+    /// a path whose [`paths::path_key`] is `key`.
+    pub(crate) async fn path_key_taken(&self, key: &str) -> anyhow::Result<bool> {
+        let key = key.to_owned();
         self.with(move |conn| {
-            Ok(conn
-                .query_row("SELECT 1 FROM imported WHERE path = ?1", [path], |_| Ok(()))
-                .optional()?
-                .is_some())
-        })
-        .await
-    }
-
-    pub(crate) async fn path_owner(&self, path: &str) -> anyhow::Result<Option<i64>> {
-        let path = path.to_owned();
-        self.with(move |conn| {
-            Ok(conn
-                .query_row("SELECT id FROM files WHERE path = ?1", [path], |row| {
-                    row.get(0)
-                })
-                .optional()?)
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM files WHERE path_key = ?1)
+                     OR EXISTS (SELECT 1 FROM imported WHERE path_key = ?1)",
+                [key],
+                |row| row.get(0),
+            )?)
         })
         .await
     }
@@ -1533,8 +1541,8 @@ impl State {
             for copy in copies {
                 inserted += u64::try_from(tx.execute(
                     &format!(
-                        "INSERT OR IGNORE INTO imported ({IMPORTED_COLUMNS})
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                        "INSERT OR IGNORE INTO imported ({IMPORTED_COLUMNS}, path_key)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
                     ),
                     params![
                         copy.path,
@@ -1547,7 +1555,8 @@ impl State {
                         copy.source_sha,
                         copy.meta_fields,
                         copy.meta_hash,
-                        i64::from(copy.may_replace)
+                        i64::from(copy.may_replace),
+                        paths::path_key(&copy.path)
                     ],
                 )?)?;
             }
@@ -1558,8 +1567,10 @@ impl State {
     }
 
     /// A carried-over copy for a new row: the one at `path`, or else one of
-    /// the same photo and rendition in the same folder. Paths already owned
-    /// by a file row are never offered.
+    /// the same photo and rendition in the same folder. A path or folder
+    /// spelled differently only by case or Unicode form (the same
+    /// [`paths::path_key`]) counts too, after an exact match. Paths already
+    /// owned by a file row are never offered.
     /// The previous engine keyed a copy by the photo's asset record name, or
     /// for older rows its master record name, so `ids` names both.
     pub(crate) async fn imported_copy(
@@ -1575,10 +1586,13 @@ impl State {
         );
         self.with(move |conn| {
             let want_rendition = rendition.clone();
-            let parent = path
-                .rsplit_once('/')
-                .map_or("", |(parent, _)| parent)
-                .to_owned();
+            let parent_of = |path: &str| -> String {
+                path.rsplit_once('/')
+                    .map_or("", |(parent, _)| parent)
+                    .to_owned()
+            };
+            let parent = parent_of(&path);
+            let (key, parent_key) = (paths::path_key(&path), paths::path_key(&parent));
             let mut stmt = conn.prepare(&format!(
                 "SELECT {IMPORTED_COLUMNS} FROM imported i
                  WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
@@ -1588,20 +1602,35 @@ impl State {
             let rows = stmt
                 .query_map(params![path, ids[0], ids[1], rendition], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
+            // The best match: the planned path, then its key, then the
+            // same folder, then the folder's key; ties go to path order.
+            let mut best: Option<(u8, ImportedCopy)> = None;
             for copy in rows {
-                let same_folder =
-                    copy.path.rsplit_once('/').map_or("", |(parent, _)| parent) == parent;
                 // Only a copy of this photo and rendition is taken over. The
                 // recorded zone may differ, at the planned path or under an
                 // older name: schemas without a library column recorded every
                 // copy under the primary one, and some releases recorded a
                 // Shared Library copy under the zone it was planned from.
-                let same_copy = ids.contains(&copy.master) && copy.rendition == want_rendition;
-                if same_copy && (copy.path == path || same_folder) {
-                    return Ok(Some(copy));
+                if !(ids.contains(&copy.master) && copy.rendition == want_rendition) {
+                    continue;
+                }
+                let copy_parent = parent_of(&copy.path);
+                let rank = if copy.path == path {
+                    0
+                } else if paths::path_key(&copy.path) == key {
+                    1
+                } else if copy_parent == parent {
+                    2
+                } else if paths::path_key(&copy_parent) == parent_key {
+                    3
+                } else {
+                    continue;
+                };
+                if best.as_ref().is_none_or(|(held, _)| rank < *held) {
+                    best = Some((rank, copy));
                 }
             }
-            Ok(None)
+            Ok(best.map(|(_, copy)| copy))
         })
         .await
     }
@@ -1835,8 +1864,8 @@ impl State {
                     continue;
                 }
                 tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, wanted)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, wanted, path_key)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
                     params![
                         zone,
                         asset,
@@ -1846,7 +1875,8 @@ impl State {
                         file.path,
                         size,
                         file.checksum,
-                        FileState::Adopt.as_str()
+                        FileState::Adopt.as_str(),
+                        paths::path_key(&file.path)
                     ],
                 )?;
                 if let Some((album_zone, album, folder)) = folder {
@@ -2667,8 +2697,8 @@ fn apply_one(
                     _ => (None, None),
                 };
                 tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted, meta_fields, meta_hash, may_replace)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted, meta_fields, meta_hash, may_replace, path_key)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         zone,
                         asset,
@@ -2684,7 +2714,8 @@ fn apply_one(
                         i64::from(!file.kept),
                         meta_fields,
                         meta_hash,
-                        i64::from(may_replace)
+                        i64::from(may_replace),
+                        paths::path_key(&file.path)
                     ],
                 )?;
             }
@@ -2787,6 +2818,53 @@ fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {
         )
         .optional()?
         .is_some())
+}
+
+/// The `kv` entry that records which [`paths::PATH_KEY_VERSION`] the stored
+/// path keys were computed with.
+const PATH_KEY_VERSION_KEY: &str = "path_key_version";
+
+/// Give every copy row and carried-over copy its path key: all of them when
+/// the keys were computed with another version of [`paths::path_key`] or
+/// before there were keys (schema 5 and earlier), and otherwise any a crash
+/// left between adding the column and filling it.
+fn fill_path_keys(conn: &Connection) -> anyhow::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT value FROM kv WHERE key = ?1",
+            [PATH_KEY_VERSION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let current = paths::PATH_KEY_VERSION.to_string();
+    let filter = if stored.as_deref() == Some(current.as_str()) {
+        " WHERE path_key = ''"
+    } else {
+        ""
+    };
+    for table in ["files", "imported"] {
+        let rows = {
+            let mut stmt = tx.prepare(&format!("SELECT rowid, path FROM {table}{filter}"))?;
+            stmt.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut update = tx.prepare(&format!(
+            "UPDATE {table} SET path_key = ?2 WHERE rowid = ?1"
+        ))?;
+        for (rowid, path) in rows {
+            update.execute(params![rowid, paths::path_key(&path)])?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO kv (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![PATH_KEY_VERSION_KEY, current],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn has_column(conn: &Connection, table: &str, column: &str) -> anyhow::Result<bool> {
@@ -3211,8 +3289,8 @@ mod tests {
             .unwrap();
         // Schema 5 records whether kei may replace a copy (#1048); a build
         // that ignored it could replace a file the user has not handed over,
-        // so earlier builds refuse the file.
-        assert_eq!(version, 5);
+        // so earlier builds refuse the file. Schema 6 adds path keys.
+        assert_eq!(version, 6);
         assert_eq!(state.forget_leftovers().await.unwrap(), 1);
         assert!(state.list_leftovers().await.unwrap().is_empty());
     }
@@ -3255,6 +3333,14 @@ mod tests {
         assert!(carried[0].may_replace);
         assert!(carried[0].meta_fields.is_none());
         assert!(state.list_leftovers().await.unwrap().is_empty());
+        // Through schema 5 to 6: every path has its key.
+        for path in ["DOWNLOADED.JPG", "Found.jpg", "edited.JPG", "OLD.jpg"] {
+            assert!(
+                state.path_key_taken(&paths::path_key(path)).await.unwrap(),
+                "{path}"
+            );
+        }
+        assert_eq!(unkeyed(&state).await, 0);
         drop(state);
 
         // Opening it again changes nothing.
@@ -3263,7 +3349,7 @@ mod tests {
             .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
             .await
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert!(
             state
                 .file_at("found.jpg")
@@ -3272,6 +3358,151 @@ mod tests {
                 .unwrap()
                 .may_replace
         );
+    }
+
+    /// Rows without a path key, in `files` and `imported`.
+    async fn unkeyed(state: &State) -> i64 {
+        state
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM files WHERE path_key = '')
+                          + (SELECT COUNT(*) FROM imported WHERE path_key = '')",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// #1048: a schema 5 file gains a key for every saved path, and two
+    /// rows whose paths already share one keep both paths.
+    #[tokio::test]
+    async fn a_schema_five_state_gains_path_keys_and_keeps_paths_that_share_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../../tests/data/sync-schema-5.sql"))
+            .unwrap();
+        // Saved on case-sensitive storage: two paths that differ only by
+        // case, and one in each Unicode form.
+        conn.execute_batch(
+            "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256,
+                 state, source_sha)
+             VALUES ('Z', 'A1', 'original', '', '2023/IMG_0001.JPG', 1, 'c1', 'aa', 'done', 'aa'),
+                    ('Z', 'A2', 'original', '', '2023/img_0001.jpg', 2, 'c2', 'bb', 'done', 'bb'),
+                    ('Z', 'A3', 'original', '', '2023/Caf\u{e9}.JPG', 3, 'c3', NULL, 'pending', NULL);
+             INSERT INTO imported (path, zone, master, rendition, size, sha256, checksum)
+             VALUES ('2022/Cafe\u{301}.JPG', 'Z', 'M4', 'original', 4, 'dd', 'c4');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let state = State::open(&path).await.unwrap();
+        for path in [
+            "2023/IMG_0001.JPG",
+            "2023/img_0001.jpg",
+            "2023/Caf\u{e9}.JPG",
+        ] {
+            assert!(state.file_at(path).await.unwrap().is_some(), "{path}");
+        }
+        assert_eq!(
+            state.list_imported().await.unwrap()[0].path,
+            "2022/Cafe\u{301}.JPG"
+        );
+        assert_eq!(unkeyed(&state).await, 0);
+        for taken in [
+            "2023/Img_0001.Jpg",
+            "2023/Cafe\u{301}.jpg",
+            "2022/CAF\u{c9}.JPG",
+        ] {
+            assert!(
+                state.path_key_taken(&paths::path_key(taken)).await.unwrap(),
+                "{taken}"
+            );
+        }
+        assert!(
+            !state
+                .path_key_taken(&paths::path_key("2023/IMG_0002.JPG"))
+                .await
+                .unwrap()
+        );
+        let (shared, plan): (i64, String) = state
+            .with(|conn| {
+                let shared = conn.query_row(
+                    "SELECT COUNT(*) FROM files WHERE path_key = '2023/img_0001.jpg'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let plan = conn.query_row(
+                    "EXPLAIN QUERY PLAN SELECT 1 FROM files WHERE path_key = 'x'",
+                    [],
+                    |row| row.get(3),
+                )?;
+                Ok((shared, plan))
+            })
+            .await
+            .unwrap();
+        assert_eq!(shared, 2);
+        assert!(plan.contains("files_by_path_key"), "{plan}");
+        drop(state);
+
+        // Opening it again changes nothing.
+        let state = State::open(&path).await.unwrap();
+        let version: i64 = state
+            .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(version, 6);
+        assert!(state.file_at("2023/img_0001.jpg").await.unwrap().is_some());
+        assert_eq!(unkeyed(&state).await, 0);
+    }
+
+    /// #1048: keys stored by another version of the key function are all
+    /// computed again when the state is opened.
+    #[tokio::test]
+    async fn path_keys_are_computed_again_when_the_key_function_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        let state = State::open(&path).await.unwrap();
+        // Keys an earlier version stored: lower case only, so final sigma
+        // stayed apart from sigma.
+        state
+            .with(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO files (zone, asset, rendition, album, path, size, checksum,
+                         state, path_key)
+                     VALUES ('Z', 'A1', 'original', '', '\u{3a3}\u{39f}\u{3a3}.JPG', 1, 'c',
+                         'pending', '\u{3c3}\u{3bf}\u{3c2}.jpg');
+                     INSERT INTO imported (path, zone, master, rendition, size, checksum, path_key)
+                     VALUES ('\u{3a3}\u{39f}\u{3a3}2.JPG', 'Z', 'M2', 'original', 2, 'c',
+                         'stale');
+                     UPDATE kv SET value = '1' WHERE key = 'path_key_version';",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(state);
+
+        let state = State::open(&path).await.unwrap();
+        for taken in ["\u{3c3}\u{3bf}\u{3c2}.jpg", "\u{3c3}\u{3bf}\u{3c2}2.jpg"] {
+            assert!(
+                state.path_key_taken(&paths::path_key(taken)).await.unwrap(),
+                "{taken}"
+            );
+        }
+        let version: String = state
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT value FROM kv WHERE key = 'path_key_version'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(version, paths::PATH_KEY_VERSION.to_string());
     }
 
     /// #1048: `kei import-existing` hands over only the selected libraries'
