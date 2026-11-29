@@ -3,8 +3,8 @@
 ## Test workflow
 
 Local iteration uses focused tests. Every PR runs the Linux baseline; pushes to main run complete offline and platform tests. Run live
-provider and real host-service checks only when relevant and authorized.
-`KEI_FULL_TEST_REAL_SERVICE=1 just release-local` collects the local release
+provider checks only when relevant and authorized.
+`just release-local` collects the local release
 prerequisites without replaying hosted offline checks. `just full-test` remains
 available for an explicit complete local audit. See [CI qualification](../docs/ci.md).
 
@@ -57,7 +57,6 @@ tests/
 | `scripts/full-test/run_release_archive_smoke.sh` | no | `just full-test` |
 | `scripts/test-scenarios/*.sh` | no | `just test scenario NAME` or `just test scenarios` |
 | `scripts/full-test/run_release_regression_smoke.sh` | no | `just release-smoke` |
-| `.github/workflows/service-smoke.yml` | no | `just service-smoke` (linux/macOS) |
 
 `branch_static` belongs to the complete offline routes, including `just gate`,
 rather than `just test fast`. Run it directly or through a relevant scenario
@@ -138,12 +137,12 @@ Choose the route by purpose:
 |---------|---------|-------|
 | Focused iteration | `just test scenario NAME`, `just test fast`, or `just test PATTERN` | Relevant tests with default features; not a complete gate |
 | Optional local offline gate | `just gate` | Static checks, all-feature and no-default suites, and focused-filter catalog checks |
-| Optional combined local battery | `just full-test` | The offline gate's checks plus nightly tools, package, Docker, live provider, release-binary, and service phases |
+| Optional combined local battery | `just full-test` | The offline gate's checks plus nightly tools, package, Docker, live provider, and release-binary phases |
 
 `just test offline` runs the behavior and catalog portion of `just gate`.
 It clears inherited account, credential and config-path inputs in its child process so offline fixtures cannot consume the live account loaded by `just full-test`. The parent keeps those inputs for the later live phases.
 `just test` runs only the all-feature suite. Existing focused, packaging,
-Docker, service, and live commands remain available individually.
+Docker, and live commands remain available individually.
 
 ### Commands
 
@@ -161,12 +160,11 @@ just test state                 # shell: token + config-hash invariants
 just test docker                # shell: Docker container scenarios
 just test packaging             # release build + archive smoke
 just test docker-full           # Docker build, PUID, multiarch, CLI/default-command smokes
-just test service               # local service-smoke wrapper
 just test PATTERN               # passes through to cargo test PATTERN
 just static-checks              # fmt, clippy, docs, dependency policy, lint, contracts, typos
 just gate                       # static checks + offline behavior tests
 just release-smoke              # fast offline release regression smoke
-just release-local              # authorized local release provider/host prerequisites
+just release-local              # authorized local release provider prerequisites
 just full-test                  # optional combined battery with logs, live skips, metrics
 ```
 
@@ -283,13 +281,12 @@ details are baked into test code.
 | `KEI_LIVE_SKIP_CREATED_BEFORE` | required for live sync fixtures | Explicit fixed `YYYY-MM-DD` lower capture-date bound, written as `[filters].skip_created_before`; no rolling or count fallback |
 | `KEI_LIVE_SKIP_CREATED_AFTER` | unset | Optional inclusive fixed `YYYY-MM-DD` upper capture-date bound, written as `[filters].skip_created_after`; must not precede the lower date |
 | `KEI_DOCKER_IMAGE` | `kei:latest` | Docker image under test |
-| `CARGO_TARGET_DIR` | `./target` | Cargo build directory. Full-test packaging, shell, live, service, and metrics phases use release artifacts from this directory. |
+| `CARGO_TARGET_DIR` | `./target` | Cargo build directory. Full-test packaging, shell, live, and metrics phases use release artifacts from this directory. |
 | `KEI_FULL_TEST_TMPDIR` | `/tmp/codex/kei/full-test/tmp` | Temporary directory for full-test child processes and shell-suite scratch data. |
 | `KEI_TEST_SCRATCH_DIR` | `/tmp/codex/kei/shell-tests-$USER` | Base dir for standalone shell-suite scratch; `just full-test` overrides this to `$KEI_FULL_TEST_TMPDIR/shell` or `/tmp/codex/kei/full-test/tmp/shell` |
 | `KEI_IMPORT_FIXTURE_DIR` | `/tmp/codex/kei/import-fixture` | Parent directory for isolated import fixture runs retained for failure inspection |
 | `KEI_FULL_TEST_CROSS_ZONE_ALBUM` | unset | Optional full-test album fixture for cross-zone hydration. The album must include at least one asset from a non-primary source zone. |
 | `KEI_FULL_TEST_CROSS_ZONE_MIN_FILES` | `1` | Minimum non-primary downloaded asset rows required when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set. |
-| `KEI_FULL_TEST_REAL_SERVICE` | unset | Set to `1` to let `just full-test` install, start, status-check, and uninstall a real Linux user systemd service |
 | `KEI_FULL_TEST_EXPECT_VERSION` | unset | Optional exact Cargo package version expected by the release-archive smoke |
 
 `just test live` uses the shared bounded selection. Cookie dir falls through
@@ -389,40 +386,23 @@ happens:
   release-binary check for accounts with a prepared cross-zone album fixture.
   It selects the named album with `libraries = ["all"]` and fails unless the
   sync records at least one saved copy from a non-primary source zone.
-- **`service-smoke` workflow** - per-platform CI smoke for `kei install`
-  / `kei uninstall`. Builds the release binary on
-  `ubuntu-latest`/`macos-latest`/`windows-latest`, runs `kei install
-  --dry-run` to print the platform artifact (systemd unit, launchd
-  plist, or Windows SCM preview) without writing files or invoking the
-  service manager, validates the artifact or no-op contract with
-  platform-native checks (`systemd-analyze verify`, `plutil -lint`, or
-  `Get-Service`), then runs `kei uninstall` against a clean host.
-  Catches renderer, dry-run, and default install regressions; doesn't
-  exercise the actual service-manager handoff.
 
 ## Service testing contract
 
-Automated coverage:
+kei no longer installs or queries services; supervisors own that (see
+[background sync](../docs/background-sync.md)). Automated coverage:
 
-- CLI parse/help for `kei install`, `kei uninstall`, and `kei service`.
-- Pure systemd, launchd, Windows SCM renderers and status formatters.
-- `kei install --dry-run` prints the service artifact and writes nothing.
-- Linux/macOS/Windows smoke validates dry-run output syntax and clean
-  uninstall behavior.
+- `tests/service_cli.rs`: `kei install`, `kei uninstall` and
+  `kei service status`, with any of their old flags, are refused with exit
+  status 2 and a pointer to the background-sync guide, before any config,
+  state or log file is created. `kei service run --help` keeps the runtime
+  sync flags, `kei status` prints no `Service:` line, and a
+  `[watch].pid_file` setting stops `kei service run` before it starts.
+- `src/cli.rs` unit tests: the same refusals through `parse_cli_with_sources`,
+  unrelated unknown subcommands keep clap's message, and
+  `kei service run --config` still parses.
 - Docker packaging defaults to `kei service run` so containers keep the
   24-hour watch fallback when `[watch].interval` is unset.
 
-Manual real-install coverage:
-
-- `systemctl enable --now` and systemd restart behavior.
-- `launchctl bootstrap` / `bootout` against a live GUI domain.
-- Windows SCM `CreateServiceW`, account password handoff, and service
-  control dispatcher startup.
-- Boot/reboot persistence and a real long-running sync against the
-  bounded primary-library selection.
-
-`just full-test` can run the Linux user-service lifecycle with
-`KEI_FULL_TEST_REAL_SERVICE=1`. It refuses to run if `kei.service` already
-exists, and it uninstalls the service before returning. The installer may
-temporarily enable user linger; uninstall restores the prior linger state when
-that state was recorded during install.
+The unit, plist and Task Scheduler examples in the guide are documentation.
+No test starts them under a real service manager.

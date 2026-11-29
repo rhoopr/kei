@@ -87,7 +87,7 @@ The range limits capture dates, not file count. Album copies, Live Photo videos 
 
 Photos are saved in the folder set by `[download].directory`. On a fresh install, kei uses `$XDG_CONFIG_HOME/kei` if `XDG_CONFIG_HOME` is an absolute path. Otherwise it uses `~/.config/kei`. If only the legacy `~/.config/kei` directory exists, kei keeps using it. If both directories exist and point to different locations, automatic discovery stops and lists both. Inspect them before moving anything.
 
-`--config` overrides `KEI_CONFIG`; both select the config file only. For saved logins and backup state, `KEI_DATA_DIR` overrides the config's `data_dir`. Without either, kei uses `cookies/` under the discovered kei directory. To run with two separate roots present, select both a config and a state directory explicitly. Keep the state as well as your photos and videos. If you manage custom paths, uninstall without `--purge` and review those files before removing them.
+`--config` overrides `KEI_CONFIG`; both select the config file only. For saved logins and backup state, `KEI_DATA_DIR` overrides the config's `data_dir`. Without either, kei uses `cookies/` under the discovered kei directory. To run with two separate roots present, select both a config and a state directory explicitly. Keep the state as well as your photos and videos. If you manage custom paths, review those files before removing any of them.
 
 For example, to inspect the legacy config if you used its default state location:
 
@@ -128,7 +128,7 @@ For a daily unattended run, add this table to your existing config:
 interval = 86400
 ```
 
-`kei service run` keeps running in your terminal; `kei install` sets up a background service on your computer. Follow [Service mode](https://github.com/rhoopr/kei/wiki/Service) and [Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for startup, saved login details and what to do when Apple asks you to sign in again. Docker users should finish the [container guide](docs/docker-first-backup.md#run-unattended).
+`kei service run` keeps syncing on that schedule until it is stopped. To run it in the background, start it from systemd, launchd or Task Scheduler; [Background sync](docs/background-sync.md) has examples, and steps to remove a service that `kei install` set up before v0.30. Follow [Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for saved login details and what to do when Apple asks you to sign in again. Docker users should finish the [container guide](docs/docker-first-backup.md#run-unattended).
 
 <a id="get-help-or-maintain-a-backup"></a>
 
@@ -147,7 +147,7 @@ v0.30 replaces the sync engine. The first sync carries over the copies your prev
 - Downloads several files at once, resumes interrupted transfers, and checks downloaded data before marking a file complete.
 - Saves ordinary photo and video files without needing an Apple Photos library, arranged by album and date as you choose.
 - Supports Shared Libraries, Live Photos, current edits and available RAW/JPEG renditions.
-- Runs once or on a schedule, in Docker or as a background service on Linux, macOS or Windows.
+- Runs once or on a schedule, in Docker or under systemd, launchd or Task Scheduler on Linux, macOS or Windows.
 - Provides progress reports, troubleshooting tools, file lists, backup checks, repair commands and import of existing files.
 
 Kei automatically saves photo information in its own database. `[metadata].embed` and `[metadata].sidecar` list the fields written into media files and `.xmp` sidecars. Setup lists the standard embedded fields; empty lists and runs without a config write nothing. Existing `config_version = 1` files keep their metadata switches. See [Metadata output](docs/metadata.md) for supported formats, update permissions and timestamp repair.
@@ -162,7 +162,7 @@ Kei automatically saves photo information in its own database. `[metadata].embed
 - [Choose which rendition gets the original filename](docs/edited-primary.md)
 - [Configuration](https://github.com/rhoopr/kei/wiki/Configuration)
 - [Docker](https://github.com/rhoopr/kei/wiki/Docker)
-- [Service mode](https://github.com/rhoopr/kei/wiki/Service)
+- [Background sync](docs/background-sync.md)
 - [Commands](https://github.com/rhoopr/kei/wiki/Home#commands)
 - [Credentials](https://github.com/rhoopr/kei/wiki/Credentials)
 - [Status](https://github.com/rhoopr/kei/wiki/Status)

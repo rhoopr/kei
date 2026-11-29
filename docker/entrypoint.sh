@@ -8,7 +8,9 @@
 #
 # `kei` subcommand list is hard-coded to avoid colliding with debian
 # binaries: /usr/bin/{sync,login,reset} would otherwise hijack the
-# default CMD. Update when adding a kei subcommand.
+# default CMD. Update when adding a kei subcommand. `install` and
+# `uninstall` were removed in v0.30.0 but stay listed so kei explains the
+# removal instead of /usr/bin/install running.
 
 set -e
 

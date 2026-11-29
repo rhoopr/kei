@@ -11,7 +11,7 @@ use crate::sync_loop::watch::{
 use crate::sync_loop::{SyncArgs, service_mode_default_interval};
 use crate::systemd::SystemdNotifier;
 use crate::{
-    PidFileGuard, available_disk_space, check_min_disk_space, config, credential, download,
+    available_disk_space, check_min_disk_space, config, credential, download,
     make_password_provider, password, retry, shutdown, state,
 };
 
@@ -120,15 +120,6 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
 
     // Prevent core dumps from leaking in-memory credentials
     crate::harden_process();
-
-    // Write PID file if requested (before auth so the PID is visible immediately)
-    let _pid_guard = config
-        .watch
-        .pid_file
-        .as_ref()
-        .filter(|_| !config.runtime.dry_run)
-        .map(|p| PidFileGuard::new(p.clone()))
-        .transpose()?;
 
     let sd_notifier = SystemdNotifier::new(config.watch.notify_systemd && !config.runtime.dry_run);
     let notifier = Notifier::new(if config.runtime.dry_run {

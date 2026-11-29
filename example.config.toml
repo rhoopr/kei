@@ -197,12 +197,6 @@ sidecar = []
 # Description: Sends systemd readiness and watchdog notifications.
 # notify_systemd = false
 
-# Option: watch.pid_file
-# Default value: unset
-# Valid values: filesystem path; ~ expands to your home directory
-# Description: Writes a PID file while sync/watch/service is running.
-# pid_file = "/run/kei.pid"
-
 [notifications]
 # Option: notifications.script
 # Default value: unset

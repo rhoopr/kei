@@ -451,48 +451,6 @@ fn sync_notification_script_fires_event() {
     });
 }
 
-/// --pid-file should be created during sync and removed after completion.
-#[test]
-#[ignore]
-fn sync_pid_file_cleaned_up_after_sync() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let pid_dir = tempdir().expect("tempdir");
-        let pid_file = pid_dir.path().join("test.pid");
-
-        library_cmd_with_toml(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml {
-                watch: &format!(
-                    "pid_file = {}\n",
-                    common::toml_string(&pid_file.to_string_lossy())
-                ),
-                ..SyncToml::default()
-            },
-        )
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .assert()
-        .success();
-
-        assert!(
-            !pid_file.exists(),
-            "PID file should be removed after sync completes"
-        );
-
-        // Verify sync actually ran (downloaded files)
-        let files = common::walkdir(download_dir.path());
-        assert!(
-            !files.is_empty(),
-            "sync with --pid-file should still download files"
-        );
-    });
-}
-
 // ── Explicit sync invocation ────────────────────────────────────────────
 
 /// The explicit `sync` subcommand should run the sync worker.

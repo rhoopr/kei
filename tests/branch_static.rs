@@ -234,6 +234,111 @@ fn function_name(line: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+fn fenced_blocks<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
+    let fence = format!("```{language}\n");
+    text.split(&fence)
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect()
+}
+
+#[test]
+fn background_sync_guide_examples_run_kei_service_run() {
+    let guide = repo_file("docs/background-sync.md");
+    let units = fenced_blocks(&guide, "ini");
+    assert_eq!(units.len(), 2, "user and system systemd units");
+    for unit in units {
+        let exec = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("ExecStart="))
+            .unwrap();
+        assert!(exec.contains(" service run --config "), "{exec}");
+        assert!(!exec.contains("Cellar"), "{exec}");
+        for line in [
+            "Type=notify",
+            "Environment=MALLOC_ARENA_MAX=2",
+            "Restart=on-failure",
+            "RestartSec=10s",
+            "WatchdogSec=120",
+            "NotifyAccess=main",
+            "After=network-online.target",
+            "Wants=network-online.target",
+        ] {
+            assert!(unit.lines().any(|l| l == line), "missing {line}:\n{unit}");
+        }
+    }
+
+    let plists = fenced_blocks(&guide, "xml");
+    assert_eq!(plists.len(), 1);
+    let plist: plist::Dictionary = plist::from_bytes(plists[0].as_bytes()).unwrap();
+    assert_eq!(
+        plist.get("Label").and_then(plist::Value::as_string),
+        Some("com.rhoopr.kei")
+    );
+    let args: Vec<&str> = plist
+        .get("ProgramArguments")
+        .and_then(plist::Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|value| value.as_string().unwrap())
+        .collect();
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert!(
+        args[0].starts_with('/') && !args[0].contains("Cellar"),
+        "{args:?}"
+    );
+    assert_eq!(&args[1..4], ["service", "run", "--config"]);
+    assert!(args[4].starts_with('/'), "{args:?}");
+    assert_eq!(
+        plist.get("RunAtLoad").and_then(plist::Value::as_boolean),
+        Some(true)
+    );
+    assert!(plist.get("KeepAlive").is_some());
+
+    // Removal steps for every backend `kei install` used to register.
+    for step in [
+        "systemctl --user disable --now kei",
+        "rm ~/.config/systemd/user/kei.service",
+        "sudo rm /etc/systemd/system/kei.service",
+        "X-Kei-Previous-Linger=disabled",
+        "launchctl bootout \"gui/$(id -u)/com.rhoopr.kei\"",
+        "rm ~/Library/LaunchAgents/com.rhoopr.kei.plist",
+        "sc.exe delete com.rhoopr.kei",
+        "kei password clear",
+        "Register-ScheduledTask",
+        "-ExecutionTimeLimit ([TimeSpan]::Zero)",
+    ] {
+        assert!(
+            guide.contains(step),
+            "background-sync guide must keep {step}"
+        );
+    }
+
+    let upgrade = repo_file("docs/upgrade.md");
+    assert!(upgrade.contains("sc.exe delete com.rhoopr.kei"));
+    assert!(upgrade.contains("1053"));
+    assert!(upgrade.contains("background-sync.md"));
+}
+
+#[test]
+fn docker_entrypoint_hands_removed_service_commands_to_kei() {
+    // Debian ships /usr/bin/install; without this, `docker run kei install`
+    // would run coreutils instead of printing kei's removal guidance.
+    let entrypoint = repo_file("docker/entrypoint.sh");
+    let commands = entrypoint
+        .lines()
+        .find(|line| line.trim_start().starts_with("sync | login |"))
+        .unwrap();
+    for command in ["install", "uninstall", "service"] {
+        assert!(
+            commands
+                .split('|')
+                .any(|c| c.trim().trim_end_matches(')') == command),
+            "{commands}"
+        );
+    }
+}
+
 #[test]
 fn docker_packaging_defaults_to_service_run() {
     let dockerfile = repo_file("Dockerfile");
@@ -428,7 +533,6 @@ fn full_test_release_artifacts_follow_cargo_target_dir() {
         "scripts/full-test/run_release_archive_smoke.sh",
         "scripts/full-test/run_live_smokes.sh",
         "tests/shell/lib.sh",
-        "justfile",
     ] {
         assert!(
             repo_file(consumer).contains("cargo_target_dir.sh"),
@@ -1828,17 +1932,6 @@ fn release_attests_archives_and_published_container_digests() {
 }
 
 #[test]
-fn service_smoke_is_required_in_heavy_qualification() {
-    let service_smoke = repo_file(".github/workflows/service-smoke.yml");
-    let qualification = repo_file(".github/workflows/qualification.yml");
-    assert!(service_smoke.contains("  workflow_call:"));
-    assert!(!service_smoke.contains("  pull_request:"));
-    assert!(qualification.contains("uses: ./.github/workflows/service-smoke.yml"));
-    assert!(qualification.contains("needs: [quality, artifacts, service, fuzz, optimized]"));
-    assert!(qualification.contains("gate.py quality artifacts service fuzz optimized"));
-}
-
-#[test]
 fn contributor_docs_match_current_gate() {
     let contributing = repo_file("CONTRIBUTING.md");
     assert!(contributing.contains("just gate"));
@@ -2886,7 +2979,6 @@ fn full_test_phase_fixture() -> String {
         "docker_full",
         "live_provider",
         "live_import_rehearsal",
-        "service",
     ]
     .iter()
     .map(|phase| {
@@ -2913,7 +3005,6 @@ fn full_test_dispatch_reaches_required_phases_and_stops_on_failure() {
         "begin_run.sh",
         "time_phase.sh",
         "finalize_run.sh",
-        "record_skip.sh",
         "render_summary.py",
     ] {
         write_executable(
@@ -2935,9 +3026,7 @@ if [[ "${0##*/}" == just || "${0##*/}" == run_* ]]; then
     [[ "$KEI_DOCKER_IMAGE" == 'fixture image:dev' ]]
 fi
 "#;
-    for name in ["just", "systemd-analyze"] {
-        write_executable(&bin.join(name), recorder);
-    }
+    write_executable(&bin.join("just"), recorder);
     for name in [
         "check_userland.sh",
         "check_prereqs.sh",
@@ -2978,7 +3067,6 @@ fi
             .env_remove("KEI_TEST_SCRATCH_DIR")
             .env("KEI_DOCKER_IMAGE", "fixture image:dev")
             .env("KEI_FULL_TEST_CROSS_ZONE_ALBUM", "fixture")
-            .env("KEI_FULL_TEST_REAL_SERVICE", "1")
             .env("KEI_FULLTEST_VERBOSE", if cancel { "0" } else { "1" })
             .output()
             .unwrap();
@@ -3002,8 +3090,6 @@ fi
         "run_live_smokes.sh",
         "run_live_import_rehearsal.sh",
         "run_cross_zone_album_hydration.sh",
-        "just\ttest\tservice",
-        "just\ttest\thost-service",
         "diff_runs.sh",
     ];
     let (output, calls) = run("", false);
