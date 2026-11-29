@@ -139,6 +139,51 @@ mod tests {
     use super::super::values::MetadataWrite;
     use std::fs;
 
+    /// #1048: the identity a prepared rewrite records for its temporary
+    /// file is the file at the reserved path holding the bytes publication
+    /// installs, also when the XMP Toolkit replaced the file kei created.
+    #[test]
+    fn prepared_temp_identity_names_the_file_holding_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        for media in [
+            fresh_jpeg(dir.path(), "IMG_0001.JPG"),
+            fresh_heic(dir.path(), "IMG_0002.HEIC"),
+        ] {
+            let temp = dir.path().join(format!(
+                ".kei-metadata-1-{}.kei-tmp",
+                media.file_name().unwrap().to_string_lossy()
+            ));
+            let prepared = super::prepare_metadata_with_expected_fingerprint(
+                &media,
+                &MetadataWrite {
+                    rating: Some(4),
+                    ..Default::default()
+                },
+                super::EmbedTemp::Reserved(&temp),
+                None,
+            )
+            .unwrap();
+            let file = fs::File::open(&temp).unwrap();
+            assert_eq!(
+                prepared.temp_identity(),
+                Some(crate::fs_util::file_identity(&file).unwrap()),
+                "{}",
+                media.display()
+            );
+            let bytes = fs::read(&temp).unwrap();
+            assert_eq!(
+                prepared.output_fingerprint(),
+                crate::download::file::ExistingFileFingerprint {
+                    size: bytes.len() as u64,
+                    sha256: sha2::Digest::finalize(
+                        <sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes)
+                    )
+                    .into(),
+                }
+            );
+        }
+    }
+
     #[test]
     fn apply_metadata_keeps_source_mtime() {
         let dir = tempfile::tempdir().unwrap();

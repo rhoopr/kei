@@ -509,14 +509,34 @@ pub(super) async fn settle_temp(
     id: i64,
     copy_rel: &str,
     receipt: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Settled> {
     match serde_json::from_str::<TempReceipt>(receipt) {
         Ok(receipt) => settle_receipt(state, copy, id, copy_rel, &receipt, true).await,
         Err(error) => {
             tracing::warn!(path = %copy_rel, %error, "Could not read the receipt of a metadata rewrite's temporary file; nothing was removed");
-            state.set_meta_temp(id, None).await
+            state.set_meta_temp(id, None).await?;
+            Ok(Settled::Done)
         }
     }
+}
+
+/// The temporary file `receipt` names, relative to the download folder,
+/// for a log line.
+pub(super) fn receipt_path(receipt: &str) -> Option<String> {
+    serde_json::from_str::<TempReceipt>(receipt)
+        .ok()
+        .map(|receipt| receipt.path)
+}
+
+/// What settling a temporary-file receipt did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// The receipt is forgotten: its file is gone, or was left and logged.
+    Done,
+    /// The receipt is kept for a later visit: the copy is missing, or a
+    /// file kept after a failed publication waits for its replacement to be
+    /// settled.
+    Waiting,
 }
 
 /// Forget `receipt` once nothing is at its path; otherwise, or when that
@@ -541,17 +561,18 @@ async fn settle_receipt(
     copy_rel: &str,
     receipt: &TempReceipt,
     remove: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Settled> {
     let Some(temp) = receipt.locate(copy, copy_rel) else {
         tracing::warn!(path = %receipt.path, "A metadata receipt names a file that is not a temporary file beside its copy; nothing was removed");
-        return state.set_meta_temp(id, None).await;
+        state.set_meta_temp(id, None).await?;
+        return Ok(Settled::Done);
     };
     match &receipt.written {
         Some(written) if remove => {
             // Nothing beside a missing copy is removed; the receipt waits
             // until the copy is back.
             if !matches!(tokio::fs::symlink_metadata(copy).await, Ok(meta) if meta.is_file()) {
-                return Ok(());
+                return Ok(Settled::Waiting);
             }
             match core_io::remove_recorded_temp(
                 &temp,
@@ -579,14 +600,15 @@ async fn settle_receipt(
                 // durable before the receipt goes.
                 crate::fs_util::fsync_parent_dir_async(&temp).await?;
             }
-            Ok(_) if !remove => return Ok(()),
+            Ok(_) if !remove => return Ok(Settled::Waiting),
             Ok(_) => {
                 tracing::warn!(path = %receipt.path, "Left a metadata rewrite's temporary file that kei stopped while writing: kei cannot prove its bytes are the ones it wrote. It is safe to delete while kei is not running");
             }
             Err(error) => return Err(error.into()),
         },
     }
-    state.set_meta_temp(id, None).await
+    state.set_meta_temp(id, None).await?;
+    Ok(Settled::Done)
 }
 
 #[cfg(test)]

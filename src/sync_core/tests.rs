@@ -7141,21 +7141,7 @@ async fn saved_photo(h: &Harness, owner: &crate::state::db::account::AccountOwne
 async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_the_recorded_file() {
     let h = Harness::new().await;
     let owner = account("reset@example.invalid");
-    saved_photo(&h, &owner).await;
-    let temp_rel = "2023/.kei-metadata-999-0.kei-part";
-    let temp = h.photos().join(temp_rel);
-    let prepared = [jpeg("one"), b"prepared by a killed run".to_vec()].concat();
-    std::fs::write(&temp, &prepared).unwrap();
-    let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
-    let receipt = json!({
-        "path": temp_rel,
-        "written": {"size": prepared.len(), "sha256": sha256_hex(&prepared), "identity": identity},
-    });
-    edit_state(
-        &h,
-        "UPDATE files SET pending_sha = ?1, pending_fields = '{}', meta_temp = ?2",
-        rusqlite::params![sha256_hex(&prepared), receipt.to_string()],
-    );
+    let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
 
     let reset = upgrade::reset(&harness_location(&h), &owner, None)
         .await
@@ -7168,6 +7154,69 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_th
     assert_eq!(downloads(&report), 0);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
     assert_eq!(row_at(&h, "2023/IMG_0001.JPG").await.meta_temp, None);
+}
+
+/// A copy saved by a reset-ready state, with the receipt a run killed after
+/// preparing a metadata rewrite left for `2023/.kei-metadata-999-0.kei-part`.
+async fn reset_ready_with_a_temp_receipt(
+    h: &Harness,
+    owner: &crate::state::db::account::AccountOwner,
+) -> PathBuf {
+    saved_photo(h, owner).await;
+    let temp_rel = "2023/.kei-metadata-999-0.kei-part";
+    let temp = h.photos().join(temp_rel);
+    let prepared = [jpeg("one"), b"prepared by a killed run".to_vec()].concat();
+    std::fs::write(&temp, &prepared).unwrap();
+    let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
+    let receipt = json!({
+        "path": temp_rel,
+        "written": {"size": prepared.len(), "sha256": sha256_hex(&prepared), "identity": identity},
+    });
+    edit_state(
+        h,
+        "UPDATE files SET pending_sha = ?1, pending_fields = '{}', meta_temp = ?2",
+        rusqlite::params![sha256_hex(&prepared), receipt.to_string()],
+    );
+    temp
+}
+
+/// #1048 review: a reset whose copy is missing, or whose interrupted
+/// replacement cannot be settled, still finishes. The temporary file is left
+/// behind, as the warning says.
+#[tokio::test]
+async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_cannot_settle_leaves_the_file()
+ {
+    // The copy is gone, so nothing beside it is removed.
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
+    std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
+    upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    assert!(temp.exists(), "left behind");
+
+    // An unknown entry in the copy's replacement journal stops its recovery.
+    #[cfg(target_os = "linux")]
+    {
+        use sha2::Digest as _;
+        let h = Harness::new().await;
+        let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
+        let journal = h.photos().join("2023").join(format!(
+            ".kei-replace-{:x}",
+            sha2::Sha256::digest(b"IMG_0001.JPG")
+        ));
+        std::fs::create_dir(&journal).unwrap();
+        std::fs::write(journal.join("unknown"), b"not kei's").unwrap();
+        upgrade::reset(&harness_location(&h), &owner, None)
+            .await
+            .unwrap();
+        assert!(temp.exists(), "left behind");
+        assert_eq!(
+            std::fs::read(journal.join("unknown")).unwrap(),
+            b"not kei's"
+        );
+    }
 }
 
 /// #1168 review: an embedded metadata write changes a copy's size. Through

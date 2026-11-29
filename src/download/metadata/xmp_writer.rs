@@ -5,7 +5,7 @@ use super::movie_layout::{
 };
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, copy_fingerprinted, create_embed_temp,
-    keep_source_mtime, lasting_unless_io,
+    handle_identity, keep_source_mtime, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -232,7 +232,10 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         None
     };
     let embedded_fields = write.ownership_after(&before, &after);
-    let temp = std::fs::OpenOptions::new()
+    // The toolkit replaces the file kei created with its own on close, so
+    // the file is opened once more. Its identity and the bytes publication
+    // installs both come from this one handle.
+    let mut temp = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(&tmp_path)
@@ -245,22 +248,23 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     keep_source_mtime(&temp, path);
     temp.sync_all()
         .with_context(|| format!("Could not fsync {}", tmp_path.display()))?;
+    let temp_identity = handle_identity(&temp);
+    let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
+        .with_context(|| format!("Could not fingerprint {}", tmp_path.display()))?;
     drop(temp);
     // Nothing writes the temp file's bytes after the movie check hashed them.
-    let output = match checked_output {
-        Some(output) => output,
-        None => {
-            crate::download::file::fingerprint_regular_file_snapshot_blocking(&tmp_path)
-                .with_context(|| format!("Could not fingerprint {}", tmp_path.display()))?
-                .fingerprint
-        }
-    };
+    anyhow::ensure!(
+        checked_output.is_none_or(|checked| checked == output),
+        "Prepared movie {} changed after its layout was checked",
+        tmp_path.display()
+    );
     Ok(PreparedMetadataFile {
         required_mtime: None,
         embedded_fields: Box::new(embedded_fields),
         guard,
         expected_input: expected,
         expected_output: output,
+        temp_identity,
     })
 }
 

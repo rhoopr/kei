@@ -219,6 +219,23 @@ pub(in crate::download) struct PreparedMetadataFile {
     pub(super) expected_input: crate::download::file::ExistingFileFingerprint,
     pub(super) expected_output: crate::download::file::ExistingFileFingerprint,
     pub(super) required_mtime: Option<std::time::SystemTime>,
+    /// The temporary file's identity, read from the writer's own handle to
+    /// the file whose bytes `expected_output` names; `None` where the
+    /// filesystem gives none.
+    pub(super) temp_identity: Option<crate::fs_util::FileIdentity>,
+}
+
+/// The identity of the file `file` is open on, or `None` where the
+/// filesystem gives none. A handle kei holds always names the file it
+/// created or wrote, so this never reads a path again.
+pub(super) fn handle_identity(file: &std::fs::File) -> Option<crate::fs_util::FileIdentity> {
+    match crate::fs_util::file_identity(file) {
+        Ok(identity) => Some(identity),
+        Err(error) => {
+            tracing::debug!(target: "kei::download::metadata", %error, "No file identity for a temporary metadata file");
+            None
+        }
+    }
 }
 
 impl PreparedMetadataFile {
@@ -228,27 +245,10 @@ impl PreparedMetadataFile {
         self.expected_output
     }
 
-    /// The temporary file's identity now, without following a link, or
-    /// `None` where the filesystem gives none.
-    pub(in crate::download) fn temp_identity(
-        &self,
-    ) -> Result<Option<crate::fs_util::FileIdentity>> {
-        let path = &self.guard.path;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file = crate::fs_util::ConfinedPath::open(
-            parent,
-            path,
-            crate::fs_util::ConfinedParents::Existing,
-        )
-        .and_then(|confined| confined.open_regular())
-        .with_context(|| format!("Could not open {}", path.display()))?;
-        match crate::fs_util::file_identity(&file) {
-            Ok(identity) => Ok(Some(identity)),
-            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(None),
-            Err(error) => {
-                Err(error).with_context(|| format!("Could not identify {}", path.display()))
-            }
-        }
+    /// The temporary file's identity, from the handle the writer wrote or
+    /// last opened it through.
+    pub(in crate::download) fn temp_identity(&self) -> Option<crate::fs_util::FileIdentity> {
+        self.temp_identity
     }
 
     pub(in crate::download) fn publish(
@@ -283,6 +283,7 @@ impl PreparedMetadataFile {
             expected_output,
             required_mtime: _,
             embedded_fields: _,
+            temp_identity: _,
         } = self;
         let temp_path = guard.path.clone();
         if let Err(error) = install(&temp_path, final_path, expected_input, expected_output) {

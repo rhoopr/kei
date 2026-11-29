@@ -474,38 +474,11 @@ fn prepare_embed_blocking(
             };
         }
     };
-    identify_prepared(
-        path,
+    let temp_identity = prepared.temp_identity();
+    Outcome::Written(PreparedEmbed {
         prepared,
-        super::metadata::PreparedMetadataFile::temp_identity,
-    )
-}
-
-/// Record the prepared temporary file's identity. Only the temporary file,
-/// not the media, is read here, so a failure says nothing about the media
-/// and is never taken for a local edit: the rewrite fails, its file is
-/// removed and it is retried next cycle.
-fn identify_prepared(
-    path: &Path,
-    prepared: super::metadata::PreparedMetadataFile,
-    identify: impl FnOnce(
-        &super::metadata::PreparedMetadataFile,
-    ) -> anyhow::Result<Option<crate::fs_util::FileIdentity>>,
-) -> Outcome<PreparedEmbed> {
-    match identify(&prepared) {
-        Ok(temp_identity) => Outcome::Written(PreparedEmbed {
-            prepared,
-            temp_identity,
-        }),
-        Err(error) => {
-            tracing::warn!(
-                path = %path.display(),
-                error = %format!("{error:#}"),
-                "Could not identify a prepared metadata rewrite; it is retried next cycle"
-            );
-            Outcome::Failed
-        }
-    }
+        temp_identity,
+    })
 }
 
 /// Install a prepared rewrite over `path` while it still has the bytes it
@@ -749,36 +722,6 @@ mod tests {
             .write_to_vec(&mut bytes, little_exif::filetype::FileExtension::JPEG)
             .unwrap();
         bytes
-    }
-
-    /// #1048: a prepared temporary file that cannot be identified, as when
-    /// something removed it, fails the rewrite. The missing file is never
-    /// read as a change to the media.
-    #[test]
-    fn an_unidentifiable_prepared_file_fails_without_marking_the_media_changed() {
-        let dir = tempfile::tempdir().unwrap();
-        let media = dir.path().join("IMG_0001.JPG");
-        std::fs::write(&media, jpeg_with_location()).unwrap();
-        let prepared = super::super::metadata::prepare_metadata_with_expected_fingerprint(
-            &media,
-            &super::super::metadata::MetadataWrite {
-                rating: Some(4),
-                ..Default::default()
-            },
-            super::super::metadata::EmbedTemp::Unique(".kei-tmp"),
-            None,
-        )
-        .unwrap();
-        let outcome = identify_prepared(&media, prepared, |_| {
-            Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
-        });
-        assert!(matches!(outcome, Outcome::Failed));
-        assert_eq!(
-            std::fs::read_dir(dir.path()).unwrap().count(),
-            1,
-            "the prepared file is removed and the media kept"
-        );
-        assert_eq!(std::fs::read(&media).unwrap(), jpeg_with_location());
     }
 
     #[test]

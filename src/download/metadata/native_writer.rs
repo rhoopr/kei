@@ -3,7 +3,7 @@
 use super::formats::native_file_type;
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, fingerprint_bytes,
-    keep_source_mtime,
+    handle_identity, keep_source_mtime,
 };
 use super::values::MetadataWrite;
 use anyhow::{Context, Result};
@@ -191,6 +191,7 @@ pub(super) fn prepare_metadata_native<'a>(
         .with_context(|| format!("Could not write native EXIF into {}", path.display()))?;
     let output_fingerprint = fingerprint_bytes(&output)?;
     let (file, tmp_path) = create_embed_temp(path, temp.into())?;
+    let temp_identity = handle_identity(&file);
     let cleanup_permissions = file
         .metadata()
         .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?
@@ -218,6 +219,7 @@ pub(super) fn prepare_metadata_native<'a>(
         guard,
         expected_input: expected,
         expected_output: output_fingerprint,
+        temp_identity,
     })
 }
 

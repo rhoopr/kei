@@ -78,10 +78,6 @@ pub(crate) fn move_file_no_replace_blocking(
 }
 
 impl FileIdentity {
-    /// The same file number on a volume that may have been mounted again:
-    /// the inode, or the Windows file index, without the device or volume
-    /// number, which can change when a network or removable volume is
-    /// mounted again.
     /// This identity as the same file would have on a volume mounted again
     /// under another device or volume number.
     #[cfg(test)]
@@ -108,6 +104,10 @@ impl FileIdentity {
         }
     }
 
+    /// The same file number on a volume that may have been mounted again:
+    /// the inode, or the Windows file index, without the device or volume
+    /// number, which can change when a network or removable volume (NFS,
+    /// SMB, FUSE, USB) is mounted again. Callers must still check the bytes.
     pub(crate) fn same_file_number(self, other: Self) -> bool {
         #[cfg(unix)]
         {

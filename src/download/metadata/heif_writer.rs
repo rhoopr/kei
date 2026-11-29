@@ -1,7 +1,8 @@
 //! HEIF-family metadata preparation with media-preservation checks.
 
 use super::prepared::{
-    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, keep_source_mtime,
+    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, handle_identity,
+    keep_source_mtime,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -86,6 +87,7 @@ pub(super) fn prepare_metadata_heif<'a>(
         };
 
         let (file, tmp_path) = create_embed_temp(path, temp)?;
+        let temp_identity = handle_identity(&file);
         let cleanup_permissions = file
             .metadata()
             .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?
@@ -196,6 +198,7 @@ pub(super) fn prepare_metadata_heif<'a>(
             guard,
             expected_input: expected,
             expected_output: rewritten_fingerprint,
+            temp_identity,
         })
     })();
     // Even validation/error paths must report source drift as InputChanged:
