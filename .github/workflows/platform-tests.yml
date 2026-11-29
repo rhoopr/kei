@@ -78,6 +78,52 @@ jobs:
           # Requiring it where it is installed stops a failed install quietly
           # retiring that coverage.
           KEI_REQUIRE_HEIF_ORACLE: ${{ runner.os == 'Linux' && '1' || '' }}
+      # exFAT refuses both no-replace routes on macOS (RENAME_EXCL and hard
+      # links), so a sync with its download folder there must stop before
+      # signing in, without creating the folder, state or partial files.
+      - name: Sync refuses an exFAT download folder (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --all-features --bin kei
+          image="$RUNNER_TEMP/exfat.dmg"
+          mnt="$RUNNER_TEMP/exfat"
+          data="$RUNNER_TEMP/exfat-data"
+          config="$RUNNER_TEMP/exfat-config.toml"
+          log="$RUNNER_TEMP/exfat.log"
+          rm -rf "$image" "$data"
+          hdiutil create -size 64m -fs ExFAT -volname KEIEXFAT "$image"
+          mkdir -p "$mnt"
+          hdiutil attach -nobrowse -mountpoint "$mnt" "$image"
+          trap 'hdiutil detach "$mnt" || hdiutil detach -force "$mnt"' EXIT
+          # Run nothing unless the folder really is an exFAT mount.
+          real="$(cd "$mnt" && pwd -P)"
+          fstype="$(mount | awk -v m="$real" '$2 == "on" && $3 == m { sub(/^\(/, "", $4); sub(/,$/, "", $4); print $4 }')"
+          if [ "$fstype" != exfat ]; then
+            echo "exFAT step: $real is not an exFAT mount (found '${fstype:-nothing}')" >&2
+            exit 1
+          fi
+          printf 'config_version = 1\n[download]\ndirectory = "%s"\n' "$real/photos" >"$config"
+          status=0
+          ICLOUD_USERNAME=exfat-check@example.invalid KEI_DATA_DIR="$data" \
+            target/debug/kei sync --config "$config" >"$log" 2>&1 || status=$?
+          cat "$log"
+          if [ "$status" != 1 ]; then
+            echo "exFAT step: kei sync exited $status, expected 1" >&2
+            exit 1
+          fi
+          grep -F "is on a filesystem of type exfat, where kei cannot save a file without risking replacing one already there" "$log"
+          grep -F "Format the drive as APFS or Mac OS Extended" "$log"
+          if [ -e "$real/photos" ]; then
+            echo "exFAT step: the download folder was created" >&2
+            exit 1
+          fi
+          left="$(find "$real" "$data" \( -name '*.kei-tmp' -o -name '*.kei-part' -o -name '.kei*' -o -name '*.db' \) 2>/dev/null || true)"
+          if [ -n "$left" ]; then
+            echo "exFAT step: kei left files behind: $left" >&2
+            exit 1
+          fi
       # Reuse the all-features debug binaries from the offline suite.
       - name: Record the ignored-test inventory without running live tests
         if: inputs.heavy && runner.os == 'Linux'

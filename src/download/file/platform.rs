@@ -132,7 +132,7 @@ pub(super) fn is_renameat2_unsupported(e: &std::io::Error) -> bool {
     )
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 pub(super) async fn publish_part_no_replace(
     part_path: &Path,
     final_path: &Path,
@@ -142,8 +142,54 @@ pub(super) async fn publish_part_no_replace(
         .or_else(|link_err| destination_exists_or(link_err, final_path))
 }
 
+/// `renamex_np` with `RENAME_EXCL` publishes in one step. A filesystem that
+/// refuses the flag falls back to the hard link; exFAT and FAT refuse both,
+/// so startup stops before syncing there. `EEXIST` still means the
+/// destination exists.
+#[cfg(target_os = "macos")]
+pub(super) async fn publish_part_no_replace(
+    part_path: &Path,
+    final_path: &Path,
+) -> std::io::Result<PublishResult> {
+    let part = part_path.to_path_buf();
+    let final_path_buf = final_path.to_path_buf();
+    let rename_result = tokio::task::spawn_blocking(move || {
+        renamex_blocking(&part, &final_path_buf, libc::RENAME_EXCL)
+    })
+    .await
+    .map_err(std::io::Error::other)?;
+
+    match rename_result {
+        Ok(()) => Ok(PublishResult::Published),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(PublishResult::DestinationExists)
+        }
+        Err(e) if is_renamex_unsupported(&e) => publish_part_by_hard_link(part_path, final_path)
+            .await
+            .or_else(|link_err| destination_exists_or(link_err, final_path)),
+        Err(e) => destination_exists_or(e, final_path),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_renamex_unsupported(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)
+    )
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn rename_exchange_blocking(part_path: &Path, final_path: &Path) -> std::io::Result<()> {
+    renamex_blocking(part_path, final_path, libc::RENAME_SWAP)
+}
+
+#[cfg(target_os = "macos")]
+fn renamex_blocking(
+    part_path: &Path,
+    final_path: &Path,
+    flags: libc::c_uint,
+) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -151,9 +197,11 @@ pub(super) fn rename_exchange_blocking(part_path: &Path, final_path: &Path) -> s
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let final_path = CString::new(final_path.as_os_str().as_bytes())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    // SAFETY: both paths are valid NUL-terminated C strings and RENAME_SWAP
-    // atomically exchanges two existing directory entries on macOS.
-    let rc = unsafe { libc::renamex_np(part.as_ptr(), final_path.as_ptr(), libc::RENAME_SWAP) };
+    // SAFETY: both paths are owned, NUL-terminated C strings that outlive the
+    // call, and callers pass one documented flag: RENAME_EXCL, which refuses
+    // an existing destination with EEXIST, or RENAME_SWAP, which atomically
+    // exchanges two existing entries. The kernel keeps no Rust references.
+    let rc = unsafe { libc::renamex_np(part.as_ptr(), final_path.as_ptr(), flags) };
     if rc == 0 {
         Ok(())
     } else {
@@ -305,5 +353,43 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::InvalidInput
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::{PublishResult, publish_part_no_replace, renamex_blocking};
+    use tempfile::TempDir;
+
+    #[test]
+    fn renamex_excl_publishes_and_refuses_an_existing_destination() {
+        let dir = TempDir::new().unwrap();
+        let part = dir.path().join("a.jpg.kei-tmp");
+        let final_path = dir.path().join("a.jpg");
+        std::fs::write(&part, b"new").unwrap();
+
+        renamex_blocking(&part, &final_path, libc::RENAME_EXCL).unwrap();
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
+
+        std::fs::write(&part, b"other").unwrap();
+        let err = renamex_blocking(&part, &final_path, libc::RENAME_EXCL).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&part).unwrap(), b"other");
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn publish_part_no_replace_keeps_an_existing_destination() {
+        let dir = TempDir::new().unwrap();
+        let part = dir.path().join("a.jpg.kei-tmp");
+        let final_path = dir.path().join("a.jpg");
+        std::fs::write(&final_path, b"kept").unwrap();
+        std::fs::write(&part, b"new").unwrap();
+
+        let result = publish_part_no_replace(&part, &final_path).await.unwrap();
+        assert_eq!(result, PublishResult::DestinationExists);
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"kept");
+        assert_eq!(std::fs::read(&part).unwrap(), b"new");
     }
 }

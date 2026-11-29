@@ -515,6 +515,37 @@ pub(crate) fn check_min_disk_space(available_bytes: u64, directory: &Path) -> an
     Ok(())
 }
 
+/// Create the download folder if needed, check that a file can be written
+/// there, and check [`MIN_FREE_BYTES`]. Startup runs it before signing in,
+/// and a cycle runs it after a publication test passes that startup could
+/// not pass.
+pub(crate) async fn check_download_folder(directory: &Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    crate::fs_util::create_dir_all_durable_async(directory)
+        .await
+        .with_context(|| {
+            format!(
+                "Could not create download directory {}",
+                directory.display()
+            )
+        })?;
+    let probe = directory.join(".kei_probe");
+    tokio::fs::write(&probe, b"")
+        .await
+        .with_context(|| format!("Cannot write to download directory {}", directory.display()))?;
+    if let Err(e) = tokio::fs::remove_file(&probe).await {
+        tracing::trace!(
+            probe = %probe.display(),
+            error = %e,
+            "Could not clean up writability-probe file; harmless leakage"
+        );
+    }
+    if let Some(avail) = available_disk_space(directory) {
+        check_min_disk_space(avail, directory)?;
+    }
+    Ok(())
+}
+
 /// Build a password provider closure from a [`password::PasswordSource`].
 ///
 /// The source is evaluated lazily on each call — for `Command` and `File`
