@@ -31,16 +31,34 @@ pub(crate) async fn run_status(
     let leftovers =
         crate::sync_core::upgrade::leftovers_on_disk(&state, directory.as_deref()).await?;
     let shared_folders = crate::sync_core::plan::shared_album_folders(&state).await?;
+    let config = status_config(globals, toml);
 
     println!("State Database: {}", location.current.display());
     println!();
     println!("Backup:");
     println!("  Saved:            {}", completeness.done);
-    println!("  Owed:             {}", completeness.pending);
-    println!("  Failed:           {}", completeness.failed);
     println!(
-        "  Locally modified: {} (kept; kei never overwrites a file you changed)",
-        completeness.modified
+        "  Owed:             {}",
+        noted(
+            completeness.pending,
+            "retried on its own: the next sync saves them"
+        )
+    );
+    println!(
+        "  Failed:           {}",
+        noted(
+            completeness.failed,
+            "retried on its own: every sync at first, then up to once a day; see --failed"
+        )
+    );
+    println!(
+        "  Locally modified: {}",
+        noted(
+            completeness.modified,
+            "needs you: kei keeps your changes and never overwrites them; to hand one \
+             back, run `kei reconcile --inspect-path PATH`, then confirm its fingerprint \
+             with `--confirm-damage SHA256:SIZE`"
+        )
     );
     if !carried_over.is_empty() {
         println!(
@@ -53,6 +71,26 @@ pub(crate) async fn run_status(
             "  Leftovers:        {} (saved by the previous release, not taken over; untracked, \
              see --leftovers)",
             leftovers.len()
+        );
+    }
+    if let Ok(config) = &config
+        && config.metadata.writes_anything()
+    {
+        let zones = selected_zones(config, &state.zones().await?);
+        let metadata = crate::sync_core::metadata::backlog(&state, zones).await?;
+        println!();
+        println!("Metadata:");
+        println!(
+            "  Owed:             {}",
+            noted(metadata.owed, "retried on its own by the next sync")
+        );
+        println!(
+            "  Refused:          {}",
+            noted(
+                metadata.refused,
+                "needs you: the writer refused these files' layout; kei tries again only \
+                 after the file, its iCloud values, the settings or kei change"
+            )
         );
     }
     if !shared_folders.is_empty() {
@@ -102,15 +140,17 @@ pub(crate) async fn run_status(
         }
     }
     println!("{}", backup_line(last.as_ref(), completeness));
+    println!("  Scope: {}", scope_line(&state, &config, &zones).await?);
+    println!("  {BACKUP_RECORD_BASIS}");
 
     let sections: [(bool, &str, &[FileState]); 3] = [
-        (args.failed, "Failed assets:", &[FileState::Failed]),
+        (args.failed, "Failed copies:", &[FileState::Failed]),
         (
             args.pending,
-            "Pending assets:",
+            "Owed copies:",
             &[FileState::Pending, FileState::Adopt],
         ),
-        (args.downloaded, "Downloaded assets:", &[FileState::Done]),
+        (args.downloaded, "Saved copies:", &[FileState::Done]),
     ];
     for (wanted, heading, states) in sections {
         if !wanted {
@@ -197,10 +237,71 @@ fn backup_line(
     }
 }
 
-const BACKUP_RECORD_SCOPE: &str = "Scope: recorded local state only; this does not establish iCloud completeness or verify local media checksums.";
+const BACKUP_RECORD_BASIS: &str = "Recorded local state only; this does not establish iCloud completeness or verify local media checksums.";
 
 fn backup_record(headline: &str) -> String {
-    format!("Backup record: {headline}\n  {BACKUP_RECORD_SCOPE}")
+    format!("Backup record: {headline}")
+}
+
+/// A count, with what happens to those copies when there are any.
+fn noted(count: u64, note: &str) -> String {
+    if count == 0 {
+        count.to_string()
+    } else {
+        format!("{count} ({note})")
+    }
+}
+
+/// The resolved config, when `kei status` has a config file to read the
+/// selection from. The error says why the scope is unknown.
+fn status_config(
+    globals: &config::GlobalArgs,
+    toml: Option<&config::TomlConfig>,
+) -> Result<config::Config, String> {
+    let Some(toml) = toml else {
+        return Err("no config file, so the selection is not known".to_owned());
+    };
+    config::Config::build(
+        globals,
+        &cli::PasswordArgs::default(),
+        cli::SyncArgs::default(),
+        Some(toml),
+    )
+    .map_err(|error| format!("the config could not be read: {error:#}"))
+}
+
+/// The recorded libraries the config selects now, as sync would resolve
+/// them.
+fn selected_zones(
+    config: &config::Config,
+    zones: &[crate::sync_core::state::ZoneRow],
+) -> Vec<String> {
+    zones
+        .iter()
+        .filter(|zone| config.filters.selection.libraries.selects_zone(&zone.zone))
+        .map(|zone| zone.zone.clone())
+        .collect()
+}
+
+/// Whether the selection covers the whole library, from the same owner the
+/// sync summary and `report.json` use. Photos moved to an unselected Shared
+/// Library are counted against the libraries the config selects, as sync
+/// counts them; without a config nothing is counted.
+async fn scope_line(
+    state: &crate::sync_core::State,
+    config: &Result<config::Config, String>,
+    zones: &[crate::sync_core::state::ZoneRow],
+) -> anyhow::Result<String> {
+    Ok(match config {
+        Ok(config) => {
+            let unselected_shared = state
+                .uncovered_stand_ins(selected_zones(config, zones))
+                .await?;
+            let known: Vec<String> = zones.iter().map(|zone| zone.zone.clone()).collect();
+            config.backup_scope(unselected_shared, &known).to_string()
+        }
+        Err(why) => format!("unknown ({why})"),
+    })
 }
 
 fn count_phrase(count: u64, singular: &str, plural: &str) -> String {

@@ -232,28 +232,177 @@ impl std::fmt::Display for CreatedDateFilter {
     }
 }
 
+/// One way the resolved selection leaves part of the iCloud library out of
+/// the backup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeReason {
+    /// `albums` names albums, or is `["none"]`.
+    NamedAlbums,
+    /// `albums` excludes albums with `!name`.
+    AlbumExclusions,
+    /// `unfiled = false`: photos outside albums are not saved.
+    UnfiledOff,
+    /// `smart_folders` selects smart folders.
+    SmartFolders,
+    /// `exclude` leaves out a kind of media or half of Live Photos.
+    Excludes,
+    /// `skip_created_before` or `skip_created_after` is set.
+    DateRange,
+    /// `libraries` leaves out the personal library or a library kei knows.
+    LibraryNotSelected,
+    /// Photos were moved to a Shared Library that is not selected.
+    UnselectedSharedLibrary { photos: u64 },
+}
+
+impl ScopeReason {
+    /// Stable machine name, as `report.json` writes it.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NamedAlbums => "named_albums",
+            Self::AlbumExclusions => "album_exclusions",
+            Self::UnfiledOff => "unfiled_off",
+            Self::SmartFolders => "smart_folders",
+            Self::Excludes => "excludes",
+            Self::DateRange => "date_range",
+            Self::LibraryNotSelected => "library_not_selected",
+            Self::UnselectedSharedLibrary { .. } => "unselected_shared_library",
+        }
+    }
+
+    /// The photo count the reason carries, when kei knows it.
+    pub(crate) const fn photos(self) -> Option<u64> {
+        match self {
+            Self::UnselectedSharedLibrary { photos } => Some(photos),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ScopeReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NamedAlbums => f.write_str("named albums"),
+            Self::AlbumExclusions => f.write_str("album exclusions"),
+            Self::UnfiledOff => f.write_str("photos outside albums are not saved"),
+            Self::SmartFolders => f.write_str("smart folder selection"),
+            Self::Excludes => f.write_str("excluded media"),
+            Self::DateRange => f.write_str("date range"),
+            Self::LibraryNotSelected => f.write_str("a library is not selected"),
+            Self::UnselectedSharedLibrary { photos: 1 } => {
+                f.write_str("a Shared Library that is not selected holds 1 photo")
+            }
+            Self::UnselectedSharedLibrary { photos } => write!(
+                f,
+                "a Shared Library that is not selected holds {photos} photos"
+            ),
+        }
+    }
+}
+
+/// Whether the selection covers the whole iCloud library, as far as kei
+/// knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub(crate) reasons: Vec<ScopeReason>,
+}
+
+impl Scope {
+    pub(crate) fn is_whole(&self) -> bool {
+        self.reasons.is_empty()
+    }
+
+    /// Stable machine name, as `report.json` writes it.
+    pub(crate) fn as_str(&self) -> &'static str {
+        if self.is_whole() {
+            "whole_library"
+        } else {
+            "partial"
+        }
+    }
+}
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_whole() {
+            return f.write_str("whole library");
+        }
+        f.write_str("partial: ")?;
+        for (index, reason) in self.reasons.iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{reason}")?;
+        }
+        Ok(())
+    }
+}
+
 impl Config {
-    /// True when the resolved selection narrows a sync below a full sweep of
-    /// the selected libraries, so a `--refresh-metadata` repair cannot
-    /// revisit every downloaded asset in scope.
+    /// How the resolved selection narrows a sync below a full sweep of the
+    /// selected libraries. This is the one owner of that question: a
+    /// `--refresh-metadata` repair refuses when it is not empty, and the
+    /// backup scope starts from it.
     ///
     /// Only what the selection resolves to counts: `albums = ["all"]` and
     /// `smart_folders = ["none"]` are the defaults whether written or not.
     /// Excluding either half of Live Photos narrows it too, though the media
     /// selection still counts Live Photos as selected.
-    pub(crate) fn narrows_enumeration(&self) -> bool {
+    pub(crate) fn selection_narrowing(&self) -> Vec<ScopeReason> {
         use crate::selection::{AlbumSelector, SmartFolderSelector};
         let filters = &self.filters;
-        filters.skip_created_before.is_some()
-            || filters.skip_created_after.is_some()
-            || !filters.media.is_all()
+        let mut reasons = Vec::new();
+        match &filters.selection.albums {
+            AlbumSelector::All { excluded } if excluded.is_empty() => {}
+            AlbumSelector::All { .. } => reasons.push(ScopeReason::AlbumExclusions),
+            AlbumSelector::None | AlbumSelector::Named { .. } => {
+                reasons.push(ScopeReason::NamedAlbums);
+            }
+        }
+        if !filters.selection.unfiled {
+            reasons.push(ScopeReason::UnfiledOff);
+        }
+        if !matches!(filters.selection.smart_folders, SmartFolderSelector::None) {
+            reasons.push(ScopeReason::SmartFolders);
+        }
+        if !filters.media.is_all()
             || self.photos.live_photo_mode != crate::types::LivePhotoMode::Both
-            || !matches!(
-                &filters.selection.albums,
-                AlbumSelector::All { excluded } if excluded.is_empty()
-            )
-            || !matches!(filters.selection.smart_folders, SmartFolderSelector::None)
-            || !filters.selection.unfiled
+        {
+            reasons.push(ScopeReason::Excludes);
+        }
+        if filters.skip_created_before.is_some() || filters.skip_created_after.is_some() {
+            reasons.push(ScopeReason::DateRange);
+        }
+        reasons
+    }
+
+    /// True when the resolved selection narrows a sync below a full sweep of
+    /// the selected libraries, so a `--refresh-metadata` repair cannot
+    /// revisit every downloaded asset in scope.
+    pub(crate) fn narrows_enumeration(&self) -> bool {
+        !self.selection_narrowing().is_empty()
+    }
+
+    /// What the backup covers: the selection's narrowing, plus libraries
+    /// left out. A library counts as not selected when the selection leaves
+    /// out the personal library or one of `known_zones`, the libraries kei
+    /// has recorded or resolved; an exclusion that matches no known library
+    /// changes nothing. `unselected_shared` counts photos moved to a Shared
+    /// Library that is not selected; kei learns of a Shared Library it never
+    /// synced only that way.
+    pub(crate) fn backup_scope(&self, unselected_shared: u64, known_zones: &[String]) -> Scope {
+        let mut reasons = self.selection_narrowing();
+        let libraries = &self.filters.selection.libraries;
+        if !libraries.selects_zone(crate::icloud::photos::PRIMARY_ZONE_NAME)
+            || known_zones.iter().any(|zone| !libraries.selects_zone(zone))
+        {
+            reasons.push(ScopeReason::LibraryNotSelected);
+        }
+        if unselected_shared > 0 {
+            reasons.push(ScopeReason::UnselectedSharedLibrary {
+                photos: unselected_shared,
+            });
+        }
+        Scope { reasons }
     }
 }
 
@@ -374,7 +523,7 @@ pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFi
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, CreatedDateFilter, parse_created_date_filter};
+    use super::{Config, CreatedDateFilter, Scope, ScopeReason, parse_created_date_filter};
     use crate::config::input::TomlConfig;
     use crate::config::test_support::{default_globals, default_password, default_sync};
     use chrono::{Local, NaiveDate};
@@ -556,6 +705,93 @@ mod tests {
         )
         .unwrap();
         assert!(cfg.narrows_enumeration());
+    }
+    fn scope_of(text: &str, unselected_shared: u64) -> Scope {
+        scope_with_zones(text, unselected_shared, &[])
+    }
+    fn scope_with_zones(text: &str, unselected_shared: u64, zones: &[&str]) -> Scope {
+        let toml: TomlConfig = toml::from_str(text).unwrap();
+        Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            Some(&toml),
+        )
+        .unwrap()
+        .backup_scope(
+            unselected_shared,
+            &zones
+                .iter()
+                .map(|zone| (*zone).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    }
+    /// The backup scope starts from the same narrowing `--refresh-metadata`
+    /// refuses on, then adds libraries left out.
+    #[test]
+    fn backup_scope_names_each_way_the_selection_leaves_photos_out() {
+        assert_eq!(scope_of("", 0).to_string(), "whole library");
+        assert_eq!(scope_of("", 0).as_str(), "whole_library");
+        assert_eq!(
+            scope_of("[filters]\nalbums = [\"all\"]\nlibraries = [\"all\"]\n", 0).to_string(),
+            "whole library"
+        );
+        for (text, reason) in [
+            ("[filters]\nalbums = [\"Trip\"]\n", ScopeReason::NamedAlbums),
+            ("[filters]\nalbums = [\"none\"]\n", ScopeReason::NamedAlbums),
+            (
+                "[filters]\nalbums = [\"!Trip\"]\n",
+                ScopeReason::AlbumExclusions,
+            ),
+            ("[filters]\nunfiled = false\n", ScopeReason::UnfiledOff),
+            (
+                "[filters]\nsmart_folders = [\"Favorites\"]\n",
+                ScopeReason::SmartFolders,
+            ),
+            ("[filters]\nexclude = ['videos']\n", ScopeReason::Excludes),
+            (
+                "[filters]\nexclude = ['live-photo-videos']\n",
+                ScopeReason::Excludes,
+            ),
+            (
+                "[filters]\nskip_created_after = \"2024-01-01\"\n",
+                ScopeReason::DateRange,
+            ),
+            (
+                "[filters]\nlibraries = [\"shared\"]\n",
+                ScopeReason::LibraryNotSelected,
+            ),
+            (
+                "[filters]\nlibraries = [\"!primary\", \"shared\"]\n",
+                ScopeReason::LibraryNotSelected,
+            ),
+        ] {
+            let scope = scope_of(text, 0);
+            assert_eq!(scope.reasons, [reason], "{text}");
+            assert_eq!(scope.as_str(), "partial", "{text}");
+        }
+        // An exclusion counts only against a library kei knows of.
+        let shared = "SharedSync-A1B2C3D4-0000-0000-0000-000000000000";
+        let excluding = "[filters]\nlibraries = [\"all\", \"!shared\"]\n";
+        assert!(scope_with_zones(excluding, 0, &["PrimarySync"]).is_whole());
+        assert_eq!(
+            scope_with_zones(excluding, 0, &["PrimarySync", shared]).reasons,
+            [ScopeReason::LibraryNotSelected]
+        );
+        assert!(scope_with_zones("[filters]\nlibraries = [\"all\"]\n", 0, &[shared]).is_whole());
+        let scope = scope_of("[filters]\nalbums = [\"Trip\"]\nunfiled = false\n", 12);
+        assert_eq!(
+            scope.to_string(),
+            "partial: named albums, photos outside albums are not saved, a Shared Library that \
+             is not selected holds 12 photos"
+        );
+        assert_eq!(
+            scope
+                .reasons
+                .last()
+                .map(|reason| (reason.as_str(), reason.photos())),
+            Some(("unselected_shared_library", Some(12)))
+        );
     }
     #[test]
     fn narrows_enumeration_true_for_smart_folder_selection() {

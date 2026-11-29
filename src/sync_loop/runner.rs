@@ -286,7 +286,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     let _watch_start = is_watch_mode.then(|| sd_notifier.start_worker(shutdown_token.clone()));
     let (shared_session, _photos_service, libraries) = tokio::select! {
         biased;
-        () = shutdown_token.cancelled() => return Ok(()),
+        () = shutdown_token.cancelled() => return shutdown::stop_result(is_watch_mode || service_mode),
         result = super::session::initialize_libraries(
             auth_result,
             api_retry_config,
@@ -321,6 +321,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         password: &password_provider,
         input_mode,
         systemd: sd_notifier,
+        service_mode,
     })
     .await
 }

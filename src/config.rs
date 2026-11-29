@@ -44,6 +44,8 @@ pub(crate) use resolve::{
     resolve_auth, resolve_library_selector, resolve_media_selection, resolve_metadata,
     resolve_notify_systemd, resolve_path_derivation_fields, unfiled_default,
 };
+#[cfg(test)]
+pub(crate) use runtime::ScopeReason;
 #[expect(
     unused_imports,
     reason = "preserve existing config facade paths and visibility"
@@ -53,4 +55,6 @@ pub use runtime::{
     NotificationConfig, PhotoConfig, ReportConfig, RuntimeConfig, ServerConfig, UiConfig,
     WatchConfig,
 };
-pub(crate) use runtime::{MediaExclusion, MediaKind, MediaSelection, parse_created_date_filter};
+pub(crate) use runtime::{
+    MediaExclusion, MediaKind, MediaSelection, Scope, parse_created_date_filter,
+};

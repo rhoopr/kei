@@ -148,6 +148,12 @@ It clears inherited account, credential and config-path inputs in its child proc
 `just test` runs only the all-feature suite. Existing focused, packaging,
 Docker, service, and live commands remain available individually.
 
+`cargo test FILTER` passes when FILTER matches nothing, so scripted selections
+go through `scripts/require-tests.sh`, which fails with status 2 when a command
+ran no test (a match that is only ignored tests counts as none).
+`just test PATTERN`, `just test scenario NAME`, `just test scenarios` and the
+source-package check use it; `tests/branch_static.rs` keeps them wired in.
+
 ### Commands
 
 ```sh
@@ -217,11 +223,11 @@ wall-clock threshold and does not claim RSS or C++ toolkit allocation coverage.
 Streaming fingerprint checks and markers across the copy-buffer boundary, hole,
 and tail independently verify retained media ranges. A stale approved source
 must preserve the changed source and leave no temporary metadata file.
-`run_pending_heif_metadata_limit_retains_debt_then_recovers_across_reopens`
-checks that a sparse 9 MiB native Exif operation refusal cannot complete an empty metadata
-plan. Two reopened failures preserve retry debt, checksums, hashes and media;
-a changed source stays held until explicit download admission, then recovery
-and two quiet reopens preserve the accepted source and leave no temporary file.
+A metadata-limit refusal is classified by `classify_heif_metadata_limit` and
+its unit test. No sync-level test currently checks that such a refusal keeps
+the copy's metadata owed across reopens; the test that did was removed with
+the previous engine in #1141 ([#1048](https://github.com/rhoopr/kei/issues/1048)
+tracks a replacement).
 `heif_valid_avif_` derives independently encoded AV1 data and properties from the
 public libavif fixture, moves the coded item into `idat` with construction method
 1, and adds 1 MiB/16 MiB sparse `idat` or opaque storage. These valid large-`meta`
@@ -268,10 +274,8 @@ A first sync lists the whole library whatever the date bounds: about six minutes
 
 General live tests read the selectors in `tests/data/live-selection.toml`: albums `none`, unfiled enabled and the primary library. Rust `tests/common/live_selection.rs` and shell `tests/shell/lib.sh` add `[filters].skip_created_before` from `KEI_LIVE_SKIP_CREATED_BEFORE` to each generated config. Set optional `KEI_LIVE_SKIP_CREATED_AFTER` to an inclusive fixed upper capture date when the approved fixture is a closed interval. Missing upper dates retain lower-bound-only selection; empty, malformed or inverted dates fail before live authentication. Rust scenarios may narrow the configured interval but cannot widen it. Both bounds reach shell, cross-zone and release-binary sync configs. No named album, filename or media format is required. The listing step is also the preflight: a filename-only run against a copy of the listed state reports the eligible count and fails on an empty selection without downloading media. It uses isolated config/state paths and can reuse or refresh cached authentication.
 
-Exact content checks use the [bundled corpus](data/README.md). The
-[migration map](data/live-migration.md) names each deterministic replacement
-and the live responsibilities that remain. The separate cross-zone scenario
-still needs its explicit opt-in fixture.
+Exact content checks use the [bundled corpus](data/README.md). The separate
+cross-zone scenario still needs its explicit opt-in fixture.
 
 ## Portability
 

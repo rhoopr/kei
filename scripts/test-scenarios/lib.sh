@@ -23,7 +23,6 @@ run_scenario_test() {
             ;;
     esac
 
-    local listed
     if [[ -n "${scenario_catalog_dir:-}" ]]; then
         # check.sh owns this private cache for one catalog-only validation run.
         local catalog="$scenario_catalog_dir/${target//:/_}"
@@ -33,16 +32,13 @@ run_scenario_test() {
                 return 1
             fi
         fi
-        listed=$(awk -v filter="$filter" '/: test$/ { name=substr($0, 1, length($0)-6); if (index(name, filter)) print }' "$catalog")
-    elif ! listed=$("$cargo_bin" test "${target_args[@]}" "$filter" -- --list); then
-        echo "scenario runner: could not list target=$target filter=$filter" >&2
-        return 1
+        if ! awk -v filter="$filter" '/: test$/ { name=substr($0, 1, length($0)-6); if (index(name, filter)) found=1 } END { exit !found }' "$catalog"; then
+            echo "scenario runner: no tests matched target=$target filter=$filter" >&2
+            return 2
+        fi
+        return 0
     fi
-    if ! grep -q ': test$' <<<"$listed"; then
-        echo "scenario runner: no tests matched target=$target filter=$filter" >&2
-        return 2
-    fi
-
-    [[ -z "${scenario_catalog_dir:-}" ]] || return 0
-    "$cargo_bin" test "${target_args[@]}" "$filter"
+    local scripts_dir
+    scripts_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+    "$scripts_dir/require-tests.sh" "$cargo_bin" test "${target_args[@]}" "$filter"
 }

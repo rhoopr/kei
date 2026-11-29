@@ -135,8 +135,7 @@ kei_check "all files complete after resume"
 kei_check "no .kei-tmp files remain"
 rm -rf "$DIR2"
 
-# Partial failure and exit-code mapping are deterministic fixture/library tests:
-# bundled_partial_failure_recovers_after_restart and
-# classify_exit_error_partial_sync_uses_exit_partial.
+# Partial failure, retry after restart and exit-code mapping are covered by
+# library tests in src/sync_core/tests.rs and src/lib.rs.
 
 kei_check_summary "CONCURRENCY RESULTS"
