@@ -20,7 +20,10 @@ class HardeningTests(unittest.TestCase):
             self.assertEqual(check().returncode, 0)
             for name, old, new, expected in [
                 ("pr.yml", "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803", "actions/checkout@main", "not pinned"),
-                ("pr.yml", "needs: [quality, clippy, smoke]", "needs: [quality, clippy]", "missing qualification guard"),
+                ("pr.yml", "needs: [route, quality, clippy, smoke, platform]", "needs: [route, quality, clippy, smoke]", "missing qualification guard"),
+                ("pr.yml", "run: python3 scripts/ci/routing.py gate", "run: python3 scripts/ci/gate.py quality", "missing qualification guard"),
+                ("pr.yml", "if: needs.route.outputs.platform == 'true'", "if: false", "missing qualification guard"),
+                ("checks.yml", "uses: ./.github/workflows/platform-tests.yml", "uses: ./.github/workflows/missing.yml", "missing reusable workflow"),
                 ("qualification.yml", "service, fuzz, optimized, upgrade]", "service, fuzz, optimized]", "missing qualification guard"),
                 ("qualification.yml", "python3 scripts/qualify-released-upgrade.py --download", "echo skipped upgrade", "missing qualification guard"),
                 ("qualification.yml", "gate.py quality artifacts service fuzz optimized", "gate.py quality artifacts service fuzz", "missing qualification guard"),

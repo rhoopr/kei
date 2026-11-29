@@ -198,13 +198,17 @@ def check_rust_ci(errors: list[str]) -> None:
 
 def check_qualification(errors: list[str]) -> None:
     guards = {
-        "pr.yml": ["needs: [quality, clippy, smoke]", "if: always()", "name: CI",
-                   "python3 scripts/ci/gate.py quality clippy smoke",
+        "pr.yml": ["needs: [route, quality, clippy, smoke, platform]", "if: always()", "name: CI",
+                   "run: python3 scripts/ci/routing.py route", "run: python3 scripts/ci/routing.py gate",
+                   "if: needs.route.outputs.build == 'true'", "if: needs.route.outputs.platform == 'true'",
+                   "uses: ./.github/workflows/platform-tests.yml",
                    "KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}",
                    "run: python3 scripts/ci/attribution.py ci",
                    "PR_BODY: ${{ github.event.pull_request.body }}"],
         "ci.yml": ["  push:\n    branches: [main]", "  workflow_dispatch:",
                    "uses: ./.github/workflows/checks.yml"],
+        "checks.yml": ["  test:\n    uses: ./.github/workflows/platform-tests.yml"],
+        "platform-tests.yml": ["fail-fast: false", "run: cargo test --locked --all-features"],
         "qualification.yml": ["needs: [quality, artifacts, service, fuzz, optimized, upgrade]",
                               "python3 scripts/ci/gate.py quality artifacts service fuzz optimized upgrade",
                               "python3 scripts/qualify-released-upgrade.py --download",
@@ -226,8 +230,8 @@ def check_qualification(errors: list[str]) -> None:
         errors.append("ci.yml: manual dispatch must call checks.yml, not qualification.yml")
     if re.search(r"(?m)^\s*schedule\s*:", workflow_text("qualification.yml")):
         errors.append("qualification.yml: heavy qualification must not run on a schedule")
-    for name in ("pr.yml", "ci.yml", "checks.yml", "qualification.yml", "artifacts.yml",
-                 "nightly.yml", "nightly-health.yml", "daily-wiki.yml"):
+    for name in ("pr.yml", "ci.yml", "checks.yml", "platform-tests.yml", "qualification.yml",
+                 "artifacts.yml", "nightly.yml", "nightly-health.yml", "daily-wiki.yml"):
         text = workflow_text(name)
         if re.search(r"(?:contents|packages): write|push: true|secrets: inherit", text):
             errors.append(f"{name}: qualification must not receive publication credentials")

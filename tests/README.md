@@ -2,7 +2,7 @@
 
 ## Test workflow
 
-Local iteration uses focused tests. Every PR runs the Linux baseline; pushes to main run complete offline and platform tests. Run live
+Local iteration uses focused tests. Every PR runs the Linux baseline, plus macOS and Windows tests when it changes platform-sensitive code; pushes to main run complete offline and platform tests. Run live
 provider and real host-service checks only when relevant and authorized.
 `KEI_FULL_TEST_REAL_SERVICE=1 just release-local` collects the local release
 prerequisites without replaying hosted offline checks. `just full-test` remains

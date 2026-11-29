@@ -41,7 +41,7 @@ must cover interruption, retry, partial completion, and stale configuration.
 1. Fork the repository and create a branch from `main`.
 2. Add focused tests for behavior changes and run the changed command or user flow when practical.
 3. Run focused tests, formatting, and lint checks.
-   Every PR runs the Linux baseline. Main pushes run the complete offline suites, platform tests and copies stress.
+   Every PR runs the Linux baseline, and PRs that change platform-sensitive code also run the macOS and Windows tests. Main pushes run the complete offline suites, platform tests and copies stress.
    Use `just gate` when diagnosing a failure or working without hosted CI.
    The [recipes](justfile) define the commands. See the
    [test entry points](tests/README.md#running) for focused checks.

@@ -24,10 +24,21 @@ class PullRequestTests(unittest.TestCase):
         self.assertRegex(admission, r"(?m)^  group: pr-baseline-\$\{\{ github.event.pull_request.number \}\}$")
         self.assertNotRegex(workflow, r"(?m)^\s+(?:paths(?:-ignore)?|branches(?:-ignore)?|ref):")
         self.assertNotRegex(workflow, r"pull_request\.(?:draft|labels)|CI_LIGHT_PR_ENABLED|ci:full")
-        self.assertEqual(set(re.findall(r"(?m)^  ([\w-]+):$", jobs)), {"quality", "clippy", "smoke", "ci"})
-        for job in ("quality", "clippy", "smoke"):
-            body = re.split(r"(?m)^  [\w-]+:\n", jobs.split(f"  {job}:\n")[1], maxsplit=1)[0]
-            self.assertNotRegex(body, r"(?m)^    needs:", "baseline jobs must start independently")
+        self.assertEqual(set(re.findall(r"(?m)^  ([\w-]+):$", jobs)),
+                         {"route", "quality", "clippy", "smoke", "platform", "ci"})
+        body = {job: re.split(r"(?m)^  [\w-]+:\n", jobs.split(f"  {job}:\n")[1], maxsplit=1)[0]
+                for job in ("route", "quality", "clippy", "smoke", "platform")}
+        # Changed paths select work only through scripts/ci/routing.py, never
+        # trigger filters (the required CI check must always report) or
+        # path lists in the workflow.
+        for job in ("route", "quality"):
+            self.assertNotRegex(body[job], r"(?m)^    (?:needs|if):", f"{job} must start on every PR")
+        for job, output in (("clippy", "build"), ("smoke", "build"), ("platform", "platform")):
+            self.assertRegex(body[job], r"(?m)^    needs: route$")
+            self.assertRegex(body[job], rf"(?m)^    if: needs\.route\.outputs\.{output} == 'true'$")
+        self.assertIn("run: python3 scripts/ci/routing.py route", body["route"])
+        self.assertNotRegex(workflow, r"src/|\.rs\b|Cargo\.(?:toml|lock)|\*\*|\.md\b|hashFiles")
+        self.assertNotIn("  pull_request:", (WORKFLOWS / "platform-tests.yml").read_text())
         for name in ("ci.yml", "checks.yml", "qualification.yml", "artifacts.yml", "service-smoke.yml"):
             self.assertNotIn("  pull_request:", (WORKFLOWS / name).read_text())
 

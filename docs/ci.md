@@ -13,7 +13,13 @@
 
 ## PR baseline
 
-[PR baseline](../.github/workflows/pr.yml) runs the same three Linux jobs in parallel for every PR, including drafts. Paths, labels and repository variables do not select work.
+[PR baseline](../.github/workflows/pr.yml) runs for every PR, including drafts, and again when the description is edited. Its **Route** job compares the PR merge commit with its base and applies the one rule in [`scripts/ci/routing.py`](../scripts/ci/routing.py):
+
+- **Docs-only:** every changed file is Markdown, under `docs/` or `assets/`, or `LICENSE`, and none was deleted. Only Repository checks runs. It holds every check that reads docs today: the safety contract catalog and the CI Python tests. Clippy and Sync safety are skipped.
+- **Platform-sensitive:** the PR changes file publication or replacement (`src/download/file.rs`, `src/download/file/`), `src/fs_util.rs`, `src/sync_core/drain.rs`, a metadata writer (`src/download/metadata.rs`, `src/download/metadata/`, `src/download/heif.rs`, `src/download/heif/`, `src/download/metadata_pass/`), a Rust file with `cfg(windows)`, `cfg(unix)`, `target_os` or `target_family` code before or after the change, any `Cargo.toml`, `Cargo.lock` or `build.rs`, or `.github/workflows/`. The three Linux jobs run, and so does **Platform tests**: the macOS and Windows offline suites from [platform-tests.yml](../.github/workflows/platform-tests.yml), the same jobs pushes to `main` run.
+- **Anything else:** the three Linux jobs.
+
+No trigger filter selects work, so `CI` reports on every PR. Labels and repository variables do not select work either. Clippy, Sync safety and Platform tests start after Route, which only reads two commits.
 
 | Job | What it checks |
 |-----|----------------|
@@ -21,7 +27,7 @@
 | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`. |
 | Sync safety | Two threads in one all-feature library harness run the transfer, checkpoint, bundled sync fixture, asset parsing, destination path, SQLite state/schema, import, filtering and selection groups, plus named safety contracts and a compact copies/reseed fixture. Run `bash scripts/ci/pr-smoke.sh` locally. Each group must contribute a passing test; the original three publication and retry cases must pass by name. |
 
-Branch protection requires `CI`. It passes only when all three jobs succeed for the PR merge commit. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates. Track cold and warm builds and code-changing PRs separately.
+Branch protection requires `CI`. It passes only when Route and every job Route selected succeed for the PR merge commit; a failed or missing Route fails it. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates without platform-sensitive changes. PRs with them also wait for the macOS and Windows suites. Track cold and warm builds, code-changing PRs and platform-routed PRs separately.
 
 ## Broader checks
 
