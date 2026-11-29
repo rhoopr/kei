@@ -268,6 +268,20 @@ pub(crate) fn clean_filename(filename: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(cleaned[..cleaned.floor_char_boundary(MAX_FILENAME_BYTES)].to_string())
 }
 
+/// The key a relative path is compared by when kei chooses a new one: NFC
+/// normalised, then lower-cased. Case-insensitive or normalisation-insensitive
+/// storage (APFS, NTFS, SMB shares) treats two paths with one key as the same
+/// file, so no new path may share a key with a path already taken. Lower case
+/// is what album folders compared by before; it is not full Unicode case
+/// folding (`ß` and `ss` keep different keys).
+pub(crate) fn path_key(path: &str) -> String {
+    const NFC: icu_normalizer::ComposingNormalizerBorrowed<'static> =
+        icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let lower = NFC.normalize(path).to_lowercase();
+    // Lower-casing can leave a string that is not in NFC; normalise again.
+    NFC.normalize(&lower).into_owned()
+}
+
 /// Sanitize a path component (e.g. album name) to prevent path traversal
 /// and invalid directory names.
 ///

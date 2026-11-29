@@ -218,7 +218,7 @@ impl Walk<'_> {
             after.clone_from(&last.name);
             // One transaction per batch. Paths chosen earlier in the batch
             // are not in the state yet, so the batch tracks them itself.
-            let mut taken = HashSet::new();
+            let mut taken = Taken::default();
             let mut plans = Vec::with_capacity(batch.len());
             for asset in batch {
                 let mut unmatched = false;
@@ -379,7 +379,7 @@ async fn plan_asset(
     albums: &Albums,
     smart: &[(String, SmartRule)],
     asset: &DirtyAsset,
-    taken: &mut HashSet<String>,
+    taken: &mut Taken,
 ) -> anyhow::Result<Option<Planned>> {
     let nothing = Planned {
         wanted: Vec::new(),
@@ -477,7 +477,7 @@ async fn plan_asset(
                     )
                     .await?
                 };
-            taken.insert(path.clone());
+            taken.insert(&path);
             wanted.push(WantedFile {
                 rendition: file.rendition.to_owned(),
                 album: placement.key.clone(),
@@ -518,7 +518,7 @@ async fn plan_asset(
             {
                 state.fix_album_folder(album_zone, album, &folder).await?;
             }
-            taken.insert(copy.path.clone());
+            taken.insert(&copy.path);
             wanted.push(WantedFile {
                 rendition: file.rendition.to_owned(),
                 album: placement.key.clone(),
@@ -885,12 +885,14 @@ async fn carried_over(
     ids: [&str; 2],
     rendition: &str,
     relative: &str,
-    taken: &HashSet<String>,
+    taken: &Taken,
 ) -> anyhow::Result<Option<ImportedCopy>> {
     let Some(copy) = state.imported_copy(ids, rendition, relative).await? else {
         return Ok(None);
     };
-    if taken.contains(&copy.path) {
+    // The previous engine chose this path; it keeps it even when another
+    // path already taken shares its key.
+    if taken.paths.contains(&copy.path) {
         return Ok(None);
     }
     Ok(
@@ -901,9 +903,21 @@ async fn carried_over(
     )
 }
 
-/// Pick a free path for a new copy: the derived path, then the asset's
-/// identity suffix, then numbered suffixes. A file already at a candidate
-/// with the expected size is adopted; anything else there is left alone.
+/// Paths chosen earlier in a planning batch, which the state does not hold
+/// yet: as chosen, and by [`paths::path_key`].
+#[derive(Default)]
+struct Taken {
+    paths: HashSet<String>,
+    keys: HashSet<String>,
+}
+
+impl Taken {
+    fn insert(&mut self, path: &str) {
+        self.keys.insert(paths::path_key(path));
+        self.paths.insert(path.to_owned());
+    }
+}
+
 /// What a planned file needs when its preferred path is taken.
 struct Collision<'a> {
     size: u64,
@@ -920,12 +934,18 @@ fn size_suffix_first(config: &CoreConfig, rendition: &str) -> bool {
         && !rendition.starts_with("live_")
 }
 
+/// Pick a free path for a new copy: the derived path, then the collision
+/// suffixes in [`Collision`]'s order. A candidate is free only when no path
+/// taken in this batch, no copy row and no carried-over copy shares its key,
+/// whatever the platform: case- or normalisation-insensitive storage would
+/// give both one file. A file already at a free candidate with the expected
+/// size is adopted; anything else there is left alone.
 async fn choose_path(
     state: &State,
     directory: &Path,
     relative: &str,
     collision: Collision<'_>,
-    taken: &HashSet<String>,
+    taken: &Taken,
 ) -> anyhow::Result<(String, bool)> {
     let Collision {
         size,
@@ -941,12 +961,13 @@ async fn choose_path(
             paths::insert_asset_identity_ordinal_suffix(relative, asset_id, ordinal)
         }));
     for candidate in candidates {
-        // A path a carried-over copy still holds is that copy's, even when a
-        // file of this size is there: its own photo takes it over.
-        if taken.contains(&candidate)
-            || state.path_owner(&candidate).await?.is_some()
-            || state.imported_at(&candidate).await?
-        {
+        // CONTRACT: NEW_PATHS_NEVER_SHARE_A_FOLDED_NAME
+        // Paths already chosen keep their names even when two share a key;
+        // only a new choice must not. A path a carried-over copy still holds
+        // is that copy's, even when a file of this size is there: its own
+        // photo takes it over.
+        let key = paths::path_key(&candidate);
+        if taken.keys.contains(&key) || state.path_key_taken(&key).await? {
             continue;
         }
         match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
@@ -1244,11 +1265,12 @@ impl Albums {
 }
 
 /// How a folder compares with another: its components as they are written
-/// to disk, ignoring case, since many filesystems do.
+/// to disk, by the key new paths are compared by ([`paths::path_key`]),
+/// since many filesystems ignore case and Unicode form.
 fn folder_key(folder: &[String]) -> Vec<String> {
     folder
         .iter()
-        .map(|component| paths::sanitize_path_component(component).to_lowercase())
+        .map(|component| paths::path_key(&paths::sanitize_path_component(component)))
         .collect()
 }
 
@@ -1285,10 +1307,10 @@ fn album_anchor(template: &str) -> Option<Vec<Option<String>>> {
 
 /// Which ` (N)` variant of the album folder `base` holds `path`, with 0 for
 /// `base` itself. The folder is looked for where `anchor` puts it, or
-/// anywhere without one. Names compare ignoring case.
+/// anywhere without one. Names compare by their keys.
 fn ordinal_in(path: &str, base: &[String], anchor: Option<&[Option<String>]>) -> Option<usize> {
     let (parent, _file) = path.rsplit_once('/')?;
-    let dirs: Vec<String> = parent.split('/').map(str::to_lowercase).collect();
+    let dirs: Vec<String> = parent.split('/').map(paths::path_key).collect();
     let base = folder_key(base);
     let (leaf, parents) = base.split_last()?;
     let at = |start: usize| -> Option<usize> {
@@ -1314,7 +1336,7 @@ fn ordinal_in(path: &str, base: &[String], anchor: Option<&[Option<String>]>) ->
             let matches = found.iter().zip(above).all(|(dir, expected)| {
                 expected
                     .as_ref()
-                    .is_none_or(|name| *dir == name.to_lowercase())
+                    .is_none_or(|name| *dir == paths::path_key(name))
             });
             if matches { at(above.len()) } else { None }
         }

@@ -4783,6 +4783,205 @@ async fn albums_with_the_same_name_get_their_own_folders() {
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// #1048: albums whose names differ only by Unicode form, or only by case
+/// as before, never share a folder: storage that ignores either would mix
+/// their copies.
+#[tokio::test]
+async fn albums_whose_names_differ_only_by_unicode_form_or_case_get_their_own_folders() {
+    let h = Harness::new().await;
+    for (album_name, title, master, asset_name, file) in [
+        ("AL1", "Caf\u{e9}", "M1", "A1", "IMG_0001.JPG"),
+        ("AL2", "Cafe\u{301}", "M2", "A2", "IMG_0002.JPG"),
+        ("AL3", "CAF\u{c9}", "M3", "A3", "IMG_0003.JPG"),
+    ] {
+        h.push(album(album_name, title));
+        let record = h.master(master, file, &jpeg(file)).await;
+        h.push(record);
+        h.push(asset(asset_name, master));
+        h.push(member(asset_name, album_name));
+    }
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.shared_album_folders, 0);
+    assert_eq!(
+        album_folders(&h).await,
+        [
+            ("AL1".into(), folder("Caf\u{e9}")),
+            ("AL2".into(), folder("Cafe\u{301} (1)")),
+            ("AL3".into(), folder("CAF\u{c9} (2)")),
+        ]
+    );
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "CAF\u{c9} (2)/IMG_0003.JPG",
+            "Cafe\u{301} (1)/IMG_0002.JPG",
+            "Caf\u{e9}/IMG_0001.JPG",
+        ]
+    );
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// Every saved path's [`paths::path_key`], with how many paths share it.
+fn path_key_counts(root: &Path) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for file in sorted_files(root) {
+        *counts
+            .entry(crate::download::paths::path_key(&file))
+            .or_insert(0) += 1;
+    }
+    counts
+}
+
+/// The path of each copy row, by asset.
+fn row_paths(h: &Harness) -> Vec<(String, String)> {
+    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT asset, path FROM files ORDER BY asset, path")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// #1048: on case- or normalisation-insensitive storage (APFS, NTFS, SMB
+/// shares) two names that differ only by case or Unicode form are one file,
+/// so the second photo was adopted with the first one's bytes or failed every
+/// cycle. On every platform each new photo now gets a path no other path
+/// shares a key with: in one planning batch, and against the saved rows in a
+/// later cycle after a restart.
+#[tokio::test]
+async fn contract_new_paths_never_share_a_folded_name_across_case_and_unicode_form() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.keep_unicode_in_filenames = true);
+    // Each file is six bytes, so the size suffix is `-6`. A JPEG gets the
+    // `.JPG` extension whatever its name had.
+    for (asset_name, master, filename) in [
+        ("A1", "M1", "IMG_0001.JPG"),
+        ("A2", "M2", "img_0001.jpg"),
+        ("A3", "M3", "Caf\u{e9}.jpg"),
+        ("A4", "M4", "Cafe\u{301}.jpg"),
+    ] {
+        let record = h.master(master, filename, &jpeg(asset_name)).await;
+        h.push(record);
+        h.push(asset(asset_name, master));
+    }
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 4);
+    assert_eq!(report.zones[0].drain.adopted, 0);
+    assert_eq!(
+        row_paths(&h),
+        [
+            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
+            ("A2".to_owned(), "2023/img_0001-6.JPG".to_owned()),
+            ("A3".to_owned(), "2023/Caf\u{e9}.JPG".to_owned()),
+            ("A4".to_owned(), "2023/Cafe\u{301}-6.JPG".to_owned()),
+        ]
+    );
+    for (path, tag) in [
+        ("2023/IMG_0001.JPG", "A1"),
+        ("2023/img_0001-6.JPG", "A2"),
+        ("2023/Caf\u{e9}.JPG", "A3"),
+        ("2023/Cafe\u{301}-6.JPG", "A4"),
+    ] {
+        assert_eq!(h.file(path), Some(jpeg(tag)), "{path}");
+    }
+    assert!(path_key_counts(&h.photos()).values().all(|n| *n == 1));
+
+    // A restart, then an unchanged cycle: nothing moves or downloads.
+    let before = snapshot(&h.photos());
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(snapshot(&h.photos()), before);
+
+    // A later photo with a third spelling is planned against the saved rows:
+    // its name and its size suffix are both taken by key.
+    let record = h.master("M5", "Img_0001.Jpg", &jpeg("A5")).await;
+    h.push(record);
+    h.push(asset("A5", "M5"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    let rows = row_paths(&h);
+    let (_, fifth) = rows.iter().find(|(asset, _)| asset == "A5").unwrap();
+    assert!(
+        fifth.starts_with("2023/Img_0001-") && fifth != "2023/Img_0001-6.JPG",
+        "{fifth}"
+    );
+    assert_eq!(h.file(fifth), Some(jpeg("A5")));
+    assert!(path_key_counts(&h.photos()).values().all(|n| *n == 1));
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+/// #1048: an archive saved on case-sensitive storage by an earlier build can
+/// hold two paths that share a key. Paths already chosen never move, so both
+/// keep theirs when their photos are planned again; only a new photo must
+/// avoid the key.
+#[tokio::test]
+async fn saved_paths_that_already_share_a_folded_name_keep_them() {
+    let h = Harness::new().await;
+    for (asset_name, master, filename) in
+        [("A1", "M1", "IMG_0001.JPG"), ("A2", "M2", "img_0001.jpg")]
+    {
+        let record = h.master(master, filename, &jpeg(asset_name)).await;
+        h.push(record);
+        h.push(asset(asset_name, master));
+    }
+    assert!(h.run().await.complete());
+    // Give A2 the path an earlier build chose for it, as that build saved it.
+    std::fs::rename(
+        h.photos().join("2023/img_0001-6.JPG"),
+        h.photos().join("2023/img_0001.JPG"),
+    )
+    .unwrap();
+    {
+        let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+        db.execute(
+            "UPDATE files SET path = '2023/img_0001.JPG', path_key = '2023/img_0001.jpg'
+             WHERE asset = 'A2'",
+            [],
+        )
+        .unwrap();
+        // Every photo is planned again, as after a config change.
+        db.execute("UPDATE assets SET dirty = 1", []).unwrap();
+    }
+    let saved = snapshot(&h.photos());
+
+    // A third photo with the same name arrives.
+    let record = h.master("M3", "IMG_0001.JPG", &jpeg("A3")).await;
+    h.push(record);
+    h.push(asset("A3", "M3"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(report.zones[0].drain.adopted, 0);
+    let rows = row_paths(&h);
+    assert_eq!(rows[0], ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()));
+    assert_eq!(rows[1], ("A2".to_owned(), "2023/img_0001.JPG".to_owned()));
+    let third = &rows[2].1;
+    assert_eq!(h.file(third), Some(jpeg("A3")));
+    let after = snapshot(&h.photos());
+    for (path, entry) in &saved {
+        assert_eq!(after.get(path), Some(entry), "{path}");
+    }
+    let keys = path_key_counts(&h.photos());
+    assert_eq!(keys.get("2023/img_0001.jpg"), Some(&2));
+    assert_eq!(keys.get(&crate::download::paths::path_key(third)), Some(&1));
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(snapshot(&h.photos()), after);
+    assert_eq!(row_paths(&h), rows);
+}
+
 /// #1146: after an upgrade, each album with a shared name keeps the folder
 /// the previous release saved its copies in, even when the record-name
 /// order would give it another.

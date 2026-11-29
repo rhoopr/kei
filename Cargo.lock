@@ -1477,6 +1477,7 @@ dependencies = [
  "fs4",
  "futures-util",
  "http",
+ "icu_normalizer",
  "indicatif",
  "keyring",
  "libc",
