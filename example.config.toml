@@ -100,7 +100,9 @@ threads = 10
 # Partial downloads end in .kei-tmp next to their destination until they are
 # verified. Exclude *.kei-tmp in tools that watch the download folder. A failed
 # download is retried 3 times in a row, then again on later syncs. Neither is
-# configurable.
+# configurable. If kei is stopped while writing metadata into a photo, a
+# full-size .kei-metadata-<number>-<number>.kei-tmp copy can stay beside it;
+# it is safe to delete while kei is not running.
 
 [filters]
 # Option: filters.libraries

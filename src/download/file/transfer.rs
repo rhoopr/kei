@@ -537,6 +537,7 @@ async fn attempt_download_with_publication<C: DownloadClient>(
             }
             file.write_all(&chunk).await?;
             bytes_written += chunk.len() as u64;
+            crate::kill_point::reached("download-body-partly-written");
         }
         Ok(())
     }

@@ -26,6 +26,7 @@ tests/
   data/               media fixtures (see "Media fixtures" below)
   cli.rs                       argument parsing and help output
   behavioral.rs                offline end-to-end behavior (pre-seeded DB, real binary)
+  kill_recovery.rs             real `kei sync` killed at named points, then run again (__test_kill_points feature)
   branch_static.rs             offline packaging, migration, and tooling checks
   sync.rs                      live sync flow against iCloud (#[ignore] live tests)
   state_auth.rs                live status / reset / verify / import commands
@@ -44,6 +45,7 @@ tests/
 | `cargo test --lib` | no | `just test fast` |
 | `cargo test --test cli` | no | `just test fast` |
 | `cargo test --test behavioral` | no | `just test fast` |
+| `cargo test --features __test_kill_points --test kill_recovery` | no | `just test`, `just gate`, the PR baseline |
 | `cargo test --test branch_static` | no | `just test offline`, selected scenario slices |
 | `cargo test --all-features --test sync -- --ignored --test-threads=1` | yes | `just test live` |
 | `cargo test --all-features --test state_auth -- --ignored --test-threads=1` | yes | `just test live` |
@@ -92,7 +94,15 @@ full set with `just test scenarios`.
 
 `cargo test --lib sync_core::` drives whole cycles of the sync engine. `src/sync_core/tests.rs` serves a fake zone change feed, record lookups and smart-folder queries through `PhotosSession`, and file bytes from a local HTTP server. Each run opens the real state file again, so restart behavior is part of every test. Tests check files on disk, state rows and quiet later cycles: a first full listing, a new photo that needs only its own work, resuming an interrupted listing, a rejected sync position, an expired URL, replacement only of untouched files, stable album paths, departed copies that stay, photos waiting for their master, adoption of existing files, Shared Library stand-ins, smart folders, date ranges, the upgrade from a previous release's state, confirmed damage, and a download folder that is missing or emptied while saved copies are recorded there, and files sync found in place or read-only copies that are kept until the user hands them over (#1048).
 
-`metadata_pass` checks the opt-in metadata pass: embedded writes after download that later cycles leave alone until iCloud changes the photo, sidecars with album names, locally edited copies left untouched, and kei's own bytes recognised after a crash between publication and recording. `a_replacement_published_before_a_crash_is_not_downloaded_again` checks the same receipt for downloads.
+`metadata_pass` checks the opt-in metadata pass: embedded writes after download that later cycles leave alone until iCloud changes the photo, sidecars with album names, locally edited copies left untouched, and kei's own bytes recognised after a simulated crash between publication and recording. `a_replacement_published_before_a_simulated_crash_is_not_downloaded_again` checks the same receipt for downloads. Tests with "simulated" in their name write the receipt and the file directly instead of stopping a process; the process-kill tests below stop the real binary.
+
+`the_media_corpus_is_saved_byte_for_byte_then_stays_quiet` serves the 13 files of the [media corpus](data/README.md) as iCloud masters, the Live Photo as one still-and-motion pair, and saves them through the real planning, download and publication path. Every saved file must match its manifest SHA-256 and the hash kei recorded, and a cycle on the reopened state downloads nothing.
+
+The user guarantees in the [contract catalog](../docs/architecture.md#user-guarantees) each have a `contract_…` test. `contract_failed_copy_never_blocks_others_due_failures_and_new_work_share_a_cycle` keeps more failing copies than one page of the work queue and checks that every due failure is tried in the same cycle as new photos and new versions, and that a failure waiting out its backoff holds nothing up.
+
+## Process-kill recovery
+
+`cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud. A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted. The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. At the chosen point kei writes a marker file and stops; the test then kills it with SIGKILL on Unix or TerminateProcess on Windows, runs `kei sync` again normally and checks the files, the state rows, temporary files and an unchanged repeat run. Without the feature the target is not built and the points compile to nothing. The PR baseline runs it on Linux through `scripts/ci/pr-smoke.sh`. The complete offline suite (`cargo test --all-features`) runs it on Linux, macOS and Windows for pushes to main, and on macOS and Windows for PRs with platform-sensitive changes.
 
 `icloudpd_layout` stages libraries with icloudpd's own fixture names and sizes and runs the adopt-only cycle `import-existing` uses. A divergence from icloudpd's layout leaves a copy owed. Collisions under the default policy get `<stem>-<size><ext>` first, as icloudpd and earlier kei did.
 

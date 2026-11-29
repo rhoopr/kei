@@ -36,6 +36,7 @@ mod download;
 mod fs_util;
 mod health;
 mod icloud;
+mod kill_point;
 mod metrics;
 mod notifications;
 mod password;

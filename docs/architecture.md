@@ -74,6 +74,18 @@ Stable IDs connect safety rules to production owners and focused tests.
 | `XMP_GPS_ACCURACY_REQUIRES_MATCHING_LOCATION` | `src/download/metadata_pass/mod.rs` | A sidecar carries native horizontal accuracy only when the file's coordinates equal iCloud's and the file still holds the bytes kei downloaded. |
 | `XMP_SIDECAR_REWRITE_REQUIRES_STABLE_INPUT` | `src/download/metadata/sidecar.rs` | An existing XMP sidecar is replaced only when it parses and its bytes still match the writer's initial read. |
 
+### User guarantees
+
+These IDs name what a user can rely on across cycles, restarts and upgrades. Each has a test that drives the real cycle; the `contract_…_killed_…` tests in `tests/kill_recovery.rs` also kill the real `kei sync` process at named points and run it again (see [the sync core](sync-core.md#delivery)).
+
+| Contract | Owner | Required behavior |
+|----------|-------|-------------------|
+| `UPGRADE_KEEPS_SAVED_COPIES` | `src/sync_core/upgrade.rs` | An upgrade carries over every copy the previous state recorded whose file is still in place. The first cycle after it downloads none of them again and changes none of their files. |
+| `RESTART_RESUMES_OWED_WORK` | `src/sync_core/state.rs` | A copy stops being owed only after its file was verified, published and its folder synced. A run that stops or is killed at any point leaves the rest owed, the next run finishes it without a partial file at a final path, and the run after that downloads nothing. A listing resumes from its last saved page. |
+| `FAILED_COPY_NEVER_BLOCKS_OTHERS` | `src/sync_core/state.rs` | A copy that keeps failing never stops other copies from downloading in the same cycle. Failed copies whose retry time has come are tried in the same cycle as new work, and no copy waits behind a backlog of failures. |
+| `REPEAT_CYCLE_IS_QUIET` | `src/sync_core/plan.rs` | With nothing changed in iCloud or in the settings, a cycle reads the feed from its saved position, plans nothing, looks nothing up and downloads nothing. |
+| `METADATA_COMPLETES_AFTER_RESTART` | `src/sync_core/state.rs` | A copy's metadata stays owed until it is recorded as written or refused. After a restart kei recognises its own published rewrite from the receipt, never takes it for a local edit, and finishes the write. |
+
 ## Maintaining this guide
 
 Update the existing owner, flow, or invariant when its meaning changes. Keep the contract IDs in this file: `scripts/check-contracts` checks them against production owners and tests. Put engine mechanics in [the sync core](sync-core.md), operator procedures in the relevant guide, and release history in the release notes.

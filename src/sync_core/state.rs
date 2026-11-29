@@ -1248,6 +1248,10 @@ impl State {
     }
 
     /// Wanted copies that still need work, in id order after `after`.
+    // CONTRACT: FAILED_COPY_NEVER_BLOCKS_OTHERS
+    // Failed copies whose retry time has come share one id-ordered queue
+    // with new work, and the drain reads it page by page to the end, so a
+    // backlog of failures never holds up other copies in a cycle.
     pub(crate) async fn work(
         &self,
         zone: &str,
@@ -1290,6 +1294,10 @@ impl State {
         .await
     }
 
+    // CONTRACT: RESTART_RESUMES_OWED_WORK
+    // A copy stops being owed only here, after its file was verified,
+    // published and its folder synced. Until then its row stays pending or
+    // failed, so a stopped or killed run leaves the work for the next one.
     pub(crate) async fn mark_done(&self, id: i64, sha256: &str) -> anyhow::Result<()> {
         let sha256 = sha256.to_owned();
         self.with(move |conn| {
@@ -2410,6 +2418,11 @@ impl State {
     }
 
     /// Saved copies whose metadata may be stale, in id order after `after`.
+    // CONTRACT: METADATA_COMPLETES_AFTER_RESTART
+    // A copy stays here (`meta_dirty = 1`) until its metadata is recorded as
+    // written or refused, so an interrupted pass resumes next cycle, and its
+    // receipt (`pending_sha`) identifies a rewrite kei published but did not
+    // record.
     pub(crate) async fn metadata_work(
         &self,
         zone: &str,

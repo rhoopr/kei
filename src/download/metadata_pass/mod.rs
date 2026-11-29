@@ -430,6 +430,7 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
                 tracing::warn!(path = %path.display(), error = %error, "Could not sync the folder after a metadata write");
                 return Outcome::Failed;
             }
+            crate::kill_point::reached("embedded-published-before-recorded");
             Outcome::Written(super::core_io::hex(&output.sha256))
         }
         Ok(Err(error)) => {

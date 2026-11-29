@@ -242,6 +242,7 @@ async fn visit(
                 state
                     .set_pending(row.id, &output, Some(fields.clone()))
                     .await?;
+                crate::kill_point::reached("metadata-receipt-written");
                 match writers::publish_embed(&path, prepared).await {
                     Outcome::Written(installed) => written = Some((installed, fields)),
                     Outcome::Changed => {

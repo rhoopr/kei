@@ -55,6 +55,10 @@ pub(crate) struct ImportReport {
 
 /// Build and validate new state from `legacy` when `target` does not exist
 /// yet. Returns `None` when there is nothing to upgrade.
+// CONTRACT: UPGRADE_KEEPS_SAVED_COPIES
+// Every copy the previous state recorded whose file is still in place is
+// carried over, so the first cycle after an upgrade takes it over without
+// downloading it again or changing the file.
 pub(crate) async fn prepare(
     legacy: &Path,
     target: &Path,
