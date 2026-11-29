@@ -4715,6 +4715,179 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), before);
     }
 
+    #[tokio::test]
+    async fn metadata_less_png_gets_embedded_metadata_and_sidecar_then_stays_quiet() {
+        fn png_metadata(config: &mut CoreConfig) {
+            let fields =
+                MetadataFlags::CAPTURE_DATE | MetadataFlags::LOCATION | MetadataFlags::RATING;
+            config.metadata = Some(Settings {
+                embed: fields,
+                sidecar: fields,
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(png_metadata);
+        let original = std::fs::read("assets/logo3.png").unwrap();
+        assert!(
+            !original
+                .windows(b"eXIf".len())
+                .any(|value| value == b"eXIf"),
+            "fixture must not have native EXIF"
+        );
+        let mut master = h.master("M1", "IMG_0001.PNG", &original).await;
+        master["fields"]["itemType"] = json!({"value": "public.png"});
+        master["fields"]["resOriginalFileType"] = json!({"value": "public.png"});
+        h.push(master);
+        h.push(located("A1", "M1"));
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].metadata.failed, 0, "{first:?}");
+        assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
+        let relative = "2023/IMG_0001.PNG";
+        let rewritten = h.file(relative).unwrap();
+        assert_ne!(rewritten, original);
+        let probe = crate::download::metadata::probe_exif(&h.photos().join(relative)).unwrap();
+        assert!(probe.datetime_original.is_some());
+        assert!(probe.has_gps);
+        let sidecar = String::from_utf8(h.file(&format!("{relative}.xmp")).unwrap()).unwrap();
+        assert!(sidecar.contains("DateTimeOriginal"), "{sidecar}");
+        assert!(sidecar.contains("GPSLatitude"), "{sidecar}");
+        assert!(
+            h.state()
+                .await
+                .metadata_work("PrimarySync", 0, 1)
+                .await
+                .unwrap()
+                .is_empty(),
+            "successful metadata must clear dirty state"
+        );
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+
+        h.push(favorite("A1", "M1", false));
+        let cleared = h.run().await;
+        assert!(cleared.complete(), "{cleared:?}");
+        assert_eq!(cleared.zones[0].metadata.failed, 0, "{cleared:?}");
+        assert_eq!(cleared.zones[0].metadata.written, 1, "{cleared:?}");
+        let cleared_bytes = h.file(relative).unwrap();
+        let mut embedded = xmp_toolkit::XmpFile::new().unwrap();
+        embedded
+            .open_file(
+                h.photos().join(relative),
+                xmp_toolkit::OpenFileOptions::default().for_read(),
+            )
+            .unwrap();
+        assert!(
+            embedded
+                .xmp()
+                .unwrap()
+                .property(xmp_toolkit::xmp_ns::XMP, "Rating")
+                .is_none()
+        );
+        let sidecar = std::fs::read_to_string(h.photos().join(format!("{relative}.xmp"))).unwrap();
+        let sidecar = sidecar.parse::<xmp_toolkit::XmpMeta>().unwrap();
+        assert!(
+            sidecar
+                .property(xmp_toolkit::xmp_ns::XMP, "Rating")
+                .is_none(),
+            "{sidecar}"
+        );
+
+        let cleared_files = snapshot(&h.photos());
+        let quiet_after_clear = h.run().await;
+        assert_eq!(
+            quiet_after_clear.zones[0].metadata,
+            Default::default(),
+            "{quiet_after_clear:?}"
+        );
+        assert_eq!(snapshot(&h.photos()), cleared_files);
+        assert_eq!(h.file(relative).unwrap(), cleared_bytes);
+    }
+
+    #[tokio::test]
+    async fn png_readback_mismatch_is_refused_once_for_unchanged_input() {
+        fn png_rating(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::RATING,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        fn mismatch() -> crate::download::metadata::ToolkitWriteHook {
+            Box::new(|_destination, temp| {
+                let mut file = xmp_toolkit::XmpFile::new().unwrap();
+                file.open_file(
+                    temp,
+                    xmp_toolkit::OpenFileOptions::default()
+                        .for_update()
+                        .use_smart_handler(),
+                )
+                .unwrap();
+                let mut meta = file.xmp().unwrap().clone();
+                meta.set_property_i32(
+                    xmp_toolkit::xmp_ns::XMP,
+                    "Rating",
+                    &xmp_toolkit::XmpValue::new(4),
+                )
+                .unwrap();
+                file.put_xmp(&meta).unwrap();
+                file.try_close().unwrap();
+            })
+        }
+
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(png_rating);
+        let original = std::fs::read("assets/logo3.png").unwrap();
+        let mut master = h.master("M1", "IMG_0001.PNG", &original).await;
+        master["fields"]["itemType"] = json!({"value": "public.png"});
+        master["fields"]["resOriginalFileType"] = json!({"value": "public.png"});
+        h.push(master);
+        h.push(favorite("A1", "M1", true));
+        let relative = "2023/IMG_0001.PNG";
+        let destination = h.photos().join(relative);
+        crate::download::metadata::after_toolkit_write(&destination, mismatch());
+
+        let refused = h.run().await;
+        assert_eq!(refused.zones[0].metadata.failed, 1, "{refused:?}");
+        assert_eq!(refused.zones[0].metadata.written, 0, "{refused:?}");
+        assert_eq!(h.file(relative).unwrap(), original);
+        let backlog = |owed, refused| crate::sync_core::state::MetadataBacklog { owed, refused };
+        assert_eq!(
+            super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
+                .await
+                .unwrap(),
+            backlog(0, 1)
+        );
+
+        crate::download::metadata::after_toolkit_write(&destination, mismatch());
+        let unchanged = h.run().await;
+        assert_eq!(unchanged.zones[0].metadata.failed, 1, "{unchanged:?}");
+        assert_eq!(unchanged.zones[0].metadata.written, 0, "{unchanged:?}");
+        assert!(
+            crate::download::metadata::take_after_toolkit_write(&destination),
+            "the lasting refusal must not run the toolkit again"
+        );
+        assert_eq!(h.file(relative).unwrap(), original);
+        assert!(
+            std::fs::read_dir(destination.parent().unwrap())
+                .unwrap()
+                .map(Result::unwrap)
+                .all(|entry| !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".kei-metadata-")),
+            "the refused rewrite must clean its temporary file"
+        );
+    }
+
     fn located(name: &str, master: &str) -> Value {
         with_fields(
             favorite(name, master, true),

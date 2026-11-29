@@ -109,7 +109,7 @@ filename: `IMG_0001.HEIC.xmp`.
 | --- | --- | --- | --- |
 | JPEG, TIFF | XMP Toolkit | XMP packet | Reconciles matching native EXIF and IPTC fields |
 | JPEG, TIFF without `xmp` | little_exif | No XMP | Native EXIF date, offset, GPS, description, rating and orientation |
-| PNG | XMP Toolkit | XMP text chunk | None checked |
+| PNG | XMP Toolkit | XMP text chunk | Every non-XMP chunk is compared byte for byte; trailing data after `IEND`, duplicate XMP chunks and an unreadable XMP packet refuse the embed but keep the sidecar |
 | HEIC, HEIF, AVIF | kei's item writer | XMP item of the primary image | Native Exif capture time only under capture repair; every other item is checked byte for byte |
 | MOV | XMP Toolkit | `moov/udta/XMP_` | May move `moov` to the end of the file; `Cr8r` and `cprt` follow `xmp:CreatorTool` and `dc:rights` |
 | MP4 | XMP Toolkit | Top-level XMP `uuid` box | May move `moov` to the end of the file |
@@ -117,9 +117,10 @@ filename: `IMG_0001.HEIC.xmp`.
 
 Formats are recognised by their first bytes before their extension, except
 that raw extensions always mean sidecar only, even though those files are TIFF
-inside. Movie rewrites are compared with the original before publication;
-anything outside the changes listed above refuses the write and keeps the
-original (see [metadata write boundaries](architecture/metadata.md#movie-preparation)).
+inside. PNG and movie rewrites are compared with the original before
+publication; anything outside the changes listed above refuses the write and
+keeps the original (see [metadata write
+boundaries](architecture/metadata.md#movie-preparation)).
 QuickTime text items such as `©nam` and Apple's `mdta` metadata are left as they
 are.
 

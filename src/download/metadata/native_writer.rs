@@ -78,7 +78,7 @@ pub(super) fn prepare_metadata_native<'a>(
 
     let mut metadata = match Metadata::new_from_vec(&input, file_type) {
         Ok(metadata) => metadata,
-        Err(e) if e.to_string().contains("No EXIF data found") => Metadata::new(),
+        Err(e) if super::is_missing_native_metadata(&e) => Metadata::new(),
         Err(e) => {
             return Err(e).with_context(|| format!("Could not read EXIF from {}", path.display()));
         }
