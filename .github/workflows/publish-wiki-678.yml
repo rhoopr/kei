@@ -1,0 +1,166 @@
+# One-off: publish the #678 wiki edits. Delete this branch after it runs.
+name: Publish wiki edits for #678
+
+on:
+  push:
+    branches: [work/funny-archimedes-712lu4]
+    paths: [.github/workflows/publish-wiki-678.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-wiki-678
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'rhoopr/kei'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Apply the patch to the wiki and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/wiki.patch" <<'WIKI_PATCH_EOF'
+          From 854859c364bb6f9dc96b6d1d2d4891a1230ce963 Mon Sep 17 00:00:00 2001
+          From: Rob Hooper <github@rwh.dev>
+          Date: Sun, 29 Nov 2026 20:12:02 +0000
+          Subject: [PATCH] Stop recommending --password and ICLOUD_PASSWORD
+
+          Credentials, Docker, Configuration and the --password page no longer
+          suggest ICLOUD_PASSWORD or show it in Compose examples. Both inputs still
+          work and stay documented, marked as not recommended, with the credential
+          store, a password file or a password command as the alternatives.
+
+          Refs rhoopr/kei#678
+          ---
+           "CLI\342\200\221password.md" |  5 ++---
+           Configuration.md             |  2 +-
+           Credentials.md               | 16 ++++++----------
+           Docker.md                    |  7 +------
+           4 files changed, 10 insertions(+), 20 deletions(-)
+
+          diff --git "a/CLI\342\200\221password.md" "b/CLI\342\200\221password.md"
+          index 375c7ea..4abd4f8 100644
+          --- "a/CLI\342\200\221password.md"
+          +++ "b/CLI\342\200\221password.md"
+          @@ -1,12 +1,11 @@
+           # `--password` / `-p`
+           
+          -Provide the iCloud password for this process.
+          +Provide the iCloud password for this process. Not recommended: the password shows in process listings and shell history. Use `kei password set`, [`--password-file`](CLI‑password-file) or [`--password-command`](CLI‑password-command) instead.
+           
+           ## Usage
+           
+           ```sh
+           kei sync -p 'my-password'
+          -ICLOUD_PASSWORD='my-password' kei sync
+           ```
+           
+           ## Details
+          @@ -18,7 +17,7 @@ ICLOUD_PASSWORD='my-password' kei sync
+           
+           If no password source is set and no stored credential is available, kei prompts interactively.
+           
+          -Passing passwords as command-line arguments can expose them in shell history and process listings. Prefer `ICLOUD_PASSWORD`, [`--password-file`](CLI‑password-file), [`--password-command`](CLI‑password-command), or `kei password set`.
+          +Passing passwords as command-line arguments can expose them in shell history and process listings. `ICLOUD_PASSWORD` avoids those but shows in `docker inspect` and in the environment of the shell or service that sets it. Prefer `kei password set`, [`--password-file`](CLI‑password-file) or [`--password-command`](CLI‑password-command).
+           
+           Passwords are redacted from logs and debug output. The `ICLOUD_PASSWORD` environment variable is cleared from the process after reading.
+           
+          diff --git a/Configuration.md b/Configuration.md
+          index 43a9309..aa1358b 100644
+          --- a/Configuration.md
+          +++ b/Configuration.md
+          @@ -102,7 +102,7 @@ Every field is optional unless a command needs it. `sync` and `import-existing`
+           | `ui.progress_bar` | `true` | `true`, `false` | Durable progress-bar preference. `--no-progress-bar` can still disable it for one run. |
+           | `import.strict` | `false` | `true`, `false` | During import-existing, verifies a cloud prefix before adopting same-name, same-size files. |
+           
+          -Plaintext `[auth].password` is not supported. Use `kei password set`, `[auth].password_file`, `[auth].password_command`, or `ICLOUD_PASSWORD` for automation.
+          +Plaintext `[auth].password` is not supported. Use `kei password set`, or for unattended runs `[auth].password_file` or `[auth].password_command`.
+           
+           ## One-run flags
+           
+          diff --git a/Credentials.md b/Credentials.md
+          index a6bf156..8bf790f 100644
+          --- a/Credentials.md
+          +++ b/Credentials.md
+          @@ -8,7 +8,7 @@ These are checked in order. The first one that provides a value wins.
+           
+           | Source | Flag / env var | When it's evaluated |
+           |--------|---------------|---------------------|
+          -| CLI flag | `--password` or `ICLOUD_PASSWORD` | Once at startup |
+          +| Direct input (not recommended) | `--password` or `ICLOUD_PASSWORD` | Once at startup |
+           | File | `--password-file` | Each auth attempt |
+           | Command (Unix only; unsupported on native Windows) | `--password-command` | Each auth attempt |
+           | Credential store | `--save-password` or `password set` | Each auth attempt |
+          @@ -82,12 +82,7 @@ secrets:
+               file: ./icloud_password.txt
+           ```
+           
+          -**Environment variable** (least secure - visible in `docker inspect`)
+          -
+          -```yaml
+          -environment:
+          -  - ICLOUD_PASSWORD=${ICLOUD_PASSWORD}
+          -```
+          +**Not recommended: environment variable.** kei still reads `ICLOUD_PASSWORD`, but don't put the password in the Compose `environment:` section. Anyone who can run `docker inspect` on the host can read it there. Use the credential store or a Docker secret instead.
+           
+           ## Recommendations
+           
+          @@ -105,7 +100,7 @@ Regardless of source, passwords are handled as `SecretString` values internally.
+           
+           Redaction also covers passwords that are split across adjacent log writes. If a password file is missing or secure at startup and later becomes readable but too permissive, kei still warns at the time it can inspect the file.
+           
+          -Plaintext `[auth].password` is not supported. Use `kei password set`, `[auth].password_file`, `[auth].password_command`, or `ICLOUD_PASSWORD` for automation.
+          +Plaintext `[auth].password` is not supported. Use `kei password set`, or for unattended runs `[auth].password_file` or `[auth].password_command`.
+           
+           ## Set a stored password without a terminal
+           
+          @@ -115,8 +110,9 @@ kei password --password-command 'op read op://vault/icloud/password' set
+           ```
+           
+           Choose one source. Without a usable source, headless `password set` fails before
+          -prompting. Prefer the credential store, file, or command over direct password
+          -arguments. Direct password inputs remain supported; #678 has not removed them.
+          +prompting. `--password` and `ICLOUD_PASSWORD` still work, but they expose the
+          +password in process listings, shell history or `docker inspect`. Use the
+          +credential store, a password file or a password command instead.
+           
+           ## Related
+           
+          diff --git a/Docker.md b/Docker.md
+          index 3f2b418..c555510 100644
+          --- a/Docker.md
+          +++ b/Docker.md
+          @@ -100,12 +100,7 @@ secrets:
+           
+           ### Environment variable
+           
+          -```yaml
+          -environment:
+          -  - ICLOUD_PASSWORD=${ICLOUD_PASSWORD}
+          -```
+          -
+          -This is the least private option because `docker inspect` can show env vars.
+          +Not recommended. kei still reads `ICLOUD_PASSWORD`, but anyone who can run `docker inspect` on the host can read environment variables. Use a [stored credential](#stored-credential) or a [Docker secret](#docker-secret) instead.
+           
+           ## First login and 2FA
+           
+          -- 
+          2.43.0
+          WIKI_PATCH_EOF
+          git clone --quiet "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+          cd "$RUNNER_TEMP/wiki"
+          subject='Stop recommending --password and ICLOUD_PASSWORD'
+          if git log --format=%s -n 50 | grep -qxF "$subject"; then
+            echo "Wiki already has this commit; nothing to do."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git am "$RUNNER_TEMP/wiki.patch"
+          git show --stat --format='%H %an: %s' HEAD
+          git push origin HEAD
