@@ -230,19 +230,19 @@ fn backup_line(
     }
     if completeness.needs_you > 0 {
         reasons.push(format!(
-            "{} from a newer iCloud version {}",
-            count_phrase(completeness.needs_you, "copy kept", "copies kept"),
+            "{} kept until you act while iCloud has a newer version or edit of {}",
+            count_phrase(completeness.needs_you, "copy is", "copies are"),
             if completeness.needs_you == 1 {
-                "needs you"
+                "it"
             } else {
-                "need you"
+                "them"
             }
         ));
     }
     if reasons.is_empty() {
         backup_record(
-            "last sync completed and no copy is recorded as owed, failed or kept from a newer \
-             iCloud version",
+            "last sync completed and no copy is recorded as owed, failed or kept from an iCloud \
+             update",
         )
     } else {
         backup_record(&reasons.join("; "))

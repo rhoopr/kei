@@ -117,7 +117,7 @@ fn status_reports_backup_counts_and_lists_each_section() {
     );
 }
 
-/// A copy kept from a newer iCloud version makes the backup record
+/// A copy kept from an iCloud update makes the backup record
 /// incomplete; a saved copy whose embedded metadata was held does not, but
 /// both are counted as needing you (#1048).
 #[test]
@@ -149,8 +149,8 @@ fn status_names_copies_kept_from_a_newer_version_in_the_backup_record() {
         "Locally modified: 0",
         "Not written by kei; needs you: 1",
         "Read-only; needs you: 1",
-        "Backup record: last sync status is incomplete; 1 copy kept from a newer iCloud \
-         version needs you\n",
+        "Backup record: last sync status is incomplete; 1 copy is kept until you act while \
+         iCloud has a newer version or edit of it\n",
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
     }

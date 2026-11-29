@@ -4795,7 +4795,7 @@ mod metadata_pass {
         assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
     }
 
-    /// #1048: a copy kept from a newer iCloud version leaves the backup
+    /// #1048: a copy kept from an iCloud update leaves the backup
     /// incomplete with `needs_you`, and the recorded run follows. A copy
     /// whose embedded metadata was held stays complete: metadata never
     /// affects the backup. Neither is a failure. Handing the copy over and
@@ -7734,7 +7734,7 @@ async fn held(h: &Harness) -> state::HeldCopies {
 }
 
 /// A later cycle does nothing for a copy kept as it is. `needs_you` copies
-/// kept from a newer version still leave the backup incomplete.
+/// kept from an iCloud update still leave the backup incomplete.
 async fn assert_quiet(h: &Harness, needs_you: u64) {
     let media = media_requests(h).await;
     h.take_lookups();

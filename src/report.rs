@@ -10,6 +10,12 @@
 //! failed or a library could not be read) or `interrupted`. `backup` is
 //! `complete` or `incomplete`, with `backup_reasons` saying what is left;
 //! it is complete exactly when the cycle's `runs.outcome` is `complete`.
+//! Two fields share the name `needs_you`: the top-level `needs_you` object
+//! counts every copy kept until the user acts, as `not_written_by_kei` and
+//! `read_only`, including copies whose only held change is a metadata
+//! write. The `backup_reasons` entry `needs_you` counts only copies kept
+//! from an iCloud update (a newer version, or an edit taking over the plain
+//! filename); those alone leave the backup incomplete.
 //! `scope` is `whole_library` or `partial`, with `scope_reasons`.
 //! `metadata` appears when a metadata output is enabled.
 //!

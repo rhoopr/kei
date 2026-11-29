@@ -235,8 +235,9 @@ impl CycleReport {
 
     /// The backup is complete when the cycle ran to the end, every zone
     /// finished its listing without an error and is not waiting on iCloud's
-    /// index, and no wanted copy is owed, failed or kept from a newer iCloud
-    /// version until the user acts. A copy whose metadata rewrite was held
+    /// index, and no wanted copy is owed, failed or kept from an iCloud
+    /// update (a newer version, or an edit that would take over its plain
+    /// filename with `edited_as_primary`) until the user acts. A copy whose metadata rewrite was held
     /// does not count: metadata never affects completeness. A held copy is
     /// not a failure either, so the exit status ignores it.
     pub(crate) fn backup(&self) -> Backup {

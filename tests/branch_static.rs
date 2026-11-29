@@ -3706,8 +3706,8 @@ fn docker_visible_commands() -> Vec<String> {
 }
 
 /// docs/sync-core.md "Budget" caps the sync core, tests included, at a line
-/// count. Every `.rs` file under `src/sync_core/` counts, as `wc -l` counts
-/// lines. Raising the budget means editing that section, with the reasons.
+/// count. Every `.rs` file git tracks under `src/sync_core/` counts, as
+/// `wc -l` counts lines. Raising the budget means editing that section, with the reasons.
 #[test]
 fn sync_core_stays_within_its_line_budget() {
     let doc = repo_file("docs/sync-core.md");
@@ -3726,9 +3726,21 @@ fn sync_core_stays_within_its_line_budget() {
         .and_then(|number| number.parse().ok())
         .unwrap_or_else(|| panic!("docs/sync-core.md Budget states no line budget:\n{section}"));
 
-    let mut files = Vec::new();
-    rust_files_under(&repo_path("src/sync_core"), &mut files);
-    assert!(!files.is_empty(), "no sync core sources found");
+    // Only tracked files count, so an untracked local file cannot fail it.
+    let output = std::process::Command::new("git")
+        .args(["ls-files", "-z", "--", "src/sync_core"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap_or_else(|e| panic!("run git ls-files: {e}"));
+    assert!(output.status.success(), "git ls-files src/sync_core failed");
+    let files: Vec<PathBuf> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .filter(|name| name.ends_with(".rs"))
+        .map(repo_path)
+        .collect();
+    assert!(!files.is_empty(), "no tracked sync core sources found");
     let lines: usize = files
         .iter()
         .map(|path| {
