@@ -61,6 +61,16 @@ jobs:
           New-Item -ItemType Directory -Force $testTemp | Out-Null
           "TEMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "TMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      # Registers the guide's Task Scheduler task with a stand-in program,
+      # checks it and removes it, in both PowerShells users have.
+      - name: Check the Task Scheduler guide (Windows PowerShell)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/check-task-scheduler.ps1
+      - name: Check the Task Scheduler guide (PowerShell 7)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/ci/check-task-scheduler.ps1
       - name: Complete offline suite
         run: cargo test --locked --all-features
         env:
