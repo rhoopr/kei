@@ -22,10 +22,7 @@ services:
       # the account name:
       # - ICLOUD_USERNAME=${ICLOUD_USERNAME}
       #
-      # Password via environment variable is least secure because it is visible
-      # in `docker inspect`. kei removes it from the process environment after
-      # reading, but prefer one of the credential options below.
-      # - ICLOUD_PASSWORD=${ICLOUD_PASSWORD}
+      # For the password, use one of the credential options below.
       #
       # PUID/PGID: drop privileges to the host user that owns ./config
       # and /path/to/photos. Required for NAS deployments (Synology

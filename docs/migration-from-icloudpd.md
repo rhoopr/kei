@@ -187,7 +187,7 @@ Use the same account, folders and selection settings. If unexpected bulk downloa
 
 Keep the saved state as well as your media. It normally lives in `~/.config/kei`; with a custom configuration file, it normally lives beside that file. `data_dir` or `KEI_DATA_DIR` can override the location.
 
-Use `kei password set` if you want kei to save a prompted password. The `--save-password` flag on sync only saves a password supplied directly on the command line or through the environment; it does not save prompted, password-file or password-command input.
+Use `kei password set` to save your password in the operating system keyring or an encrypted file. For a container or another unattended run, use a Docker secret with `--password-file` or an existing secret manager with `--password-command`.
 
 For all settings, see [example.config.toml](../example.config.toml) and [Configuration](https://github.com/rhoopr/kei/wiki/Configuration). For problems, keep the normal output and use [support export](support-export.md); review anything you share for private information.
 
@@ -196,7 +196,7 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `icloudpd` | kei | Notes |
 |---|---|---|
 | `-u`, `--username` | `[auth].username` | `ICLOUD_USERNAME` still works for automation. |
-| `-p`, `--password` | `--password`, `[auth].password_file`, `[auth].password_command`, or `kei password set` | Avoid putting passwords in process lists when you can. |
+| `-p`, `--password` | `kei password set`, `[auth].password_file` or `[auth].password_command` | kei also accepts `--password`, but other users can see it in process listings and the shell keeps it in history. |
 | `-d`, `--directory` | `[download].directory` | Import and sync read the same TOML directory. |
 | `-a`, `--album` | `[filters].albums = ["Name"]` | Use `["!Name"]` for exclusions. |
 | `--exclude-album NAME` | `[filters].albums = ["!NAME"]` | Removed in v0.20. |
@@ -251,7 +251,7 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `--password-file <path>` | Read the password from a file or Docker secret. |
 | `--password-command <cmd>` | Read the password from Unix `sh -c`; unsupported on native Windows. |
 | `kei password set` | Save the password in the operating system keyring or an encrypted file. |
-| `--save-password` | For sync and service runs, save a password supplied directly by command line or environment after login. Use `password set` for other sources. |
+| `--save-password` | For sync and service runs, save a directly supplied password after login; it does not save a password file, command or prompt. `kei password set` is the usual way to store one. |
 | `[filters].libraries` | Select primary, shared, all, named, or excluded iCloud libraries. |
 | `[filters].smart_folders` | Sync Favorites, Screenshots, Hidden, Recently Deleted, and other Apple smart folders from the selected libraries when explicitly set. |
 | `[filters].unfiled = false` | Skip photos and videos that are in no selected album. |

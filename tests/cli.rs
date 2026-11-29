@@ -476,6 +476,39 @@ fn password_set_help_documents_headless_sources() {
 }
 
 #[test]
+fn password_help_points_to_safer_sources_and_hides_env_var() {
+    for command in [
+        &["sync"][..],
+        &["login"],
+        &["list"],
+        &["password"],
+        &["import-existing"],
+        &["migrate-state"],
+        &["service", "run"],
+    ] {
+        for help in ["-h", "--help"] {
+            let output = common::cmd()
+                .env("ICLOUD_PASSWORD", "help-env-secret")
+                .args(command)
+                .arg(help)
+                .assert()
+                .success()
+                .get_output()
+                .clone();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let context = format!("{command:?} {help}");
+            assert!(stdout.contains("-p, --password <PASSWORD>"), "{context}");
+            assert!(stdout.contains("kei password set"), "{context}");
+            assert!(stdout.contains("--password-file"), "{context}");
+            assert!(stdout.contains("--password-command"), "{context}");
+            assert!(!stdout.contains("ICLOUD_PASSWORD"), "{context}");
+            assert!(!stdout.contains("help-env-secret"), "{context}");
+            assert!(!stdout.contains("Prefer the"), "{context}");
+        }
+    }
+}
+
+#[test]
 fn legacy_retry_failed_help_fails() {
     common::cmd()
         .args(["retry-failed", "--help"])

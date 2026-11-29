@@ -137,10 +137,9 @@ impl PasswordSource {
                     anyhow::bail!(
                         "No iCloud password is configured, and kei cannot prompt because stdin is not a terminal. \
                          Set a password with one of:\n  \
-                         - ICLOUD_PASSWORD environment variable\n  \
                          - kei password set (OS keyring or encrypted file)\n  \
-                         - --password-command or [auth] password_command (external secret manager)\n  \
-                         - --password-file or [auth] password_file (Docker secret, etc.)"
+                         - --password-file or [auth] password_file (Docker secret, etc.)\n  \
+                         - --password-command or [auth] password_command (external secret manager)"
                     );
                 }
                 Ok(prompt_password())
@@ -648,7 +647,12 @@ mod tests {
             .resolve_in_mode(crate::InputMode::NoInput)
             .expect_err("headless password lookup must not prompt");
 
-        assert!(error.to_string().contains("stdin is not a terminal"));
+        let message = error.to_string();
+        assert!(message.contains("stdin is not a terminal"));
+        for source in ["kei password set", "--password-file", "--password-command"] {
+            assert!(message.contains(source), "{message}");
+        }
+        assert!(!message.contains("ICLOUD_PASSWORD"), "{message}");
     }
 
     // ── check_password_file_mode (unix-only) ────────────────────────

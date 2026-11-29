@@ -142,10 +142,18 @@ fn parse_import_sample_count(s: &str) -> Result<u32, String> {
 /// list, import-existing, password).
 #[derive(Parser, Debug, Clone, Default)]
 pub struct PasswordArgs {
-    /// iCloud password (if not provided, will prompt).
-    /// WARNING: passing via --password is visible in process listings.
-    /// Prefer the `ICLOUD_PASSWORD` environment variable instead.
-    #[arg(short = 'p', long, env = "ICLOUD_PASSWORD", value_parser = non_empty_string)]
+    /// iCloud password. Other users can see it in process listings, and the
+    /// shell keeps it in history. --password-file, --password-command and the
+    /// credential store (`kei password set`) avoid both.
+    // `ICLOUD_PASSWORD` stays supported but is not advertised in help; startup
+    // reads and scrubs it and `Command::inject_env_password` fills it in.
+    #[arg(
+        short = 'p',
+        long,
+        env = "ICLOUD_PASSWORD",
+        hide_env = true,
+        value_parser = non_empty_string
+    )]
     pub password: Option<String>,
 
     /// Read password from a file on each auth attempt.
@@ -192,8 +200,10 @@ pub struct SyncArgs {
     #[arg(long)]
     pub only_print_filenames: bool,
 
-    /// After successful auth, persist the password to the credential store
-    /// (OS keyring or encrypted file).
+    /// After successful auth, save a directly supplied password (not a
+    /// password file, command or prompt) to the credential store (OS keyring
+    /// or encrypted file). To store a password, `kei password set` is the
+    /// usual way.
     #[arg(long)]
     pub save_password: bool,
 
