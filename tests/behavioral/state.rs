@@ -484,6 +484,36 @@ fn reset_state_replaces_the_previous_state() {
         ));
     assert_eq!(std::fs::read(&media).unwrap(), b"synthetic media");
 }
+/// #1168: without a download folder kei cannot read a previous release's
+/// saved files, so the reset refuses and leaves the state as it was.
+#[test]
+fn reset_state_keeps_a_previous_state_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let username = "test@example.com";
+    drop(create_state_db(dir.path(), username));
+    let db_path = dir
+        .path()
+        .join(format!("{}.db", sanitize_username(username)));
+    let before = std::fs::read(&db_path).unwrap();
+    let config = dir.path().with_extension("no-directory.toml");
+    std::fs::write(&config, "config_version = 1\n").unwrap();
+
+    clean_cmd()
+        .env("ICLOUD_USERNAME", username)
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["--config", config.to_str().unwrap()])
+        .args(["reset", "state", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("[download].directory"));
+    assert_eq!(std::fs::read(&db_path).unwrap(), before);
+    assert!(
+        !dir.path()
+            .join(format!("{}.sync.db", sanitize_username(username)))
+            .exists()
+    );
+}
+
 #[test]
 fn reset_state_without_yes_on_non_tty() {
     assert_reset_state_requires_yes("");

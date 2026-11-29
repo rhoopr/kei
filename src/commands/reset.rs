@@ -32,8 +32,16 @@ pub(crate) async fn run_reset_state(
     let owner = AccountOwner::configured(&username, domain.as_str());
     access::check_existing(&location, &owner).await?;
     let directory = super::download_directory(toml);
-    // A previous release's state is read against the download folder.
-    let keeps_copies = location.current.exists() || directory.is_some();
+    // A previous release's state records absolute paths, read against the
+    // download folder. Without one its list of saved files would be lost,
+    // so nothing is changed (#1168).
+    if !location.current.exists() && directory.is_none() {
+        anyhow::bail!(
+            "{} Then run `{}` again.",
+            upgrade::PREVIOUS_NEEDS_DIRECTORY,
+            cli::command_for_config("reset state", globals.config_source.recovery_path())
+        );
+    }
 
     if !yes {
         use std::io::Write;
@@ -51,15 +59,9 @@ pub(crate) async fn run_reset_state(
         }
         println!();
         println!("The next sync lists every library again.");
-        if keeps_copies {
-            println!(
-                "The list of saved files is kept, so the next sync takes them over instead of downloading them again."
-            );
-        } else {
-            println!(
-                "The previous release's list of saved files is not kept: set [download].directory to keep it."
-            );
-        }
+        println!(
+            "The list of saved files is kept, so the next sync takes them over instead of downloading them again."
+        );
         print!("Are you sure? [y/N] ");
         std::io::stdout().flush()?;
 
@@ -72,12 +74,6 @@ pub(crate) async fn run_reset_state(
     }
 
     let report = upgrade::reset(&location, &owner, directory.as_deref()).await?;
-    if report.previous_not_read {
-        println!(
-            "State database deleted. The previous release's list of saved files was not kept, because no download directory is configured."
-        );
-        return Ok(());
-    }
     println!(
         "State database reset. {} saved file{} kept for the next sync to take over; any it does not take over are listed by `{}`.",
         report.carried,

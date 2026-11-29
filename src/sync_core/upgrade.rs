@@ -148,14 +148,11 @@ pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Op
 /// What `kei reset state` kept for the next sync.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ResetReport {
-    /// Saved copies handed to the new state. The next sync takes over each
-    /// one still in its photo's planned folder, as after an upgrade.
+    /// Copies handed to the new state. The next sync takes over each one
+    /// still in its photo's planned folder, as after an upgrade.
     pub(crate) carried: u64,
     /// Files already listed as leftovers, still listed.
     pub(crate) leftovers: u64,
-    /// Only a previous release's state existed and no download folder is
-    /// configured, so its copies could not be read and were not kept.
-    pub(crate) previous_not_read: bool,
 }
 
 /// Start the account's state over, keeping the record of saved copies
@@ -163,12 +160,18 @@ pub(crate) struct ResetReport {
 ///
 /// Everything iCloud reported, every saved position and every album
 /// folder is forgotten, so the next sync lists every library again. The
-/// saved copies kei recorded, and the leftover list, go into the new state
-/// as carried-over copies, the way an upgrade hands over the previous
+/// copies kei recorded, and the leftover list, go into the new state as
+/// carried-over copies, the way an upgrade hands over the previous
 /// release's. The next sync takes over a copy still in its photo's planned
 /// folder whatever its name, and after a cycle that lists every zone, the
-/// rest are listed as leftovers. A previous release's state is read first
-/// when it is the only state, which needs `directory`.
+/// rest are listed as leftovers.
+///
+/// Each saved copy is carried with the size of its file in the download
+/// folder (`directory`, or the one the last sync recorded), since a
+/// metadata write changes it; one whose file is gone is not carried. A
+/// publication kei did not get to record is settled first. A previous release's state is read first when it is
+/// the only state; that needs `directory`, and without it nothing is
+/// changed.
 ///
 /// The new state is built and checked under its own name, then renamed
 /// over the current file. Until that rename the current state is unchanged.
@@ -182,13 +185,7 @@ pub(crate) async fn reset(
         if !exists(&location.legacy).await? {
             return Ok(ResetReport::default());
         }
-        let Some(directory) = directory else {
-            super::access::delete(location, owner).await?;
-            return Ok(ResetReport {
-                previous_not_read: true,
-                ..ResetReport::default()
-            });
-        };
+        let directory = directory.context(PREVIOUS_NEEDS_DIRECTORY)?;
         prepare(&location.legacy, &location.current, owner, directory).await?;
     }
 
@@ -196,11 +193,36 @@ pub(crate) async fn reset(
     super::access::check(&old, owner).await?;
     let provider = super::access::bound_provider(&old).await?;
     let recorded_directory = super::recorded_directory(&old).await?;
+    let folder = directory
+        .map(Path::to_path_buf)
+        .or(recorded_directory.clone());
+    if let Some(folder) = &folder {
+        settle_receipts(&old, folder).await?;
+    }
+    let mut copies = old.saved_copies().await?;
+    if let Some(folder) = &folder {
+        let mut present = Vec::with_capacity(copies.len());
+        for mut copy in copies {
+            match tokio::fs::symlink_metadata(folder.join(&copy.path)).await {
+                Ok(meta) if meta.is_file() => {
+                    copy.size = meta.len();
+                    present.push(copy);
+                }
+                // A copy whose file is gone has nothing to take over or list,
+                // and carrying it would keep its path from a new copy.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => present.push(copy),
+            }
+        }
+        copies = present;
+    }
     // A saved copy comes first: its path cannot also be a carried-over one,
     // and the insert keeps the first copy of a path.
-    let mut copies = old.saved_copies().await?;
     copies.extend(old.list_imported().await?);
     let leftovers = old.leftover_records().await?;
+    // An upgrade still waiting for its first full listing leaves the
+    // previous release's schema backups for that listing to remove.
+    let legacy_pending = old.get_kv(LEGACY_KEY).await?;
     old.close().await?;
 
     let building = resetting_path(&location.current);
@@ -214,12 +236,19 @@ pub(crate) async fn reset(
             .set_kv(super::DIRECTORY_KEY, &recorded.to_string_lossy())
             .await?;
     }
+    if let Some(legacy) = legacy_pending {
+        state.set_kv(LEGACY_KEY, &legacy).await?;
+    }
     if carried > 0 {
         state.set_kv(RESET_KEY, "1").await?;
     }
     state.validate().await?;
     state.close().await?;
 
+    // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
+    // The reset removes the previous release's state file, as asked, once the
+    // new state passed its integrity check. Its schema backups wait for the
+    // first cycle that lists every zone, through `LEGACY_KEY`.
     // Closing folded the current state's log into its file, so only the file
     // is left to replace. A stale log beside it would be read as the new
     // file's, so the companions go first.
@@ -234,11 +263,26 @@ pub(crate) async fn reset(
             )
         })?;
     crate::fs_util::fsync_parent_dir_async(&location.current).await?;
-    Ok(ResetReport {
-        carried,
-        leftovers,
-        previous_not_read: false,
-    })
+    Ok(ResetReport { carried, leftovers })
+}
+
+/// Why a reset of a previous release's state needs the download folder.
+pub(crate) const PREVIOUS_NEEDS_DIRECTORY: &str = "Set [download].directory in the config file \
+     so kei can keep the previous release's list of saved files. The state was not changed.";
+
+/// Record the bytes of a publication kei finished but did not record, as
+/// the metadata pass would: a copy whose file holds its receipt's bytes
+/// takes them as its recorded bytes. Any other copy keeps its record.
+async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> {
+    for (id, path, receipt) in state.receipts().await? {
+        if let Ok(Some((_, sha256))) =
+            crate::download::core_io::hash_file(&directory.join(&path)).await
+            && sha256 == receipt
+        {
+            state.accept_pending(id).await?;
+        }
+    }
+    Ok(())
 }
 
 fn resetting_path(target: &Path) -> PathBuf {
@@ -525,6 +569,8 @@ fn read_copies(
             checksum,
             source_sha: source
                 .filter(|hash| crate::download::core_io::parse_sha256(hash).is_some()),
+            meta_fields: None,
+            meta_hash: None,
         };
         by_path
             .entry(relative.clone())

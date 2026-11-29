@@ -257,6 +257,9 @@ fn reset_state_starts_over_and_keeps_saved_copies() {
     let dir = tempfile::tempdir().unwrap();
     let state = core_state(dir.path());
     add_file(&state, "a.jpg", "done", Some(&sha256_hex(b"aaaa")), None);
+    std::fs::write(dir.path().join("a.jpg"), b"aaaa").unwrap();
+    // Recorded but no longer on disk: nothing to take over.
+    add_file(&state, "gone.jpg", "done", Some(&sha256_hex(b"gone")), None);
     add_file(&state, "owed.jpg", "pending", None, None);
     rusqlite::Connection::open(&state)
         .unwrap()
@@ -283,7 +286,11 @@ fn reset_state_starts_over_and_keeps_saved_copies() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(carried, ["a.jpg"], "only a finished copy is carried over");
+    assert_eq!(
+        carried,
+        ["a.jpg"],
+        "only a copy with recorded bytes still on disk is carried over"
+    );
     drop(conn);
     // The reset state belongs to the same account.
     kei(dir.path(), &["status"]).assert().success();
