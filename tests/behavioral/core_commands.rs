@@ -182,7 +182,7 @@ fn status_states_the_selection_scope_and_owed_metadata() {
         &config,
         format!(
             "config_version = 2\n[download]\ndirectory = {:?}\n[filters]\nalbums = [\"Trip\"]\n\
-             skip_created_before = \"2024-01-01\"\n[metadata]\nsidecar = [\"rating\"]\n",
+             skip_created_before = \"2024-01-01\"\n[metadata]\nembed = [\"rating\"]\n",
             dir.path().to_str().unwrap()
         ),
     )

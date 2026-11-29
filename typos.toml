@@ -18,6 +18,8 @@ THM = "THM"
 Nd = "Nd"
 # QuickTime/ISO BMFF track box FourCC.
 trak = "trak"
+# NFS server command used by the storage matrix.
+exportfs = "exportfs"
 
 [default]
 # The `mis-` prefix (mis-routing, mis-attributed, mis-directed) is grammatical
@@ -28,6 +30,8 @@ extend-ignore-re = [
     "\\b238f3f4ded9518f7\\b",
     # QuickTime title atom FourCC; whitelisting `nam` as a word would hide real typos.
     "©nam",
+    # Rust Unicode escapes such as '\u{3ba}' are code points, not words.
+    "\\\\u\\{[0-9a-fA-F]+\\}",
 ]
 
 [type.cc-by-2]
