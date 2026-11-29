@@ -51,6 +51,7 @@ tests/
 | `tests/shell/concurrency.sh` | yes | `just test concurrency` |
 | `tests/shell/state-machine.sh` | yes | `just test state` |
 | `tests/shell/docker.sh` | yes | `just test docker` |
+| `scripts/qualify-released-upgrade.py` | yes | Heavy qualification (`Released upgrade`) |
 | `scripts/full-test/run_live_import_rehearsal.sh` | yes | `just full-test` |
 | `scripts/full-test/run_cross_zone_album_hydration.sh` | yes | `just full-test` when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set |
 | `scripts/full-test/run_docker_puid_smoke.sh` | no | `just full-test` |

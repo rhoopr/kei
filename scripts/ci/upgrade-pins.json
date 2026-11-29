@@ -1,0 +1,25 @@
+{
+  "comment": "Released binaries the candidate must upgrade from. Update at each release: see docs/ci.md, Local release prerequisites.",
+  "releases": [
+    {
+      "role": "stable",
+      "tag": "v0.26.0",
+      "archive": "kei-linux-x86_64.tar.gz",
+      "sha256": "64375e0a8f924b9b20aee0dcafc5bc941df1cb8ead4b814a1d514065ad221cb4",
+      "version": "kei 0.26.0",
+      "state": "legacy",
+      "schema": 36,
+      "config_version": null
+    },
+    {
+      "role": "beta",
+      "tag": "v0.30.0-beta.4",
+      "archive": "kei-linux-x86_64.tar.gz",
+      "sha256": "a41ca64d6ed44eacd411010bbb77bf1d5c108038a384f10f1c981b4956dd527f",
+      "version": "kei 0.30.0-beta.4",
+      "state": "sync",
+      "schema": 4,
+      "config_version": 1
+    }
+  ]
+}

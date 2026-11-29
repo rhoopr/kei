@@ -1,4 +1,11 @@
 //! Reconstructed history, not captured reporter data or a simulated provider sync.
+//!
+//! The default gate seeds the checked-in v0.24.0 schema. Release
+//! qualification runs `released_binary_history_upgrades_and_repeats_quietly`
+//! once per release in `scripts/ci/upgrade-pins.json`: that release's own
+//! binary creates the state, then the candidate upgrades it. Both run inside a
+//! Linux network namespace, and neither contacts iCloud, so a cycle here is
+//! the offline `reconcile` and `verify --checksums` pair.
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -6,12 +13,47 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 const SCHEMA: &str = include_str!("../data/released-v0240-schema.sql");
+const PINS: &str = include_str!("../../scripts/ci/upgrade-pins.json");
+const USERNAME: &str = "upgrade@example.invalid";
+
+/// The copies every history records: library, record, version, file, bytes.
+const ENTRIES: [(&str, &str, &str, &str, &[u8]); 4] = [
+    (
+        "PrimarySync",
+        "same",
+        "original",
+        "original.jpg",
+        b"synthetic original bytes; never a reporter photo",
+    ),
+    (
+        "PrimarySync",
+        "same",
+        "adjusted",
+        "edited.jpg",
+        b"synthetic edited rendition",
+    ),
+    (
+        "SharedSync-synthetic",
+        "same",
+        "original",
+        "shared.jpg",
+        b"synthetic shared-library bytes",
+    ),
+    (
+        "PrimarySync",
+        "removed",
+        "original",
+        "removed.jpg",
+        b"synthetic locally removed bytes",
+    ),
+];
+const PARTIAL: &[u8] = b"synthetic partial transfer";
 
 fn run(binary: &Path, root: &Path, args: &[&str], success: bool) -> String {
     let mut command = assert_cmd::Command::new(binary);
     let output = command
         .env_clear()
-        .env("ICLOUD_USERNAME", "upgrade@example.invalid")
+        .env("ICLOUD_USERNAME", USERNAME)
         .env("KEI_DATA_DIR", root)
         .arg("--config")
         .arg(root.join("config.toml"))
@@ -46,78 +88,22 @@ fn schema_version(db: &Path) -> i32 {
         .unwrap()
 }
 
-/// Default gate uses the released schema fixture. The optional qualification
-/// script supplies a checksum-verified old binary and runs this same history
-/// inside a Linux network namespace. No release is downloaded by this test.
-#[test]
-fn released_v0240_history_upgrades_without_changing_the_released_file() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let db = root.join("upgradeexampleinvalid.db");
-    let config = root.join("config.toml");
-    let current = PathBuf::from(assert_cmd::cargo::cargo_bin!("kei"));
-    super::write_sync_config(&config, root.join("media").to_str().unwrap());
-    let old = std::env::var_os("KEI_TEST_RELEASED_V0240").map(PathBuf::from);
-    if let Some(old) = &old {
-        // Empty file only: the released production migration creates every table.
-        std::fs::write(&db, []).unwrap();
-        run(old, root, &["verify"], true);
-        assert_eq!(schema_version(&db), 25);
-        let expected = Connection::open_in_memory().unwrap();
-        expected.execute_batch(SCHEMA).unwrap();
-        let actual = Connection::open(&db).unwrap();
-        let schema = |conn: &Connection| {
-            conn.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
-                .unwrap()
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
-                .unwrap().collect::<Result<Vec<_>, _>>().unwrap()
-        };
-        assert_eq!(schema(&actual), schema(&expected), "released schema drift");
-    } else {
-        Connection::open(&db)
-            .unwrap()
-            .execute_batch(SCHEMA)
-            .unwrap();
-    }
-    assert_eq!(schema_version(&db), 25);
-    let media = root.join("media");
-    std::fs::create_dir(&media).unwrap();
-    let original = b"synthetic original bytes; never a reporter photo";
-    let edited = b"synthetic edited rendition";
-    let shared = b"synthetic shared-library bytes";
-    let removed = b"synthetic locally removed bytes";
-    let entries = [
-        (
-            "PrimarySync",
-            "same",
-            "original",
-            "original.jpg",
-            original.as_slice(),
-        ),
-        (
-            "PrimarySync",
-            "same",
-            "adjusted",
-            "edited.jpg",
-            edited.as_slice(),
-        ),
-        (
-            "SharedSync-synthetic",
-            "same",
-            "original",
-            "shared.jpg",
-            shared.as_slice(),
-        ),
-        (
-            "PrimarySync",
-            "removed",
-            "original",
-            "removed.jpg",
-            removed.as_slice(),
-        ),
-    ];
-    let conn = Connection::open(&db).unwrap();
-    for (library, id, version, filename, bytes) in entries {
+fn text(values: &[&str]) -> Vec<Vec<rusqlite::types::Value>> {
+    values
+        .iter()
+        .map(|value| vec![rusqlite::types::Value::Text((*value).to_owned())])
+        .collect()
+}
+
+fn candidate() -> PathBuf {
+    PathBuf::from(assert_cmd::cargo::cargo_bin!("kei"))
+}
+
+/// Write the media files and the previous engine's records of them, plus
+/// an interrupted previous cycle.
+fn seed_legacy(db: &Path, media: &Path) {
+    let conn = Connection::open(db).unwrap();
+    for (library, id, version, filename, bytes) in ENTRIES {
         let path = media.join(filename);
         std::fs::write(&path, bytes).unwrap();
         let checksum = format!("{:x}", Sha256::digest(bytes));
@@ -138,71 +124,239 @@ fn released_v0240_history_upgrades_without_changing_the_released_file() {
         INSERT INTO assets(library,id,version_size,checksum,filename,created_at,size_bytes,media_type,status,last_seen_at,last_error) VALUES ('PrimarySync','pending','original','pending-checksum','pending.jpg',1000,100,'photo','pending',1000,'interrupted transfer');
         UPDATE assets SET title='edited title',metadata_write_failed_at=1001 WHERE library='PrimarySync' AND id='same' AND version_size='adjusted';
     ").unwrap();
-    drop(conn);
-    let part = media.join("pending.jpg.part");
-    std::fs::write(&part, b"synthetic partial transfer").unwrap();
-    let before = rows(&db, "SELECT * FROM assets ORDER BY library,id,version_size");
+    std::fs::write(media.join("pending.jpg.part"), PARTIAL).unwrap();
+}
 
-    // Meaningful old CLI validation before the upgrade, including detecting
-    // external edits without acknowledging them as downloaded bytes.
-    if let Some(old) = &old {
-        assert!(run(old, root, &["verify", "--checksums"], true).contains("Verified:  4"));
-        std::fs::write(media.join("edited.jpg"), b"external edit").unwrap();
-        assert!(run(old, root, &["verify", "--checksums"], false).contains("CORRUPTED:"));
-        std::fs::write(media.join("edited.jpg"), edited).unwrap();
-        assert_eq!(
-            rows(&db, "SELECT * FROM assets ORDER BY library,id,version_size"),
-            before
-        );
+/// Write the media files and the v0.30 sync core's records of them: four
+/// saved copies, an owed download with its partial file, and a saved
+/// position.
+fn seed_sync(db: &Path, media: &Path) {
+    let conn = Connection::open(db).unwrap();
+    for (library, id, version, filename, bytes) in ENTRIES {
+        std::fs::write(media.join(filename), bytes).unwrap();
+        let provider_checksum =
+            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bytes));
+        conn.execute(
+            "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256, state)
+             VALUES (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, 'done')",
+            rusqlite::params![
+                library,
+                format!("{id}-{version}"),
+                version,
+                filename,
+                bytes.len() as i64,
+                provider_checksum,
+                format!("{:x}", Sha256::digest(bytes)),
+            ],
+        )
+        .unwrap();
     }
-    // Unowned released state is never silently adopted by an offline command.
-    let refusal = run(&current, root, &["verify"], false);
-    assert!(refusal.contains("explicit verified ownership migration"));
-    assert_eq!(schema_version(&db), 25);
-    // Synthetic setup models the post-confirmation owner header only. The
-    // real SQLite backup/adoption transition is tested in state::db::account.
-    let legacy = db;
-    let db = root.join(format!(
-        "{}.db",
-        super::support::sanitize_username("upgrade@example.invalid")
-    ));
-    std::fs::copy(&legacy, &db).unwrap();
-    let adopted = Connection::open(&db).unwrap();
-    super::support::bind_synthetic_owner(&adopted, "upgrade@example.invalid");
-    drop(adopted);
+    conn.execute_batch(
+        "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state, attempts, last_error)
+             VALUES ('PrimarySync', 'pending-original', 'original', '', 'pending.jpg', 100, 'pending-checksum', 'pending', 1, 'interrupted transfer');
+         INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'committed-before-interruption', 1);",
+    )
+    .unwrap();
+    std::fs::write(media.join("pending.jpg.kei-tmp"), PARTIAL).unwrap();
+}
+
+/// The released binary checks the history it was given: every copy
+/// verifies, and an external edit is reported without changing state.
+fn released_checks(old: &Path, root: &Path, db: &Path, table: &str) {
+    let all = format!("SELECT * FROM {table} ORDER BY rowid");
+    let before = rows(db, &all);
+    run(old, root, &["verify", "--checksums"], true);
+    let edited = root.join("media/edited.jpg");
+    let bytes = std::fs::read(&edited).unwrap();
+    std::fs::write(&edited, b"external edit").unwrap();
+    run(old, root, &["verify", "--checksums"], false);
+    std::fs::write(&edited, bytes).unwrap();
+    assert_eq!(
+        rows(db, &all),
+        before,
+        "the released verify changed {table}"
+    );
+}
+
+/// What the candidate does with a released history: upgrade it on the first
+/// command, report the copy removed before the upgrade, then leave state,
+/// media and the previous-engine file alone on repeat cycles.
+fn candidate_cycles(root: &Path, state_db: &Path, legacy: Option<&Path>) {
+    let current = candidate();
+    let media = root.join("media");
+    let part = ["pending.jpg.part", "pending.jpg.kei-tmp"]
+        .map(|name| media.join(name))
+        .into_iter()
+        .find(|path| path.exists())
+        .unwrap();
     std::fs::remove_file(media.join("removed.jpg")).unwrap();
-    let legacy_bytes = std::fs::read(&db).unwrap();
+    let legacy_bytes = legacy.map(|db| std::fs::read(db).unwrap());
     // The first command builds the new state from verified copies and
     // leaves the released file untouched until a full listing completes.
     let verification = run(&current, root, &["verify", "--checksums"], false);
     assert!(verification.contains("MISSING"), "{verification}");
     assert!(verification.contains("removed.jpg"), "{verification}");
-    assert_eq!(std::fs::read(&db).unwrap(), legacy_bytes);
-    let upgraded = db.with_extension("sync.db");
-    assert!(upgraded.exists());
-    let carried = rows(&upgraded, "SELECT path FROM imported ORDER BY path");
+    let saved = if legacy.is_some() {
+        "SELECT path FROM imported ORDER BY path"
+    } else {
+        "SELECT path FROM files WHERE state = 'done' ORDER BY path"
+    };
     assert_eq!(
-        carried,
-        ["edited.jpg", "original.jpg", "removed.jpg", "shared.jpg"]
-            .map(|path| vec![rusqlite::types::Value::Text(path.to_owned())])
+        rows(state_db, saved),
+        text(&["edited.jpg", "original.jpg", "removed.jpg", "shared.jpg"])
     );
     // Reconcile lists the missing copy for the next sync; it never deletes,
     // grants identity, or pretends restoration is a download.
     let reconciled = run(&current, root, &["reconcile"], true);
     assert!(reconciled.contains("removed.jpg"), "{reconciled}");
-    std::fs::write(media.join("removed.jpg"), removed).unwrap();
-    let stable = rows(&upgraded, "SELECT * FROM imported ORDER BY path");
+    if legacy.is_none() {
+        assert_eq!(
+            rows(
+                state_db,
+                "SELECT path FROM files WHERE state = 'pending' ORDER BY path"
+            ),
+            text(&["pending.jpg", "removed.jpg"])
+        );
+    }
+    std::fs::write(media.join("removed.jpg"), ENTRIES[3].4).unwrap();
+    let all = if legacy.is_some() {
+        "SELECT * FROM imported ORDER BY path"
+    } else {
+        "SELECT * FROM files ORDER BY path"
+    };
+    let stable = rows(state_db, all);
+    let version = schema_version(state_db);
     for _ in 0..2 {
         run(&current, root, &["reconcile"], true);
         run(&current, root, &["verify", "--checksums"], true);
-        assert_eq!(
-            rows(&upgraded, "SELECT * FROM imported ORDER BY path"),
-            stable
-        );
-        assert_eq!(std::fs::read(&db).unwrap(), legacy_bytes);
-        for (_, _, _, filename, bytes) in entries {
+        assert_eq!(rows(state_db, all), stable);
+        assert_eq!(schema_version(state_db), version);
+        if let (Some(db), Some(bytes)) = (legacy, &legacy_bytes) {
+            assert_eq!(&std::fs::read(db).unwrap(), bytes);
+        }
+        for (_, _, _, filename, bytes) in ENTRIES {
             assert_eq!(std::fs::read(media.join(filename)).unwrap(), bytes);
         }
-        assert_eq!(std::fs::read(&part).unwrap(), b"synthetic partial transfer");
+        assert_eq!(std::fs::read(&part).unwrap(), PARTIAL);
     }
+}
+
+#[test]
+fn released_v0240_history_upgrades_without_changing_the_released_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = root.join("upgradeexampleinvalid.db");
+    let media = root.join("media");
+    super::write_sync_config(&root.join("config.toml"), media.to_str().unwrap());
+    std::fs::create_dir(&media).unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(SCHEMA)
+        .unwrap();
+    assert_eq!(schema_version(&db), 25);
+    seed_legacy(&db, &media);
+    // Unowned released state is never silently adopted by an offline command.
+    let refusal = run(&candidate(), root, &["verify"], false);
+    assert!(refusal.contains("explicit verified ownership migration"));
+    assert_eq!(schema_version(&db), 25);
+    // Synthetic setup models the post-confirmation owner header only. The
+    // real SQLite backup/adoption transition is tested in state::db::account.
+    let legacy = root.join(format!(
+        "{}.db",
+        super::support::sanitize_username(USERNAME)
+    ));
+    std::fs::copy(&db, &legacy).unwrap();
+    let adopted = Connection::open(&legacy).unwrap();
+    super::support::bind_synthetic_owner(&adopted, USERNAME);
+    drop(adopted);
+    candidate_cycles(root, &legacy.with_extension("sync.db"), Some(&legacy));
+}
+
+/// A release from `scripts/ci/upgrade-pins.json` creates and checks its own
+/// state, then the candidate upgrades it. `scripts/qualify-released-upgrade.py`
+/// verifies the binary against the release's checksums and the pin first.
+#[test]
+#[ignore = "needs a released kei binary; run by scripts/qualify-released-upgrade.py"]
+fn released_binary_history_upgrades_and_repeats_quietly() {
+    let tag = std::env::var("KEI_TEST_RELEASED_TAG").expect("KEI_TEST_RELEASED_TAG names a pin");
+    let old = PathBuf::from(
+        std::env::var_os("KEI_TEST_RELEASED_BINARY")
+            .expect("KEI_TEST_RELEASED_BINARY is the verified released binary"),
+    );
+    let pins: serde_json::Value = serde_json::from_str(PINS).unwrap();
+    let pin = pins["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pin| pin["tag"] == tag.as_str())
+        .unwrap_or_else(|| panic!("{tag} is not in scripts/ci/upgrade-pins.json"));
+    let version = assert_cmd::Command::new(&old)
+        .env_clear()
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim(),
+        pin["version"].as_str().unwrap()
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let media = root.join("media");
+    std::fs::create_dir(&media).unwrap();
+    let config = root.join("config.toml");
+    let mut released_config = String::new();
+    if let Some(config_version) = pin["config_version"].as_i64() {
+        released_config.push_str(&format!("config_version = {config_version}\n"));
+    }
+    released_config.push_str(&format!(
+        "[download]\ndirectory = {}\n",
+        crate::common::toml_string(media.to_str().unwrap())
+    ));
+    std::fs::write(&config, released_config).unwrap();
+    let legacy = root.join(format!(
+        "{}.db",
+        super::support::sanitize_username(USERNAME)
+    ));
+    let state_db = legacy.with_extension("sync.db");
+    let schema = i32::try_from(pin["schema"].as_i64().unwrap()).unwrap();
+
+    let legacy = match pin["state"].as_str().unwrap() {
+        "legacy" => {
+            // The header `kei migrate-state` writes on an empty file; the
+            // released binary's own migrations create every table.
+            let conn = Connection::open(&legacy).unwrap();
+            super::support::bind_synthetic_owner(&conn, USERNAME);
+            drop(conn);
+            run(&old, root, &["verify"], true);
+            assert_eq!(schema_version(&legacy), schema, "released schema");
+            seed_legacy(&legacy, &media);
+            released_checks(&old, root, &legacy, "assets");
+            assert!(!state_db.exists());
+            Some(legacy)
+        }
+        "sync" => {
+            // The released binary creates its schema on an empty file and
+            // refuses it until the file records the account, as a sync would.
+            std::fs::write(&state_db, []).unwrap();
+            run(&old, root, &["verify"], false);
+            assert_eq!(schema_version(&state_db), schema, "released schema");
+            Connection::open(&state_db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO kv (key, value) VALUES ('account_key', ?1)",
+                    [super::support::sanitize_username(USERNAME)],
+                )
+                .unwrap();
+            run(&old, root, &["verify"], true);
+            seed_sync(&state_db, &media);
+            released_checks(&old, root, &state_db, "files");
+            None
+        }
+        other => panic!("unknown released state {other:?} for {tag}"),
+    };
+
+    // Upgrading starts by adding the marker the current config requires.
+    super::write_sync_config(&config, media.to_str().unwrap());
+    candidate_cycles(root, &state_db, legacy.as_deref());
 }

@@ -1,0 +1,118 @@
+"""The released-upgrade pins and the checks the qualification applies to them."""
+
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+import re
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("qualify", ROOT / "scripts/qualify-released-upgrade.py")
+qualify = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(qualify)
+
+
+def tarball(members):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+class UpgradePinTests(unittest.TestCase):
+    def test_checked_in_pins_name_one_stable_and_one_beta(self):
+        pins = qualify.load_pins()
+        self.assertEqual(sorted(pin["role"] for pin in pins), ["beta", "stable"])
+        for pin in pins:
+            self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$", pin["tag"])
+
+    def test_malformed_pins_are_refused(self):
+        good = json.loads(qualify.PINS.read_text())
+        changes = [
+            lambda pins: pins["releases"].pop(),
+            lambda pins: pins["releases"][0].update(sha256="TODO"),
+            lambda pins: pins["releases"][0].update(version="kei 0.0.1"),
+            lambda pins: pins["releases"][1].update(role="stable"),
+            lambda pins: pins["releases"][0].update(state="other"),
+            lambda pins: pins["releases"][0].update(archive="kei-macos-aarch64.tar.gz"),
+            lambda pins: pins["releases"][0].pop("schema"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pins.json"
+            for index, change in enumerate(changes):
+                pins = copy.deepcopy(good)
+                change(pins)
+                path.write_text(json.dumps(pins))
+                with self.subTest(change=index), self.assertRaises(qualify.QualificationError):
+                    qualify.load_pins(path)
+
+    def test_archive_must_match_the_pin_and_the_published_checksums(self):
+        archive = tarball([("kei", b"binary")])
+        digest = hashlib.sha256(archive).hexdigest()
+        pin = {"tag": "v1.2.3", "archive": "kei-linux-x86_64.tar.gz", "sha256": digest}
+        with tempfile.TemporaryDirectory() as directory:
+            assets = Path(directory)
+            (assets / pin["archive"]).write_bytes(archive)
+            sums = assets / "SHA256SUMS.txt"
+            sums.write_text(f"{digest}  {pin['archive']}\n")
+            self.assertEqual(qualify.verify_archive(pin, assets), digest)
+            for pinned, published in [("0" * 64, digest), (digest, "0" * 64)]:
+                with self.subTest(pinned=pinned, published=published):
+                    sums.write_text(f"{published}  {pin['archive']}\n")
+                    with self.assertRaises(qualify.QualificationError):
+                        qualify.verify_archive({**pin, "sha256": pinned}, assets)
+
+    def test_only_the_single_kei_binary_is_extracted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for members, ok in [
+                ([("kei", b"one")], True),
+                ([("./kei", b"one"), ("../escape", b"x")], True),
+                ([("kei", b"one"), ("./kei", b"two")], False),
+                ([("bin/kei", b"one")], False),
+            ]:
+                archive = root / "release.tar.gz"
+                archive.write_bytes(tarball(members))
+                binary = root / "kei-extracted"
+                with self.subTest(members=[name for name, _ in members]):
+                    if ok:
+                        qualify.extract_binary(archive, binary)
+                        self.assertEqual(binary.read_bytes(), b"one")
+                    else:
+                        with self.assertRaises(qualify.QualificationError):
+                            qualify.extract_binary(archive, binary)
+                self.assertFalse((root.parent / "escape").exists())
+
+    def test_a_filter_that_selects_nothing_fails(self):
+        ran = f"test {qualify.TEST} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored;"
+        self.assertTrue(qualify.passed_exactly_one(ran))
+        self.assertFalse(qualify.passed_exactly_one("test result: ok. 0 passed; 0 failed; 0 ignored;"))
+        self.assertFalse(qualify.passed_exactly_one(ran.replace(qualify.TEST, "other::test")))
+
+    def test_the_rust_test_reads_the_same_pins_and_tag(self):
+        test = (ROOT / "tests/behavioral/released_upgrade.rs").read_text()
+        self.assertIn('include_str!("../../scripts/ci/upgrade-pins.json")', test)
+        self.assertIn(f"fn {qualify.TEST.rsplit('::', 1)[1]}()", test)
+        for name in ("KEI_TEST_RELEASED_TAG", "KEI_TEST_RELEASED_BINARY"):
+            self.assertIn(name, test)
+
+    def test_release_qualification_runs_and_requires_the_upgrade(self):
+        workflow = (ROOT / ".github/workflows/qualification.yml").read_text()
+        job = re.search(r"(?ms)^  upgrade:\n(.*?)(?=^  \w)", workflow).group(1)
+        self.assertIn("python3 scripts/qualify-released-upgrade.py --download", job)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", job)
+        gate = re.search(r"(?m)^\s+run: python3 scripts/ci/gate.py (.*)$", workflow).group(1).split()
+        self.assertIn("upgrade", gate)
+        self.assertRegex(workflow, r"(?m)^    needs: \[.*\bupgrade\b.*\]$")
+
+
+if __name__ == "__main__":
+    unittest.main()

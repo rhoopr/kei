@@ -79,10 +79,43 @@ jobs:
           just test packaging
           cargo test --locked --release --all-features --lib
 
+  # A released binary creates state, then the candidate upgrades it, with
+  # the network disabled. scripts/ci/upgrade-pins.json names the releases.
+  upgrade:
+    name: Released upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: "1.94.1"
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: qualification-upgrade
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor,
+      # and the upgrade test runs in one without a network.
+      - name: Allow the network-disabled namespace
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Upgrade from the pinned stable and beta releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: python3 scripts/qualify-released-upgrade.py --download --scratch "$RUNNER_TEMP/kei-upgrade"
+
   qualified:
     name: Heavy qualification result
     if: always()
-    needs: [quality, artifacts, service, fuzz, optimized]
+    needs: [quality, artifacts, service, fuzz, optimized, upgrade]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -91,7 +124,7 @@ jobs:
       - name: Require every qualification result
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/gate.py quality artifacts service fuzz optimized
+        run: python3 scripts/ci/gate.py quality artifacts service fuzz optimized upgrade
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: candidate-*

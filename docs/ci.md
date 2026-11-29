@@ -29,6 +29,8 @@ Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
 
+Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../scripts/ci/upgrade-pins.json) names the latest stable release and the newest beta, each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. [`scripts/qualify-released-upgrade.py`](../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, the released binary creates and checks its own state, then the candidate upgrades it, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
+
 Seeded fuzzing runs in parallel with source-package and optimized library tests. Each job has a 90-minute limit. Both must pass before release artifacts can be published.
 
 ## Local release prerequisites
@@ -40,23 +42,33 @@ are unavailable or ambiguous. Never use an existing media/state tree as
 disposable test data, and never replace an existing service. An ordinary PR or
 CI rehearsal does not authorize credential-bearing checks.
 
-1. Check out the final release commit with a clean worktree. Do not change it
+1. Make sure `scripts/ci/upgrade-pins.json` names the latest published stable
+   release (`stable`) and the newest published beta (`beta`), and change it in
+   the release PR when a release since the last update replaced either. For a
+   new pin, take `sha256` for `kei-linux-x86_64.tar.gz` from that release's
+   `SHA256SUMS.txt` and check it against the downloaded archive, set `version`
+   to the binary's `--version` output, `state` to `legacy` (`<account>.db`) or
+   `sync` (`<account>.sync.db`), `schema` to the `PRAGMA user_version` the
+   binary creates, and `config_version` to the value its config needs (`null`
+   before v0.30). Then run `python3 scripts/qualify-released-upgrade.py
+   --download --scratch DIR` with `DIR` outside `/tmp`.
+2. Check out the final release commit with a clean worktree. Do not change it
    after qualification starts.
-2. Run `KEI_FULL_TEST_REAL_SERVICE=1 just release-local` on the prepared Linux host.
+3. Run `KEI_FULL_TEST_REAL_SERVICE=1 just release-local` on the prepared Linux host.
    This builds the live CLI/container fixtures, then runs provider, shell,
    release-binary, import, and real service checks. It does not repeat the
    hosted offline suite. It requires working credentials, Docker, and an unused
    user-service slot. Retain the finalized report and private logs.
-3. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
+4. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
    The validator rejects missing, skipped, rate-limited, failed, or dirty-head
    evidence. All discovered shell suites and the real host-service phase must
    pass. Cross-zone testing remains an explicit fixture-dependent extension.
-4. Post only the redacted summary and report digest to the release PR. Do not
+5. Post only the redacted summary and report digest to the release PR. Do not
    upload private logs, credentials, provider identifiers, or local account paths.
-5. As part of the authorized release, repeat the record command with
+6. As part of the authorized release, repeat the record command with
    `--publish --evidence-url COMMENT_URL`. The release gate accepts only the latest
    repository-owner status for that exact commit, no older than seven days.
-6. Start the release only after those prerequisites pass. A tag starts heavy
+7. Start the release only after those prerequisites pass. A tag starts heavy
    qualification; manual dispatch of Release rehearses it without publication.
 
 The attestation is a maintainer trust boundary, not independent proof that local
