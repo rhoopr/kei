@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE INDEX IF NOT EXISTS assets_by_master ON assets (zone, master);
 CREATE INDEX IF NOT EXISTS assets_by_link ON assets (link_zone, link_name);
 CREATE INDEX IF NOT EXISTS assets_dirty ON assets (zone) WHERE dirty = 1;
+-- Added without a schema bump: they find the burst frames and merged
+-- duplicates that depend on a photo, and older builds ignore them.
+CREATE INDEX IF NOT EXISTS assets_by_burst ON assets (zone, json_extract(body, '$.fields.burstId.value'));
+CREATE INDEX IF NOT EXISTS assets_by_remap ON assets (json_extract(body, '$.fields.remappedRef.value.recordName'));
 CREATE TABLE IF NOT EXISTS masters (
     zone TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -371,6 +375,39 @@ pub(crate) struct DirtyAsset {
 /// shows it is then up to iCloud's library index, not the record alone.
 const FOLDABLE: &str = "(json_extract(a.body, '$.fields.remappedRef.value') IS NOT NULL
      OR json_extract(a.body, '$.fields.burstId.value') IS NOT NULL)";
+
+/// SQL over `assets a`: a [`FOLDABLE`] record that is neither hidden, deleted,
+/// purged nor a stand-in, so only iCloud's library view decides whether the
+/// Photos app shows it.
+const FOLD_CANDIDATE: &str = "(a.deleted = 0 AND a.hidden = 0 AND a.purged = 0 AND a.sparse = 0
+     AND (json_extract(a.body, '$.fields.remappedRef.value') IS NOT NULL
+         OR json_extract(a.body, '$.fields.burstId.value') IS NOT NULL))";
+
+/// SQL over `assets a`: the record is planned and has a wanted copy, so the
+/// photo it holds is saved.
+const SAVED: &str = "(a.dirty = 0 AND EXISTS (SELECT 1 FROM files f
+     WHERE f.zone = a.zone AND f.asset = a.name AND f.wanted = 1))";
+
+/// Which marked assets [`State::dirty_assets_in`] returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DirtyPart {
+    /// Every asset except fold candidates (see [`FOLD_CANDIDATE`]).
+    Ordinary,
+    /// Only fold candidates: live merged duplicates and burst frames.
+    Foldable,
+}
+
+/// The saved records that hold the photo a merged duplicate or burst frame
+/// stands for. Only records planned this cycle or earlier and not waiting to
+/// be planned again count.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct FoldCovers {
+    /// Saved frames of the same burst, other than the record itself.
+    pub(crate) frames: Vec<String>,
+    /// The record `remappedRef` names, when it is saved: `Some(true)` when
+    /// that record is itself a merged duplicate or burst frame.
+    pub(crate) target: Option<bool>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AlbumRow {
@@ -779,13 +816,30 @@ impl State {
     }
 
     /// Assets awaiting planning after `after`, in name order.
+    #[cfg(test)]
     pub(crate) async fn dirty_assets(
         &self,
         zone: &str,
         after: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<DirtyAsset>> {
-        self.assets_where(zone, after, limit, "a.dirty = 1").await
+        self.dirty_assets_in(zone, after, limit, None).await
+    }
+
+    /// [`Self::dirty_assets`], limited to one [`DirtyPart`] when given.
+    pub(crate) async fn dirty_assets_in(
+        &self,
+        zone: &str,
+        after: &str,
+        limit: usize,
+        part: Option<DirtyPart>,
+    ) -> anyhow::Result<Vec<DirtyAsset>> {
+        let filter = match part {
+            None => "a.dirty = 1".to_owned(),
+            Some(DirtyPart::Ordinary) => format!("a.dirty = 1 AND NOT {FOLD_CANDIDATE}"),
+            Some(DirtyPart::Foldable) => format!("a.dirty = 1 AND {FOLD_CANDIDATE}"),
+        };
+        self.assets_where(zone, after, limit, filter).await
     }
 
     /// Photos deleted in iCloud, or purged since, after `after` in name
@@ -800,7 +854,8 @@ impl State {
             zone,
             after,
             limit,
-            "a.sparse = 0 AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
+            "a.sparse = 0 AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)"
+                .to_owned(),
         )
         .await
     }
@@ -810,7 +865,7 @@ impl State {
         zone: &str,
         after: &str,
         limit: usize,
-        filter: &'static str,
+        filter: String,
     ) -> anyhow::Result<Vec<DirtyAsset>> {
         let (zone, after) = (zone.to_owned(), after.to_owned());
         self.with(move |conn| {
@@ -874,8 +929,7 @@ impl State {
             Ok(conn.query_row(
                 &format!(
                     "SELECT EXISTS (SELECT 1 FROM assets a WHERE a.zone = ?1 AND a.dirty = 1
-                     AND a.deleted = 0 AND a.hidden = 0 AND a.purged = 0 AND a.sparse = 0
-                     AND {FOLDABLE})"
+                     AND {FOLD_CANDIDATE})"
                 ),
                 [zone],
                 |row| row.get::<_, bool>(0),
@@ -909,6 +963,46 @@ impl State {
                 [],
             )?;
             Ok(u64::try_from(marked)?)
+        })
+        .await
+    }
+
+    /// The saved records that hold the photo `name` in `zone` stands for:
+    /// other frames of `burst`, and the record `remap` names as
+    /// `(zone, name)`.
+    pub(crate) async fn fold_covers(
+        &self,
+        zone: &str,
+        name: &str,
+        burst: Option<String>,
+        remap: Option<(String, String)>,
+    ) -> anyhow::Result<FoldCovers> {
+        let (zone, name) = (zone.to_owned(), name.to_owned());
+        self.with(move |conn| {
+            let mut covers = FoldCovers::default();
+            if let Some(burst) = burst {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT a.name FROM assets a
+                     WHERE a.zone = ?1 AND json_extract(a.body, '$.fields.burstId.value') = ?2
+                     AND a.name <> ?3 AND {SAVED} ORDER BY a.name"
+                ))?;
+                covers.frames = stmt
+                    .query_map(params![zone, burst, name], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+            }
+            if let Some((target_zone, target)) = remap {
+                covers.target = conn
+                    .query_row(
+                        &format!(
+                            "SELECT {FOLDABLE} FROM assets a
+                             WHERE a.zone = ?1 AND a.name = ?2 AND {SAVED}"
+                        ),
+                        params![target_zone, target],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()?;
+            }
+            Ok(covers)
         })
         .await
     }
@@ -1004,17 +1098,25 @@ impl State {
         asset: &str,
         wanted: Vec<WantedFile>,
     ) -> anyhow::Result<()> {
-        self.apply_plans(zone, vec![(asset.to_owned(), wanted, false)])
+        self.apply_plans(zone, vec![(asset.to_owned(), wanted, false)], true)
             .await
     }
 
     /// [`Self::apply_plan`] for several assets in one transaction. An asset
     /// whose flag is set keeps its dirty mark, so it is planned again next
     /// cycle.
+    ///
+    /// `stand_in` says whether the planned records can stand in for merged
+    /// duplicates and burst frames: a record the library view leaves out
+    /// never does. A record that was saved and afterwards is not saved, or
+    /// cannot stand in, marks the records left out because of it; a record
+    /// that starts being saved and can stand in marks the saved records it
+    /// may now stand in for. Either way they are planned again.
     pub(crate) async fn apply_plans(
         &self,
         zone: &str,
         plans: Vec<(String, Vec<WantedFile>, bool)>,
+        stand_in: bool,
     ) -> anyhow::Result<()> {
         if plans.is_empty() {
             return Ok(());
@@ -1023,7 +1125,7 @@ impl State {
         self.with(move |conn| {
             let tx = conn.transaction()?;
             for (asset, wanted, again) in plans {
-                apply_one(&tx, &zone, &asset, wanted, again)?;
+                apply_one(&tx, &zone, &asset, wanted, again, stand_in)?;
             }
             tx.commit()?;
             Ok(())
@@ -2139,7 +2241,16 @@ fn apply_one(
     asset: &str,
     wanted: Vec<WantedFile>,
     again: bool,
+    stand_in: bool,
 ) -> anyhow::Result<()> {
+    let saved = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<bool> {
+        tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE zone = ?1 AND asset = ?2 AND wanted = 1)",
+            params![zone, asset],
+            |row| row.get(0),
+        )
+    };
+    let saved_before = saved(tx)?;
     // CONTRACT: SYNC_NEVER_DELETES
     // A copy that is no longer planned only stops being wanted; its
     // row and its file stay.
@@ -2249,6 +2360,14 @@ fn apply_one(
         "UPDATE assets SET dirty = ?3 WHERE zone = ?1 AND name = ?2",
         params![zone, asset, i64::from(again)],
     )?;
+    // Compared by rows, not by the plan: a deleted photo's plan can keep
+    // copies on record that are not wanted.
+    let saved_after = saved(tx)?;
+    if saved_before && (!saved_after || !stand_in) {
+        mark_fold_dependents(tx, zone, asset, Dependents::LeftOut)?;
+    } else if !saved_before && saved_after && stand_in {
+        mark_fold_dependents(tx, zone, asset, Dependents::Saved)?;
+    }
     Ok(())
 }
 
@@ -2325,6 +2444,62 @@ pub(crate) fn retry_delay(attempts: i64) -> i64 {
     }
     let doublings = u32::try_from((attempts - RETRIES_EVERY_CYCLE - 1).min(5)).unwrap_or(5);
     (HOUR << doublings).min(DAY)
+}
+
+/// Which records that depend on a photo [`mark_fold_dependents`] marks.
+#[derive(Clone, Copy)]
+enum Dependents {
+    /// Left out: no wanted copy. The photo stopped standing in for them.
+    LeftOut,
+    /// Saved: a wanted copy. The photo may now stand in for them. Of a
+    /// burst, only frames nobody kept can be left out, so only those count;
+    /// a kept frame marking another would plan them both again each cycle.
+    Saved,
+}
+
+/// Mark for planning the live merged duplicates and burst frames that depend
+/// on `asset`: another frame of its burst, or a record naming it in
+/// `remappedRef`. Called in the transaction that changes whether `asset` is
+/// saved, so a restart cannot lose the mark.
+fn mark_fold_dependents(
+    tx: &rusqlite::Transaction<'_>,
+    zone: &str,
+    asset: &str,
+    which: Dependents,
+) -> anyhow::Result<()> {
+    let (copies, frames) = match which {
+        Dependents::LeftOut => ("NOT EXISTS", ""),
+        Dependents::Saved => (
+            "EXISTS",
+            "AND COALESCE(json_extract(a.body, '$.fields.burstFlags.value'), 0) <> 0
+             AND (json_extract(a.body, '$.fields.burstFlags.value') & 24) = 0",
+        ),
+    };
+    let live = format!(
+        "a.dirty = 0 AND a.deleted = 0 AND a.hidden = 0 AND a.purged = 0
+         AND a.sparse = 0 AND {copies} (SELECT 1 FROM files f
+             WHERE f.zone = a.zone AND f.asset = a.name AND f.wanted = 1)"
+    );
+    tx.execute(
+        &format!(
+            "UPDATE assets AS a SET dirty = 1 WHERE a.zone = ?1 AND a.name <> ?2
+             AND json_extract(a.body, '$.fields.burstId.value') =
+                 (SELECT json_extract(b.body, '$.fields.burstId.value') FROM assets b
+                  WHERE b.zone = ?1 AND b.name = ?2)
+             AND {live} {frames}"
+        ),
+        params![zone, asset],
+    )?;
+    tx.execute(
+        &format!(
+            "UPDATE assets AS a SET dirty = 1
+             WHERE json_extract(a.body, '$.fields.remappedRef.value.recordName') = ?2
+             AND COALESCE(json_extract(a.body, '$.fields.remappedRef.value.zoneID.zoneName'), a.zone) = ?1
+             AND {live}"
+        ),
+        params![zone, asset],
+    )?;
+    Ok(())
 }
 
 /// Mark the photo a stand-in links to for planning.
@@ -2689,6 +2864,146 @@ mod tests {
         state.reset_position("Z").await.unwrap();
         assert_eq!(state.position("Z").await.unwrap(), None);
         assert_eq!(state.dirty_assets("Z", "", 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_photo_that_changes_whether_it_is_saved_marks_the_records_it_stands_for() {
+        let state = State::open_in_memory().unwrap();
+        let record = |name: &str, fields: serde_json::Value| Observation::Asset {
+            name: name.into(),
+            master: Some(format!("M-{name}")),
+            body: serde_json::json!({ "fields": fields }).to_string(),
+            deleted: false,
+            hidden: false,
+            sparse: None,
+        };
+        let frame = |flags: i64| serde_json::json!({"burstId": {"value": "B1"}, "burstFlags": {"value": flags}});
+        state
+            .commit_page(
+                "Z",
+                vec![
+                    record("KEY", frame(16)),
+                    record("FRAME", frame(2)),
+                    record("KEPT", frame(8)),
+                    record("UNPICKED", frame(2)),
+                    record(
+                        "COPY",
+                        serde_json::json!({"remappedRef": {"value": {"recordName": "KEY"}}}),
+                    ),
+                    record(
+                        "ELSEWHERE",
+                        serde_json::json!({"remappedRef": {"value": {
+                        "recordName": "KEY", "zoneID": {"zoneName": "OTHER"}}}}),
+                    ),
+                ],
+                "t1".into(),
+                true,
+            )
+            .await
+            .unwrap();
+        let wanted = |path: &str| WantedFile {
+            rendition: "original".into(),
+            album: String::new(),
+            slot: String::new(),
+            row: None,
+            path: path.into(),
+            size: 3,
+            checksum: "c1".into(),
+            adopt: false,
+            missing: false,
+            imported: None,
+            kept: false,
+        };
+        let plan = |name: &str, files: Vec<WantedFile>| (name.to_owned(), files, false);
+        let dirty = |state: State| async move {
+            let names: Vec<String> = state
+                .dirty_assets("Z", "", 10)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|asset| asset.name)
+                .collect();
+            (state, names)
+        };
+        let key_again = |state: &State| {
+            let state = state.clone();
+            async move {
+                let rows = state.files_for_asset("Z", "KEY").await.unwrap();
+                let key = rows.into_iter().find(|row| row.path == "key.jpg").unwrap();
+                let mut again = wanted("key.jpg");
+                again.row = Some(key.id);
+                again
+            }
+        };
+        // KEY, KEPT and UNPICKED saved; FRAME, COPY and ELSEWHERE left out.
+        state
+            .apply_plans(
+                "Z",
+                vec![
+                    plan("KEY", vec![wanted("key.jpg")]),
+                    plan("KEPT", vec![wanted("kept.jpg")]),
+                    plan("UNPICKED", vec![wanted("unpicked.jpg")]),
+                    plan("FRAME", Vec::new()),
+                    plan("COPY", Vec::new()),
+                    plan("ELSEWHERE", Vec::new()),
+                ],
+                true,
+            )
+            .await
+            .unwrap();
+        let (state, names) = dirty(state).await;
+        assert!(names.is_empty(), "{names:?}");
+
+        // KEY stays saved but drops out of the library view, so it can no
+        // longer stand in: the records left out because of it are marked.
+        let again = key_again(&state).await;
+        state
+            .apply_plans("Z", vec![plan("KEY", vec![again])], false)
+            .await
+            .unwrap();
+        let (state, names) = dirty(state).await;
+        assert_eq!(names, ["COPY", "FRAME"]);
+        state
+            .apply_plans(
+                "Z",
+                vec![plan("COPY", Vec::new()), plan("FRAME", Vec::new())],
+                false,
+            )
+            .await
+            .unwrap();
+
+        // KEY is deleted in iCloud and stops being saved, though its plan
+        // keeps a copy on record: in the plan's own transaction, its
+        // left-out frame and the copy merged into it are marked. A frame
+        // with a wanted copy and a copy merged into another library's
+        // record of the same name are not.
+        let mut kept = wanted("Trip/kept.jpg");
+        kept.album = "AL".into();
+        kept.kept = true;
+        state
+            .apply_plans("Z", vec![plan("KEY", vec![kept])], true)
+            .await
+            .unwrap();
+        let (state, names) = dirty(state).await;
+        assert_eq!(names, ["COPY", "FRAME"]);
+        state
+            .apply_plans(
+                "Z",
+                vec![plan("COPY", Vec::new()), plan("FRAME", Vec::new())],
+                false,
+            )
+            .await
+            .unwrap();
+
+        // KEY is saved again and can stand in: the saved frame nobody kept
+        // is marked, as it may now be left out. The kept frame is not.
+        let again = key_again(&state).await;
+        state
+            .apply_plans("Z", vec![plan("KEY", vec![again])], true)
+            .await
+            .unwrap();
+        let (_state, names) = dirty(state).await;
+        assert_eq!(names, ["UNPICKED"]);
     }
 
     #[tokio::test]

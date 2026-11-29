@@ -429,6 +429,7 @@ fn log_report(report: &CycleReport) {
             indexing = zone.indexing,
             planned = zone.plan.planned,
             merged_or_burst_left_out = zone.plan.folded,
+            merged_or_burst_kept = zone.plan.unmatched,
             downloaded = zone.drain.downloaded,
             adopted = zone.drain.adopted,
             failed = zone.drain.failed,
