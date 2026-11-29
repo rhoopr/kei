@@ -22,7 +22,7 @@ A supported media file with no native EXIF or XMP metadata is valid empty input.
 A failure leaves only that copy to retry on the next pass. A lasting refusal, where the
 writer rejects the file's own layout (a HEIF item graph it cannot rewrite safely, or
 a movie the toolkit would change outside its XMP), is recorded against the payload
-hash and the kei version. Later passes still count the copy as failed but do not
+hash and the kei version. Later passes count the copy as refused, not failed, and do not
 redo the rewrite until the file, its values, the settings or kei change. The sidecar
 is still written.
 

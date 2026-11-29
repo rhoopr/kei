@@ -39,10 +39,11 @@ When a metadata writer is enabled, a separate pass after downloads updates every
 saved copy whose catalog record or metadata settings changed since kei last wrote
 it, up to `[download] threads` copies at a time. A changed setting makes every
 saved copy due once. The pass never holds back the sync position or download
-completion, and a failed write leaves only that copy to retry next cycle. When a
-writer refuses the file's own layout, the copy is still reported as failed each
-cycle, but the write is retried only after the file, its iCloud values, the
-settings or kei change.
+completion, and a failed write leaves only that copy to retry next cycle. A failed
+write makes the cycle a partial failure and a one-time sync exit 5 until it
+succeeds; the copy itself stays saved. When a writer refuses the file's own
+layout, the copy is reported as refused each cycle, not as failed, and the write
+is retried only after the file, its iCloud values, the settings or kei change.
 
 Only copies that still hold the bytes kei recorded are written. A copy that
 changed locally is left alone and counted as locally modified. Embedded metadata
@@ -50,7 +51,8 @@ is not written into a file a sync found in place on its own until
 `kei import-existing` hands it to kei, or into a read-only file; their sidecars
 are still written, and `kei status` counts them as needing you. See
 [copies that need you](backup-maintenance.md#copies-that-need-you). Each cycle logs
-how many copies were written, already up to date, locally modified or failed.
+how many copies were written, already up to date, locally modified, failed,
+refused or waiting.
 `kei status` and the JSON report count the writes still owed and the ones the
 writer refused, from the saved state; see [checking a run's
 result](backup-maintenance.md#report-and-notifications). Captured data alone
