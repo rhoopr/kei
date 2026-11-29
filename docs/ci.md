@@ -41,7 +41,9 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
 
 1. Check out the final release commit with a clean worktree. Do not change it
    after qualification starts.
-2. Run `just release-local` on the prepared Linux host.
+2. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
+   The variable is the explicit authorization for credential-bearing checks;
+   without it the recipe stops with exit status 64 before any phase runs.
    This builds the live CLI/container fixtures, then runs provider, shell,
    release-binary and import checks. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized

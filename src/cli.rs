@@ -829,6 +829,8 @@ fn removed_service_command_message(argv: &[OsString], err: &clap::Error) -> Opti
 /// Classify the Docker launch before any volume ownership initialization.
 /// Clap still consumes option values, so a value named `support-export` cannot
 /// masquerade as the command. Partial export arguments must also avoid repair.
+/// The commands removed in v0.30.0 only print guidance, so they never repair
+/// volumes either.
 #[must_use]
 pub(crate) fn is_early_read_only_invocation<I, T>(itr: I) -> bool
 where
@@ -858,12 +860,18 @@ where
     // Derive help from the same tree rather than guessing from tokens or
     // rendering help. Discard captured env bindings so invalid configuration
     // or credential environment cannot alter this argv decision.
+    let argv: Vec<OsString> = itr.into_iter().map(Into::into).collect();
     let command = query_command(<Cli as clap::CommandFactory>::command());
     let help = clap::Command::new("help").subcommands(command.get_subcommands().cloned());
+    let command = command.subcommand(help);
+    if let Err(err) = command.clone().try_get_matches_from(&argv)
+        && removed_service_command_message(&argv, &err).is_some()
+    {
+        return true;
+    }
     command
-        .subcommand(help)
         .ignore_errors(true)
-        .try_get_matches_from(itr)
+        .try_get_matches_from(&argv)
         .is_ok_and(|matches| {
             matches.subcommand_name() == Some("support-export")
                 || matches
@@ -2830,6 +2838,39 @@ mod read_only_entrypoint_tests {
             vec!["kei", "sync"],
         ] {
             assert!(!super::is_early_read_only_invocation(arguments));
+        }
+    }
+
+    #[test]
+    fn removed_service_commands_skip_volume_repair() {
+        for arguments in [
+            vec!["kei", "install"],
+            vec!["kei", "install", "--user", "--dry-run"],
+            vec!["kei", "install", "--system"],
+            vec!["kei", "install", "--help"],
+            vec!["kei", "--config", "/config/config.toml", "install"],
+            vec!["kei", "uninstall"],
+            vec!["kei", "uninstall", "--purge"],
+            vec!["kei", "service", "status"],
+            vec!["kei", "--log-level", "debug", "service", "status"],
+        ] {
+            assert!(
+                super::is_early_read_only_invocation(arguments.clone()),
+                "{arguments:?}"
+            );
+        }
+        for arguments in [
+            vec!["kei", "service", "run"],
+            vec!["kei", "service", "run", "--config", "/config/config.toml"],
+            vec!["kei", "--config", "install", "sync"],
+            vec!["kei", "service", "install"],
+            vec!["kei", "instal"],
+            vec!["kei", "status"],
+        ] {
+            assert!(
+                !super::is_early_read_only_invocation(arguments.clone()),
+                "{arguments:?}"
+            );
         }
     }
 }

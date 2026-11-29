@@ -76,7 +76,8 @@ lint-scripts:
         echo "lint-scripts: ruff not installed; skipping optional Python lint" >&2
     fi
 
-# Live provider evidence for one release commit.
+# Live provider evidence for one release commit. Requires explicit
+# KEI_RELEASE_LOCAL_AUTHORIZED=1 because it signs in with real credentials.
 release-local:
     bash scripts/full-test/run_local_release.sh
 

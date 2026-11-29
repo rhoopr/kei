@@ -49,10 +49,16 @@ class LocalRunnerTests(unittest.TestCase):
                    "KEI_FULLTEST_LOG_DIR": str(Path(directory) / "logs"),
                    "KEI_TEST_SCRATCH_DIR": str(Path(directory) / "shell"),
                    "KEI_FULL_TEST_TMPDIR": str(Path(directory) / "tmp"),
-                   "KEI_FULL_TEST_CROSS_ZONE_ALBUM": ""}
+                   "KEI_RELEASE_LOCAL_AUTHORIZED": "0", "KEI_FULL_TEST_CROSS_ZONE_ALBUM": ""}
             env.pop("KEI_DOCKER_IMAGE", None)
             def run():
                 return subprocess.run(["bash", str(scripts / "run_local_release.sh")], cwd=root, env=env, capture_output=True, text=True, check=False)
+            refused = run()
+            self.assertEqual(refused.returncode, 64)
+            self.assertIn("KEI_RELEASE_LOCAL_AUTHORIZED=1", refused.stderr)
+            self.assertFalse(Path(env["CALLS"]).exists())
+            self.assertFalse(state.exists())
+            env["KEI_RELEASE_LOCAL_AUTHORIZED"] = "1"
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             record = json.loads((state / "qualified.json").read_text())

@@ -4,7 +4,7 @@
 
 Local iteration uses focused tests. Every PR runs the Linux baseline; pushes to main run complete offline and platform tests. Run live
 provider checks only when relevant and authorized.
-`just release-local` collects the local release
+`KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` collects the local release
 prerequisites without replaying hosted offline checks. `just full-test` remains
 available for an explicit complete local audit. See [CI qualification](../docs/ci.md).
 

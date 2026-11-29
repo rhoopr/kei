@@ -307,12 +307,18 @@ fn background_sync_guide_examples_run_kei_service_run() {
         "kei password clear",
         "Register-ScheduledTask",
         "-ExecutionTimeLimit ([TimeSpan]::Zero)",
+        "-RepetitionInterval (New-TimeSpan -Minutes 5)",
+        "-MultipleInstances IgnoreNew",
     ] {
         assert!(
             guide.contains(step),
             "background-sync guide must keep {step}"
         );
     }
+    // Task Scheduler's restart settings are reported not to fire when the
+    // program exits with an error, so the guide must not rely on them.
+    assert!(!guide.contains("-RestartCount"));
+    assert!(!guide.contains("-RestartInterval"));
 
     let upgrade = repo_file("docs/upgrade.md");
     assert!(upgrade.contains("sc.exe delete com.rhoopr.kei"));
@@ -698,6 +704,20 @@ fn full_test_reports_include_newer_phase_metadata() {
     let render = repo_file("scripts/full-test/render_summary.py");
     let diff = repo_file("scripts/full-test/diff_runs.sh");
 
+    // The service phases left with `kei install` in v0.30.0.
+    for removed in [
+        "\"service\"",
+        "\"host_service\"",
+        "\"service_smoke\"",
+        "\"real_service_lifecycle\"",
+    ] {
+        assert!(
+            !render.contains(removed),
+            "render_summary.py maps {removed}"
+        );
+        assert!(!diff.contains(removed), "diff_runs.sh maps {removed}");
+    }
+
     for phase in [
         "static_checks",
         "offline_core",
@@ -707,8 +727,6 @@ fn full_test_reports_include_newer_phase_metadata() {
         "docker_full",
         "live_provider",
         "live_import_rehearsal",
-        "service",
-        "host_service",
     ] {
         assert!(
             render.contains(phase),
@@ -933,13 +951,13 @@ fi
 fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
     let temp = tempfile::tempdir().expect("report fixture tempdir");
     let grouped_phases = serde_json::json!({
-        "service": {"status": "pass", "wall_s": 1.0},
+        "live_import_rehearsal": {"status": "pass", "wall_s": 1.0},
         "scenarios": {"status": "pass", "wall_s": 2.0, "tests": 3},
         "offline_core": {"status": "pass", "wall_s": 3.0, "tests": 4},
         "static_checks": {"status": "pass", "wall_s": 4.0}
     });
     let legacy_phases = serde_json::json!({
-        "service_smoke": {"status": "pass", "wall_s": 1.0},
+        "docker_build": {"status": "pass", "wall_s": 1.0},
         "offline_all": {"status": "pass", "wall_s": 2.0, "tests": 5},
         "nodefault": {"status": "pass", "wall_s": 3.0},
         "gate": {"status": "pass", "wall_s": 4.0}
@@ -966,7 +984,12 @@ fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
     assert!(grouped_render.status.success());
     assert_text_order(
         &command_text(&grouped_render),
-        &["static_checks", "offline_core", "scenarios", "service"],
+        &[
+            "static_checks",
+            "offline_core",
+            "scenarios",
+            "live_import_rehearsal",
+        ],
     );
 
     let legacy_render = Command::new("python3")
@@ -978,7 +1001,7 @@ fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
     assert!(legacy_render.status.success());
     assert_text_order(
         &command_text(&legacy_render),
-        &["gate", "nodefault", "offline_all", "service_smoke"],
+        &["gate", "nodefault", "offline_all", "docker_build"],
     );
 
     let diff = repo_path("scripts/full-test/diff_runs.sh");
@@ -986,12 +1009,17 @@ fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
         (
             "grouped",
             grouped_phases,
-            vec!["static_checks", "offline_core", "scenarios", "service"],
+            vec![
+                "static_checks",
+                "offline_core",
+                "scenarios",
+                "live_import_rehearsal",
+            ],
         ),
         (
             "legacy",
             legacy_phases,
-            vec!["gate", "nodefault", "offline_all", "service_smoke"],
+            vec!["gate", "nodefault", "offline_all", "docker_build"],
         ),
     ] {
         let runs = temp.path().join(name);

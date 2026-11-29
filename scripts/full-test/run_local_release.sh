@@ -3,6 +3,12 @@
 set -euo pipefail
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
+# Live provider checks sign in with real credentials. Require an explicit opt-in
+# before any phase, rather than treating the recipe name as authorization.
+[[ "${KEI_RELEASE_LOCAL_AUTHORIZED:-0}" == 1 ]] || {
+    echo "local release checks run live provider tests with real credentials; set KEI_RELEASE_LOCAL_AUTHORIZED=1 to authorize them" >&2
+    exit 64
+}
 [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]] || {
     echo "local release qualification requires a clean exact-commit checkout" >&2
     exit 1
