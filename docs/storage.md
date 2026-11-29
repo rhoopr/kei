@@ -12,8 +12,8 @@ This page says which filesystems kei supports for each, and what kei does to pro
 | Tier | What it covers |
 |------|----------------|
 | Supported | The download folder and the data directory on a local filesystem of the machine running kei: ext4, xfs, btrfs, ZFS, APFS or NTFS. This includes Docker bind mounts of such folders on a Linux host, and kei running in a container on a NAS with its folders on the NAS's own volumes. |
-| Unverified | The download folder on an NFS, SMB/CIFS or FUSE mount (sshfs, rclone, mergerfs and similar), or on another network or cluster filesystem. The download folder on an exFAT or FAT drive. Folders shared from a macOS or Windows host into Docker Desktop, which reach the container through a file-sharing layer such as virtiofs, FUSE or 9p. These may work; nobody has tested them, and the notes below say where they can differ. |
-| Unsupported | The data directory on a network filesystem (NFS, SMB/CIFS and others), a FUSE mount, or a Docker Desktop host share. Two kei processes writing to the same download folder. |
+| Unverified | The download folder on an NFS, SMB/CIFS or FUSE mount (sshfs, rclone, mergerfs and similar), or on another network or cluster filesystem. The download folder on an exFAT or FAT drive on Linux or Windows. Folders shared from a macOS or Windows host into Docker Desktop, which reach the container through a file-sharing layer such as virtiofs, FUSE or 9p. These may work; nobody has tested them, and the notes below say where they can differ. |
+| Unsupported | The data directory on a network filesystem (NFS, SMB/CIFS and others), a FUSE mount, or a Docker Desktop host share. Two kei processes writing to the same download folder. The download folder on an exFAT or FAT drive on macOS, or on any filesystem where kei cannot publish a file without risking replacing one; sync refuses to start there (see [Publishing a download without replacing anything](#publishing-a-download-without-replacing-anything)). |
 
 "Local" is about how the folder is mounted on the machine running kei, not where the disks are. A NAS volume is local to a container running on that NAS. The same volume mounted over NFS or SMB on another computer is a network filesystem there, and so is a Docker bind mount of such a mount.
 
@@ -28,18 +28,21 @@ kei downloads to a `.kei-tmp` file beside the destination, checks its size and f
 How the no-replace publish works:
 
 - Linux: `renameat2` with `RENAME_NOREPLACE`. On a filesystem that does not support that flag, kei creates a hard link at the final name and then removes the `.kei-tmp` file.
-- macOS and other Unix systems: a hard link at the final name, then removal of the `.kei-tmp` file.
+- macOS: `renamex_np` with `RENAME_EXCL`. On a filesystem that does not support that flag, kei creates a hard link at the final name and then removes the `.kei-tmp` file.
+- Other Unix systems: a hard link at the final name, then removal of the `.kei-tmp` file.
 - Windows: `MoveFileExW` without permission to replace, with write-through.
 
 | Tier | What holds |
 |------|------------|
 | Supported | No existing file is replaced. A crash leaves either the `.kei-tmp` file or the published file, never a partly written final file. |
-| Unverified | NFS supports hard links, so the Linux fallback and macOS work there. exFAT and FAT have no hard links: on macOS, and on Linux where `RENAME_NOREPLACE` is also unavailable, every publish fails and each copy is reported as failed. SMB shares vary by server. Whether a network server enforces "no replace" for clients other than this one is up to the server. |
-| Unsupported | Two kei processes on one download folder can each publish to the same name. The no-replace rule still stops one from overwriting the other, but the second copy then fails or adopts the first's file. |
+| Unverified | NFS supports hard links, so the Linux and macOS fallbacks work there. exFAT and FAT have no hard links; on Linux, kei publishes there with `RENAME_NOREPLACE` where the filesystem driver supports it. SMB shares vary by server. Whether a network server enforces "no replace" for clients other than this one is up to the server. |
+| Unsupported | Two kei processes on one download folder can each publish to the same name. The no-replace rule still stops one from overwriting the other, but the second copy then fails or adopts the first's file. On macOS, exFAT and FAT refuse both `RENAME_EXCL` and hard links, so no copy can be published there. |
+
+Before signing in, kei publishes an empty test file in the download folder (or, when the folder does not exist yet, in its nearest existing parent) through the same route and removes it. Watch mode repeats the test on the first cycle, after a cycle it stopped, and when the folder's filesystem changes, as when another drive is mounted there. Both test files are named `.kei-publish-probe-<pid>-<time>-<n>`, one with `.source`, and end in `.kei-tmp`; an empty one left by a crash is removed by the next test. When the filesystem refuses the publish as unsupported, a one-time sync stops with exit status 1 before signing in, creating the folder or writing state, and in watch mode each such cycle stops before reading iCloud and counts against `/healthz`. The message names the filesystem type, says that kei cannot save a file there without risking replacing one, and says what to do: on macOS, format the drive as APFS or Mac OS Extended, or choose a download folder on another disk. Any other error in the test, such as a permission or I/O error, is logged as "Could not test-publish in the download folder" and does not stop the sync; the writability check and each copy report it. The macOS platform tests check this stop on an exFAT disk image.
 
 ### Replacing a copy
 
-kei replaces a saved copy only for a new iCloud version or a metadata write, and only while the copy still hashes to the SHA-256 kei recorded when it wrote it. A copy whose bytes changed is kept and reported as locally modified. Replacement is an atomic swap: `renameat2` with `RENAME_EXCHANGE` on Linux, `renamex_np` with `RENAME_SWAP` on macOS, and `ReplaceFileW` with a backup on Windows. On a Linux filesystem without exchange support, such as NFS, kei uses a journaled replacement that a restart finishes or undoes.
+kei replaces a saved copy only for a new iCloud version or a metadata write, and only while the copy still hashes to the SHA-256 kei recorded when it wrote it. A copy whose bytes changed is kept and reported as locally modified. Replacement is an atomic swap: `renameat2` with `RENAME_EXCHANGE` on Linux, `renamex_np` with `RENAME_SWAP` on macOS, and `ReplaceFileW` with a backup on Windows. On a Linux filesystem without exchange support, such as NFS, kei uses a journaled replacement that a restart finishes or undoes. macOS has no such fallback: where `RENAME_SWAP` is refused, the copy is kept as it is and the replacement is reported as failed.
 
 | Tier | What holds |
 |------|------------|
@@ -89,7 +92,7 @@ kei does not check read-only flags or link counts on saved copies. Replacing a c
 
 ### Permissions and a full disk
 
-Before signing in, kei creates the download folder if needed, syncing each new folder into its parent, writes and removes a `.kei_probe` file in it, and refuses to start with less than 1 GiB free. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
+Before signing in, kei publishes and removes a test file (see [above](#publishing-a-download-without-replacing-anything)), creates the download folder if needed, syncing each new folder into its parent, writes and removes a `.kei_probe` file in it, and refuses to start with less than 1 GiB free. In watch mode, when the publication test failed at startup, the first cycle whose test passes runs these checks and stops if one fails. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
 
 | Tier | What holds |
 |------|------------|
