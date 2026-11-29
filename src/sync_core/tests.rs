@@ -15,6 +15,9 @@ use super::*;
 use crate::config::{PathDerivationCliArgs, resolve_path_derivation_fields};
 use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 
+#[cfg(target_os = "linux")]
+mod storage_faults;
+
 /// A fake `PrimarySync` zone: an append-only change log with integer
 /// positions, current records for lookup, and switches for failure cases.
 #[derive(Default)]
@@ -223,6 +226,8 @@ struct Harness {
     tweak: Mutex<Option<fn(&mut CoreConfig)>>,
     server: MockServer,
     root: tempfile::TempDir,
+    /// The download folder, when it is not `photos` under `root`.
+    photos_at: Option<PathBuf>,
     bytes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
@@ -245,6 +250,7 @@ impl Harness {
             tweak: Mutex::new(None),
             server,
             root: tempfile::tempdir().unwrap(),
+            photos_at: None,
             bytes: Arc::default(),
         }
     }
@@ -254,7 +260,9 @@ impl Harness {
     }
 
     fn photos(&self) -> PathBuf {
-        self.root.path().join("photos")
+        self.photos_at
+            .clone()
+            .unwrap_or_else(|| self.root.path().join("photos"))
     }
 
     fn libraries(&self) -> Vec<PhotoLibrary> {
@@ -319,6 +327,10 @@ impl Harness {
     }
 
     async fn run_with(&self, cancel: &CancellationToken) -> CycleReport {
+        self.try_run(cancel).await.unwrap()
+    }
+
+    async fn try_run(&self, cancel: &CancellationToken) -> anyhow::Result<CycleReport> {
         let state = self.state().await;
         run_cycle(
             &state,
@@ -328,7 +340,6 @@ impl Harness {
             cancel,
         )
         .await
-        .unwrap()
     }
 
     fn push(&self, record: Value) {

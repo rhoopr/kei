@@ -113,14 +113,17 @@ This is a post-publication check, not a release gate.
 
 ## Nightly operation
 
-`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same four independent jobs, pinned to the event SHA:
+`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same five independent jobs, pinned to the event SHA:
 
 - **Main push CI evidence:** require the latest `Rust CI` push run for that SHA and its shared checks result to have succeeded. A missing, running, cancelled or failed run is a gap; nightly reports it instead of replaying the platform matrix. If the push run was still running, rerun nightly after it finishes.
 - **Seeded fuzzing:** build every registered target and run each with its available seeds for 120 seconds per target, including on an unchanged commit. The job restores the `fuzz/corpus` cache from earlier nights and saves it after the run. Heavy qualification runs its own fixed-budget fuzz pass from checked-in seeds without the nightly cache.
 - **Dependency policy:** enforce `deny.toml` every day, covering advisories from the current RustSec database, license allow lists, duplicate-version warnings, and source restrictions.
 - **Optimized library tests:** run the all-feature release-mode library suite unless a prior successful nightly on the same SHA actually ran and passed it. A skipped test step is not evidence. If no qualifying result is found in the bounded history, run the tests.
+- **Storage matrix:** [`scripts/ci/storage-matrix.sh`](../scripts/ci/storage-matrix.sh) runs the publication, replacement-recovery, `fs_util` and `sync_core` library suites on loop-mounted ext4, xfs, btrfs, case-folded ext4 (`mkfs.ext4 -O casefold`, with `chattr +F` on the test directory) and exFAT volumes, with `TMPDIR` inside each volume. Then it injects faults through ignored tests in `src/sync_core/tests/storage_faults.rs`: a full 16 MiB volume, a download folder the user may not write to, and a lazy unmount (`umount -l`) between two cycles. Each fault must fail the copy or stop the cycle, leave no file behind, keep the state consistent, and, where the fault clears, download the copy on the next cycle and change nothing on the one after. Every selection must run at least one test. APFS and NTFS are covered by the macOS and Windows platform tests on every push to `main`, not here.
 
-All four jobs must succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates. The **Live wiki check** runs on manual dispatch and reports documentation drift on its own Actions run. Heavy qualification still checks the wiki before a release.
+A sixth job, **Storage matrix (NFS and SMB, unverified)**, runs the same suites on NFS and SMB shares served from localhost (`nfs-kernel-server`, `samba`). It reports its results in its job summary, may fail without failing nightly, and does not open an incident.
+
+The five jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates. The **Live wiki check** runs on manual dispatch and reports documentation drift on its own Actions run. Heavy qualification still checks the wiki before a release.
 
 `Nightly freshness` checks at 2:05 a.m. New York time. It inspects the newest scheduled or manually dispatched nightly on `main`. That run must have been created since the most recent 12:05 a.m. slot and finished successfully. A missing run, a still-running job, a failure, or yesterday's success cannot pass. Both schedules follow the local clock; when the spring transition skips the 2 a.m. hour, GitHub advances the check to 3 a.m.
 

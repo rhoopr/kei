@@ -216,8 +216,11 @@ def check_qualification(errors: list[str]) -> None:
                               "cargo fetch --locked\n          just test packaging",
                               "bash scripts/ci/seeded-fuzz.sh",
                               "python3 scripts/ci/artifact.py verify"],
-        "nightly.yml": ["needs: [broad, fuzz, audit, optimized]",
-                        "scripts/ci/gate.py broad fuzz audit optimized",
+        "nightly.yml": ["needs: [broad, fuzz, audit, optimized, storage]",
+                        "scripts/ci/gate.py broad fuzz audit optimized storage",
+                        "run: bash scripts/ci/storage-matrix.sh verified",
+                        "run: bash scripts/ci/storage-matrix.sh faults",
+                        "run: bash scripts/ci/storage-matrix.sh unverified",
                         "RESULT: ${{ needs.result.result }}", "bash scripts/ci/seeded-fuzz.sh"],
         "artifacts.yml": ["push: false", "labels: ${{ steps.meta.outputs.labels }}", "run_docker_packaging_smoke.sh", "run_docker_puid_smoke.sh"],
     }

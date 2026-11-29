@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# Nightly storage matrix: run the publication, replacement-recovery, fs_util
+# and sync_core suites on real Linux filesystems, then inject storage faults.
+#
+#   storage-matrix.sh verified     ext4, xfs, btrfs, case-folded ext4, exFAT
+#   storage-matrix.sh faults       full volume, read-only folder, lazy unmount
+#   storage-matrix.sh unverified   NFS and SMB shares served from localhost
+#   storage-matrix.sh list         print the filesystems of each tier
+#
+# Linux only. Needs passwordless sudo for mkfs, mount and the share servers;
+# the nightly workflow installs the tools. Tests run as the invoking user,
+# which must not be root, with TMPDIR inside the volume under test. Only the
+# lazy-unmount test runs as root, because it unmounts its volume. Each run
+# appends a result table to $GITHUB_STEP_SUMMARY when it is set.
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+VERIFIED=(ext4 xfs btrfs ext4-casefold exfat)
+UNVERIFIED=(nfs smb)
+SUITES=(
+    download::file::publication::
+    download::file::replacement
+    fs_util::
+    sync_core::
+)
+SKIPS=(--skip sync_core::tests::copies_stress --skip sync_core::tests::bench_ --skip sync_core::tests::storage_faults::)
+FAULTS=(
+    storage_full_volume_fails_the_copy_and_recovers_when_space_returns
+    storage_read_only_folder_fails_the_copy_and_recovers_when_writable
+    storage_lazy_unmount_between_cycles_writes_nothing_to_the_bare_mountpoint
+)
+
+work="${KEI_STORAGE_WORK:-${RUNNER_TEMP:-/var/tmp}/kei-storage}"
+summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+uid="$(id -u)"
+gid="$(id -g)"
+results=()
+
+# Build once, outside every volume, and print the library test binary.
+test_binary() {
+    cargo test --locked --all-features --lib --no-run --message-format=json |
+        python3 -c 'import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["kind"] == ["lib"]:
+        print(m["executable"])'
+}
+
+# libtest exits 0 when filters select nothing. Require a passing test from
+# every filter and no failures. LOG FILTER...
+require_tests() {
+    local log=$1 passed filter
+    shift
+    grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$log" || return 1
+    passed="$(grep -E '^test [^ ]+ \.\.\. ok$' "$log" || true)"
+    for filter in "$@"; do
+        if ! grep -Fq -- "$filter" <<<"$passed"; then
+            echo "storage matrix: no passing test for $filter" >&2
+            return 1
+        fi
+    done
+}
+
+# Record one result row. NAME STATUS
+record() {
+    results+=("| $1 | $2 |")
+    echo "storage matrix: $1: $2"
+}
+
+report() {
+    {
+        echo "## Storage matrix: $1"
+        echo
+        echo "| Volume | Result |"
+        echo "|---|---|"
+        printf '%s\n' "${results[@]}"
+        echo
+    } >>"$summary"
+}
+
+# Fail unless MOUNTPOINT holds a mount of FSTYPE, so a failed mount never
+# lets the suites run on the disk underneath. MOUNTPOINT FSTYPE
+mounted_as() {
+    local actual
+    actual="$(findmnt -n -o FSTYPE --mountpoint "$1" || true)"
+    if [ "$actual" != "$2" ]; then
+        echo "storage matrix: $1 is not a $2 mount (found '${actual:-nothing}')" >&2
+        return 1
+    fi
+}
+
+# Make, mount and hand over an image of NAME and SIZE (MiB) at MOUNTPOINT.
+mount_image() {
+    local name=$1 size=$2 mnt=$3 image="$work/$1.img" fstype=$1
+    rm -f "$image" && truncate -s "${size}M" "$image" || return 1
+    case $name in
+        ext4) mkfs.ext4 -q -F -m 0 "$image" || return 1 ;;
+        ext4-casefold)
+            fstype=ext4
+            mkfs.ext4 -q -F -m 0 -O casefold "$image" || return 1
+            ;;
+        xfs) mkfs.xfs -q -f "$image" || return 1 ;;
+        btrfs) mkfs.btrfs -q -f "$image" || return 1 ;;
+        exfat) mkfs.exfat -q "$image" || return 1 ;;
+        *)
+            echo "storage matrix: unknown filesystem $name" >&2
+            return 1
+            ;;
+    esac
+    mkdir -p "$mnt" || return 1
+    if [ "$name" = exfat ]; then
+        sudo mount -o "loop,uid=$uid,gid=$gid" "$image" "$mnt" || return 1
+    else
+        sudo mount -o loop "$image" "$mnt" && sudo chown "$uid:$gid" "$mnt" || return 1
+    fi
+    mounted_as "$mnt" "$fstype"
+}
+
+# Serve a share from localhost and mount it at MOUNTPOINT. KIND MOUNTPOINT
+mount_share() {
+    local kind=$1 mnt=$2 export="$work/export-$1"
+    mkdir -p "$export" "$mnt" || return 1
+    case $kind in
+        nfs)
+            sudo mkdir -p /etc/exports.d &&
+                echo "$export 127.0.0.1(rw,sync,no_subtree_check,insecure,all_squash,anonuid=$uid,anongid=$gid)" |
+                sudo tee /etc/exports.d/kei-storage.exports >/dev/null &&
+                sudo exportfs -ra &&
+                sudo mount -t nfs -o vers=4.2 "127.0.0.1:$export" "$mnt" || return 1
+            mounted_as "$mnt" nfs4
+            ;;
+        smb)
+            # A throwaway account on a localhost-only share.
+            local password="kei-storage-$RANDOM$RANDOM" user
+            user="$(id -un)"
+            printf '[global]\n   bind interfaces only = yes\n   interfaces = lo\n[kei]\n   path = %s\n   read only = no\n   valid users = %s\n   force user = %s\n' \
+                "$export" "$user" "$user" | sudo tee /etc/samba/smb.conf >/dev/null &&
+                printf '%s\n%s\n' "$password" "$password" | sudo smbpasswd -a -s "$user" >/dev/null &&
+                sudo systemctl restart smbd &&
+                printf 'username=%s\npassword=%s\n' "$user" "$password" >"$work/smb-credentials" &&
+                chmod 600 "$work/smb-credentials" &&
+                sudo mount -t cifs //127.0.0.1/kei "$mnt" \
+                    -o "credentials=$work/smb-credentials,uid=$uid,gid=$gid,vers=3.1.1,noperm" || return 1
+            mounted_as "$mnt" cifs
+            ;;
+    esac
+}
+
+# Run the suites with TMPDIR inside MOUNTPOINT. NAME MOUNTPOINT BINARY
+run_suites() {
+    local name=$1 mnt=$2 bin=$3 log="$work/$1.log" tmp="$2/tmp"
+    mkdir "$tmp" || return 1
+    if [ "$name" = ext4-casefold ]; then
+        # Case folding applies to empty directories that ask for it.
+        if ! sudo chattr +F "$tmp" || ! lsattr -d "$tmp" | awk '{print $1}' | grep -q F; then
+            record "$name" "case folding could not be enabled"
+            return 1
+        fi
+    fi
+    if TMPDIR="$tmp" "$bin" "${SUITES[@]}" "${SKIPS[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
+        require_tests "$log" "${SUITES[@]}"; then
+        record "$name" "passed ($(grep -Eo '^test result: ok\. [0-9]+ passed' "$log" | grep -Eo '[0-9]+') tests)"
+        return 0
+    fi
+    tail -100 "$log" >&2
+    record "$name" "failed"
+    return 1
+}
+
+tier() {
+    local kind=$1 bin fs failed=0
+    shift
+    bin="$(test_binary)"
+    for fs in "$@"; do
+        local mnt="$work/mnt/$fs"
+        if { [ "$kind" = verified ] && mount_image "$fs" 512 "$mnt"; } ||
+            { [ "$kind" = unverified ] && mount_share "$fs" "$mnt"; }; then
+            run_suites "$fs" "$mnt" "$bin" || failed=1
+        else
+            record "$fs" "could not be mounted"
+            failed=1
+        fi
+        if mountpoint -q "$mnt"; then sudo umount "$mnt" || failed=1; fi
+    done
+    report "$kind"
+    return "$failed"
+}
+
+# Run one ignored fault test by exact name. NAME [sudo]
+run_fault() {
+    local name=$1 log="$work/$1.log" full="sync_core::tests::storage_faults::$1"
+    shift
+    if "$@" "$bin" --ignored --exact "$full" --color never >"$log" 2>&1 && require_tests "$log" "$full"; then
+        record "$name" passed
+        return 0
+    fi
+    tail -100 "$log" >&2
+    record "$name" failed
+    return 1
+}
+
+faults() {
+    local failed=0 bin
+    if [ "$uid" = 0 ]; then
+        echo "storage matrix: run faults as a user that file modes apply to, not root" >&2
+        return 1
+    fi
+    bin="$(test_binary)"
+    mkdir -p "$work/tmp"
+    # A full disk: small, with no blocks reserved for root.
+    mount_image ext4 16 "$work/mnt/full"
+    KEI_TEST_STORAGE_FULL="$work/mnt/full" TMPDIR="$work/tmp" run_fault "${FAULTS[0]}" env || failed=1
+    sudo umount "$work/mnt/full"
+    # A folder the user may not write to.
+    mount_image ext4 64 "$work/mnt/permission"
+    KEI_TEST_STORAGE_PERMISSION="$work/mnt/permission" TMPDIR="$work/tmp" run_fault "${FAULTS[1]}" env || failed=1
+    sudo umount "$work/mnt/permission"
+    # A volume that goes away between cycles; the test unmounts it.
+    mount_image ext4 64 "$work/mnt/lazy"
+    run_fault "${FAULTS[2]}" sudo env "PATH=$PATH" "KEI_TEST_STORAGE_UNMOUNT=$work/mnt/lazy" "TMPDIR=$work/tmp" ||
+        failed=1
+    if mountpoint -q "$work/mnt/lazy"; then sudo umount "$work/mnt/lazy"; fi
+    report faults
+    return "$failed"
+}
+
+# Sourced by scripts/ci/test_storage_matrix.py to exercise require_tests.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    case "${1:-}" in
+        verified | unverified | faults) mkdir -p "$work" ;;
+    esac
+    case "${1:-}" in
+        verified) tier verified "${VERIFIED[@]}" ;;
+        unverified) tier unverified "${UNVERIFIED[@]}" ;;
+        faults) faults ;;
+        list)
+            echo "verified: ${VERIFIED[*]}"
+            echo "unverified: ${UNVERIFIED[*]}"
+            echo "faults: ${FAULTS[*]}"
+            ;;
+        *)
+            echo "usage: storage-matrix.sh verified|faults|unverified|list" >&2
+            exit 2
+            ;;
+    esac
+fi
