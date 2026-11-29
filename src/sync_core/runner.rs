@@ -28,6 +28,8 @@ pub(crate) struct Run<'a> {
     pub(crate) password: &'a crate::password::PasswordProvider,
     pub(crate) input_mode: crate::InputMode,
     pub(crate) systemd: crate::systemd::SystemdNotifier,
+    /// `kei service run`: a requested stop is clean even for a dry run.
+    pub(crate) service_mode: bool,
 }
 
 /// Run one cycle, or cycles at the watch interval until shutdown.
@@ -40,7 +42,11 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
     )
     .await?;
     if config.runtime.dry_run {
-        return preview(&run, &location).await;
+        preview(&run, &location).await?;
+        if run.shutdown.is_cancelled() {
+            return crate::shutdown::stop_result(run.service_mode);
+        }
+        return Ok(());
     }
     let state =
         match super::access::open(&location, run.owner, Some(&config.download.directory)).await? {
@@ -64,8 +70,17 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         let started = std::time::Instant::now();
         let client = run.session.read().await.download_client().clone();
         let report = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await?;
-        log_report(&report);
-        publish(&run, &state, &report, started.elapsed(), &mut health).await;
+        let scope = cycle_scope(config, &state, &run.libraries, &report).await;
+        log_report(&report, &scope);
+        publish(
+            &run,
+            &state,
+            &report,
+            &scope,
+            started.elapsed(),
+            &mut health,
+        )
+        .await;
         if report.session_expired && !run.shutdown.is_cancelled() {
             if let Some(metrics) = run.metrics {
                 metrics.record_session_expiration();
@@ -109,13 +124,10 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             }
         }
         let Some(interval) = config.watch.interval else {
-            if run.shutdown.is_cancelled() {
-                return Ok(());
-            }
-            if let Some(message) = exit_problem(&report) {
-                anyhow::bail!(message);
-            }
-            return Ok(());
+            // The cycle's own record of the stop, as publish and the run's
+            // outcome read it; a signal after the cycle finished does not
+            // turn a finished run into a stopped one.
+            return one_shot_end(&report);
         };
         // Let another kei process use the session while this one sleeps.
         if let Err(error) = run.session.read().await.release_lock() {
@@ -144,11 +156,12 @@ async fn publish(
     run: &Run<'_>,
     state: &super::State,
     report: &CycleReport,
+    scope: &crate::config::Scope,
     elapsed: Duration,
     health: &mut crate::health::HealthStatus,
 ) {
     let config = run.config;
-    let interrupted = run.shutdown.is_cancelled();
+    let interrupted = report.interrupted;
     let error = report.zones.iter().find_map(|zone| zone.error.clone());
     let ok = !interrupted && error.is_none() && report.completeness.failed == 0;
     let assets_seen = match state.asset_count().await {
@@ -190,7 +203,6 @@ async fn publish(
         } else {
             None
         },
-        ..crate::sync_stats::SyncStats::default()
     };
     if !interrupted {
         match report.health_problem() {
@@ -210,6 +222,7 @@ async fn publish(
     } else {
         "partial_failure"
     };
+    let backup = report.backup();
     if let Some(path) = &config.report.json {
         let failed = state
             .list_files(&[super::state::FileState::Failed])
@@ -222,7 +235,14 @@ async fn publish(
                 None
             }
         };
-        write_report(config, path, &stats, status, &failed, needs_you).await;
+        let outcome = Outcome {
+            status,
+            backup: &backup,
+            scope,
+            metadata: metadata_backlog(config, state, &run.libraries).await,
+            needs_you,
+        };
+        write_report(config, path, &stats, &outcome, &failed).await;
     }
     run.notifier.notify(
         if ok {
@@ -236,10 +256,65 @@ async fn publish(
             "Sync cycle finished with failures"
         },
         &config.auth.username,
-        Some(&crate::notifications::SyncNotificationData::from(&stats)),
+        Some(&crate::notifications::SyncNotificationData::new(
+            &stats, &backup,
+        )),
         config.report.json.as_deref(),
     );
     crate::support::complete(&stats, status);
+}
+
+/// Metadata writes still due, when a metadata output is enabled. Read from
+/// durable state; a read failure leaves the field out of the report.
+async fn metadata_backlog(
+    config: &Config,
+    state: &super::State,
+    libraries: &[PhotoLibrary],
+) -> Option<super::state::MetadataBacklog> {
+    if !config.metadata.writes_anything() {
+        return None;
+    }
+    match super::metadata::backlog(state, zone_names(libraries)).await {
+        Ok(backlog) => Some(backlog),
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "Could not count owed metadata writes for the report");
+            None
+        }
+    }
+}
+
+fn zone_names(libraries: &[PhotoLibrary]) -> Vec<String> {
+    libraries
+        .iter()
+        .map(|library| library.zone_name().to_owned())
+        .collect()
+}
+
+/// What the backup covers after a cycle. The libraries kei knows of are the
+/// ones selected now and the ones the state recorded earlier.
+async fn cycle_scope(
+    config: &Config,
+    state: &super::State,
+    libraries: &[PhotoLibrary],
+    report: &CycleReport,
+) -> crate::config::Scope {
+    let mut known = zone_names(libraries);
+    match state.zones().await {
+        Ok(zones) => known.extend(zones.into_iter().map(|zone| zone.zone)),
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "Could not read the recorded libraries for the backup scope");
+        }
+    }
+    config.backup_scope(report.unselected_shared, &known)
+}
+
+/// The cycle's outcome as the JSON report states it.
+struct Outcome<'a> {
+    status: &'static str,
+    backup: &'a super::Backup,
+    scope: &'a crate::config::Scope,
+    metadata: Option<super::state::MetadataBacklog>,
+    needs_you: Option<super::state::HeldCopies>,
 }
 
 /// Plan a cycle against a scratch copy of the state and report what a sync
@@ -272,9 +347,12 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     core.transfer = super::Transfer::None;
     let client = run.session.read().await.download_client().clone();
     let result = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await;
-    let owed = match &result {
-        Ok(_) => state.list_files(&[super::state::FileState::Pending]).await,
-        Err(_) => Ok(Vec::new()),
+    let (owed, scope) = match &result {
+        Ok(report) => (
+            state.list_files(&[super::state::FileState::Pending]).await,
+            Some(cycle_scope(config, &state, &run.libraries, report).await),
+        ),
+        Err(_) => (Ok(Vec::new()), None),
     };
     state.close().await?;
     super::upgrade::remove_sqlite_files(&scratch).await?;
@@ -285,7 +363,7 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
             println!("{}", config.download.directory.join(&file.path).display());
         }
     } else {
-        log_report(&report);
+        log_report(&report, &scope.unwrap_or_default());
         tracing::info!(
             would_download = owed.len(),
             "Dry run: no files or state were changed"
@@ -299,16 +377,20 @@ async fn write_report(
     config: &Config,
     path: &std::path::Path,
     stats: &crate::sync_stats::SyncStats,
-    status: &str,
+    outcome: &Outcome<'_>,
     failed: &[super::state::ListedFile],
-    needs_you: Option<super::state::HeldCopies>,
 ) {
     let shown = failed.len().min(crate::report::FAILED_ASSETS_CAP);
     let document = crate::report::SyncReport {
-        version: "5",
+        version: "6",
         kei_version: env!("CARGO_PKG_VERSION"),
         timestamp: chrono::Utc::now().to_rfc3339(),
-        status: status.to_owned(),
+        status: outcome.status.to_owned(),
+        backup: outcome.backup.as_str(),
+        backup_reasons: outcome.backup.reasons.clone(),
+        scope: outcome.scope.as_str(),
+        scope_reasons: crate::report::ScopeReasonEntry::list(outcome.scope),
+        metadata: outcome.metadata,
         options: crate::report::RunOptions::from_config(config),
         stats: stats.clone(),
         failed_assets: failed
@@ -317,7 +399,7 @@ async fn write_report(
             .map(crate::report::FailedAssetEntry::from_listed)
             .collect(),
         failed_assets_truncated: failed.len() - shown,
-        needs_you,
+        needs_you: outcome.needs_you,
     };
     if let Err(error) = crate::report::write_report(path, &document).await {
         tracing::warn!(error = %format!("{error:#}"), "Could not write the sync report");
@@ -348,15 +430,14 @@ pub(crate) async fn maybe_write_offline_fake_report(config: &Config) -> anyhow::
         elapsed_secs: 0.125,
         ..crate::sync_stats::SyncStats::default()
     };
-    write_report(
-        config,
-        path,
-        &stats,
-        "success",
-        &[],
-        Some(Default::default()),
-    )
-    .await;
+    let outcome = Outcome {
+        status: "success",
+        backup: &super::Backup::default(),
+        scope: &config.backup_scope(0, &[]),
+        metadata: None,
+        needs_you: Some(Default::default()),
+    };
+    write_report(config, path, &stats, &outcome, &[]).await;
     crate::support::complete(&stats, "success");
     anyhow::ensure!(
         path.is_file(),
@@ -417,6 +498,20 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
     }
 }
 
+/// How a one-shot run ends after its cycle: stopped by a signal, partial
+/// when copies failed or a library could not be read, otherwise success,
+/// even with copies still owed. The stop is the cycle's own record of it,
+/// as the report and `runs.outcome` read it.
+fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
+    if report.interrupted {
+        return crate::shutdown::stop_result(false);
+    }
+    match exit_problem(report) {
+        Some(message) => Err(crate::PartialSyncError(message).into()),
+        None => Ok(()),
+    }
+}
+
 /// Why a one-shot sync exits unsuccessfully, if it does: a library that
 /// could not be read or written comes first, since it says more than a
 /// download count.
@@ -436,7 +531,7 @@ fn exit_problem(report: &CycleReport) -> Option<String> {
     })
 }
 
-fn log_report(report: &CycleReport) {
+fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
     for zone in &report.zones {
         tracing::info!(
             zone = %zone.zone,
@@ -509,13 +604,16 @@ fn log_report(report: &CycleReport) {
         );
     }
     let c = report.completeness;
+    let backup = report.backup();
     tracing::info!(
         saved = c.done,
         owed = c.pending,
         failed = c.failed,
         locally_modified = c.modified,
         needs_you = c.needs_you,
-        complete = report.complete(),
+        backup = backup.as_str(),
+        reasons = %backup.reasons_line(),
+        scope = %scope,
         "Backup status"
     );
 }
@@ -549,5 +647,32 @@ mod tests {
                 .unwrap()
                 .contains("2 failed downloads")
         );
+    }
+
+    /// A one-shot run exits 0 with copies still owed, 5 when the cycle ran
+    /// but copies failed or a library could not be read, and 128 + the
+    /// signal when a signal stopped it.
+    #[test]
+    fn a_one_shot_run_ends_with_the_documented_exit_code() {
+        let code = |report: &CycleReport, stopped: bool| {
+            let mut report = report.clone();
+            report.interrupted = stopped;
+            one_shot_end(&report)
+                .err()
+                .map_or(0, |error| crate::classify_exit_error(&error).exit_code())
+        };
+        let mut report = CycleReport::default();
+        report.completeness.pending = 3;
+        assert_eq!(code(&report, false), 0, "owed copies still exit 0");
+        report.completeness.failed = 1;
+        assert_eq!(code(&report, false), 5);
+        report.completeness.failed = 0;
+        report.zones.push(ZoneReport {
+            zone: "PrimarySync".into(),
+            error: Some("iCloud returned a malformed changes page".into()),
+            ..ZoneReport::default()
+        });
+        assert_eq!(code(&report, false), 5);
+        assert_eq!(code(&report, true), 130, "a stop outranks failures");
     }
 }

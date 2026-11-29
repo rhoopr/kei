@@ -4,9 +4,17 @@
 //! (monitoring tools, Home Assistant, webhooks). In watch mode the file is
 //! overwritten every cycle — it's the current cycle's state, not a history log.
 //!
-//! # Schema v3
+//! # Schema v6
 //!
-//! v3 adds metadata-capture revision and repair progress to `stats`.
+//! `status` is the cycle outcome: `success`, `partial_failure` (some copies
+//! failed or a library could not be read) or `interrupted`. `backup` is
+//! `complete` or `incomplete`, with `backup_reasons` saying what is left;
+//! it is complete exactly when the cycle's `runs.outcome` is `complete`.
+//! `scope` is `whole_library` or `partial`, with `scope_reasons`.
+//! `metadata` appears when a metadata output is enabled.
+//!
+//! v6 added `backup`, `backup_reasons`, `scope`, `scope_reasons` and
+//! `metadata`, and removed the `stats` fields the v0.30 engine never set.
 
 use std::path::{Path, PathBuf};
 
@@ -49,8 +57,20 @@ pub(crate) struct SyncReport {
     pub kei_version: &'static str,
     /// ISO 8601 timestamp of when the report was generated.
     pub timestamp: String,
-    /// Sync outcome: "success", "interrupted", "partial_failure", or "session_expired".
+    /// Cycle outcome: "success", "partial_failure" or "interrupted".
     pub status: String,
+    /// "complete" or "incomplete".
+    pub backup: &'static str,
+    /// What leaves the backup incomplete, with counts. Empty when complete.
+    pub backup_reasons: Vec<crate::sync_core::BackupReason>,
+    /// "whole_library" or "partial".
+    pub scope: &'static str,
+    /// How the selection leaves part of the library out. Empty for the
+    /// whole library.
+    pub scope_reasons: Vec<ScopeReasonEntry>,
+    /// Metadata writes still due, when a metadata output is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<crate::sync_core::state::MetadataBacklog>,
     /// CLI/config options the sync was invoked with.
     pub options: RunOptions,
     /// Accumulated sync statistics.
@@ -69,6 +89,27 @@ pub(crate) struct SyncReport {
     /// could not be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<crate::sync_core::state::HeldCopies>,
+}
+
+/// One `scope_reasons` entry.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ScopeReasonEntry {
+    pub reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photos: Option<u64>,
+}
+
+impl ScopeReasonEntry {
+    pub(crate) fn list(scope: &crate::config::Scope) -> Vec<Self> {
+        scope
+            .reasons
+            .iter()
+            .map(|reason| Self {
+                reason: reason.as_str(),
+                photos: reason.photos(),
+            })
+            .collect()
+    }
 }
 
 const fn is_zero_usize(n: &usize) -> bool {
@@ -197,105 +238,155 @@ fn edited_naming_is_default(value: &crate::types::EditedNaming) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync_stats::SkipBreakdown;
+
+    fn options() -> RunOptions {
+        RunOptions {
+            set_exif_orientation: false,
+            username: "user@example.com".to_string(),
+            download_dir: PathBuf::from("/photos"),
+            folder_structure: "{:%Y/%m/%d}".to_string(),
+            resolution: "original".to_string(),
+            live_photo_mode: "original".to_string(),
+            live_resolution: "original".to_string(),
+            edited: false,
+            edited_naming: crate::types::EditedNaming::Suffix,
+            alternative: false,
+            raw_policy: "as-is".to_string(),
+            force_resolution: false,
+            file_match_policy: "name-size-dedup".to_string(),
+            albums: vec!["Favorites".to_string()],
+            library: "personal".to_string(),
+            media: crate::config::MediaSelection::all().to_kinds(),
+            skip_videos: false,
+            skip_photos: false,
+            set_exif_datetime: true,
+            set_exif_rating: false,
+            set_exif_gps: false,
+            set_exif_description: false,
+            embed_xmp: false,
+            xmp_sidecar: false,
+            include_albums: false,
+            include_people: false,
+            metadata_embed: Vec::new(),
+            metadata_sidecar: Vec::new(),
+            threads: 4,
+            dry_run: false,
+        }
+    }
+
+    fn report(status: &str, stats: SyncStats) -> SyncReport {
+        SyncReport {
+            version: "6",
+            kei_version: "test",
+            timestamp: "2026-04-15T12:00:00Z".to_string(),
+            status: status.to_string(),
+            backup: "complete",
+            backup_reasons: Vec::new(),
+            scope: "whole_library",
+            scope_reasons: Vec::new(),
+            metadata: None,
+            options: options(),
+            stats,
+            failed_assets: vec![],
+            failed_assets_truncated: 0,
+            needs_you: None,
+        }
+    }
 
     #[test]
     fn report_serialization_roundtrip() {
-        let report = SyncReport {
-            version: "3",
-            kei_version: "0.7.12",
-            timestamp: "2026-04-15T12:00:00Z".to_string(),
-            status: "success".to_string(),
-            options: RunOptions {
-                set_exif_orientation: false,
-                username: "user@example.com".to_string(),
-                download_dir: PathBuf::from("/photos"),
-                folder_structure: "{:%Y/%m/%d}".to_string(),
-                resolution: "original".to_string(),
-                live_photo_mode: "original".to_string(),
-                live_resolution: "original".to_string(),
-                edited: false,
-                edited_naming: crate::types::EditedNaming::Suffix,
-                alternative: false,
-                raw_policy: "as-is".to_string(),
-                force_resolution: false,
-                file_match_policy: "name-size-dedup".to_string(),
-                albums: vec!["Favorites".to_string()],
-                library: "personal".to_string(),
-                media: crate::config::MediaSelection::all().to_kinds(),
-                skip_videos: false,
-                skip_photos: false,
-                set_exif_datetime: true,
-                set_exif_rating: false,
-                set_exif_gps: false,
-                set_exif_description: false,
-                embed_xmp: false,
-                xmp_sidecar: false,
-                include_albums: false,
-                include_people: false,
-                metadata_embed: Vec::new(),
-                metadata_sidecar: Vec::new(),
-                threads: 4,
-                dry_run: false,
-            },
-            stats: SyncStats {
+        let mut report = report(
+            "partial_failure",
+            SyncStats {
                 assets_seen: 400,
-                api_total_at_start: Some(405),
                 downloaded: 50,
                 failed: 2,
-                skipped: SkipBreakdown {
-                    by_state: 300,
-                    on_disk: 30,
-                    by_media_type: 10,
-                    by_date_range: 5,
-                    ..SkipBreakdown::default()
-                },
                 bytes_downloaded: 1_200_000_000,
-                disk_bytes_written: 1_300_000_000,
-                metadata_capture_revision: Some(1),
-                metadata_capture_refreshed: 25,
-                metadata_capture_failures: 2,
-                metadata_capture_remaining: 75,
-                metadata_capture_unresolved: 19,
-                metadata_capture_deferred: 18,
-                inventory_drop_warnings: 1,
-                inventory_drop_assets: 5,
-                inventory_drop_percent: Some(1.2),
-                inventory_drop_previous_total: Some(410),
-                inventory_drop_current_total: Some(405),
-                inventory_drop_library: Some("PrimarySync".to_string()),
                 elapsed_secs: 263.5,
                 ..SyncStats::default()
             },
-            failed_assets: vec![],
-            failed_assets_truncated: 0,
-            needs_you: Default::default(),
-        };
+        );
+        report.backup = "incomplete";
+        report.backup_reasons = vec![
+            crate::sync_core::BackupReason {
+                reason: "owed",
+                count: 12,
+            },
+            crate::sync_core::BackupReason {
+                reason: "failed",
+                count: 2,
+            },
+        ];
+        report.scope = "partial";
+        report.scope_reasons = ScopeReasonEntry::list(&crate::config::Scope {
+            reasons: vec![
+                crate::config::ScopeReason::DateRange,
+                crate::config::ScopeReason::UnselectedSharedLibrary { photos: 7 },
+            ],
+        });
+        report.metadata = Some(crate::sync_core::state::MetadataBacklog {
+            owed: 3,
+            refused: 1,
+        });
 
         let json = serde_json::to_string_pretty(&report).expect("serialize");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
 
-        assert_eq!(parsed["version"], "3");
-        assert_eq!(parsed["status"], "success");
+        assert_eq!(parsed["version"], "6");
+        assert_eq!(parsed["status"], "partial_failure");
+        assert_eq!(parsed["backup"], "incomplete");
+        assert_eq!(
+            parsed["backup_reasons"],
+            serde_json::json!([
+                {"reason": "owed", "count": 12},
+                {"reason": "failed", "count": 2},
+            ])
+        );
+        assert_eq!(parsed["scope"], "partial");
+        assert_eq!(
+            parsed["scope_reasons"],
+            serde_json::json!([
+                {"reason": "date_range"},
+                {"reason": "unselected_shared_library", "photos": 7},
+            ])
+        );
+        assert_eq!(
+            parsed["metadata"],
+            serde_json::json!({"owed": 3, "refused": 1})
+        );
         assert_eq!(parsed["stats"]["downloaded"], 50);
-        assert_eq!(parsed["stats"]["api_total_at_start"], 405);
-        assert_eq!(parsed["stats"]["metadata_capture_revision"], 1);
-        assert_eq!(parsed["stats"]["metadata_capture_refreshed"], 25);
-        assert_eq!(parsed["stats"]["metadata_capture_failures"], 2);
-        assert_eq!(parsed["stats"]["metadata_capture_remaining"], 75);
-        assert_eq!(parsed["stats"]["metadata_capture_unresolved"], 19);
-        assert_eq!(parsed["stats"]["metadata_capture_deferred"], 18);
-        assert_eq!(parsed["stats"]["inventory_drop_warnings"], 1);
-        assert_eq!(parsed["stats"]["inventory_drop_previous_total"], 410);
-        assert_eq!(parsed["stats"]["inventory_drop_current_total"], 405);
-        assert_eq!(parsed["stats"]["inventory_drop_library"], "PrimarySync");
-        assert_eq!(parsed["stats"]["skipped"]["by_state"], 300);
         assert_eq!(parsed["options"]["username"], "user@example.com");
         assert!(
             parsed["options"]["set_exif_datetime"]
                 .as_bool()
                 .unwrap_or(false)
         );
+    }
+
+    /// The v6 report emits only counters the sync core fills.
+    #[test]
+    fn report_stats_carry_only_counters_the_sync_core_sets() {
+        let parsed = serde_json::to_value(report("success", SyncStats::default())).unwrap();
+        let mut keys: Vec<&str> = parsed["stats"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "assets_seen",
+                "bytes_downloaded",
+                "downloaded",
+                "elapsed_secs",
+                "exif_failures",
+                "failed",
+                "interrupted",
+            ]
+        );
+        assert!(parsed.get("metadata").is_none(), "{parsed}");
     }
 
     #[test]
@@ -391,49 +482,7 @@ mod tests {
         // serde(skip_serializing_if = "Vec::is_empty") on failed_assets
         // and is_zero_usize on failed_assets_truncated must keep clean-run
         // reports free of both fields.
-        let report = SyncReport {
-            version: "3",
-            kei_version: "test",
-            timestamp: "2026-04-15T12:00:00Z".to_string(),
-            status: "success".to_string(),
-            options: RunOptions {
-                set_exif_orientation: false,
-                username: "u".to_string(),
-                download_dir: PathBuf::from("/x"),
-                folder_structure: String::new(),
-                resolution: String::new(),
-                live_photo_mode: String::new(),
-                live_resolution: String::new(),
-                edited: false,
-                edited_naming: crate::types::EditedNaming::Suffix,
-                alternative: false,
-                raw_policy: String::new(),
-                force_resolution: false,
-                file_match_policy: String::new(),
-                albums: vec![],
-                library: String::new(),
-                media: crate::config::MediaSelection::all().to_kinds(),
-                skip_videos: false,
-                skip_photos: false,
-                set_exif_datetime: false,
-                set_exif_rating: false,
-                set_exif_gps: false,
-                set_exif_description: false,
-                embed_xmp: false,
-                xmp_sidecar: false,
-                include_albums: false,
-                include_people: false,
-                metadata_embed: Vec::new(),
-                metadata_sidecar: Vec::new(),
-                threads: 1,
-                dry_run: false,
-            },
-            stats: SyncStats::default(),
-            failed_assets: vec![],
-            failed_assets_truncated: 0,
-            needs_you: Default::default(),
-        };
-        let json = serde_json::to_string(&report).unwrap();
+        let json = serde_json::to_string(&report("success", SyncStats::default())).unwrap();
         assert!(
             !json.contains("failed_assets"),
             "empty failed_assets should not appear in JSON: {json}"
@@ -446,56 +495,18 @@ mod tests {
 
     #[test]
     fn failed_assets_serialize_when_present() {
-        let entry = FailedAssetEntry {
-            id: "ASSET_1".to_string(),
-            version_size: "original".to_string(),
-            error_message: Some("HTTP 429".to_string()),
-        };
-        let report = SyncReport {
-            version: "3",
-            kei_version: "test",
-            timestamp: "2026-04-15T12:00:00Z".to_string(),
-            status: "partial_failure".to_string(),
-            options: RunOptions {
-                set_exif_orientation: false,
-                username: "u".to_string(),
-                download_dir: PathBuf::from("/x"),
-                folder_structure: String::new(),
-                resolution: String::new(),
-                live_photo_mode: String::new(),
-                live_resolution: String::new(),
-                edited: false,
-                edited_naming: crate::types::EditedNaming::Suffix,
-                alternative: false,
-                raw_policy: String::new(),
-                force_resolution: false,
-                file_match_policy: String::new(),
-                albums: vec![],
-                library: String::new(),
-                media: crate::config::MediaSelection::all().to_kinds(),
-                skip_videos: false,
-                skip_photos: false,
-                set_exif_datetime: false,
-                set_exif_rating: false,
-                set_exif_gps: false,
-                set_exif_description: false,
-                embed_xmp: false,
-                xmp_sidecar: false,
-                include_albums: false,
-                include_people: false,
-                metadata_embed: Vec::new(),
-                metadata_sidecar: Vec::new(),
-                threads: 1,
-                dry_run: false,
-            },
-            stats: SyncStats {
+        let mut report = report(
+            "partial_failure",
+            SyncStats {
                 failed: 1,
                 ..SyncStats::default()
             },
-            failed_assets: vec![entry],
-            failed_assets_truncated: 0,
-            needs_you: Default::default(),
-        };
+        );
+        report.failed_assets = vec![FailedAssetEntry {
+            id: "ASSET_1".to_string(),
+            version_size: "original".to_string(),
+            error_message: Some("HTTP 429".to_string()),
+        }];
         let parsed: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
         assert_eq!(parsed["failed_assets"][0]["id"], "ASSET_1");
@@ -506,55 +517,17 @@ mod tests {
 
     #[test]
     fn failed_assets_truncated_emitted_when_nonzero() {
-        let report = SyncReport {
-            version: "3",
-            kei_version: "test",
-            timestamp: "2026-04-15T12:00:00Z".to_string(),
-            status: "partial_failure".to_string(),
-            options: RunOptions {
-                set_exif_orientation: false,
-                username: "u".to_string(),
-                download_dir: PathBuf::from("/x"),
-                folder_structure: String::new(),
-                resolution: String::new(),
-                live_photo_mode: String::new(),
-                live_resolution: String::new(),
-                edited: false,
-                edited_naming: crate::types::EditedNaming::Suffix,
-                alternative: false,
-                raw_policy: String::new(),
-                force_resolution: false,
-                file_match_policy: String::new(),
-                albums: vec![],
-                library: String::new(),
-                media: crate::config::MediaSelection::all().to_kinds(),
-                skip_videos: false,
-                skip_photos: false,
-                set_exif_datetime: false,
-                set_exif_rating: false,
-                set_exif_gps: false,
-                set_exif_description: false,
-                embed_xmp: false,
-                xmp_sidecar: false,
-                include_albums: false,
-                include_people: false,
-                metadata_embed: Vec::new(),
-                metadata_sidecar: Vec::new(),
-                threads: 1,
-                dry_run: false,
-            },
-            stats: SyncStats::default(),
-            failed_assets: vec![FailedAssetEntry {
-                id: "x".to_string(),
-                version_size: "original".to_string(),
-                error_message: None,
-            }],
-            failed_assets_truncated: 847,
-            needs_you: Some(crate::sync_core::state::HeldCopies {
-                not_written_by_kei: 2,
-                read_only: 1,
-            }),
-        };
+        let mut report = report("partial_failure", SyncStats::default());
+        report.failed_assets = vec![FailedAssetEntry {
+            id: "x".to_string(),
+            version_size: "original".to_string(),
+            error_message: None,
+        }];
+        report.failed_assets_truncated = 847;
+        report.needs_you = Some(crate::sync_core::state::HeldCopies {
+            not_written_by_kei: 2,
+            read_only: 1,
+        });
         let parsed: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
         assert_eq!(parsed["failed_assets_truncated"], 847);
@@ -569,54 +542,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.json");
 
-        let report = SyncReport {
-            version: "3",
-            kei_version: "0.7.12",
-            timestamp: "2026-04-15T12:00:00Z".to_string(),
-            status: "success".to_string(),
-            options: RunOptions {
-                set_exif_orientation: false,
-                username: "test@example.com".to_string(),
-                download_dir: PathBuf::from("/tmp/photos"),
-                folder_structure: "{:%Y/%m/%d}".to_string(),
-                resolution: "original".to_string(),
-                live_photo_mode: "original".to_string(),
-                live_resolution: "original".to_string(),
-                edited: false,
-                edited_naming: crate::types::EditedNaming::Suffix,
-                alternative: false,
-                raw_policy: "as-is".to_string(),
-                force_resolution: false,
-                file_match_policy: "name-size-dedup".to_string(),
-                albums: vec![],
-                library: "personal".to_string(),
-                media: crate::config::MediaSelection::all().to_kinds(),
-                skip_videos: false,
-                skip_photos: false,
-                set_exif_datetime: false,
-                set_exif_rating: false,
-                set_exif_gps: false,
-                set_exif_description: false,
-                embed_xmp: false,
-                xmp_sidecar: false,
-                include_albums: false,
-                include_people: false,
-                metadata_embed: Vec::new(),
-                metadata_sidecar: Vec::new(),
-                threads: 3,
-                dry_run: false,
-            },
-            stats: SyncStats::default(),
-            failed_assets: vec![],
-            failed_assets_truncated: 0,
-            needs_you: Default::default(),
-        };
-
-        write_report(&path, &report).await.expect("write_report");
+        write_report(&path, &report("success", SyncStats::default()))
+            .await
+            .expect("write_report");
 
         let content = std::fs::read_to_string(&path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
-        assert_eq!(parsed["version"], "3");
-        assert_eq!(parsed["options"]["username"], "test@example.com");
+        assert_eq!(parsed["version"], "6");
+        assert_eq!(parsed["options"]["username"], "user@example.com");
     }
 }

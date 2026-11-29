@@ -10,6 +10,7 @@ use anyhow::Context;
 use crate::cli;
 use crate::config;
 use crate::download;
+use crate::sync_core::state::FileState;
 
 use super::{LISTING_CAP, print_truncation_tail};
 
@@ -28,22 +29,29 @@ pub(crate) async fn run_verify(
     let directory = super::state_directory(toml, &state)
         .await?
         .context("Set [download].directory in the config file to verify downloaded files.")?;
-    // A copy kept as it was for a hold is a saved file too (#1048).
-    let mut targets: Vec<(String, String, Option<String>)> = state
-        .saved_or_held()
+    // A copy kept as it was for a hold is a saved file too, not a locally
+    // modified one (#1048).
+    let mut targets: Vec<Target> = state
+        .list_files(&[FileState::Done, FileState::Modified])
         .await?
         .into_iter()
-        .map(|file| (file.path, file.asset, file.sha256))
+        .map(|file| Target {
+            modified: file.state == FileState::Modified.as_str() && !file.held,
+            selected: file.wanted,
+            path: file.path,
+            asset: file.asset,
+            sha256: file.sha256,
+        })
         .collect();
-    targets.extend(
-        state
-            .list_imported()
-            .await?
-            .into_iter()
-            .map(|copy| (copy.path, copy.master, copy.sha256)),
-    );
+    targets.extend(state.list_imported().await?.into_iter().map(|copy| Target {
+        path: copy.path,
+        asset: copy.master,
+        sha256: copy.sha256,
+        modified: false,
+        selected: true,
+    }));
 
-    println!("Verifying {} downloaded assets...", targets.len());
+    println!("Verifying {} saved copies...", targets.len());
     println!();
 
     let mut missing: usize = 0;
@@ -51,6 +59,8 @@ pub(crate) async fn run_verify(
     let mut present_unchecked: usize = 0;
     let mut different: usize = 0;
     let mut unreadable: usize = 0;
+    let mut modified = Modified::default();
+    let mut not_selected: usize = 0;
     let mut printed_issues: usize = 0;
     let mut report = |line: String| {
         if printed_issues < LISTING_CAP {
@@ -59,18 +69,36 @@ pub(crate) async fn run_verify(
         }
     };
 
-    for (relative, asset, sha256) in &targets {
-        let path = directory.join(relative);
+    for target in &targets {
+        let path = directory.join(&target.path);
+        let label = target.label();
+        let asset = &target.asset;
+        if !target.selected {
+            not_selected += 1;
+        }
+        if target.modified {
+            modified.total += 1;
+        }
         match inspect_local_path(&path).await {
             LocalPathState::File => {}
+            // A locally modified copy is the user's; its absence or an
+            // unreadable file is reported with it, not as a backup problem.
+            LocalPathState::Missing if target.modified => {
+                modified.missing += 1;
+                continue;
+            }
+            LocalPathState::Unreadable(_) if target.modified => {
+                modified.unreadable += 1;
+                continue;
+            }
             LocalPathState::Missing => {
-                report(format!("MISSING: {} ({asset})", path.display()));
+                report(format!("MISSING: {} ({asset}){label}", path.display()));
                 missing += 1;
                 continue;
             }
             LocalPathState::Unreadable(error) => {
                 report(format!(
-                    "UNREADABLE: {} ({asset}) - {error}",
+                    "UNREADABLE: {} ({asset}){label} - {error}",
                     path.display()
                 ));
                 unreadable += 1;
@@ -78,25 +106,32 @@ pub(crate) async fn run_verify(
             }
         }
         if !args.checksums {
-            present_unchecked += 1;
+            if !target.modified {
+                present_unchecked += 1;
+            }
             continue;
         }
-        let Some(expected) = sha256 else {
-            present_unchecked += 1;
+        let Some(expected) = &target.sha256 else {
+            if !target.modified {
+                present_unchecked += 1;
+            }
             continue;
         };
         match verify_local_checksum(&path, expected).await {
+            Ok(true) if target.modified => modified.matching += 1,
             Ok(true) => checksum_verified += 1,
+            Ok(false) if target.modified => modified.different += 1,
+            Err(_) if target.modified => modified.unreadable += 1,
             Ok(false) => {
                 report(format!(
-                    "DIFFERENT: {} ({asset}) - checksum does not match",
+                    "DIFFERENT: {} ({asset}){label} - does not match the SHA-256 kei recorded",
                     path.display()
                 ));
                 different += 1;
             }
             Err(error) => {
                 report(format!(
-                    "UNREADABLE: {} ({asset}) - {error}",
+                    "UNREADABLE: {} ({asset}){label} - {error}",
                     path.display()
                 ));
                 unreadable += 1;
@@ -118,17 +153,38 @@ pub(crate) async fn run_verify(
         println!("  Different checksum:             {different}");
         println!("  Unreadable:                     {unreadable}");
         println!("  Missing:                        {missing}");
-        println!();
         println!(
-            "Scope: compared local files with their recorded SHA-256 checksums where available. A file without a recorded checksum is present but unchecked, not verified. A different checksum may be an intentional local edit. This check does not establish cloud completeness."
+            "  Locally modified:               {} ({} differ from the recorded SHA-256, {} match \
+             it again, {} missing, {} unreadable; kept as you changed them)",
+            modified.total,
+            modified.different,
+            modified.matching,
+            modified.missing,
+            modified.unreadable
         );
     } else {
         println!("  Present, not checksum-verified: {present_unchecked}");
         println!("  Unreadable:                     {unreadable}");
         println!("  Missing:                        {missing}");
-        println!();
         println!(
-            "Scope: checked recorded local paths only. Checksums were not compared. Run `{}` to compare recorded SHA-256 values; files without a recorded checksum remain unchecked.",
+            "  Locally modified:               {} ({} missing, {} unreadable; kept as you changed \
+             them)",
+            modified.total, modified.missing, modified.unreadable
+        );
+    }
+    if not_selected > 0 {
+        println!(
+            "  No longer selected:             {not_selected} (counted above; their files are kept)"
+        );
+    }
+    println!();
+    if args.checksums {
+        println!(
+            "Scope: compared each local file with the SHA-256 kei recorded when it saved the file, not with iCloud. A file without a recorded checksum is present but unchecked, not verified. A different checksum may be an intentional local edit. This check does not establish cloud completeness."
+        );
+    } else {
+        println!(
+            "Scope: checked recorded local paths only. Checksums were not compared. Run `{}` to compare files with the SHA-256 kei recorded (not with iCloud); files without a recorded checksum remain unchecked.",
             cli::command_for_config("verify --checksums", globals.config_source.recovery_path())
         );
     }
@@ -145,6 +201,38 @@ pub(crate) async fn run_verify(
     }
 
     Ok(())
+}
+
+/// One recorded copy to check.
+struct Target {
+    path: String,
+    asset: String,
+    sha256: Option<String>,
+    /// Recorded as locally modified: kept as the user changed it.
+    modified: bool,
+    /// Still wanted by the current selection.
+    selected: bool,
+}
+
+impl Target {
+    /// Suffix for a reported line.
+    fn label(&self) -> &'static str {
+        if self.selected {
+            ""
+        } else {
+            " (no longer selected)"
+        }
+    }
+}
+
+/// Locally modified copies, by what the check found.
+#[derive(Default)]
+struct Modified {
+    total: usize,
+    different: usize,
+    matching: usize,
+    missing: usize,
+    unreadable: usize,
 }
 
 /// Classify a recorded local path without treating a stat failure as absence.
