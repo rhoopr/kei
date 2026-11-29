@@ -21,7 +21,7 @@ destructive cleanup, provider-to-provider sync, or downstream upload workflows.
 - People backing up iCloud Photos to a local disk of a computer, server or
   NAS, or to an external drive. [Storage support](storage.md) lists which
   filesystems are supported, unverified or unsupported.
-- Docker, systemd, launchd, Windows service, and other headless users.
+- Docker, systemd, launchd, Task Scheduler, and other headless users.
 - Large-library users who need retryable sync, progress, reports, and clear
   failure states.
 - People migrating from `icloudpd` or adopting an existing local archive.

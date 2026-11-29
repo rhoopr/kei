@@ -5,7 +5,6 @@
 
 use crate::cli;
 use crate::config;
-use crate::service::status::{render_oneline, service_state};
 use crate::sync_core::state::{Completeness, FileState};
 
 use super::{LISTING_CAP, print_truncation_tail};
@@ -16,8 +15,6 @@ pub(crate) async fn run_status(
     globals: &config::GlobalArgs,
     toml: Option<&config::TomlConfig>,
 ) -> anyhow::Result<()> {
-    print_service_section().await;
-
     let (location, state) = super::core_state(globals, toml).await?;
     let Some(state) = state else {
         println!("No state database found at {}", location.current.display());
@@ -314,22 +311,4 @@ fn count_phrase(count: u64, singular: &str, plural: &str) -> String {
 
 const fn remain_verb(count: u64) -> &'static str {
     if count == 1 { "remains" } else { "remain" }
-}
-
-/// Prints the `Service:` line at the top of `kei status`. Errors from
-/// the per-platform probe (no systemd, headless macOS, locked-down SCM)
-/// are absorbed so a probe failure never poisons the rest of the status
-/// command -- the state DB summary is the load-bearing output.
-async fn print_service_section() {
-    let state = match service_state().await {
-        Ok(state) => state,
-        Err(e) => {
-            tracing::debug!(error = %e, "service_state probe failed; rendering placeholder");
-            println!("Service: status unavailable");
-            println!();
-            return;
-        }
-    };
-    println!("{}", render_oneline(&state));
-    println!();
 }

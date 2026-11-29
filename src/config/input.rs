@@ -206,7 +206,6 @@ pub(crate) struct TomlPhotos {
 pub(crate) struct TomlWatch {
     pub interval: Option<u64>,
     pub notify_systemd: Option<bool>,
-    pub pid_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -218,6 +217,7 @@ pub(crate) struct TomlServer {
 
 /// Load a TOML config file. Returns `Ok(None)` if the file doesn't exist
 /// and `required` is false. Errors if the file doesn't exist and `required` is true.
+#[cfg(test)]
 pub(crate) fn load_toml_config(path: &Path, required: bool) -> anyhow::Result<Option<TomlConfig>> {
     load_toml_config_with_source(path, required).map(|(config, _source)| config)
 }
@@ -250,6 +250,8 @@ pub(crate) fn load_toml_config_with_source(
                         message.push_str("Rendition restrictions are retired. Remove resolution, live_resolution, live_photo_mode, edited, alternative, raw_policy and force_resolution from [photos], and media from [filters]. Selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), then set config_version = 1 at the top of the file to accept this migration. Configuration was not changed.");
                     } else if parse_error.contains("`reconcile_every_n_cycles`") {
                         message.push_str("Periodic watch reconciliation is no longer supported. Remove reconcile_every_n_cycles from [watch]. Run kei reconcile on your own schedule if you want that check. Configuration was not changed.");
+                    } else if parse_error.contains("`pid_file`") {
+                        message.push_str("The PID file is no longer supported. Remove pid_file from [watch]. It never stopped a second kei from running; kei's lock on each account's session does that. To find kei's process, ask the program that runs it, such as systemd, launchd, Task Scheduler or Docker. Configuration was not changed.");
                     } else if parse_error.contains("`legacy_preservation_allow_hardlinks`") {
                         message.push_str("Legacy preservation checks are no longer part of sync. Remove legacy_preservation_allow_hardlinks from [download]. Configuration was not changed.");
                     } else if parse_error.contains("`import`") {
@@ -350,7 +352,6 @@ mod tests {
             "metadata.sidecar",
             "watch.interval",
             "watch.notify_systemd",
-            "watch.pid_file",
             "notifications.script",
             "report.json",
             "server.bind",
@@ -456,7 +457,6 @@ mod tests {
             [watch]
             interval = 3600
             notify_systemd = false
-            pid_file = "/run/kei.pid"
         "#;
         let config: TomlConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(config.log_level, Some(LogLevel::Debug));
@@ -721,13 +721,11 @@ mod tests {
             [watch]
             interval = 1800
             notify_systemd = true
-            pid_file = "/run/test.pid"
         "#;
         let config: TomlConfig = toml::from_str(toml_str).unwrap();
         let w = config.watch.unwrap();
         assert_eq!(w.interval, Some(1800));
         assert_eq!(w.notify_systemd, Some(true));
-        assert_eq!(w.pid_file.as_deref(), Some("/run/test.pid"));
     }
     #[test]
     fn test_toml_server_port_parsed() {
@@ -853,6 +851,16 @@ mod tests {
                 "Remove reconcile_every_n_cycles from [watch]",
             ),
             (
+                "config_version = 1\n[watch]\npid_file = \"/run/kei.pid\"\n",
+                "pid_file",
+                "Remove pid_file from [watch]",
+            ),
+            (
+                "config_version = 1\n[watch]\ninterval = 3600\npid_file = \"\"\n",
+                "pid_file",
+                "Remove pid_file from [watch]",
+            ),
+            (
                 "config_version = 1\n[download]\nlegacy_preservation_allow_hardlinks = false\n",
                 "legacy_preservation_allow_hardlinks",
                 "Remove legacy_preservation_allow_hardlinks from [download]",
@@ -894,6 +902,23 @@ mod tests {
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+    }
+    #[test]
+    fn pid_file_setting_refuses_naming_the_line_without_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let text =
+            "config_version = 1\n[watch]\nnotify_systemd = true\npid_file = \"/run/kei.pid\"\n";
+        std::fs::write(&path, text).unwrap();
+        let error = load_toml_config(&path, false).unwrap_err().to_string();
+        assert!(error.contains("line 4"), "{error}");
+        assert!(error.contains("pid_file = \"/run/kei.pid\""), "{error}");
+        assert!(
+            error.contains("The PID file is no longer supported"),
+            "{error}"
+        );
+        assert!(error.contains("Configuration was not changed."), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
     #[test]
     fn old_photo_toml_names_are_rejected() {
