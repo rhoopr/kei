@@ -5083,6 +5083,11 @@ async fn contract_new_paths_never_share_a_folded_name_across_case_and_unicode_fo
 /// hold two paths that share a key. Paths already chosen never move, so both
 /// keep theirs when their photos are planned again; only a new photo must
 /// avoid the key.
+///
+/// Not built for macOS and Windows: their default volumes ignore case, so
+/// renaming `img_0001-6.JPG` to `img_0001.JPG` replaces `IMG_0001.JPG` and
+/// the two saved paths this test needs cannot both exist there.
+#[cfg(not(any(windows, target_os = "macos")))]
 #[tokio::test]
 async fn saved_paths_that_already_share_a_folded_name_keep_them() {
     let h = Harness::new().await;
@@ -5244,6 +5249,10 @@ async fn an_upgrade_takes_over_a_copy_in_a_folder_spelled_by_another_case() {
 /// #1048: two albums whose names differ only by Unicode form, which an
 /// earlier release saved in two folders, keep both folders: the download
 /// folder lists both spellings, so they are separate on this storage.
+///
+/// Not built for macOS: APFS ignores Unicode form, so both spellings open
+/// one folder there and the two folders this test needs cannot exist.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn an_upgrade_keeps_albums_whose_folders_differ_only_by_unicode_form_apart() {
     let h = Harness::new().await;
