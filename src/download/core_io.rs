@@ -80,6 +80,9 @@ pub(crate) enum FetchError {
 pub(crate) struct Fetch<'a> {
     pub(crate) client: &'a Client,
     pub(crate) url: &'a str,
+    /// The download folder `path` is below. No folder between them may be
+    /// a link.
+    pub(crate) root: &'a Path,
     pub(crate) path: &'a Path,
     pub(crate) checksum: &'a str,
     pub(crate) size: u64,
@@ -119,6 +122,7 @@ pub(crate) async fn fetch(
         request.retry,
         request.temp_suffix,
         DownloadOpts {
+            root: Some(request.root),
             skip_rename: true,
             expected_size: Some(request.size),
             publication,

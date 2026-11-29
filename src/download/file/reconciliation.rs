@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::Context;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
-use crate::fs_util::{ConfinedParents, ConfinedPath, FileIdentity, file_identity};
+use crate::fs_util::{ConfinedPath, ConfinedRoot, FileIdentity, file_identity};
 
 /// What [`remove_recorded_temp_blocking`] found at a recorded path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub(crate) fn remove_recorded_temp_blocking(
     let parent = path
         .parent()
         .context("A temporary file has no parent folder")?;
-    let confined = match ConfinedPath::open(parent, path, ConfinedParents::Existing) {
+    let confined = match ConfinedPath::open(parent, path, ConfinedRoot::Exact) {
         Ok(confined) => confined,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(RecordedTemp::Missing);

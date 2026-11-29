@@ -163,7 +163,7 @@ fn prepare_sidecar_write(
     let existing = ReconciledSidecarSnapshot::read(crate::fs_util::ConfinedPath::open(
         parent,
         &sidecar_path,
-        crate::fs_util::ConfinedParents::Existing,
+        crate::fs_util::ConfinedRoot::Exact,
     )?)?;
     let mut meta = match &existing {
         Some(snapshot) => {

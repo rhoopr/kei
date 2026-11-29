@@ -39,9 +39,10 @@ The Linux sidecar receipt regression uses a one-byte shared mapping of its priva
 - `src/fs_util.rs::openat_owned` transfers each successful syscall descriptor
   into one `OwnedFd`. The retained directory and NUL-terminated name remain
   live; the variadic mode has the promoted C integer type required on macOS.
-- `ConfinedPath::open_platform` uses `mkdirat` beneath retained directories,
-  then opens each component with `O_DIRECTORY | O_NOFOLLOW`. Every created
-  directory's parent is synced before traversal continues.
+- `ConfinedPath::open_platform` opens each component beneath the retained
+  root with `openat_owned` and `O_DIRECTORY | O_NOFOLLOW`, so a folder that
+  is a link is never followed. It creates no folders; `create_dir_below`
+  creates them and refuses links.
 - `ConfinedPath::entry_exists` uses `fstatat` with `AT_SYMLINK_NOFOLLOW` and
   reads its output only after success. It never follows a replaced leaf.
 - `ConfinedPath::remove_regular` uses `unlinkat` on the retained parent

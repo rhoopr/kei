@@ -90,6 +90,18 @@ kei does not check read-only flags or link counts on saved copies. Replacing a c
 | Unverified | Network filesystems and FUSE layers may refuse a swap over a read-only file; the copy is then reported as failed and retried. exFAT and FAT have no hard links. |
 | Unsupported | Not applicable. |
 
+### Linked folders
+
+The download folder itself can be a symlink, for example to a folder on another disk. kei follows it. On Windows the download folder and the folders above it must not be symlinks or junctions.
+
+Folders inside the download folder must be real folders. kei never creates a folder or saves a copy through a symlink or junction there, so no copy lands outside the download folder. A copy whose year or album folder is a link fails with a message naming the link, and is retried each cycle. Replace the link with a real folder, or point `[download].directory` at the other disk, and the next cycle saves it.
+
+| Tier | What holds |
+|------|------------|
+| Supported | As described. |
+| Unverified | Not applicable. |
+| Unsupported | Not applicable. |
+
 ### Permissions and a full disk
 
 Before signing in, kei publishes and removes a test file (see [above](#publishing-a-download-without-replacing-anything)), creates the download folder if needed, syncing each new folder into its parent, writes and removes a `.kei_probe` file in it, and refuses to start with less than 1 GiB free. In watch mode, when the publication test failed at startup, the first cycle whose test passes runs these checks and stops if one fails. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.

@@ -8067,6 +8067,80 @@ async fn contract_download_folder_must_hold_saved_copies_an_empty_mount_point_st
 /// and when the folder's filesystem changes, as when another drive is
 /// mounted there. The macOS platform tests run the real case on an exFAT
 /// disk image.
+/// A linked folder inside the download folder is never followed: not the
+/// album folder a copy goes straight into, and not a year folder whose
+/// month folder kei would create through it. The copies stay owed and
+/// fail each cycle, nothing lands outside, and once real folders take the
+/// links' place the next cycle saves them.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_publish_stays_below_download_folder_linked_folders_are_never_followed() {
+    use std::os::unix::fs::symlink;
+
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y/%m".into());
+    library_with_album(&h).await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir(outside.path().join("year")).unwrap();
+    std::fs::create_dir(outside.path().join("album")).unwrap();
+    std::fs::create_dir(h.photos()).unwrap();
+    symlink(outside.path().join("year"), h.photos().join("2023")).unwrap();
+    symlink(outside.path().join("album"), h.photos().join("Trip")).unwrap();
+
+    for _cycle in 0..2 {
+        let report = h.run().await;
+        assert!(!report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 0, "{report:?}");
+        assert_eq!(sorted_files(outside.path()), Vec::<String>::new());
+        assert_eq!(
+            std::fs::read_dir(outside.path().join("year"))
+                .unwrap()
+                .count(),
+            0,
+            "no month folder is created through the link"
+        );
+        let state = h.state().await;
+        let failed = state.list_files(&[state::FileState::Failed]).await.unwrap();
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        for file in &failed {
+            let error = file.last_error.as_deref().unwrap_or_default();
+            assert!(error.contains("is a link"), "{}: {error}", file.path);
+        }
+        assert_eq!(state.completeness().await.unwrap().done, 0);
+        state.close().await.unwrap();
+    }
+
+    std::fs::remove_file(h.photos().join("2023")).unwrap();
+    std::fs::remove_file(h.photos().join("Trip")).unwrap();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 2);
+    assert_eq!(sorted_files(outside.path()), Vec::<String>::new());
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two"));
+    assert_quiet(&h, 0).await;
+}
+
+/// A download folder that is itself a link, to another disk say, is
+/// followed; only the folders inside it must be real.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_download_folder_that_is_a_link_is_followed() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = String::new());
+    library_with_album(&h).await;
+    let disk = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(disk.path(), h.photos()).unwrap();
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 2);
+    assert_eq!(
+        sorted_files(disk.path()),
+        ["IMG_0001.JPG", "Trip/IMG_0002.JPG"]
+    );
+    assert_quiet(&h, 0).await;
+}
+
 #[tokio::test]
 async fn contract_download_folder_must_publish_without_replacing_stops_the_cycle() {
     let h = Harness::new().await;

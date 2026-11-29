@@ -213,20 +213,30 @@ fn openat_owned(
 }
 
 #[cfg(unix)]
-fn open_unix_directory(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+fn open_unix_root(path: &Path, root: ConfinedRoot) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::unix::fs::OpenOptionsExt;
 
+    let flags = match root {
+        ConfinedRoot::Exact => libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        ConfinedRoot::Trusted => libc::O_DIRECTORY | libc::O_CLOEXEC,
+    };
     Ok(std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(flags)
         .open(path)?
         .into())
 }
 
+/// How a [`ConfinedPath`] treats its root. Every folder between the root
+/// and the file must be a real folder, never a link, either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConfinedParents {
-    Existing,
-    Create,
+pub(crate) enum ConfinedRoot {
+    /// The root itself must not be a link.
+    Exact,
+    /// The root may be a link, as a configured download folder may be. On
+    /// Windows the root and its ancestors are still refused when they are
+    /// reparse points, as with `Exact`.
+    Trusted,
 }
 
 #[derive(Clone, Copy)]
@@ -240,6 +250,8 @@ enum ConfinedAccess {
 pub(crate) struct ConfinedPath {
     #[cfg(unix)]
     root: PathBuf,
+    #[cfg(unix)]
+    root_mode: ConfinedRoot,
     path: PathBuf,
     #[cfg(unix)]
     parent_components: Vec<std::ffi::OsString>,
@@ -254,11 +266,7 @@ pub(crate) struct ConfinedPath {
 }
 
 impl ConfinedPath {
-    pub(crate) fn open(
-        root: &Path,
-        path: &Path,
-        parents: ConfinedParents,
-    ) -> std::io::Result<Self> {
+    pub(crate) fn open(root: &Path, path: &Path, root_mode: ConfinedRoot) -> std::io::Result<Self> {
         let root = absolute_confined_path(root)?;
         let path = absolute_confined_path(path)?;
         let relative = path.strip_prefix(&root).map_err(|error| {
@@ -283,7 +291,7 @@ impl ConfinedPath {
                 format!("{} does not name a file beneath the root", path.display()),
             )
         })?;
-        Self::open_platform(root, path, components, name, parents)
+        Self::open_platform(root, path, components, name, root_mode)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -316,6 +324,8 @@ impl ConfinedPath {
         Ok(Self {
             #[cfg(unix)]
             root: self.root.clone(),
+            #[cfg(unix)]
+            root_mode: self.root_mode,
             path,
             #[cfg(unix)]
             parent_components: self.parent_components.clone(),
@@ -581,7 +591,7 @@ impl ConfinedPath {
         {
             use std::os::fd::AsRawFd;
 
-            let mut current = open_unix_directory(&self.root)?;
+            let mut current = open_unix_root(&self.root, self.root_mode)?;
             for component in &self.parent_components {
                 let component = confined_cstring(component)?;
                 current = openat_owned(
@@ -612,50 +622,25 @@ impl ConfinedPath {
         path: PathBuf,
         parent_components: Vec<std::ffi::OsString>,
         name: std::ffi::OsString,
-        parents: ConfinedParents,
+        root_mode: ConfinedRoot,
     ) -> std::io::Result<Self> {
         use std::os::fd::AsRawFd;
 
-        let mut parent_dir = open_unix_directory(&root)?;
+        let mut parent_dir = open_unix_root(&root, root_mode)?;
         for component in &parent_components {
             let component = confined_cstring(component)?;
-            parent_dir = match openat_owned(
+            parent_dir = openat_owned(
                 parent_dir.as_raw_fd(),
                 &component,
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 0,
-            ) {
-                Ok(directory) => directory,
-                Err(error)
-                    if parents == ConfinedParents::Create
-                        && error.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    // SAFETY: the retained parent and component remain live.
-                    if unsafe { libc::mkdirat(parent_dir.as_raw_fd(), component.as_ptr(), 0o777) }
-                        != 0
-                    {
-                        let create_error = std::io::Error::last_os_error();
-                        if create_error.kind() != std::io::ErrorKind::AlreadyExists {
-                            return Err(create_error);
-                        }
-                    } else {
-                        let parent_file = std::fs::File::from(parent_dir.try_clone()?);
-                        parent_file.sync_all()?;
-                    }
-                    openat_owned(
-                        parent_dir.as_raw_fd(),
-                        &component,
-                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                        0,
-                    )?
-                }
-                Err(error) => return Err(error),
-            };
+            )?;
         }
         let parent_file = std::fs::File::from(parent_dir.try_clone()?);
         let parent_identity = file_identity(&parent_file)?;
         Ok(Self {
             root,
+            root_mode,
             path,
             parent_components,
             parent_dir,
@@ -670,19 +655,12 @@ impl ConfinedPath {
         path: PathBuf,
         parent_components: Vec<std::ffi::OsString>,
         _name: std::ffi::OsString,
-        parents: ConfinedParents,
+        _root_mode: ConfinedRoot,
     ) -> std::io::Result<Self> {
         let mut directory_handles = open_windows_directory_chain(&root)?;
         let mut parent_path = root.clone();
         for component in &parent_components {
             parent_path.push(component);
-            if parents == ConfinedParents::Create {
-                match std::fs::create_dir(&parent_path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error),
-                }
-            }
             directory_handles.push(open_windows_directory(&parent_path)?);
         }
         Ok(Self {
@@ -964,7 +942,9 @@ pub(crate) async fn fsync_parent_dir_async_best_effort(path: &Path) {
 
 /// Create `path` and any missing parents below `root`, which must already
 /// exist: a missing `root`, such as an unmounted download folder, is an
-/// error and nothing is created. With `device`, `root` must also still be
+/// error and nothing is created. A folder below `root` that is a link
+/// (a symlink, or a junction on Windows) is an error too; `root` itself may
+/// be one. With `device`, `root` must also still be
 /// on that filesystem, so nothing is created in the empty mount point an
 /// unmounted drive leaves behind.
 ///
@@ -1110,6 +1090,12 @@ fn create_dir_below_with(
             Err(_) if folder.is_dir() => false,
             Err(error) => return Err(error),
         };
+        // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+        // A link below the root is never followed, so no folder or copy
+        // lands outside it. Publication checks the folders again.
+        if std::fs::symlink_metadata(&folder)?.file_type().is_symlink() {
+            return Err(linked_folder_error(&folder));
+        }
         // A folder made here is always synced, even one the cache knows
         // from before it was removed.
         if created || !known(&folder) {
@@ -1121,6 +1107,16 @@ fn create_dir_below_with(
         }
     }
     Ok(())
+}
+
+fn linked_folder_error(folder: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!(
+            "{} is a link; kei does not create folders or save copies through links inside the download folder",
+            folder.display()
+        ),
+    )
 }
 
 /// The filesystem type of `path` when it is a network or FUSE filesystem,
@@ -1453,6 +1449,32 @@ mod tests {
         assert!(create_dir_below(root.path(), &root.path().join("file/sub"), None).is_err());
     }
 
+    /// A linked folder below the root is refused, wherever it is in the
+    /// path, and nothing is created through it. The root may be a link.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_created_through_a_linked_folder() {
+        use std::os::unix::fs::symlink;
+
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let photos = base.path().join("photos");
+        symlink(&real, &photos).unwrap();
+        symlink(outside.path(), real.join("Albums")).unwrap();
+
+        for target in [photos.join("Albums"), photos.join("Albums/Trip/2023")] {
+            let error = create_dir_below(&photos, &target, None).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+            assert!(error.to_string().contains("is a link"), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        // The linked root is fine.
+        create_dir_below(&photos, &photos.join("2023"), None).unwrap();
+        assert!(real.join("2023").is_dir());
+    }
+
     #[test]
     fn nothing_is_created_under_a_missing_root() {
         let root = tempfile::tempdir().unwrap();
@@ -1566,22 +1588,6 @@ mod tests {
         assert_eq!(network_filesystem(Path::new(r"C:\Users\me\kei")), None);
     }
 
-    #[test]
-    fn confined_path_creates_missing_nested_parents() {
-        let root = tempfile::tempdir().unwrap();
-        let destination = root.path().join("one/two/three/file.jpg");
-        let confined =
-            ConfinedPath::open(root.path(), &destination, ConfinedParents::Create).unwrap();
-        let mut file = confined.create_new_regular().unwrap();
-        std::io::Write::write_all(&mut file, b"media").unwrap();
-        file.sync_all().unwrap();
-        let identity = file_identity(&file).unwrap();
-
-        confined.validate_identity(identity).unwrap();
-        confined.sync_parent().unwrap();
-        assert_eq!(std::fs::read(destination).unwrap(), b"media");
-    }
-
     #[cfg(unix)]
     #[test]
     fn confined_path_rejects_linked_parent_without_external_write() {
@@ -1589,18 +1595,43 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("Trip")).unwrap();
         let linked = root.path().join("linked");
         symlink(outside.path(), &linked).unwrap();
 
-        assert!(
-            ConfinedPath::open(
-                root.path(),
-                &linked.join("file.jpg"),
-                ConfinedParents::Create
-            )
-            .is_err()
-        );
-        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        for mode in [ConfinedRoot::Exact, ConfinedRoot::Trusted] {
+            for destination in [linked.join("file.jpg"), linked.join("Trip/file.jpg")] {
+                assert!(
+                    ConfinedPath::open(root.path(), &destination, mode).is_err(),
+                    "{mode:?} {}",
+                    destination.display()
+                );
+            }
+        }
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    /// A download folder that is itself a link is followed only when the
+    /// root is trusted; the folders below it are still checked.
+    #[cfg(unix)]
+    #[test]
+    fn a_trusted_root_may_be_a_link() {
+        use std::os::unix::fs::symlink;
+
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir_all(real.join("2023")).unwrap();
+        let photos = base.path().join("photos");
+        symlink(&real, &photos).unwrap();
+        let destination = photos.join("2023/file.jpg");
+
+        assert!(ConfinedPath::open(&photos, &destination, ConfinedRoot::Exact).is_err());
+        let confined = ConfinedPath::open(&photos, &destination, ConfinedRoot::Trusted).unwrap();
+        let file = confined.create_new_regular().unwrap();
+        confined
+            .validate_identity(file_identity(&file).unwrap())
+            .unwrap();
+        assert!(real.join("2023/file.jpg").is_file());
     }
 
     #[cfg(unix)]
@@ -1614,8 +1645,7 @@ mod tests {
         let retained = root.path().join("retained");
         std::fs::create_dir(&parent).unwrap();
         let destination = parent.join("file.jpg");
-        let confined =
-            ConfinedPath::open(root.path(), &destination, ConfinedParents::Existing).unwrap();
+        let confined = ConfinedPath::open(root.path(), &destination, ConfinedRoot::Exact).unwrap();
 
         std::fs::rename(&parent, &retained).unwrap();
         symlink(outside.path(), &parent).unwrap();

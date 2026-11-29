@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::download::error::DownloadError;
 use crate::download::limiter::BandwidthLimiter;
-use crate::fs_util::{ConfinedParents, ConfinedPath, file_identity};
+use crate::fs_util::{ConfinedPath, ConfinedRoot, file_identity};
 use crate::retry::RetryConfig;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
@@ -116,7 +116,12 @@ pub(in crate::download) fn temp_download_path(
 /// Retries with exponential backoff on transient failures.
 /// Download options that control post-download behavior and verification.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::download) struct DownloadOpts {
+pub(in crate::download) struct DownloadOpts<'a> {
+    /// The download folder the file is saved below. Every folder between it
+    /// and the file must be a real folder, not a link, when the `.part`
+    /// file is opened and again before it is published; the download folder
+    /// itself may be a link. `None` checks only the file's own folder.
+    pub root: Option<&'a Path>,
     /// Keep the `.part` file instead of renaming to the final path.
     pub skip_rename: bool,
     /// API-reported file size. When set, verifies total bytes written match,
@@ -155,7 +160,7 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
     checksum: &str,
     retry_config: &RetryConfig,
     temp_suffix: &str,
-    opts: DownloadOpts,
+    opts: DownloadOpts<'_>,
     limits: DownloadLimits<'_>,
     mode: crate::personality::Mode,
 ) -> Result<DownloadedFile, DownloadError> {
@@ -172,6 +177,7 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
             url,
             download_path,
             &part_path,
+            opts.root,
             opts.skip_rename,
             opts.expected_size,
             limits.bandwidth_limiter,
@@ -267,6 +273,7 @@ async fn attempt_download<C: DownloadClient>(
         url,
         download_path,
         part_path,
+        None,
         skip_rename,
         expected_size,
         bandwidth_limiter,
@@ -275,6 +282,29 @@ async fn attempt_download<C: DownloadClient>(
     )
     .await
     .map(|download| download.bytes_written)
+}
+
+/// Name the linked folder when opening the `.part` file failed because a
+/// folder between `root` and it is a link; the error from the open alone
+/// (`ENOTDIR` or `ELOOP`, or a reparse point on Windows) does not say so.
+fn linked_folder_context(error: std::io::Error, root: &Path, part: &Path) -> std::io::Error {
+    let linked = part
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != root && folder.starts_with(root))
+        .find(|folder| {
+            std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
+        });
+    match linked {
+        Some(folder) => std::io::Error::new(
+            error.kind(),
+            format!(
+                "{} is a link; kei does not create folders or save copies through links inside the download folder: {error}",
+                folder.display()
+            ),
+        ),
+        None => error,
+    }
 }
 
 #[allow(
@@ -286,6 +316,7 @@ async fn attempt_download_with_publication<C: DownloadClient>(
     url: &str,
     download_path: &Path,
     part_path: &Path,
+    root: Option<&Path>,
     skip_rename: bool,
     expected_size: Option<u64>,
     bandwidth_limiter: Option<&BandwidthLimiter>,
@@ -295,9 +326,19 @@ async fn attempt_download_with_publication<C: DownloadClient>(
     let path_str = download_path.display().to_string();
 
     let part_owned = part_path.to_path_buf();
+    let root = root.map(Path::to_path_buf);
     let (confined, resume_file) = tokio::task::spawn_blocking(move || {
-        let parent = part_owned.parent().unwrap_or_else(|| Path::new("."));
-        let confined = ConfinedPath::open(parent, &part_owned, ConfinedParents::Existing)?;
+        // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+        // Rooted at the download folder, every folder below it is opened
+        // without following links, here and again before publication.
+        let confined = match &root {
+            Some(root) => ConfinedPath::open(root, &part_owned, ConfinedRoot::Trusted)
+                .map_err(|error| linked_folder_context(error, root, &part_owned))?,
+            None => {
+                let parent = part_owned.parent().unwrap_or_else(|| Path::new("."));
+                ConfinedPath::open(parent, &part_owned, ConfinedRoot::Exact)?
+            }
+        };
         let file = confined.open_optional_append()?;
         Ok::<_, std::io::Error>((confined, file))
     })

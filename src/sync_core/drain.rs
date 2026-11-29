@@ -653,6 +653,7 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
                 Fetch {
                     client,
                     url: &url,
+                    root: &config.directory,
                     path: &path,
                     checksum: &row.checksum,
                     size: row.size,

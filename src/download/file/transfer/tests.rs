@@ -970,6 +970,7 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: Some(body.len() as u64),
                 publication: FinalPublication::NoReplace,
@@ -1036,6 +1037,7 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
         &config,
         ".kei-tmp",
         DownloadOpts {
+            root: None,
             skip_rename: false,
             expected_size: Some(body.len() as u64),
             publication: FinalPublication::NoReplace,
@@ -1141,6 +1143,7 @@ async fn run_retry_download(
         &config,
         ".kei-tmp",
         DownloadOpts {
+            root: None,
             skip_rename: false,
             expected_size: None,
             publication: FinalPublication::NoReplace,
@@ -1382,6 +1385,7 @@ mod wiremock_tests {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: None,
                 publication: FinalPublication::NoReplace,
@@ -1543,6 +1547,7 @@ mod wiremock_tests {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: None,
                 publication: FinalPublication::NoReplace,
@@ -1620,6 +1625,7 @@ mod wiremock_tests {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: Some(8),
                 publication: FinalPublication::NoReplace,
@@ -1717,6 +1723,7 @@ mod wiremock_tests {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: None,
                 publication: FinalPublication::NoReplace,
@@ -1802,6 +1809,7 @@ mod wiremock_tests {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: None,
                 publication: FinalPublication::NoReplace,
@@ -1878,6 +1886,7 @@ mod wiremock_tests {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: Some(body_size as u64),
                 publication: FinalPublication::NoReplace,
@@ -2319,6 +2328,7 @@ async fn tactical_complete_part_416_recovers_with_full_download() {
             &config,
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: Some(body.len() as u64),
                 publication: FinalPublication::NoReplace,
@@ -2379,6 +2389,7 @@ async fn tactical_cancel_during_503_backoff_is_prompt_and_preserves_part() {
         &config,
         ".kei-tmp",
         DownloadOpts {
+            root: None,
             skip_rename: false,
             expected_size: Some(body.len() as u64),
             publication: FinalPublication::NoReplace,
@@ -2526,6 +2537,7 @@ async fn tactical_416_fresh_failure_is_bounded_and_retains_part() {
             },
             ".kei-tmp",
             DownloadOpts {
+                root: None,
                 skip_rename: false,
                 expected_size: Some(body.len() as u64),
                 publication: FinalPublication::NoReplace,
@@ -2779,4 +2791,58 @@ fn staging_identity_coordinates_case_equivalent_destinations() {
     let a = temp_download_path(&dir.path().join("A.jpg"), "AAAA", ".part").unwrap();
     let b = temp_download_path(&dir.path().join("a.JPG"), "AAAA", ".part").unwrap();
     assert_eq!(a.file_name(), b.file_name());
+}
+
+/// A folder that became a link after the drain created it is caught when
+/// the `.part` file is opened from the download folder: nothing is
+/// requested or written through it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_folder_below_the_root_is_refused_before_downloading() {
+    let jpeg_body = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
+    let client = RetryingStubClient::new(0, 200, jpeg_body);
+    let dir = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    std::fs::create_dir(outside.path().join("Trip")).unwrap();
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    std::os::unix::fs::symlink(outside.path(), photos.join("Albums")).unwrap();
+    let download_path = photos.join("Albums/Trip/photo.jpg");
+
+    let config = RetryConfig {
+        max_retries: 0,
+        base_delay_secs: 0,
+        max_delay_secs: 0,
+    };
+    let error = download_file_with_mode(
+        &client,
+        "http://stub/photo.jpg",
+        &download_path,
+        "AAAA",
+        &config,
+        ".kei-tmp",
+        DownloadOpts {
+            root: Some(&photos),
+            skip_rename: false,
+            expected_size: None,
+            publication: FinalPublication::NoReplace,
+        },
+        DownloadLimits::default(),
+        crate::personality::Mode::Off,
+    )
+    .await
+    .unwrap_err();
+
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("{} is a link", photos.join("Albums").display())),
+        "{message}"
+    );
+    assert_eq!(client.call_count(), 0, "nothing is requested");
+    assert_eq!(
+        std::fs::read_dir(outside.path().join("Trip"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
