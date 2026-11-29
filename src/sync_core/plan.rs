@@ -33,7 +33,8 @@ pub(crate) const SMART_KEY_PREFIX: &str = "smart:";
 const MAX_ORDINAL: u64 = 1000;
 /// `burstFlags` bits of a frame the user kept and of a burst's key frame.
 /// The meanings are read from libraries compared with the Photos app; a
-/// frame with either bit, or with no flags, is never left out.
+/// frame with either bit, or with no flags, is never left out because of
+/// another frame of its burst, only as a merged copy.
 const BURST_KEPT: i64 = 8;
 const BURST_KEY: i64 = 16;
 
@@ -77,13 +78,22 @@ pub(crate) enum Pass<'a> {
     /// stand for are planned first.
     Ordinary,
     /// Live merged duplicates and burst frames, against the zone's library
-    /// view when it was read in full this cycle. `planned` names the zones
-    /// whose ordinary photos were planned this cycle: only their records can
-    /// stand for a merged copy.
+    /// view when it was read in full this cycle.
     Foldable {
         view: Option<&'a HashSet<String>>,
-        planned: &'a HashSet<String>,
+        zones: Zones<'a>,
     },
+}
+
+/// The zones of this cycle, for the records a merged copy names.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Zones<'a> {
+    /// Zones whose ordinary photos were planned this cycle: only their
+    /// records can stand for a merged copy.
+    pub(crate) planned: &'a HashSet<String>,
+    /// Selected zones. A merged copy naming a record in one that was not
+    /// planned this cycle waits for it.
+    pub(crate) selected: &'a HashSet<String>,
 }
 
 /// One walk over a zone's marked assets.
@@ -93,9 +103,18 @@ enum Step<'a> {
     /// Merged and burst records the library view lists, or all of them
     /// without a view.
     Shown(Option<&'a HashSet<String>>),
-    /// Merged and burst records the library view leaves out, with the
-    /// zones planned this cycle.
-    LeftOut(&'a HashSet<String>, &'a HashSet<String>),
+    /// Merged and burst records the library view leaves out.
+    LeftOut(&'a HashSet<String>, Zones<'a>),
+}
+
+/// Whether another saved record holds a left-out record's photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stood {
+    For,
+    Not,
+    /// Not known this cycle: the record it names is in a selected zone that
+    /// was not planned.
+    Unknown,
 }
 
 /// One asset's planned copies.
@@ -139,12 +158,12 @@ pub(crate) async fn plan_zone(
     };
     match pass {
         Pass::Ordinary => walk.plan(Step::Ordinary, &mut stats).await?,
-        Pass::Foldable { view, planned } => {
+        Pass::Foldable { view, zones } => {
             // Listed records first: a listed frame stands for the frames
             // of its burst that the view leaves out.
             walk.plan(Step::Shown(view), &mut stats).await?;
             if let Some(view) = view {
-                walk.plan(Step::LeftOut(view, planned), &mut stats).await?;
+                walk.plan(Step::LeftOut(view, zones), &mut stats).await?;
             }
         }
     }
@@ -210,18 +229,24 @@ impl Walk<'_> {
                             continue;
                         }
                     }
-                    Step::LeftOut(view, planned) => {
+                    Step::LeftOut(view, zones) => {
                         if !left_out(&asset, Some(view)) {
                             continue;
                         }
-                        // Its copies stop being wanted; files already saved
-                        // stay.
-                        if stood_for(state, zone, &asset, view, planned).await? {
-                            stats.folded += 1;
-                            plans.push((asset.name, Vec::new(), false));
-                            continue;
+                        match stood_for(state, zone, &asset, view, zones).await? {
+                            // Its copies stop being wanted; files already
+                            // saved stay.
+                            Stood::For => {
+                                stats.folded += 1;
+                                plans.push((asset.name, Vec::new(), false));
+                                continue;
+                            }
+                            Stood::Not => unmatched = true,
+                            Stood::Unknown => {
+                                stats.waiting += 1;
+                                continue;
+                            }
                         }
-                        unmatched = true;
                     }
                 }
                 match plan_asset(
@@ -245,8 +270,8 @@ impl Walk<'_> {
             }
             stats.planned += plans.len() as u64;
             // A record the view leaves out never stands for another.
-            let covers = !matches!(step, Step::LeftOut(..));
-            state.apply_plans(zone, plans, covers).await?;
+            let stand_in = !matches!(step, Step::LeftOut(..));
+            state.apply_plans(zone, plans, stand_in).await?;
         }
         Ok(())
     }
@@ -306,24 +331,28 @@ impl FoldFacts {
 
 /// Whether another saved record holds the photo that `asset`, left out of
 /// the library view, stands for: the record its `remappedRef` names in a
-/// zone in `planned`, or, for an unpicked burst frame, another frame of its
-/// burst. A stand-in that is itself a merged or burst record counts only
-/// while the view lists it, so two left-out records never stand for each
-/// other.
+/// zone planned this cycle, or, for an unpicked burst frame, another frame
+/// of its burst. A stand-in that is itself a merged or burst record counts
+/// only while the view lists it, so two left-out records never stand for
+/// each other.
 async fn stood_for(
     state: &State,
     zone: &str,
     asset: &DirtyAsset,
     view: &HashSet<String>,
-    planned: &HashSet<String>,
-) -> anyhow::Result<bool> {
+    zones: Zones<'_>,
+) -> anyhow::Result<Stood> {
     let mut facts = FoldFacts::of(zone, &asset.asset_body);
-    // A zone not planned this cycle may hold copies no longer kept up.
+    // A selected zone that was not planned this cycle may not be up to
+    // date yet, and an unselected one holds copies no longer kept up.
+    let waits = facts.remap.as_ref().is_some_and(|(target_zone, _)| {
+        !zones.planned.contains(target_zone) && zones.selected.contains(target_zone)
+    });
     facts.remap = facts
         .remap
-        .filter(|(target_zone, _)| planned.contains(target_zone));
+        .filter(|(target_zone, _)| zones.planned.contains(target_zone));
     if facts.unpicked_burst.is_none() && facts.remap.is_none() {
-        return Ok(false);
+        return Ok(if waits { Stood::Unknown } else { Stood::Not });
     }
     let covers = state
         .fold_covers(zone, &asset.name, facts.unpicked_burst, facts.remap.clone())
@@ -331,9 +360,15 @@ async fn stood_for(
     if let (Some(foldable), Some((target_zone, target))) = (covers.target, &facts.remap)
         && (!foldable || (target_zone == zone && view.contains(target)))
     {
-        return Ok(true);
+        return Ok(Stood::For);
     }
-    Ok(covers.frames.iter().any(|frame| view.contains(frame)))
+    if covers.frames.iter().any(|frame| view.contains(frame)) {
+        Ok(Stood::For)
+    } else if waits {
+        Ok(Stood::Unknown)
+    } else {
+        Ok(Stood::Not)
+    }
 }
 
 /// Where one asset's copies go. `None` means it must wait for more facts.

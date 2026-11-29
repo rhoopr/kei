@@ -39,7 +39,9 @@ const PLAN_CONFIG_KEY: &str = "plan_config";
 const LIBRARY_VIEW_KEY: &str = "library_view_rule";
 /// Bumped when the rule for leaving out merged duplicates and burst frames
 /// changes, so the next cycle plans every such record again. 1: the library
-/// view decides (#1155). 2: and another saved record holds the photo.
+/// view decides (#1155). 2: and another saved record holds the photo. The
+/// selected zones are stored with it: a merged copy can stand for a photo
+/// in another zone only while that zone is selected.
 const LIBRARY_VIEW_RULES: &str = "2";
 /// Kv key set once photos deleted in iCloud were marked for planning, so
 /// they keep the copies the previous release carried over (#1166).
@@ -195,7 +197,10 @@ pub(crate) async fn run_cycle(
         state.mark_all_dirty().await?;
         state.set_kv(PLAN_CONFIG_KEY, &fingerprint).await?;
     }
-    if state.get_kv(LIBRARY_VIEW_KEY).await?.as_deref() != Some(LIBRARY_VIEW_RULES) {
+    let mut selected: Vec<&str> = libraries.iter().map(PhotoLibrary::zone_name).collect();
+    selected.sort_unstable();
+    let library_view_rule = format!("{LIBRARY_VIEW_RULES}:{}", selected.join(","));
+    if state.get_kv(LIBRARY_VIEW_KEY).await?.as_deref() != Some(library_view_rule.as_str()) {
         let marked = state.mark_foldable_dirty().await?;
         if marked > 0 {
             tracing::info!(
@@ -203,7 +208,7 @@ pub(crate) async fn run_cycle(
                 "Checking merged duplicates and burst frames against the Photos library view"
             );
         }
-        state.set_kv(LIBRARY_VIEW_KEY, LIBRARY_VIEW_RULES).await?;
+        state.set_kv(LIBRARY_VIEW_KEY, &library_view_rule).await?;
     }
     if state.get_kv(DELETED_COPIES_KEY).await?.is_none() {
         // Only carried-over copies can be kept; without any there is
@@ -338,6 +343,10 @@ pub(crate) async fn run_cycle(
             .filter(|(_, ready)| **ready)
             .map(|(library, _)| library.zone_name().to_owned())
             .collect();
+        let selected: std::collections::HashSet<String> = libraries
+            .iter()
+            .map(|library| library.zone_name().to_owned())
+            .collect();
         for (((library, zone_report), indexed), ready) in libraries
             .iter()
             .zip(report.zones.iter_mut())
@@ -361,7 +370,10 @@ pub(crate) async fn run_cycle(
             };
             let pass = plan::Pass::Foldable {
                 view: view.as_ref(),
-                planned: &planned,
+                zones: plan::Zones {
+                    planned: &planned,
+                    selected: &selected,
+                },
             };
             let stats = plan::plan_zone(state, zone, config, pass).await?;
             zone_report.plan.add(stats);

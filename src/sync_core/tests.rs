@@ -29,6 +29,8 @@ struct World {
     /// library view's members in `smart`.
     library_count: Option<u64>,
     library_count_reads: usize,
+    /// A zone whose smart folder queries fail.
+    smart_fails_in: Option<String>,
     current: HashMap<String, Value>,
     page_size: usize,
     /// Positions iCloud refuses with `BAD_REQUEST`.
@@ -154,6 +156,11 @@ impl PhotosSession for FakeICloud {
             }]}]}));
         }
         if url.contains("/records/query") {
+            if body["query"]["recordType"] != json!(LIBRARY_VIEW)
+                && world.smart_fails_in.as_deref() == body["zoneID"]["zoneName"].as_str()
+            {
+                anyhow::bail!("smart folder query failed");
+            }
             world.smart_queries += 1;
             let filters = body["query"]["filterBy"].as_array().unwrap();
             let offset = filters[0]["fieldValue"]["value"].as_u64().unwrap() as usize;
@@ -2307,7 +2314,8 @@ async fn a_merged_copy_stands_for_a_photo_saved_in_another_library() {
     );
 
     // Once that library is no longer selected, its copies are not kept up,
-    // so they stand for nothing.
+    // so they stand for nothing: the copy left out because of it is
+    // planned again and saved, as is a new one.
     h.zones.lock().unwrap().retain(|zone| zone != SHARED);
     push_masters(&h, &[("M3", "COPY3.JPG")]).await;
     h.push(with_fields(
@@ -2318,9 +2326,200 @@ async fn a_merged_copy_stands_for_a_photo_saved_in_another_library() {
     assert!(report.complete(), "{report:?}");
     assert_eq!(
         (report.zones[0].plan.folded, report.zones[0].plan.unmatched),
-        (0, 1)
+        (0, 3)
     );
-    assert!(sorted_files(&h.photos()).contains(&"2023/COPY3.JPG".to_owned()));
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/COPY1.JPG",
+            "2023/COPY2.JPG",
+            "2023/COPY3.JPG",
+            "2023/SHARED1.JPG"
+        ]
+    );
+
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].plan, plan::PlanStats::default());
+}
+
+/// Run cycles until one plans nothing, and return how many ran.
+async fn settle(h: &Harness) -> usize {
+    for cycles in 1..=4 {
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        if report
+            .zones
+            .iter()
+            .all(|zone| zone.plan == plan::PlanStats::default())
+        {
+            return cycles;
+        }
+    }
+    panic!("planning did not settle");
+}
+
+#[tokio::test]
+async fn a_copy_left_out_because_of_a_record_that_is_left_out_later_is_saved() {
+    // COPY is merged into the kept frame T. T is later unpicked and drops
+    // out of the library view, so it no longer stands for COPY.
+    let h = Harness::new().await;
+    push_masters(
+        &h,
+        &[
+            ("M1", "KEY.JPG"),
+            ("M2", "T.JPG"),
+            ("M3", "COPY.JPG"),
+            ("M4", "B.JPG"),
+            ("M5", "A.JPG"),
+        ],
+    )
+    .await;
+    h.push(burst_frame("C", "M1", "B1", BURST_KEY));
+    h.push(burst_frame("T", "M2", "B1", BURST_KEPT));
+    h.push(merged_into("COPY", "M3", "T"));
+    // A second burst: frame B left out because of the kept frame A.
+    h.push(burst_frame("A", "M5", "B2", BURST_KEPT));
+    h.push(burst_frame("B", "M4", "B2", BURST_UNPICKED));
+    set_library_view(&h, &["C", "T", "A"]);
+    settle(&h).await;
+    let state = h.state().await;
+    assert!(
+        state
+            .files_for_asset("PrimarySync", "COPY")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        state
+            .files_for_asset("PrimarySync", "B")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    state.close().await.unwrap();
+
+    // T is unpicked and C stands for it; A is unpicked too but stays saved,
+    // as no frame of its burst is in the view.
+    h.push(burst_frame("T", "M2", "B1", BURST_UNPICKED));
+    h.push(burst_frame("A", "M5", "B2", BURST_UNPICKED));
+    set_library_view(&h, &["C"]);
+    settle(&h).await;
+    let state = h.state().await;
+    let saved = |rows: Vec<state::FileRow>| rows.iter().any(|row| row.wanted);
+    assert!(saved(
+        state.files_for_asset("PrimarySync", "COPY").await.unwrap()
+    ));
+    assert!(saved(
+        state.files_for_asset("PrimarySync", "B").await.unwrap()
+    ));
+    assert!(!saved(
+        state.files_for_asset("PrimarySync", "T").await.unwrap()
+    ));
+    state.close().await.unwrap();
+    assert!(sorted_files(&h.photos()).contains(&"2023/COPY.JPG".to_owned()));
+    assert!(sorted_files(&h.photos()).contains(&"2023/B.JPG".to_owned()));
+}
+
+#[tokio::test]
+async fn a_record_saved_while_its_stand_in_waited_is_left_out_once_it_is_saved() {
+    // KEEP and the key frame PICK wait for their masters, so the merged
+    // copy and the unpicked frame are saved for now.
+    let h = Harness::new().await;
+    push_masters(&h, &[("M2", "DUP.JPG"), ("M4", "FRAME.JPG")]).await;
+    h.push(asset("A1", "M1"));
+    h.push(merged_into("A2", "M2", "A1"));
+    h.push(burst_frame("A3", "M3", "B1", BURST_KEY));
+    h.push(burst_frame("A4", "M4", "B1", BURST_UNPICKED));
+    set_library_view(&h, &["A1", "A3"]);
+    let first = h.run().await;
+    assert_eq!(first.zones[0].plan.unmatched, 2);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/DUP.JPG", "2023/FRAME.JPG"]
+    );
+
+    // The masters arrive: once the photos they stand for are saved, both
+    // are left out. Their files stay.
+    push_masters(&h, &[("M1", "KEEP.JPG"), ("M3", "PICK.JPG")]).await;
+    settle(&h).await;
+    let state = h.state().await;
+    let wanted = wanted_paths(state.list_files(&[]).await.unwrap());
+    state.close().await.unwrap();
+    assert_eq!(
+        wanted,
+        [
+            ("2023/DUP.JPG".to_owned(), false),
+            ("2023/FRAME.JPG".to_owned(), false),
+            ("2023/KEEP.JPG".to_owned(), true),
+            ("2023/PICK.JPG".to_owned(), true),
+        ]
+    );
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/DUP.JPG",
+            "2023/FRAME.JPG",
+            "2023/KEEP.JPG",
+            "2023/PICK.JPG"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_merged_copy_waits_while_the_library_of_its_photo_cannot_be_planned() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| {
+        config.smart_folders = crate::selection::SmartFolderSelector::Named {
+            included: ["Screenshots".to_owned()].into(),
+            excluded: Default::default(),
+        };
+    });
+    h.zones.lock().unwrap().push(SHARED.into());
+    let s1 = h.master("MS1", "SHARED1.JPG", &jpeg("SHARED1.JPG")).await;
+    h.push_to(SHARED, s1);
+    h.push_to(SHARED, asset("S1", "MS1"));
+    set_library_view(&h, &["S1"]);
+    settle(&h).await;
+    assert_eq!(sorted_files(&h.photos()), ["2023/SHARED1.JPG"]);
+
+    // The Shared Library's smart folders cannot be read yet, so its
+    // photos are not planned this cycle; the new merged copy waits rather
+    // than being saved.
+    let state = h.state().await;
+    let folder = plan::queried_smart_folders(&h.config().smart_folders).remove(0);
+    state
+        .delete_kv(&smart_read_key(SHARED, &folder))
+        .await
+        .unwrap();
+    state.close().await.unwrap();
+    h.world.0.lock().unwrap().smart_fails_in = Some(SHARED.into());
+    push_masters(&h, &[("M1", "COPY.JPG")]).await;
+    h.push(with_fields(
+        asset("A1", "M1"),
+        json!({"remappedRef": {"value": {"recordName": "S1", "zoneID": {"zoneName": SHARED}}}}),
+    ));
+    let waiting = h.run().await;
+    let primary = waiting
+        .zones
+        .iter()
+        .find(|zone| zone.zone == "PrimarySync")
+        .unwrap();
+    assert_eq!((primary.plan.waiting, primary.plan.unmatched), (1, 0));
+    assert_eq!(sorted_files(&h.photos()), ["2023/SHARED1.JPG"]);
+
+    // Once it can be read, the copy is left out.
+    h.world.0.lock().unwrap().smart_fails_in = None;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let primary = report
+        .zones
+        .iter()
+        .find(|zone| zone.zone == "PrimarySync")
+        .unwrap();
+    assert_eq!(primary.plan.folded, 1);
+    assert_eq!(sorted_files(&h.photos()), ["2023/SHARED1.JPG"]);
 }
 
 #[tokio::test]
