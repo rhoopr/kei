@@ -244,6 +244,8 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
     let mut errno = None;
     let mut http_status = None;
     let mut sqlite_code = None;
+    // A download URL the server refused, by the rule the sync acts on.
+    let mut refused_url = false;
     for cause in error.chain() {
         if let Some(rusqlite::Error::SqliteFailure(code, _)) =
             cause.downcast_ref::<rusqlite::Error>()
@@ -267,6 +269,7 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
                 crate::download::error::DownloadError::HttpStatus { status, .. }
                 | crate::download::error::DownloadError::Http { status, .. } => {
                     http_status = Some(*status);
+                    refused_url |= download.is_refused_url();
                 }
                 crate::download::error::DownloadError::Disk(io) => {
                     errno = io.raw_os_error();
@@ -294,7 +297,9 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
             http_status = request.status().map(|s| s.as_u16());
         }
     }
-    if matches!(http_status, Some(401 | 403 | 421)) {
+    if refused_url {
+        class = "expired_url";
+    } else if matches!(http_status, Some(401 | 403 | 421)) {
         class = "authentication";
     } else if matches!(http_status, Some(429 | 503)) {
         class = "rate_limited";
@@ -315,7 +320,7 @@ pub(crate) fn download_error_fields(
     match error {
         DownloadError::HttpStatus { status, .. } | DownloadError::Http { status, .. } => json!({
             "operation": operation, "http_status": status,
-            "class": if error.is_session_expired() { "authentication" } else if error.is_expired_url() { "expired_url" }
+            "class": if error.is_refused_url() { "expired_url" }
                 else if error.is_rate_limited() { "rate_limited" } else { "request_failed" },
         }),
         DownloadError::Disk(io) => {

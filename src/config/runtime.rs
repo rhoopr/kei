@@ -460,7 +460,6 @@ pub struct RuntimeConfig {
     pub only_print_filenames: bool,
     pub refresh_metadata: bool,
     pub repair_capture_timestamps: bool,
-    pub repair_truncated: bool,
 }
 
 /// Application configuration.

@@ -1,6 +1,5 @@
 use crate::sync_loop::watch::{
-    refresh_metadata_forces_one_shot, repair_truncated_forces_one_shot,
-    validate_capture_timestamp_repair,
+    refresh_metadata_forces_one_shot, validate_capture_timestamp_repair,
 };
 use crate::sync_loop::{SERVICE_MODE_DEFAULT_WATCH_INTERVAL, service_mode_default_interval};
 use crate::{config, download};
@@ -74,20 +73,4 @@ fn capture_timestamp_repair_requires_embedded_datetime_output() {
         validate_capture_timestamp_repair(repair, &metadata).unwrap(),
         repair
     );
-}
-
-#[test]
-fn repair_truncated_off_never_forces_one_shot() {
-    assert!(!repair_truncated_forces_one_shot(false, true).unwrap());
-}
-
-#[test]
-fn repair_truncated_forces_one_shot_for_plain_sync() {
-    assert!(repair_truncated_forces_one_shot(true, false).unwrap());
-}
-
-#[test]
-fn repair_truncated_rejected_under_service_run() {
-    let err = repair_truncated_forces_one_shot(true, true).unwrap_err();
-    assert!(err.to_string().contains("service run"), "{err}");
 }

@@ -1197,7 +1197,7 @@ async fn download_file_aborts_on_expired_url_410_for_cleanup_refresh() {
         matches!(err, DownloadError::HttpStatus { status: 410, .. }),
         "expected HttpStatus 410, got: {err:?}"
     );
-    assert!(err.is_expired_url());
+    assert!(err.is_refused_url());
 }
 
 #[tokio::test]

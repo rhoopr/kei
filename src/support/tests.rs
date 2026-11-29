@@ -490,3 +490,30 @@ fn recovery_decisions_preserve_only_fixed_evidence_outcomes() {
         "saved history must not authorize arbitrary labels"
     );
 }
+
+#[test]
+fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
+    use crate::download::error::DownloadError;
+    for status in [401u16, 403, 404, 410] {
+        let refused = || DownloadError::HttpStatus {
+            status,
+            path: "x".into(),
+        };
+        assert_eq!(
+            super::download_error_fields("download", &refused())["class"],
+            "expired_url",
+            "{status}"
+        );
+        let error = anyhow::Error::new(refused()).context("Could not save a copy");
+        let fields = super::classify_support_error("download", &error);
+        assert_eq!(fields["class"], "expired_url", "{status}");
+        assert_eq!(fields["http_status"], status, "{status}");
+    }
+    // A CloudKit 401 is still an authentication failure.
+    let session =
+        anyhow::Error::new(crate::icloud::error::ICloudError::SessionExpired { status: 401 });
+    assert_eq!(
+        super::classify_support_error("startup", &session)["class"],
+        "authentication"
+    );
+}

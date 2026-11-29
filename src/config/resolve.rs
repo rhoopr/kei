@@ -781,7 +781,6 @@ impl Config {
                 only_print_filenames: sync.only_print_filenames,
                 refresh_metadata: sync.refresh_metadata,
                 repair_capture_timestamps: sync.repair_capture_timestamps,
-                repair_truncated: sync.repair_truncated,
             },
         })
     }

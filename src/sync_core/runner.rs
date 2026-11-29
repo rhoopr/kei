@@ -216,7 +216,7 @@ async fn publish(
             Some(problem) => health.record_failure(&problem),
         }
     }
-    health.write(&config.auth.cookie_directory);
+    health.write(&config.auth.cookie_directory).await;
     if let Some(metrics) = run.metrics {
         metrics.update(&stats, health).await;
         metrics.update_db_stats(&report.completeness, assets_seen);
@@ -385,7 +385,7 @@ async fn write_report(
 ) {
     let shown = failed.len().min(crate::report::FAILED_ASSETS_CAP);
     let document = crate::report::SyncReport {
-        version: "6",
+        version: crate::report::REPORT_VERSION,
         kei_version: env!("CARGO_PKG_VERSION"),
         timestamp: chrono::Utc::now().to_rfc3339(),
         status: outcome.status.to_owned(),

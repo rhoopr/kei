@@ -134,7 +134,7 @@ pub(crate) async fn fetch(
     let mut downloaded = match result {
         Ok(downloaded) => downloaded,
         Err(DownloadError::Interrupted { .. }) => return Err(FetchError::Interrupted),
-        Err(error) if is_expired(&error) => return Err(FetchError::Expired),
+        Err(error) if error.is_refused_url() => return Err(FetchError::Expired),
         Err(error) => return Err(FetchError::Failed(error.into())),
     };
     let fingerprint = downloaded.fingerprint().await.map_err(FetchError::Failed)?;
@@ -266,19 +266,6 @@ pub(crate) fn hex(bytes: &[u8; 32]) -> String {
             let _ = write!(out, "{byte:02x}");
             out
         })
-}
-
-fn is_expired(error: &DownloadError) -> bool {
-    matches!(
-        error,
-        DownloadError::HttpStatus {
-            status: 401 | 403 | 404 | 410,
-            ..
-        } | DownloadError::Http {
-            status: 401 | 403 | 404 | 410,
-            ..
-        }
-    )
 }
 
 fn file_times(timestamp: i64) -> std::fs::FileTimes {

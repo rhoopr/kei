@@ -54,6 +54,9 @@ impl FailedAssetEntry {
     }
 }
 
+/// The report's schema version. 7 dropped `options.username`, the Apple ID.
+pub(crate) const REPORT_VERSION: &str = "7";
+
 /// Top-level JSON report written after each sync cycle.
 #[derive(Debug, Serialize)]
 pub(crate) struct SyncReport {
@@ -122,7 +125,8 @@ const fn is_zero_usize(n: &usize) -> bool {
     *n == 0
 }
 
-/// User-facing options captured from the resolved Config. No secrets.
+/// User-facing options captured from the resolved Config. No secrets, and
+/// no Apple ID: schema 7 dropped `username`.
 ///
 /// `resolution`, `live_photo_mode`, `live_resolution`, `file_match_policy`, and
 /// `library` are serialized as lowercased `{:?}` of the underlying enum
@@ -133,7 +137,6 @@ const fn is_zero_usize(n: &usize) -> bool {
 /// bump the report schema version.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunOptions {
-    pub username: String,
     pub download_dir: PathBuf,
     pub folder_structure: String,
     pub resolution: String,
@@ -175,7 +178,6 @@ impl RunOptions {
     pub(crate) fn from_config(config: &crate::config::Config) -> Self {
         let switches = config.metadata.switches();
         Self {
-            username: config.auth.username.clone(),
             download_dir: config.download.directory.clone(),
             folder_structure: config.download.folder_structure.clone(),
             resolution: format!("{:?}", config.photos.resolution).to_lowercase(),
@@ -239,11 +241,11 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
 
 /// Write `bytes` to a new file at `path` that only its owner can read.
 ///
-/// The report names the Apple ID, the download folder and failed photo IDs,
-/// so on Unix the file is created with mode 0600 before any byte is written,
-/// whatever the umask. A temporary file left by an earlier crash is removed
-/// first, since an existing file would keep its own mode. The rename that
-/// installs it keeps the mode.
+/// The report names the download folder and failed photo IDs, so on Unix
+/// the file is created with mode 0600 before any byte is written, whatever
+/// the umask. A temporary file left by an earlier crash is removed first,
+/// since an existing file would keep its own mode. The rename that installs
+/// it keeps the mode.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
 
@@ -275,7 +277,6 @@ mod tests {
     fn options() -> RunOptions {
         RunOptions {
             set_exif_orientation: false,
-            username: "user@example.com".to_string(),
             download_dir: PathBuf::from("/photos"),
             folder_structure: "{:%Y/%m/%d}".to_string(),
             resolution: "original".to_string(),
@@ -309,7 +310,7 @@ mod tests {
 
     fn report(status: &str, stats: SyncStats) -> SyncReport {
         SyncReport {
-            version: "6",
+            version: REPORT_VERSION,
             kei_version: "test",
             timestamp: "2026-04-15T12:00:00Z".to_string(),
             status: status.to_string(),
@@ -365,7 +366,7 @@ mod tests {
         let json = serde_json::to_string_pretty(&report).expect("serialize");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
 
-        assert_eq!(parsed["version"], "6");
+        assert_eq!(parsed["version"], "7");
         assert_eq!(parsed["status"], "partial_failure");
         assert_eq!(parsed["backup"], "incomplete");
         assert_eq!(
@@ -388,7 +389,7 @@ mod tests {
             serde_json::json!({"owed": 3, "refused": 1})
         );
         assert_eq!(parsed["stats"]["downloaded"], 50);
-        assert_eq!(parsed["options"]["username"], "user@example.com");
+        assert!(parsed["options"].get("username").is_none(), "{parsed}");
         assert!(
             parsed["options"]["set_exif_datetime"]
                 .as_bool()
@@ -452,6 +453,9 @@ mod tests {
         assert_eq!(options.threads, 6);
 
         let json = serde_json::to_value(&options).expect("serialize options");
+        // The Apple ID stays out of the report.
+        assert!(json.get("username").is_none(), "{json}");
+        assert!(!json.to_string().contains("report@example.com"), "{json}");
         assert_eq!(
             json["download_dir"],
             download_dir.path().display().to_string()
@@ -581,13 +585,13 @@ mod tests {
 
         let content = std::fs::read_to_string(&path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
-        assert_eq!(parsed["version"], "6");
-        assert_eq!(parsed["options"]["username"], "user@example.com");
+        assert_eq!(parsed["version"], "7");
+        assert!(parsed["options"].get("username").is_none(), "{parsed}");
     }
 
-    /// The report holds the Apple ID, so it is readable by its owner only,
-    /// including when it replaces a readable report and when a crash left a
-    /// readable temporary file behind.
+    /// The report names the download folder and failed photos, so it is
+    /// readable by its owner only, including when it replaces a readable
+    /// report and when a crash left a readable temporary file behind.
     #[cfg(unix)]
     #[tokio::test]
     async fn write_report_is_readable_by_its_owner_only() {
