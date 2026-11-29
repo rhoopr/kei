@@ -28,7 +28,7 @@ Earlier releases sometimes saved a photo under a different name than the one cur
 
 ### Albums with the same name
 
-Two albums never share a folder. The first gets the album's name, and each later album with the same name, ignoring case and Unicode form, gets ` (1)`, ` (2)` and so on, as earlier releases did. After an upgrade, each album keeps the folder the previous release saved its copies in, so its copies are taken over rather than downloaded again.
+Two albums never share a folder. The first gets the album's name, and each later album with the same name, ignoring case and Unicode form, gets ` (1)`, ` (2)` and so on, as earlier releases did. After an upgrade, each album keeps the folder the previous release saved its copies in, so its copies are taken over rather than downloaded again. This includes two albums whose names differ only by case or Unicode form that the previous release saved in two separate folders, and copies in a folder spelled differently from the album only by case or Unicode form.
 
 v0.30.0-beta.4 put same-named albums in one folder ([#1146](https://github.com/rhoopr/kei/issues/1146)). If you ran it, those albums keep sharing that folder, since kei never moves files. Each cycle logs a warning and `kei status` lists the folders. To separate them, run `kei reset state`. It keeps the list of saved files and forgets the rest, so the next sync lists every library again and gives the albums separate folders. The album with more copies in the shared folder keeps it, and its copies are taken over. The other album's copies are downloaded into its own folder. Its copies in the shared folder stay there and, after a sync that lists every library, are listed as leftovers (see below).
 

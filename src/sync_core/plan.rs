@@ -145,7 +145,11 @@ pub(crate) async fn plan_zone(
 ) -> anyhow::Result<PlanStats> {
     let mut albums = Albums::new(state.albums().await?, &config.albums);
     albums
-        .assign_folders(state, &config.paths.folder_structure_albums)
+        .assign_folders(
+            state,
+            &config.directory,
+            &config.paths.folder_structure_albums,
+        )
         .await?;
     let smart = selected_smart_folders(&config.smart_folders);
     let mut stats = PlanStats::default();
@@ -660,7 +664,11 @@ pub(crate) async fn link_leftovers(
     }
     let mut albums = Albums::new(state.albums().await?, &config.albums);
     albums
-        .assign_folders(state, &config.paths.folder_structure_albums)
+        .assign_folders(
+            state,
+            &config.directory,
+            &config.paths.folder_structure_albums,
+        )
         .await?;
     let smart = selected_smart_folders(&config.smart_folders);
     let mut claims: BTreeMap<String, Vec<LeftoverClaim>> = BTreeMap::new();
@@ -975,7 +983,15 @@ async fn choose_path(
                 return Ok((candidate, false));
             }
             Err(error) => return Err(error.into()),
-            Ok(meta) if meta.is_file() && meta.len() == size => return Ok((candidate, true)),
+            // A file found under another spelling is another path's file on
+            // storage that ignores case or Unicode form, such as a leftover:
+            // it is not adopted, and the next candidate is tried.
+            Ok(meta) if meta.is_file() && meta.len() == size => {
+                let components: Vec<&str> = candidate.split('/').collect();
+                if listed_as_written(directory, &components).await? {
+                    return Ok((candidate, true));
+                }
+            }
             Ok(_) => {}
         }
     }
@@ -1124,7 +1140,12 @@ impl Albums {
     /// a reset each album takes the variant most of its carried-over copies are in,
     /// found where `template` puts album folders; the rest take the lowest
     /// free variant in record-name order.
-    async fn assign_folders(&mut self, state: &State, template: &str) -> anyhow::Result<()> {
+    async fn assign_folders(
+        &mut self,
+        state: &State,
+        directory: &Path,
+        template: &str,
+    ) -> anyhow::Result<()> {
         let mut held: HashSet<Vec<String>> = self
             .rows
             .values()
@@ -1157,50 +1178,91 @@ impl Albums {
                 continue;
             };
             let name = first.base.clone();
-            // `(copies, ordinal, album)` for each variant holding an album's
-            // carried-over copies.
+            // `(copies, ordinal, album, as written)` for each variant holding
+            // an album's carried-over copies. `as written` says some of them
+            // are in a folder spelled exactly as the album's own variant, and
+            // listed under that spelling on disk.
             let mut scores = Vec::new();
             if upgrading {
                 for claimant in &claimants {
                     let (zone, album) = &claimant.album;
-                    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+                    let mut counts: BTreeMap<usize, (usize, bool)> = BTreeMap::new();
+                    let mut listed: HashMap<Vec<String>, bool> = HashMap::new();
                     for path in state.imported_paths_for_album(zone, album).await? {
-                        if let Some(ordinal) = ordinal_in(&path, &claimant.base, anchor.as_deref())
-                        {
-                            *counts.entry(ordinal).or_default() += 1;
-                        }
+                        let Some((ordinal, written)) =
+                            ordinal_in(&path, &claimant.base, anchor.as_deref())
+                        else {
+                            continue;
+                        };
+                        let own =
+                            written.ends_with(&disk_folder(&with_ordinal(&claimant.base, ordinal)));
+                        let exact = own
+                            && match listed.get(&written) {
+                                Some(listed) => *listed,
+                                None => {
+                                    let found = listed_as_written(directory, &written)
+                                        .await
+                                        .unwrap_or(false);
+                                    listed.insert(written, found);
+                                    found
+                                }
+                            };
+                        let count = counts.entry(ordinal).or_default();
+                        count.0 += 1;
+                        count.1 |= exact;
                     }
-                    for (ordinal, copies) in counts {
+                    for (ordinal, (copies, exact)) in counts {
                         if ordinal <= MAX_FOLDER_ORDINAL
                             && !held.contains(&folder_key(&with_ordinal(&name, ordinal)))
                         {
-                            scores.push((copies, ordinal, claimant.album.clone()));
+                            scores.push((copies, ordinal, claimant.album.clone(), exact));
                         }
                     }
                 }
             }
             // Most copies first, then the lower variant, then record-name order.
             scores.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-            let mut used = HashSet::new();
-            for (_, ordinal, album) in scores {
-                if let Some(claimant) = claimants
+            // The variants taken in this group: by an album whose copies are
+            // not in its own spelling (`None`), or by the spellings of albums
+            // whose copies are. Albums whose names differ only by case or
+            // Unicode form keep folders an earlier release gave each of them
+            // when the download folder lists both spellings, since they are
+            // then separate folders; paths already chosen never move.
+            let mut used: HashMap<usize, Option<HashSet<Vec<String>>>> = HashMap::new();
+            for (_, ordinal, album, exact) in scores {
+                let Some(claimant) = claimants
                     .iter_mut()
                     .find(|claimant| claimant.album == album && claimant.ordinal.is_none())
-                    && used.insert(ordinal)
-                {
-                    claimant.ordinal = Some(ordinal);
+                else {
+                    continue;
+                };
+                let spelling = disk_folder(&with_ordinal(&claimant.base, ordinal));
+                match (used.get_mut(&ordinal), exact) {
+                    (None, false) => {
+                        used.insert(ordinal, None);
+                    }
+                    (None, true) => {
+                        used.insert(ordinal, Some(HashSet::from([spelling])));
+                    }
+                    (Some(Some(spellings)), true) => {
+                        if !spellings.insert(spelling) {
+                            continue;
+                        }
+                    }
+                    (Some(_), _) => continue,
                 }
+                claimant.ordinal = Some(ordinal);
             }
             for claimant in &mut claimants {
                 if claimant.ordinal.is_none() {
                     claimant.ordinal = (0..=MAX_FOLDER_ORDINAL).find(|ordinal| {
                         let key = folder_key(&with_ordinal(&name, *ordinal));
-                        !used.contains(ordinal)
+                        !used.contains_key(ordinal)
                             && !held.contains(&key)
                             && (*ordinal == 0 || !reserved.contains(&key))
                     });
                     if let Some(ordinal) = claimant.ordinal {
-                        used.insert(ordinal);
+                        used.insert(ordinal, None);
                     }
                 }
             }
@@ -1264,13 +1326,21 @@ impl Albums {
     }
 }
 
+/// A folder's components as they are written to disk.
+fn disk_folder(folder: &[String]) -> Vec<String> {
+    folder
+        .iter()
+        .map(|component| paths::sanitize_path_component(component))
+        .collect()
+}
+
 /// How a folder compares with another: its components as they are written
 /// to disk, by the key new paths are compared by ([`paths::path_key`]),
 /// since many filesystems ignore case and Unicode form.
 fn folder_key(folder: &[String]) -> Vec<String> {
-    folder
+    disk_folder(folder)
         .iter()
-        .map(|component| paths::path_key(&paths::sanitize_path_component(component)))
+        .map(|component| paths::path_key(component))
         .collect()
 }
 
@@ -1306,11 +1376,17 @@ fn album_anchor(template: &str) -> Option<Vec<Option<String>>> {
 }
 
 /// Which ` (N)` variant of the album folder `base` holds `path`, with 0 for
-/// `base` itself. The folder is looked for where `anchor` puts it, or
+/// `base` itself, and the folders of `path` down to that variant as they are
+/// written there. The folder is looked for where `anchor` puts it, or
 /// anywhere without one. Names compare by their keys.
-fn ordinal_in(path: &str, base: &[String], anchor: Option<&[Option<String>]>) -> Option<usize> {
+fn ordinal_in(
+    path: &str,
+    base: &[String],
+    anchor: Option<&[Option<String>]>,
+) -> Option<(usize, Vec<String>)> {
     let (parent, _file) = path.rsplit_once('/')?;
-    let dirs: Vec<String> = parent.split('/').map(paths::path_key).collect();
+    let written: Vec<&str> = parent.split('/').collect();
+    let dirs: Vec<String> = written.iter().map(|dir| paths::path_key(dir)).collect();
     let base = folder_key(base);
     let (leaf, parents) = base.split_last()?;
     let at = |start: usize| -> Option<usize> {
@@ -1330,7 +1406,7 @@ fn ordinal_in(path: &str, base: &[String], anchor: Option<&[Option<String>]>) ->
             .ok()
             .filter(|ordinal| *ordinal > 0)
     };
-    match anchor {
+    let found = match anchor {
         Some(above) => {
             let found = dirs.get(..above.len())?;
             let matches = found.iter().zip(above).all(|(dir, expected)| {
@@ -1338,15 +1414,55 @@ fn ordinal_in(path: &str, base: &[String], anchor: Option<&[Option<String>]>) ->
                     .as_ref()
                     .is_none_or(|name| *dir == paths::path_key(name))
             });
-            if matches { at(above.len()) } else { None }
+            let start = above.len();
+            if matches {
+                at(start).map(|ordinal| (start, ordinal))
+            } else {
+                None
+            }
         }
-        None => (0..dirs.len()).find_map(at),
+        None => (0..dirs.len()).find_map(|start| at(start).map(|ordinal| (start, ordinal))),
+    };
+    let (start, ordinal) = found?;
+    let folder = written.get(..start.checked_add(base.len())?)?;
+    Some((
+        ordinal,
+        folder.iter().map(|dir| (*dir).to_owned()).collect(),
+    ))
+}
+
+/// Whether each component of `relative` is listed in its parent folder under
+/// `directory` with exactly that spelling. Storage that ignores case or
+/// Unicode form opens a name under another spelling, but lists it only under
+/// the one it was created with.
+async fn listed_as_written<S: AsRef<str>>(
+    directory: &Path,
+    relative: &[S],
+) -> std::io::Result<bool> {
+    let mut dir = directory.to_path_buf();
+    for component in relative {
+        let component = component.as_ref();
+        let mut entries = tokio::fs::read_dir(&dir).await?;
+        let mut listed = false;
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_name() == std::ffi::OsStr::new(component) {
+                listed = true;
+                break;
+            }
+        }
+        if !listed {
+            return Ok(false);
+        }
+        dir.push(component);
     }
+    Ok(true)
 }
 
 /// Fixed folders that more than one live album shares, with how many
 /// albums share each. Their copies are mixed in one folder; kei leaves
-/// them as they are.
+/// them as they are. Folders compare ignoring case only, as before path
+/// keys: folders an earlier build fixed that differ by Unicode form are
+/// separate folders on most storage, so they are not reported.
 pub(crate) async fn shared_album_folders(state: &State) -> anyhow::Result<Vec<(Vec<String>, u64)>> {
     let mut by_folder: BTreeMap<Vec<String>, (Vec<String>, u64)> = BTreeMap::new();
     for row in state.albums().await? {
@@ -1354,10 +1470,11 @@ pub(crate) async fn shared_album_folders(state: &State) -> anyhow::Result<Vec<(V
             continue;
         }
         if let Some(folder) = row.folder {
-            by_folder
-                .entry(folder_key(&folder))
-                .or_insert_with(|| (folder, 0))
-                .1 += 1;
+            let key: Vec<String> = folder
+                .iter()
+                .map(|component| paths::sanitize_path_component(component).to_lowercase())
+                .collect();
+            by_folder.entry(key).or_insert_with(|| (folder, 0)).1 += 1;
         }
     }
     Ok(by_folder
@@ -1597,11 +1714,18 @@ mod tests {
         rows.push(row("OTHER", "Home", None));
         let mut albums = Albums::new(rows, &AlbumSelector::default());
         let state = State::open_in_memory().unwrap();
-        albums.assign_folders(&state, "{album}").await.unwrap();
+        albums
+            .assign_folders(&state, Path::new("."), "{album}")
+            .await
+            .unwrap();
         assert_eq!(albums.folder("Z", "NEW"), None);
         assert!(!albums.resolved("Z", "NEW"));
         // Other albums are planned as usual.
         assert_eq!(albums.folder("Z", "OTHER"), Some(vec!["Home".to_owned()]));
+    }
+
+    fn ordinal(path: &str, base: &[String], anchor: Option<&[Option<String>]>) -> Option<usize> {
+        ordinal_in(path, base, anchor).map(|(ordinal, _)| ordinal)
     }
 
     #[test]
@@ -1610,36 +1734,65 @@ mod tests {
         let top = album_anchor("{album}");
         assert_eq!(top, Some(Vec::new()));
         let top = top.as_deref();
-        assert_eq!(ordinal_in("Trip/IMG.JPG", &trip, top), Some(0));
-        assert_eq!(ordinal_in("trip (12)/IMG.JPG", &trip, top), Some(12));
-        assert_eq!(ordinal_in("Trip (1)/2023/IMG.JPG", &trip, top), Some(1));
+        assert_eq!(ordinal("Trip/IMG.JPG", &trip, top), Some(0));
+        assert_eq!(ordinal("trip (12)/IMG.JPG", &trip, top), Some(12));
+        assert_eq!(ordinal("Trip (1)/2023/IMG.JPG", &trip, top), Some(1));
         // A nested album of the same name is another folder.
-        assert_eq!(ordinal_in("Europe/Trip/IMG.JPG", &trip, top), None);
-        assert_eq!(ordinal_in("Trips/IMG.JPG", &trip, top), None);
-        assert_eq!(ordinal_in("Trip (x)/IMG.JPG", &trip, top), None);
-        assert_eq!(ordinal_in("Trip (0)/IMG.JPG", &trip, top), None);
+        assert_eq!(ordinal("Europe/Trip/IMG.JPG", &trip, top), None);
+        assert_eq!(ordinal("Trips/IMG.JPG", &trip, top), None);
+        assert_eq!(ordinal("Trip (x)/IMG.JPG", &trip, top), None);
+        assert_eq!(ordinal("Trip (0)/IMG.JPG", &trip, top), None);
         // The file name is not a folder.
-        assert_eq!(ordinal_in("Trip", &trip, top), None);
+        assert_eq!(ordinal("Trip", &trip, top), None);
 
         let below = album_anchor("Albums/{library}/{album}/%Y");
         assert_eq!(below, Some(vec![Some("Albums".to_owned()), None]));
         let below = below.as_deref();
         assert_eq!(
-            ordinal_in("Albums/PrimarySync/Trip (3)/2023/IMG.JPG", &trip, below),
+            ordinal("Albums/PrimarySync/Trip (3)/2023/IMG.JPG", &trip, below),
             Some(3)
         );
         assert_eq!(
-            ordinal_in("Other/PrimarySync/Trip/IMG.JPG", &trip, below),
+            ordinal("Other/PrimarySync/Trip/IMG.JPG", &trip, below),
             None
         );
 
         // Without a whole-component album folder, any position matches.
         assert_eq!(album_anchor("Album-{album}"), None);
-        assert_eq!(ordinal_in("x/Trip (2)/IMG.JPG", &trip, None), Some(2));
+        assert_eq!(ordinal("x/Trip (2)/IMG.JPG", &trip, None), Some(2));
 
         let nested = vec!["Travel".to_owned(), "Trip".to_owned()];
-        assert_eq!(ordinal_in("Travel/Trip (1)/IMG.JPG", &nested, top), Some(1));
-        assert_eq!(ordinal_in("Travel (1)/Trip/IMG.JPG", &nested, top), None);
+        assert_eq!(ordinal("Travel/Trip (1)/IMG.JPG", &nested, top), Some(1));
+        assert_eq!(ordinal("Travel (1)/Trip/IMG.JPG", &nested, top), None);
+    }
+
+    #[test]
+    fn saved_copies_name_their_album_folder_as_written() {
+        let trip = vec!["Trip".to_owned()];
+        let below = album_anchor("Albums/{album}/%Y");
+        assert_eq!(
+            ordinal_in("albums/TRIP (2)/2023/IMG.JPG", &trip, below.as_deref()),
+            Some((2, vec!["albums".to_owned(), "TRIP (2)".to_owned()]))
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_name_listed_as_written_counts_as_found() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Trip")).unwrap();
+        std::fs::write(dir.path().join("Trip/IMG_0001.JPG"), b"x").unwrap();
+        assert!(
+            listed_as_written(dir.path(), &["Trip", "IMG_0001.JPG"])
+                .await
+                .unwrap()
+        );
+        // Storage that ignores case would open these, but lists neither.
+        for other in [["trip", "IMG_0001.JPG"], ["Trip", "img_0001.jpg"]] {
+            assert!(
+                !listed_as_written(dir.path(), &other).await.unwrap(),
+                "{other:?}"
+            );
+        }
     }
 
     #[test]

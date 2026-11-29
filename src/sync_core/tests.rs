@@ -5066,6 +5066,64 @@ async fn an_upgrade_keeps_same_named_albums_in_the_folders_their_copies_are_in()
     assert_eq!(snapshot(&photos), before);
 }
 
+/// #1048: a previous-release copy in a folder spelled differently from its
+/// album only by case is taken over where it is, not downloaded again under
+/// a collision suffix.
+#[tokio::test]
+async fn an_upgrade_takes_over_a_copy_in_a_folder_spelled_by_another_case() {
+    let h = Harness::new().await;
+    h.push(album("AL1", "Trip"));
+    let recorded = saved_album_photos(&h, &[(1, &["AL1"], &["trip"])]).await;
+    upgrade_without_downloads(&h, &recorded).await;
+    assert_eq!(album_folders(&h).await, [("AL1".into(), folder("Trip"))]);
+    assert_eq!(
+        row_paths(&h),
+        [("A1".to_owned(), "trip/IMG_0001.JPG".to_owned())]
+    );
+}
+
+/// #1048: two albums whose names differ only by Unicode form, which an
+/// earlier release saved in two folders, keep both folders: the download
+/// folder lists both spellings, so they are separate on this storage.
+#[tokio::test]
+async fn an_upgrade_keeps_albums_whose_folders_differ_only_by_unicode_form_apart() {
+    let h = Harness::new().await;
+    h.push(album("AL1", "Caf\u{e9}"));
+    h.push(album("AL2", "Cafe\u{301}"));
+    let recorded = saved_album_photos(
+        &h,
+        &[
+            (1, &["AL1"], &["Caf\u{e9}"]),
+            (2, &["AL2"], &["Cafe\u{301}"]),
+        ],
+    )
+    .await;
+    upgrade_without_downloads(&h, &recorded).await;
+    assert_eq!(
+        album_folders(&h).await,
+        [
+            ("AL1".into(), folder("Caf\u{e9}")),
+            ("AL2".into(), folder("Cafe\u{301}")),
+        ]
+    );
+    assert_eq!(
+        row_paths(&h),
+        [
+            ("A1".to_owned(), "Caf\u{e9}/IMG_0001.JPG".to_owned()),
+            ("A2".to_owned(), "Cafe\u{301}/IMG_0002.JPG".to_owned()),
+        ]
+    );
+    // A new photo in the second album goes to its folder.
+    let record = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(record);
+    h.push(asset("A3", "M3"));
+    h.push(member("A3", "AL2"));
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(report.shared_album_folders, 0);
+    assert_eq!(h.file("Cafe\u{301}/IMG_0003.JPG"), Some(jpeg("three")));
+}
+
 /// #1146: beta.4 fixed two same-named albums to one folder. kei reports it
 /// and keeps placing both albums' copies there rather than moving any.
 #[tokio::test]
