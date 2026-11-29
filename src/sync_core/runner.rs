@@ -215,7 +215,8 @@ async fn publish(
             .list_files(&[super::state::FileState::Failed])
             .await
             .unwrap_or_default();
-        write_report(config, path, &stats, status, &failed).await;
+        let needs_you = state.held_copies().await.unwrap_or_default();
+        write_report(config, path, &stats, status, &failed, needs_you).await;
     }
     run.notifier.notify(
         if ok {
@@ -294,6 +295,7 @@ async fn write_report(
     stats: &crate::sync_stats::SyncStats,
     status: &str,
     failed: &[super::state::ListedFile],
+    needs_you: super::state::HeldCopies,
 ) {
     let shown = failed.len().min(crate::report::FAILED_ASSETS_CAP);
     let document = crate::report::SyncReport {
@@ -309,6 +311,7 @@ async fn write_report(
             .map(crate::report::FailedAssetEntry::from_listed)
             .collect(),
         failed_assets_truncated: failed.len() - shown,
+        needs_you,
     };
     if let Err(error) = crate::report::write_report(path, &document).await {
         tracing::warn!(error = %format!("{error:#}"), "Could not write the sync report");
@@ -339,7 +342,7 @@ pub(crate) async fn maybe_write_offline_fake_report(config: &Config) -> anyhow::
         elapsed_secs: 0.125,
         ..crate::sync_stats::SyncStats::default()
     };
-    write_report(config, path, &stats, "success", &[]).await;
+    write_report(config, path, &stats, "success", &[], Default::default()).await;
     crate::support::complete(&stats, "success");
     anyhow::ensure!(
         path.is_file(),

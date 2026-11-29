@@ -192,6 +192,25 @@ pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String
     Ok(Some((fingerprint.size, hex(&fingerprint.sha256))))
 }
 
+/// Whether the file at `path` is read-only: on Unix its owner write bit is
+/// clear, on Windows its read-only attribute is set. `None` when there is no
+/// file. A symlink is judged by its target.
+pub(crate) async fn read_only(path: &Path) -> anyhow::Result<Option<bool>> {
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    let read_only = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o200 == 0
+    };
+    #[cfg(not(unix))]
+    let read_only = meta.permissions().readonly();
+    Ok(Some(read_only))
+}
+
 pub(crate) fn parse_sha256(value: &str) -> Option<[u8; 32]> {
     let mut out = [0u8; 32];
     if value.len() != 64 {

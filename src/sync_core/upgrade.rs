@@ -571,6 +571,8 @@ fn read_copies(
                 .filter(|hash| crate::download::core_io::parse_sha256(hash).is_some()),
             meta_fields: None,
             meta_hash: None,
+            // The previous release wrote or adopted these copies itself.
+            may_replace: true,
         };
         by_path
             .entry(relative.clone())

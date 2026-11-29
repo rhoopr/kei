@@ -63,6 +63,10 @@ pub(crate) struct SyncReport {
     /// were omitted from the report. 0 when all failures fit under the cap.
     #[serde(skip_serializing_if = "is_zero_usize")]
     pub failed_assets_truncated: usize,
+    /// Copies kept as they are until the user acts, from the state DB at
+    /// report time: `not_written_by_kei` ("not written by kei; needs you")
+    /// and `read_only` ("read-only; needs you").
+    pub needs_you: crate::sync_core::state::HeldCopies,
 }
 
 const fn is_zero_usize(n: &usize) -> bool {
@@ -263,6 +267,7 @@ mod tests {
             },
             failed_assets: vec![],
             failed_assets_truncated: 0,
+            needs_you: Default::default(),
         };
 
         let json = serde_json::to_string_pretty(&report).expect("serialize");
@@ -424,6 +429,7 @@ mod tests {
             stats: SyncStats::default(),
             failed_assets: vec![],
             failed_assets_truncated: 0,
+            needs_you: Default::default(),
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(
@@ -486,6 +492,7 @@ mod tests {
             },
             failed_assets: vec![entry],
             failed_assets_truncated: 0,
+            needs_you: Default::default(),
         };
         let parsed: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
@@ -541,10 +548,18 @@ mod tests {
                 error_message: None,
             }],
             failed_assets_truncated: 847,
+            needs_you: crate::sync_core::state::HeldCopies {
+                not_written_by_kei: 2,
+                read_only: 1,
+            },
         };
         let parsed: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
         assert_eq!(parsed["failed_assets_truncated"], 847);
+        assert_eq!(
+            parsed["needs_you"],
+            serde_json::json!({"not_written_by_kei": 2, "read_only": 1})
+        );
     }
 
     #[tokio::test]
@@ -592,6 +607,7 @@ mod tests {
             stats: SyncStats::default(),
             failed_assets: vec![],
             failed_assets_truncated: 0,
+            needs_you: Default::default(),
         };
 
         write_report(&path, &report).await.expect("write_report");

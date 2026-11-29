@@ -45,7 +45,11 @@ cycle, but the write is retried only after the file, its iCloud values, the
 settings or kei change.
 
 Only copies that still hold the bytes kei recorded are written. A copy that
-changed locally is left alone and counted as locally modified. Each cycle logs
+changed locally is left alone and counted as locally modified. Embedded metadata
+is not written into a file a sync found in place on its own until
+`kei import-existing` hands it to kei, or into a read-only file; their sidecars
+are still written, and `kei status` counts them as needing you. See
+[copies that need you](backup-maintenance.md#copies-that-need-you). Each cycle logs
 how many copies were written, already up to date, locally modified or failed.
 The report's `metadata_capture_*` fields are kept for compatibility and stay
 zero; captured data alone does not authorize local writes.

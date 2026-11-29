@@ -42,6 +42,7 @@ pub(crate) async fn run_status(
         "  Locally modified: {} (kept; kei never overwrites a file you changed)",
         completeness.modified
     );
+    print_held_copies(&state).await?;
     if !carried_over.is_empty() {
         println!(
             "  Carried over:     {} (from the previous state; taken over by the next sync)",
@@ -213,6 +214,26 @@ fn count_phrase(count: u64, singular: &str, plural: &str) -> String {
 
 const fn remain_verb(count: u64) -> &'static str {
     if count == 1 { "remains" } else { "remain" }
+}
+
+/// Copies kei kept as they are and will not replace or rewrite until the
+/// user acts (#1048).
+async fn print_held_copies(state: &crate::sync_core::State) -> anyhow::Result<()> {
+    let held = state.held_copies().await?;
+    if held.not_written_by_kei > 0 {
+        println!(
+            "  Not written by kei; needs you: {} (kept as they are; `kei import-existing` lets \
+             kei update them)",
+            held.not_written_by_kei
+        );
+    }
+    if held.read_only > 0 {
+        println!(
+            "  Read-only; needs you: {} (kept as they are; kei updates them once they are writable)",
+            held.read_only
+        );
+    }
+    Ok(())
 }
 
 /// Prints the `Service:` line at the top of `kei status`. Errors from

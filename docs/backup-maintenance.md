@@ -1,6 +1,6 @@
 # Backup maintenance
 
-Keep an independent backup before local repairs. Do not delete conflicting files, temporary siblings or the state database to make a warning go away. Sync never deletes files, and it replaces a file only while the file still holds the bytes kei recorded for it.
+Keep an independent backup before local repairs. Do not delete conflicting files, temporary siblings or the state database to make a warning go away. Sync never deletes files, and it replaces a file only while the file still holds the bytes kei recorded for it. It never replaces a file it found in place on its own, or a read-only file; see [copies that need you](#copies-that-need-you).
 
 ## Choose the operation
 
@@ -12,6 +12,7 @@ Keep an independent backup before local repairs. Do not delete conflicting files
 | Download missing copies again | `kei reconcile`, then `kei sync` | State only; the next sync downloads them |
 | Inspect one changed copy | `kei reconcile --inspect-path /absolute/path` | Nothing; prints its fingerprint |
 | Replace that copy | Repeat inspection with `--confirm-damage SHA256:SIZE`, then `kei sync` | That one file, if it still has the inspected bytes |
+| Let kei update files sync found in place | `kei import-existing`, then `kei sync` | Those files, while they hold the bytes kei recorded |
 | Rewrite metadata for every saved copy | `kei sync --refresh-metadata` | Configured metadata outputs |
 | Replace embedded capture timestamps | `kei sync --refresh-metadata --repair-capture-timestamps` | Embedded timestamps, including camera values |
 | Move the backup | Change `[download].directory`, then `kei sync` | Missing copies are downloaded into the new folder |
@@ -64,6 +65,17 @@ Replace `SHA256:SIZE` with the fingerprint the first command printed. Confirm on
 The next sync downloads the current version from iCloud and publishes it over the confirmed bytes. If the download fails, the damaged file stays and the copy stays owed.
 
 `kei verify --checksums` hashes every copy and reports differences without treating them as damage. Ordinary sync hashes a copy only when it needs the copy's bytes, for a new version or a metadata write; a copy that changed is then kept and reported as locally modified. `--repair-truncated` is retired because file size cannot tell damage from a local edit.
+
+## Copies that need you
+
+`kei status` and the JSON report's `needs_you` count copies kei keeps as they are:
+
+- **Not written by kei; needs you.** A sync found the file already at its planned path with the expected size and adopted it. Name and size can match a different photo or a file you edited, so kei does not replace it with a new iCloud version, give its plain filename to an edit with `edited_as_primary`, or embed metadata into it. Its sidecar is still written. Files adopted by `kei import-existing` are not affected. To hand the files over, run `kei import-existing` with the same configuration: kei may then update the files it adopts and every file an earlier sync adopted, and the next sync downloads any new version kept back. To hand over one copy, inspect it and confirm it with `kei reconcile --inspect-path` and `--confirm-damage`, as above; the confirmation is accepted even while the file holds the bytes kei recorded.
+- **Read-only; needs you.** The file has no owner write permission, or the Windows read-only attribute. kei never replaces it or rewrites it in place, even if kei wrote it. Make it writable if kei should update it; the next sync checks it again.
+
+A kept copy is not a failure and does not make a cycle unhealthy. Nothing is downloaded for it until you act. A copy you hand over is still replaced only while it holds the bytes kei recorded.
+
+A hardlinked copy is replaced like any other copy. The new version is a new file at the path, so other links to the old file keep the old bytes.
 
 ## Missing files
 

@@ -114,11 +114,79 @@ async fn inspect(
         confirmed == token,
         "File changed since inspection; confirmation refused"
     );
+    // A copy kei did not write may match its recorded bytes: confirming it
+    // is how the user lets kei replace it (#1048).
     anyhow::ensure!(
-        row.sha256.as_deref() != Some(sha256.as_str()),
+        !row.may_replace || row.sha256.as_deref() != Some(sha256.as_str()),
         "File matches its recorded local checksum; no damage to confirm"
     );
-    state.owe_again(row.id, Some(&sha256)).await?;
+    state.confirm_damage(row.id, &sha256).await?;
     println!("Damage confirmed. The next sync replaces this copy if it still has these bytes.");
+    if crate::download::core_io::read_only(&path).await? == Some(true) {
+        println!(
+            "The file is read-only, so kei will not replace it. Make it writable before the next sync."
+        );
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync_core::state::WantedFile;
+
+    /// #1048: confirming a file sync found in place hands it to kei even
+    /// while it holds its recorded bytes; a copy kei may already replace
+    /// still needs a changed file to confirm.
+    #[tokio::test]
+    async fn confirming_a_file_kei_did_not_write_lets_the_next_sync_replace_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let path = photos.join("a.jpg");
+        std::fs::write(&path, b"found").unwrap();
+        let state = crate::sync_core::State::open(&dir.path().join("a.sync.db"))
+            .await
+            .unwrap();
+        state
+            .apply_plan(
+                "Z",
+                "A",
+                vec![WantedFile {
+                    rendition: "original".into(),
+                    album: String::new(),
+                    slot: String::new(),
+                    row: None,
+                    path: "a.jpg".into(),
+                    size: 5,
+                    checksum: "c".into(),
+                    adopt: true,
+                    missing: false,
+                    imported: None,
+                    kept: false,
+                }],
+            )
+            .await
+            .unwrap();
+        let row = state.file_at("a.jpg").await.unwrap().unwrap();
+        assert!(!row.may_replace);
+        let (size, sha256) = crate::download::core_io::hash_file(&path)
+            .await
+            .unwrap()
+            .unwrap();
+        state.mark_adopted(row.id, &sha256, false).await.unwrap();
+        let token = format!("{sha256}:{size}");
+
+        inspect(&state, &photos, &path, Some(&token)).await.unwrap();
+        let row = state.file_at("a.jpg").await.unwrap().unwrap();
+        assert_eq!(row.state, crate::sync_core::state::FileState::Pending);
+        assert!(row.may_replace);
+        assert_eq!(row.sha256.as_deref(), Some(sha256.as_str()));
+
+        state.mark_done(row.id, &sha256).await.unwrap();
+        let error = inspect(&state, &photos, &path, Some(&token))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("no damage"), "{error:#}");
+    }
 }

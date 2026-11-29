@@ -172,8 +172,17 @@ pub(crate) async fn run_import_existing(
         println!("  Already recorded:               {}", count("done"));
         println!("  Copies with no local file yet:  {}", count("pending"));
     } else {
+        // Running import-existing hands kei the files sync found in place
+        // on its own, as well as the ones adopted now (#1048).
+        let granted = state.grant_replacement().await?;
         let adopted: u64 = report.zones.iter().map(|zone| zone.drain.adopted).sum();
         println!("Adopted {adopted} existing local files.");
+        if granted > 0 {
+            println!(
+                "  Found in place by an earlier sync: {granted} (kei now updates them like its own \
+                 copies, while they hold the bytes it recorded)"
+            );
+        }
         println!(
             "  Already recorded:              {}",
             count("done").saturating_sub(usize::try_from(adopted).unwrap_or(usize::MAX))
