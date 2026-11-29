@@ -16,9 +16,6 @@ jobs:
   artifacts:
     uses: ./.github/workflows/artifacts.yml
 
-  service:
-    uses: ./.github/workflows/service-smoke.yml
-
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -115,7 +112,7 @@ jobs:
   qualified:
     name: Heavy qualification result
     if: always()
-    needs: [quality, artifacts, service, fuzz, optimized, upgrade]
+    needs: [quality, artifacts, fuzz, optimized, upgrade]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -124,7 +121,7 @@ jobs:
       - name: Require every qualification result
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/gate.py quality artifacts service fuzz optimized upgrade
+        run: python3 scripts/ci/gate.py quality artifacts fuzz optimized upgrade
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: candidate-*

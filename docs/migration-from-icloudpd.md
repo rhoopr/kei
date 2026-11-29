@@ -6,7 +6,7 @@ Import is not automatic deduplication. Kei must match a local file to the file i
 
 ### Current release note
 
-The v0.26.0 instructions below describe that release. v0.30 replaces the sync engine and keeps its state in a new `<account>.sync.db` file. It also rejects sync/service `--recent` and `--recent-scope`, `[filters].recent` / `recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks`, `[download.retry]`, `[download].temp_suffix`, relative `Nd` date bounds, `import-existing --recent`, `import-existing --strict` and the `[import]` section; remove them before upgrading. To keep sync bounded, choose fixed `skip_created_before` / `skip_created_after` dates instead. For example, `kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07` selects an inclusive capture-local calendar-date range; replace both dates with your own range. Kei rejects retired settings before authentication or any state or media change, and it does not rewrite your config. `import-existing` adopts files only at the paths kei plans, with the expected size. Follow the [upgrade checklist](upgrade.md) and keep a matched pre-upgrade backup.
+The v0.26.0 instructions below describe that release. v0.30 replaces the sync engine and keeps its state in a new `<account>.sync.db` file. It also rejects sync/service `--recent` and `--recent-scope`, `[filters].recent` / `recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[watch].pid_file`, `[download].legacy_preservation_allow_hardlinks`, `[download.retry]`, `[download].temp_suffix`, relative `Nd` date bounds, `import-existing --recent`, `import-existing --strict` and the `[import]` section; remove them before upgrading. v0.30 also removes `kei install`, `kei uninstall` and `kei service status`; run `kei service run` from systemd, launchd, Task Scheduler or Docker as described in [Background sync](background-sync.md). To keep sync bounded, choose fixed `skip_created_before` / `skip_created_after` dates instead. For example, `kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07` selects an inclusive capture-local calendar-date range; replace both dates with your own range. Kei rejects retired settings before authentication or any state or media change, and it does not rewrite your config. `import-existing` adopts files only at the paths kei plans, with the expected size. Follow the [upgrade checklist](upgrade.md) and keep a matched pre-upgrade backup.
 
 ## Before you start
 
@@ -216,7 +216,7 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `--file-match-policy` | `[photos].file_match_policy` | `name-size-dedup-with-suffix` or `name-id7`. |
 | `--align-raw` | Provider rendition identities are retained | RAW/JPEG alignment preferences are retired. Available full-resolution siblings are selected together. |
 | `--domain` | `[auth].domain` | `com` or `cn`. |
-| `--watch-with-interval` | `[watch].interval`; Docker uses `kei service run` | Save the repeat interval in the configuration and use the service commands. |
+| `--watch-with-interval` | `[watch].interval`; Docker uses `kei service run` | Save the repeat interval in the configuration and run `kei service run` under a supervisor; see [Background sync](background-sync.md). |
 | `--log-level` | `--log-level` or `log_level` | `debug`, `info`, `warn`, `error`. |
 | `--only-print-filenames` | `--only-print-filenames` | Per-run flag that prints paths and doesn't download. |
 | `--dry-run` | `--dry-run` | Preview only. Import still signs in and can create or update its state files, but does not record matched files as imported. |
@@ -338,7 +338,7 @@ Review each result before proceeding to the next command.
 
 Avoid putting `ICLOUD_PASSWORD` in the Compose environment: it is visible through `docker inspect`. Use a Docker secret with `--password-file /run/secrets/icloud_password`, an existing secret manager through `--password-command`, or `kei password set` inside the container where supported. See [Credentials](https://github.com/rhoopr/kei/wiki/Credentials).
 
-Once normal sync works as expected, follow [Run unattended](docker-first-backup.md#run-unattended). The image's default command is `kei service run --config /config/config.toml`; it repeats every 24 hours when no watch interval is set. Keep scheduled icloudpd runs stopped so both tools do not write to the archive.
+Once normal sync works as expected, follow [Run unattended](docker-first-backup.md#run-unattended); for a native install, follow [Background sync](background-sync.md). The image's default command is `kei service run --config /config/config.toml`; it repeats every 24 hours when no watch interval is set. Keep scheduled icloudpd runs stopped so both tools do not write to the archive.
 
 Older container setups sometimes supplied settings such as `KEI_DOWNLOAD_DIR` only through environment variables. Current kei requires those settings in `/config/config.toml`; use environment variables only where current documentation supports them.
 

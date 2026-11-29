@@ -166,10 +166,7 @@ impl Config {
                 },
             }),
             metadata: Some(metadata_toml(self.runtime.config_version, self.metadata)),
-            watch: if self.watch.interval.is_some()
-                || self.watch.notify_systemd
-                || self.watch.pid_file.is_some()
-            {
+            watch: if self.watch.interval.is_some() || self.watch.notify_systemd {
                 Some(TomlWatch {
                     interval: self.watch.interval,
                     notify_systemd: if self.watch.notify_systemd {
@@ -177,11 +174,6 @@ impl Config {
                     } else {
                         None
                     },
-                    pid_file: self
-                        .watch
-                        .pid_file
-                        .as_ref()
-                        .map(|p| p.display().to_string()),
                 })
             } else {
                 None

@@ -39,7 +39,7 @@ class PullRequestTests(unittest.TestCase):
         self.assertIn("run: python3 scripts/ci/routing.py route", body["route"])
         self.assertNotRegex(workflow, r"src/|\.rs\b|Cargo\.(?:toml|lock)|\*\*|\.md\b|hashFiles")
         self.assertNotIn("  pull_request:", (WORKFLOWS / "platform-tests.yml").read_text())
-        for name in ("ci.yml", "checks.yml", "qualification.yml", "artifacts.yml", "service-smoke.yml"):
+        for name in ("ci.yml", "checks.yml", "qualification.yml", "artifacts.yml"):
             self.assertNotIn("  pull_request:", (WORKFLOWS / name).read_text())
 
     def test_smoke_rejects_incomplete_libtest_success(self):

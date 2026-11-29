@@ -114,6 +114,7 @@ PUID/PGID, or `0:0` for the default root setup), and `123456` with the new code.
 waiting service resumes from the saved session. See
 [Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for details.
 Do not run a second sync against the same state while the service is active.
+To run kei outside Docker, see [Background sync](background-sync.md).
 
 See [Docker reference](https://github.com/rhoopr/kei/wiki/Docker) for monitoring,
 secrets, and version tags. To collect offline diagnostics from this service, follow the [Compose stop, export, and restart procedure](support-export.md#first-backup-compose-service). Pin a release tag for intentional upgrades and read

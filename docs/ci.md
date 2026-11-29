@@ -7,7 +7,7 @@
 | PR | **PR baseline** | The required merge gate. | Replaying the full matrix or heavy qualification. |
 | Push to `main` | **Rust CI** | Deterministic platform suites, no-default-feature checks, copies stress, docs, and dependency policy. | Timed advisory or fuzz checks; release artifacts. |
 | Daily | **Nightly qualification** | The current advisory database, fuzz samples, release-mode canary, main push evidence, and incidents. | Replaying the full suite; building candidates. |
-| Tag or manual | **Heavy qualification** | Self-contained release evidence, service smoke, archives, containers, and the receipt. | Scheduled regression. |
+| Tag or manual | **Heavy qualification** | Self-contained release evidence, archives, containers, and the receipt. | Scheduled regression. |
 | Manual | **Live wiki check** | External wiki drift checks on demand. | Gating qualification or releases. |
 | Daily | **Nightly freshness** | Nightly freshness detection. | Qualifying releases. |
 
@@ -31,7 +31,7 @@ Branch protection requires `CI`. It passes only when Route and every job Route s
 
 ## Broader checks
 
-Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-default-feature checks, copies stress, docs, the dependency policy and a fast `cargo-machete` unused-dependency check. They also run the nightly-toolchain `cargo-udeps` analysis unless the repository variable `CI_LIGHT_PR_ENABLED` is `true`. To qualify a feature branch before merging, dispatch **Heavy qualification** for that branch. A manual **Rust CI** dispatch runs only the shared checks. Qualification adds native service smoke, the `cargo-udeps` analysis whatever that variable says, bounded fuzzing, optimized tests, five release archives and two container architectures. It lists ignored tests without running credentialed tests. Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
+Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-default-feature checks, copies stress, docs, the dependency policy and a fast `cargo-machete` unused-dependency check. They also run the nightly-toolchain `cargo-udeps` analysis unless the repository variable `CI_LIGHT_PR_ENABLED` is `true`. To qualify a feature branch before merging, dispatch **Heavy qualification** for that branch. A manual **Rust CI** dispatch runs only the shared checks. Qualification adds the `cargo-udeps` analysis whatever that variable says, bounded fuzzing, optimized tests, five release archives and two container architectures. It lists ignored tests without running credentialed tests. Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
 
@@ -42,11 +42,10 @@ Seeded fuzzing runs in parallel with source-package and optimized library tests.
 ## Local release prerequisites
 
 When a maintainer explicitly requests a release, run these local prerequisites
-before starting release CI. Verify the configured isolated test account, selected
-fixtures, and an unused host-service slot. Ask for input if those prerequisites
-are unavailable or ambiguous. Never use an existing media/state tree as
-disposable test data, and never replace an existing service. An ordinary PR or
-CI rehearsal does not authorize credential-bearing checks.
+before starting release CI. Verify the configured isolated test account and
+selected fixtures. Ask for input if those prerequisites are unavailable or
+ambiguous. Never use an existing media/state tree as disposable test data. An
+ordinary PR or CI rehearsal does not authorize credential-bearing checks.
 
 1. Make sure `scripts/ci/upgrade-pins.json` names the latest published stable
    release (`stable`) and the newest published beta (`beta`), and change it in
@@ -62,15 +61,16 @@ CI rehearsal does not authorize credential-bearing checks.
    --download --scratch DIR` with `DIR` outside `/tmp`.
 2. Check out the final release commit with a clean worktree. Do not change it
    after qualification starts.
-3. Run `KEI_FULL_TEST_REAL_SERVICE=1 just release-local` on the prepared Linux host.
+3. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
+   The variable is the explicit authorization for credential-bearing checks;
+   without it the recipe stops with exit status 64 before any phase runs.
    This builds the live CLI/container fixtures, then runs provider, shell,
-   release-binary, import, and real service checks. It does not repeat the
-   hosted offline suite. It requires working credentials, Docker, and an unused
-   user-service slot. Retain the finalized report and private logs.
+   release-binary and import checks. It does not repeat the hosted offline
+   suite. It requires working credentials and Docker. Retain the finalized
+   report and private logs.
 4. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
    The validator rejects missing, skipped, rate-limited, failed, or dirty-head
-   evidence. All discovered shell suites and the real host-service phase must
-   pass. Cross-zone testing remains an explicit fixture-dependent extension.
+   evidence. All discovered shell suites must pass. Cross-zone testing remains an explicit fixture-dependent extension.
 5. Post only the redacted summary and report digest to the release PR. Do not
    upload private logs, credentials, provider identifiers, or local account paths.
 6. As part of the authorized release, repeat the record command with
@@ -89,7 +89,7 @@ A release tag publishes GitHub build provenance for the five release archives an
 
 The resume path republishes retained images but does not create a new build-provenance attestation, because it is not their build run. If the original tag-time container attestation did not complete, the resume path does not fabricate one.
 
-This is separate from the local release attestation in [Local release prerequisites](#local-release-prerequisites). The local record covers maintainer-run provider and host-service evidence for the release commit. Build provenance records the repository and workflow that produced the artifacts.
+This is separate from the local release attestation in [Local release prerequisites](#local-release-prerequisites). The local record covers maintainer-run provider evidence for the release commit. Build provenance records the repository and workflow that produced the artifacts.
 
 Verify a downloaded archive with:
 
