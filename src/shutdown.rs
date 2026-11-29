@@ -5,7 +5,7 @@
 //! drain in-flight work before exiting. A second signal force-exits.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
 #[cfg(unix)]
@@ -23,6 +23,53 @@ const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// timeout. 130 matches the conventional "killed by SIGINT" code so
 /// shell users see a familiar number instead of a kei-specific one.
 const FORCE_EXIT_CODE: i32 = 130;
+
+const SIGHUP: i32 = 1;
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+
+/// The first shutdown signal received, or 0 before any.
+static STOP_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+/// A one-shot run stopped by a shutdown signal before it finished. Exits
+/// with 128 plus the signal number, as a shell reports a process the
+/// signal ended. Watch mode and `kei service run` stop cleanly instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "Stopped by {} before the sync finished. Saved progress is kept and the next run continues from it",
+    signal_name(*signal)
+)]
+pub(crate) struct Stopped {
+    pub(crate) signal: i32,
+}
+
+impl Stopped {
+    pub(crate) fn exit_code(self) -> u8 {
+        u8::try_from(128 + self.signal).unwrap_or(1)
+    }
+}
+
+const fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        SIGHUP => "SIGHUP",
+        SIGTERM => "SIGTERM",
+        _ => "SIGINT",
+    }
+}
+
+/// What a run that a shutdown request stopped returns: success in watch
+/// mode, where a requested stop is clean, and [`Stopped`] for a one-shot
+/// run. A token cancelled without a signal counts as SIGINT.
+pub(crate) fn stop_result(watch: bool) -> anyhow::Result<()> {
+    if watch {
+        return Ok(());
+    }
+    let signal = match STOP_SIGNAL.load(Ordering::SeqCst) {
+        0 => SIGINT,
+        signal => signal,
+    };
+    Err(Stopped { signal }.into())
+}
 
 /// Wait `timeout`, then invoke `on_timeout` with [`FORCE_EXIT_CODE`].
 /// The warn line is part of the contract: an operator chasing a
@@ -66,24 +113,24 @@ pub(crate) fn install_signal_handler(
     tokio::spawn(async move {
         loop {
             #[cfg(unix)]
-            {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = sigterm.recv() => {}
-                    _ = sighup.recv() => {}
-                }
-            }
+            let signal = tokio::select! {
+                _ = tokio::signal::ctrl_c() => SIGINT,
+                _ = sigterm.recv() => SIGTERM,
+                _ = sighup.recv() => SIGHUP,
+            };
 
             #[cfg(not(unix))]
-            {
+            let signal = {
                 if tokio::signal::ctrl_c().await.is_err() {
                     tracing::error!("Failed to listen for Ctrl+C");
                     return;
                 }
-            }
+                SIGINT
+            };
 
             let prev = count.fetch_add(1, Ordering::SeqCst);
             if prev == 0 {
+                STOP_SIGNAL.store(signal, Ordering::SeqCst);
                 handler_notifier.notify_stopping();
                 // Friendly mode filters tracing to WARN+, so the info!
                 // lines below are dropped there. Emit a curated line via
@@ -113,6 +160,27 @@ pub(crate) fn install_signal_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_one_shot_run_exits_with_128_plus_the_signal() {
+        assert_eq!(Stopped { signal: SIGINT }.exit_code(), 130);
+        assert_eq!(Stopped { signal: SIGTERM }.exit_code(), 143);
+        assert_eq!(Stopped { signal: SIGHUP }.exit_code(), 129);
+        assert!(
+            Stopped { signal: SIGTERM }
+                .to_string()
+                .starts_with("Stopped by SIGTERM")
+        );
+    }
+
+    #[test]
+    fn a_requested_stop_is_clean_in_watch_mode_only() {
+        assert!(stop_result(true).is_ok());
+        let error = stop_result(false).unwrap_err();
+        let stopped = error.downcast_ref::<Stopped>().expect("one-shot stop");
+        // No signal in this test process: a cancelled token counts as SIGINT.
+        assert_eq!(stopped.exit_code(), 130);
+    }
 
     #[test]
     fn token_starts_uncancelled() {

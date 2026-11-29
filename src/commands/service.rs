@@ -542,6 +542,7 @@ pub(crate) async fn resolve_libraries(
     photos_service: &mut icloud::photos::PhotosService,
 ) -> anyhow::Result<Vec<icloud::photos::PhotoLibrary>> {
     use crate::download::paths::truncate_library_zone;
+    use crate::selection::library_entry_matches_zone;
 
     // Default selection qualifies primary ownership through cached private
     // discovery. It does not need the shared database listing.
@@ -564,28 +565,17 @@ pub(crate) async fn resolve_libraries(
     for lib in &all {
         let zone = lib.zone_name();
         let truncated = truncate_library_zone(zone);
-        let is_primary = zone == crate::icloud::photos::PRIMARY_ZONE_NAME;
-        let is_shared = crate::icloud::photos::is_shared_zone(zone);
-
-        let included = (selector.primary && is_primary)
-            || (selector.shared_all && is_shared)
-            || selector.named.iter().any(|entry| {
-                let hit = library_entry_matches_zone(entry, zone, truncated);
-                if hit {
-                    named_hits.insert(entry.as_str());
-                }
-                hit
-            });
-        if !included {
-            continue;
+        let by_sentinel = (selector.primary && zone == crate::icloud::photos::PRIMARY_ZONE_NAME)
+            || (selector.shared_all && crate::icloud::photos::is_shared_zone(zone));
+        if !by_sentinel
+            && let Some(entry) = selector
+                .named
+                .iter()
+                .find(|entry| library_entry_matches_zone(entry, zone, truncated))
+        {
+            named_hits.insert(entry.as_str());
         }
-
-        let excluded = selector.excluded.iter().any(|entry| {
-            (entry.eq_ignore_ascii_case("primary") && is_primary)
-                || (entry.eq_ignore_ascii_case("shared") && is_shared)
-                || library_entry_matches_zone(entry, zone, truncated)
-        });
-        if excluded {
+        if !selector.selects_zone(zone) {
             continue;
         }
 
@@ -651,12 +641,4 @@ pub(crate) async fn resolve_libraries(
     }
 
     Ok(chosen)
-}
-
-/// Match a `--library` entry (full zone name or truncated 8-char form)
-/// against a live zone, case-insensitive. The truncated form is what
-/// `{library}` renders into paths, so users can copy a path segment and
-/// paste it back into `--library`.
-fn library_entry_matches_zone(entry: &str, zone: &str, truncated: &str) -> bool {
-    entry.eq_ignore_ascii_case(zone) || entry.eq_ignore_ascii_case(truncated)
 }

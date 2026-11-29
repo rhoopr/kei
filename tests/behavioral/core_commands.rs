@@ -101,13 +101,176 @@ fn status_reports_backup_counts_and_lists_each_section() {
         "PrimarySync: caught up",
         "Last sync finished:",
         "incomplete; 1 downloaded, 1 failed",
-        "Backup record: last sync status is incomplete; 1 failed copy remains; 1 owed copy remains",
+        "Owed:             1 (retried on its own",
+        "Failed:           1 (retried on its own",
+        "Locally modified: 1 (needs you",
+        "Backup record: last sync status is incomplete; 1 failed copy remains; 1 owed copy remains\n  Scope: whole library\n",
         "  c.jpg - iCloud refused the download URL twice",
-        "Pending assets:\n  b.jpg",
-        "Downloaded assets:\n  a.jpg",
+        "Owed copies:\n  b.jpg",
+        "Saved copies:\n  a.jpg",
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
     }
+    assert!(
+        !out.contains("Metadata:"),
+        "no metadata output is enabled:\n{out}"
+    );
+}
+
+/// The scope line comes from the config's resolved selection, and says
+/// unknown without a config rather than guessing.
+#[test]
+fn status_states_the_selection_scope_and_owed_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    add_file(&state, "a.jpg", "done", Some(&sha256_hex(b"aaaa")), None);
+    add_file(&state, "b.jpg", "done", Some(&sha256_hex(b"bbbb")), None);
+    add_file(&state, "c.jpg", "done", Some(&sha256_hex(b"cccc")), None);
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'p1', 1);
+             INSERT INTO assets (zone, name, body, deleted, hidden)
+                 SELECT zone, asset, '{{}}', 0, 0 FROM files;
+             UPDATE files SET meta_dirty = 0 WHERE path = 'a.jpg';
+             UPDATE files SET meta_hash = 'refused:{}:abc' WHERE path = 'b.jpg';
+             UPDATE files SET meta_hash = 'refused:0.0.1:abc' WHERE path = 'c.jpg';",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .unwrap();
+    let config = dir.path().with_extension("scope.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 2\n[download]\ndirectory = {:?}\n[filters]\nalbums = [\"Trip\"]\n\
+             skip_created_before = \"2024-01-01\"\n[metadata]\nsidecar = [\"rating\"]\n",
+            dir.path().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let mut cmd = clean_cmd();
+    cmd.env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["--config", config.to_str().unwrap(), "status"]);
+    let out = stdout(&mut cmd);
+    for expected in [
+        "  Scope: partial: named albums, date range\n",
+        "Metadata:\n  Owed:             1 (retried on its own",
+        "  Refused:          1 (needs you",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+
+    let mut cmd = clean_cmd();
+    cmd.env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir.path())
+        .args([
+            "--config",
+            dir.path().join("absent.toml").to_str().unwrap(),
+            "status",
+        ]);
+    let out = stdout(&mut cmd);
+    assert!(
+        out.contains("  Scope: unknown (no config file, so the selection is not known)"),
+        "{out}"
+    );
+    assert!(!out.contains("Metadata:"), "{out}");
+}
+
+/// A Shared Library the state recorded but the config no longer selects is
+/// out of scope, and photos moved to it count against the libraries the
+/// config selects now, as sync counts them.
+#[test]
+fn status_scope_follows_the_libraries_the_config_selects_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    let shared = "SharedSync-A1B2C3D4-0000-0000-0000-000000000000";
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO zones (zone, position, listed) VALUES
+                 ('PrimarySync', 'p1', 1), ('{shared}', 's1', 1);
+             INSERT INTO assets (zone, name, body, deleted, hidden, sparse, link_zone, link_name)
+                 VALUES ('PrimarySync', 'STAND', '{{}}', 0, 0, 1, '{shared}', 'S1');"
+        ))
+        .unwrap();
+    let status = |libraries: &str| {
+        let config = dir.path().with_extension(format!("{libraries}.toml"));
+        std::fs::write(
+            &config,
+            format!(
+                "config_version = 1\n[download]\ndirectory = {:?}\n[filters]\nlibraries = [\"{libraries}\"]\n",
+                dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let mut cmd = clean_cmd();
+        cmd.env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", dir.path())
+            .args(["--config", config.to_str().unwrap(), "status"]);
+        stdout(&mut cmd)
+    };
+    let out = status("primary");
+    assert!(
+        out.contains(
+            "  Scope: partial: a library is not selected, a Shared Library that is not \
+             selected holds 1 photo\n"
+        ),
+        "{out}"
+    );
+    let out = status("all");
+    assert!(out.contains("  Scope: whole library\n"), "{out}");
+}
+
+/// A locally modified copy is the user's: whether it differs, is missing or
+/// cannot be read, `kei verify` reports it on its own line and still passes.
+#[test]
+fn verify_never_fails_on_locally_modified_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    std::fs::write(dir.path().join("edited.jpg"), b"mine").unwrap();
+    add_file(
+        &state,
+        "edited.jpg",
+        "modified",
+        Some(&sha256_hex(b"kei!")),
+        None,
+    );
+    add_file(
+        &state,
+        "gone.jpg",
+        "modified",
+        Some(&sha256_hex(b"gone")),
+        None,
+    );
+    std::fs::create_dir(dir.path().join("folder.jpg")).unwrap();
+    add_file(
+        &state,
+        "folder.jpg",
+        "modified",
+        Some(&sha256_hex(b"dir!")),
+        None,
+    );
+
+    let out = stdout(&mut kei(dir.path(), &["verify", "--checksums"]));
+    assert!(
+        out.contains(
+            "Locally modified:               3 (1 differ from the recorded SHA-256, 0 match it \
+             again, 1 missing, 1 unreadable; kept as you changed them)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("Unreadable:                     0"), "{out}");
+    assert!(
+        !out.contains("UNREADABLE:") && !out.contains("MISSING:"),
+        "{out}"
+    );
+    let out = stdout(&mut kei(dir.path(), &["verify"]));
+    assert!(
+        out.contains("Locally modified:               3 (1 missing, 1 unreadable;"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -310,7 +473,7 @@ fn manifest_exports_every_copy() {
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&mut kei(dir.path(), &["manifest"]))).unwrap();
     assert_eq!(json[0]["local_path"], "Trip, 2024/a.jpg");
-    assert_eq!(json[0]["status"], "done");
+    assert_eq!(json[0]["status"], "saved");
     assert_eq!(json[0]["selected"], true);
     let csv = stdout(&mut kei(dir.path(), &["manifest", "--format", "csv"]));
     assert!(csv.contains("\"Trip, 2024/a.jpg\""), "{csv}");
