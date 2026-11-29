@@ -129,7 +129,7 @@ Because the new state lives in a fresh file, no `VACUUM` of the old database is 
 
 ## Budget
 
-The sync core (state, cycle, plan, download driver) stays under 18,500 lines including its tests. That is every `.rs` file under `src/sync_core/`, as tracked by git (`git ls-files src/sync_core`, so an untracked local file does not count), counted as `wc -l` counts them, blank lines and comments included: the state (`state.rs`), the cycle (`mod.rs`, `runner.rs`), the plan (`plan.rs`), the download driver (`drain.rs`), the modules beside them (`access.rs`, `indexing.rs`, `metadata.rs`, `upgrade.rs`, `support.rs`, `progress.rs`) and the acceptance tests (`tests.rs`, `tests/`). The shared code the core calls in `src/download/` (including `core_io.rs`) and `src/icloud/` is not counted. `sync_core_stays_within_its_line_budget` in `tests/branch_static.rs` fails when the count reaches the budget. One sync path, nine tables.
+The sync core (state, cycle, plan, download driver) stays under 19,600 lines including its tests. That is every `.rs` file under `src/sync_core/`, as tracked by git (`git ls-files src/sync_core`, so an untracked local file does not count), counted as `wc -l` counts them, blank lines and comments included: the state (`state.rs`), the cycle (`mod.rs`, `runner.rs`), the plan (`plan.rs`), the download driver (`drain.rs`), the modules beside them (`access.rs`, `indexing.rs`, `metadata.rs`, `upgrade.rs`, `support.rs`, `progress.rs`) and the acceptance tests (`tests.rs`, `tests/`). The shared code the core calls in `src/download/` (including `core_io.rs`) and `src/icloud/` is not counted. `sync_core_stays_within_its_line_budget` in `tests/branch_static.rs` fails when the count reaches the budget. One sync path, nine tables.
 
 The first budget was 15,000 lines. The core was 14,458 lines before #1181. These #1048 changes added the rest, as net lines in each change's diff to `src/sync_core/`:
 
@@ -141,9 +141,12 @@ The first budget was 15,000 lines. The core was 14,458 lines before #1181. These
 | Storage fault tests (#1185) | +190 |
 | Path keys for names that differ only by case or Unicode form (#1187) | +672 |
 | Named user guarantees and their tests (#1188) | +363 |
-| A copy kept from an iCloud update leaves the backup incomplete | +121 |
+| Testing a Windows drive removed mid-sync (#1199) | +136 |
+| Stopping a sync to an exFAT or FAT drive on macOS (#1198) | +114 |
+| A copy kept from an iCloud update leaves the backup incomplete (#1200) | +121 |
+| Cleaning up metadata temporary files through a recorded receipt (#1202) | +801 |
 
-That made 18,175 lines on 2026-11-29. The budget is that plus about 2%.
+That made 19,226 lines on 2026-11-29. The budget is that plus about 2%.
 
 ## Delivery
 
