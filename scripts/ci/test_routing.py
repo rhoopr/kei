@@ -47,7 +47,8 @@ class ClassifyTests(unittest.TestCase):
                      "src/download/metadata/sidecar.rs", "src/download/heif.rs", "src/download/heif/xmp_write.rs",
                      "src/download/metadata_pass/mod.rs", "src/download/metadata_pass/planning.rs",
                      "Cargo.toml", "Cargo.lock", "build.rs", "fuzz/Cargo.toml",
-                     ".github/workflows/pr.yml", ".github/workflows/notes.md"]:
+                     ".github/workflows/pr.yml", ".github/workflows/notes.md",
+                     "docs/background-sync.md", "scripts/ci/check-task-scheduler.ps1"]:
             with self.subTest(path=path):
                 result = route(path)
                 self.assertEqual((result.build, result.platform), (True, True))

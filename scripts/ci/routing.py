@@ -37,6 +37,9 @@ PLATFORM_FILES = frozenset({
     "src/download/heif.rs",
     "src/fs_util.rs",
     "src/sync_core/drain.rs",
+    # The Windows job registers the Task Scheduler task this guide documents.
+    "docs/background-sync.md",
+    "scripts/ci/check-task-scheduler.ps1",
 })
 # Build inputs, wherever they are.
 PLATFORM_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "build.rs"})
