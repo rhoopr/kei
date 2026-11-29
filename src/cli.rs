@@ -208,7 +208,8 @@ pub struct SyncArgs {
 
     /// Replace existing embedded capture timestamps with Apple's capture-local timestamp and
     /// matching offset. This can overwrite camera metadata and requires --refresh-metadata
-    /// and metadata.set_exif_datetime = true.
+    /// and "capture-date" in [metadata].embed (metadata.set_exif_datetime = true in a
+    /// config_version = 1 file).
     #[arg(long, requires = "refresh_metadata")]
     pub repair_capture_timestamps: bool,
 

@@ -1235,7 +1235,8 @@ async fn copies_stress_600_album_copies_with_sidecars_stay_quiet_across_reopens(
             excluded: Default::default(),
         };
         config.metadata = Some(Settings {
-            flags: MetadataFlags::XMP_SIDECAR | MetadataFlags::INCLUDE_ALBUMS,
+            embed: MetadataFlags::empty(),
+            sidecar: MetadataFlags::LEGACY_SIDECAR | MetadataFlags::ALBUMS,
             repair: CaptureTimestampRepair::Preserve,
             temp_suffix: ".kei-part".into(),
         });
@@ -3342,7 +3343,8 @@ mod metadata_pass {
 
     fn rating(config: &mut CoreConfig) {
         config.metadata = Some(Settings {
-            flags: MetadataFlags::RATING | MetadataFlags::DATETIME,
+            embed: MetadataFlags::RATING | MetadataFlags::CAPTURE_DATE,
+            sidecar: MetadataFlags::empty(),
             repair: CaptureTimestampRepair::Preserve,
             temp_suffix: ".kei-part".into(),
         });
@@ -3404,7 +3406,8 @@ mod metadata_pass {
     async fn an_undated_photo_gets_no_capture_date_written() {
         fn dated_and_sidecar(config: &mut CoreConfig) {
             config.metadata = Some(Settings {
-                flags: MetadataFlags::RATING | MetadataFlags::DATETIME | MetadataFlags::XMP_SIDECAR,
+                embed: MetadataFlags::RATING | MetadataFlags::CAPTURE_DATE,
+                sidecar: MetadataFlags::LEGACY_SIDECAR,
                 repair: CaptureTimestampRepair::Preserve,
                 temp_suffix: ".kei-part".into(),
             });
@@ -3575,7 +3578,8 @@ mod metadata_pass {
 
     fn sidecar(config: &mut CoreConfig) {
         config.metadata = Some(Settings {
-            flags: MetadataFlags::XMP_SIDECAR | MetadataFlags::INCLUDE_ALBUMS,
+            embed: MetadataFlags::empty(),
+            sidecar: MetadataFlags::LEGACY_SIDECAR | MetadataFlags::ALBUMS,
             repair: CaptureTimestampRepair::Preserve,
             temp_suffix: ".kei-part".into(),
         });
@@ -3613,6 +3617,97 @@ mod metadata_pass {
         assert_eq!(refreshed.zones[0].metadata.written, 0, "{refreshed:?}");
         assert_eq!(refreshed.zones[0].metadata.unchanged, 1, "{refreshed:?}");
         assert_eq!(snapshot(&h.photos()), before);
+    }
+
+    fn located(name: &str, master: &str) -> Value {
+        with_fields(
+            favorite(name, master, true),
+            json!({"locationLatitude": {"value": 37.5}, "locationLongitude": {"value": -122.25}}),
+        )
+    }
+
+    /// Taking `location` out of the sidecar list stops new GPS output and
+    /// leaves the GPS kei already wrote, as dropping an embedded field
+    /// does: the existing sidecar keeps its bytes, a new photo's sidecar has
+    /// no GPS, and the next cycle is quiet.
+    #[tokio::test]
+    async fn dropping_location_from_sidecars_keeps_existing_gps_and_writes_no_new_gps() {
+        fn with_location(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::empty(),
+                sidecar: MetadataFlags::LEGACY_SIDECAR,
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        fn without_location(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::empty(),
+                sidecar: MetadataFlags::LEGACY_SIDECAR.difference(MetadataFlags::LOCATION),
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(with_location);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(located("A1", "M1"));
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
+        let old = String::from_utf8(h.file("2023/IMG_0001.JPG.xmp").unwrap()).unwrap();
+        assert!(old.contains("GPSLatitude"), "{old}");
+        let before = snapshot(&h.photos());
+
+        // The list changes and a new photo arrives.
+        *h.tweak.lock().unwrap() = Some(without_location);
+        let m2 = h.master("M2", "IMG_0002.JPG", &small_jpeg()).await;
+        h.push(m2);
+        h.push(located("A2", "M2"));
+        let changed = h.run().await;
+        assert!(changed.complete(), "{changed:?}");
+        assert_eq!(changed.zones[0].metadata.written, 1, "{changed:?}");
+        let after = snapshot(&h.photos());
+        for kept in ["2023/IMG_0001.JPG", "2023/IMG_0001.JPG.xmp"] {
+            assert_eq!(after[kept], before[kept], "{kept} keeps its bytes and time");
+        }
+        let new = String::from_utf8(h.file("2023/IMG_0002.JPG.xmp").unwrap()).unwrap();
+        assert!(!new.contains("GPS"), "{new}");
+        assert!(new.contains("Rating"), "{new}");
+        assert_eq!(h.file("2023/IMG_0002.JPG").unwrap(), small_jpeg());
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(snapshot(&h.photos()), after);
+    }
+
+    /// The v1 switches and the lists that translate them give one
+    /// fingerprint, so moving a config from one to the other re-checks no
+    /// copy. Lists the switches cannot describe get their own.
+    #[test]
+    fn translated_lists_keep_the_v1_fingerprint() {
+        let settings = |metadata: crate::config::MetadataConfig| {
+            Settings::from_config(&metadata, CaptureTimestampRepair::Preserve, ".kei-part")
+                .unwrap()
+                .fingerprint()
+        };
+        let legacy =
+            crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
+                set_exif_datetime: true,
+                set_exif_rating: true,
+                embed_xmp: true,
+                xmp_sidecar: true,
+                include_albums: true,
+                ..crate::config::MetadataSwitches::default()
+            });
+        // DATETIME | RATING | EMBED_XMP | XMP_SIDECAR | INCLUDE_ALBUMS.
+        assert_eq!(settings(legacy), "4:115:Preserve");
+        let no_sidecar_gps = crate::config::MetadataConfig {
+            sidecar: legacy.sidecar.difference(MetadataFlags::LOCATION),
+            ..legacy
+        };
+        assert_ne!(settings(no_sidecar_gps), settings(legacy));
     }
 
     #[tokio::test]

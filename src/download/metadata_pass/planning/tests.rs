@@ -19,7 +19,7 @@ fn plan_metadata_write_respects_probe_skip_for_datetime_and_gps() {
         longitude: Some(-122.4),
         ..MetadataPayload::default()
     };
-    let flags = MetadataFlags::DATETIME | MetadataFlags::GPS;
+    let flags = MetadataFlags::CAPTURE_DATE | MetadataFlags::LOCATION;
     let created_local = now_local();
     let capture_local = created_local.format("%Y:%m:%d %H:%M:%S").to_string();
 
@@ -61,7 +61,7 @@ fn plan_metadata_write_replaces_offsets_orphaned_from_datetime_original() {
         timezone_offset: Some(39_600),
         ..MetadataPayload::default()
     };
-    let flags = MetadataFlags::DATETIME;
+    let flags = MetadataFlags::CAPTURE_DATE;
     let created_local = now_local();
 
     for probe in [
@@ -103,7 +103,7 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         timezone_offset: Some(39_600),
         ..MetadataPayload::default()
     };
-    let flags = MetadataFlags::DATETIME;
+    let flags = MetadataFlags::CAPTURE_DATE;
     let created_local = now_local() + chrono::Duration::milliseconds(629);
     let host_local = (created_local - chrono::Duration::hours(11))
         .format("%Y:%m:%d %H:%M:%S")
@@ -157,7 +157,7 @@ fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
         ..crate::download::metadata::ExifProbe::default()
     };
     let write = plan_metadata_write_with_repair(
-        MetadataFlags::DATETIME,
+        MetadataFlags::CAPTURE_DATE,
         &MetadataPayload {
             timezone_offset: Some(39_600),
             ..MetadataPayload::default()
@@ -179,7 +179,7 @@ fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
         ..crate::download::metadata::ExifProbe::default()
     };
     let already_repaired = plan_metadata_write_with_repair(
-        MetadataFlags::DATETIME,
+        MetadataFlags::CAPTURE_DATE,
         &MetadataPayload {
             timezone_offset: Some(39_600),
             ..MetadataPayload::default()
@@ -191,7 +191,7 @@ fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
     assert!(already_repaired.is_empty());
 
     let write_without_offset = plan_metadata_write_with_repair(
-        MetadataFlags::DATETIME,
+        MetadataFlags::CAPTURE_DATE,
         &MetadataPayload::default(),
         Some(&created_local),
         CaptureTimestampRepair::ReplaceWithCaptureLocal,
@@ -233,7 +233,7 @@ fn plan_metadata_write_accepts_iso_timestamps_from_the_xmp_probe() {
             ..crate::download::metadata::ExifProbe::default()
         };
         let write = plan_metadata_write(
-            MetadataFlags::DATETIME,
+            MetadataFlags::CAPTURE_DATE,
             &payload,
             Some(&created_local),
             &probe,
@@ -267,7 +267,7 @@ fn plan_metadata_write_skips_datetime_for_heif_native_exif() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/sample.heic");
     let probe = crate::download::metadata::probe_exif(&path).expect("sample HEIC probe");
     let write = plan_metadata_write(
-        MetadataFlags::DATETIME,
+        MetadataFlags::CAPTURE_DATE,
         &MetadataPayload::default(),
         Some(&now_local()),
         &probe,
@@ -280,27 +280,13 @@ fn plan_metadata_write_skips_datetime_for_heif_native_exif() {
 }
 
 #[test]
-fn metadata_flags_any_embed_captures_embed_only() {
-    let mut flags = MetadataFlags::default();
-    assert!(!flags.any_embed());
-    flags.insert(MetadataFlags::XMP_SIDECAR);
-    assert!(
-        !flags.any_embed(),
-        "sidecar-only must not trigger the .part-edit flow"
-    );
-    flags.remove(MetadataFlags::XMP_SIDECAR);
-    flags.insert(MetadataFlags::EMBED_XMP);
-    assert!(flags.any_embed());
-}
-
-#[test]
 fn an_undated_photo_gets_no_capture_date_even_with_repair() {
     let payload = MetadataPayload {
         timezone_offset: Some(39_600),
         rating: Some(5),
         ..MetadataPayload::default()
     };
-    let flags = MetadataFlags::DATETIME | MetadataFlags::RATING;
+    let flags = MetadataFlags::CAPTURE_DATE | MetadataFlags::RATING;
     let empty = crate::download::metadata::ExifProbe::default();
     for repair in [
         CaptureTimestampRepair::Preserve,

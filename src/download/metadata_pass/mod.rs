@@ -28,7 +28,11 @@ use planning::{offset_time_original, plan_metadata_write_with_repair};
 /// Which metadata the user enabled, and how to write it.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
-    pub(crate) flags: MetadataFlags,
+    /// Fields written into the media file.
+    pub(crate) embed: MetadataFlags,
+    /// Fields written into the `.xmp` sidecar. A sidecar field not listed
+    /// is left as it is, as an embedded one is.
+    pub(crate) sidecar: MetadataFlags,
     pub(crate) repair: CaptureTimestampRepair,
     pub(crate) temp_suffix: String,
 }
@@ -42,37 +46,81 @@ impl Settings {
         repair: CaptureTimestampRepair,
         temp_suffix: &str,
     ) -> Option<Self> {
-        let flags = MetadataFlags::from(metadata);
-        flags.has_any_write().then(|| Self {
-            flags,
+        metadata.writes_anything().then(|| Self {
+            embed: metadata.embed,
+            sidecar: metadata.sidecar,
             repair,
             temp_suffix: temp_suffix.to_owned(),
         })
     }
 
     /// Changes here make every saved copy's metadata worth checking again.
+    ///
+    /// Output that the v1 switches describe keeps the fingerprint those
+    /// switches gave, so moving between the switches and the lists that
+    /// write the same output does not re-check every copy.
     pub(crate) fn fingerprint(&self) -> String {
-        format!(
-            "{}:{}:{:?}",
-            MetadataFlags::POLICY_REVISION,
-            self.flags.bits(),
-            self.repair
-        )
+        let config = crate::config::MetadataConfig {
+            embed: self.embed,
+            sidecar: self.sidecar,
+        };
+        match planning::legacy_flag_bits(config) {
+            Some(bits) => format!("{}:{bits}:{:?}", planning::POLICY_REVISION, self.repair),
+            None => format!(
+                "{}:embed={}:sidecar={}:{:?}",
+                planning::POLICY_REVISION,
+                self.embed.bits(),
+                self.sidecar.bits(),
+                self.repair
+            ),
+        }
     }
 
     fn embeds(&self) -> bool {
-        self.flags.any_embed()
+        !self.embed.is_empty()
+    }
+
+    pub(crate) fn writes_sidecar(&self) -> bool {
+        !self.sidecar.is_empty()
     }
 }
 
 /// What to write for one saved copy.
 pub(crate) struct Payload {
-    payload: MetadataPayload,
+    /// The fields for the media file.
+    embed: MetadataPayload,
+    /// The fields for the sidecar.
+    #[cfg_attr(
+        not(feature = "xmp"),
+        expect(dead_code, reason = "sidecars need the xmp feature")
+    )]
+    sidecar: MetadataPayload,
     /// `None` for a photo iCloud sent without a capture date: no capture
     /// date is written for it.
     created_local: Option<DateTime<FixedOffset>>,
     /// Identifies the values this payload writes, not the file's state.
     pub(crate) hash: String,
+}
+
+/// `base` with the keywords and people `fields` lists: the photo's own
+/// keywords only with `KEYWORDS`, album names only with `ALBUMS`.
+fn output_payload(
+    base: &MetadataPayload,
+    fields: MetadataFlags,
+    albums: &[String],
+) -> MetadataPayload {
+    let mut payload = base.clone();
+    if !fields.contains(MetadataFlags::KEYWORDS) {
+        payload.keywords.clear();
+    }
+    payload.with_asset_groupings(
+        albums,
+        &[],
+        (
+            fields.contains(MetadataFlags::ALBUMS),
+            fields.contains(MetadataFlags::PEOPLE),
+        ),
+    )
 }
 
 /// Build the payload for `rendition` of `asset`. `owned` are the embedded
@@ -87,25 +135,29 @@ pub(crate) fn payload(
     let version = VersionSizeKey::from_str(rendition)
         .ok_or_else(|| anyhow::anyhow!("Unknown rendition {rendition}"))?;
     let metadata = asset.metadata_arc(version);
-    let flags = settings.flags;
-    let mut payload = MetadataPayload::from_metadata(&metadata).with_asset_groupings(
-        albums,
-        &[],
-        (
-            flags.contains(MetadataFlags::INCLUDE_ALBUMS),
-            flags.contains(MetadataFlags::INCLUDE_PEOPLE),
-        ),
-    );
-    if flags.contains(MetadataFlags::ORIENTATION) {
+    let mut base = MetadataPayload::from_metadata(&metadata);
+    if settings.embed.contains(MetadataFlags::ORIENTATION) {
         let checksum = asset
             .versions()
             .iter()
             .find(|(key, _)| VersionSizeKey::from(*key) == version)
             .map(|(_, resource)| resource.checksum.to_string())
             .unwrap_or_default();
-        payload.original_orientation =
+        base.original_orientation =
             crate::icloud::photos::metadata::original_orientation(&metadata, version, &checksum);
     }
+    // The hash covers the catalog values with the groupings either output
+    // adds, as one payload did before the outputs had separate lists. The
+    // fingerprint covers which output takes which field.
+    let both = settings.embed | settings.sidecar;
+    let hashed = base.clone().with_asset_groupings(
+        albums,
+        &[],
+        (
+            both.contains(MetadataFlags::ALBUMS),
+            both.contains(MetadataFlags::PEOPLE),
+        ),
+    );
     let created_local = asset.created_local();
     let mut digest = Sha256::new();
     digest.update(settings.fingerprint().as_bytes());
@@ -114,10 +166,12 @@ pub(crate) fn payload(
             .map_or_else(|| "undated".to_owned(), |created| created.to_rfc3339())
             .as_bytes(),
     );
-    digest.update(serde_json::to_vec(&payload)?);
-    payload.prior_embedded = owned;
+    digest.update(serde_json::to_vec(&hashed)?);
+    let mut embed = output_payload(&base, settings.embed, albums);
+    embed.prior_embedded = owned;
     Ok(Payload {
-        payload,
+        sidecar: output_payload(&base, settings.sidecar, albums),
+        embed,
         created_local,
         hash: format!("{:x}", digest.finalize()),
     })
@@ -181,9 +235,9 @@ pub(crate) async fn prepare_embed(
     let request = EmbedRequest {
         expected,
         original_bytes,
-        payload: payload.payload.clone(),
+        payload: payload.embed.clone(),
         created_local: payload.created_local,
-        flags: settings.flags,
+        flags: settings.embed,
         repair: settings.repair,
         temp_suffix: settings.temp_suffix.clone(),
     };
@@ -353,12 +407,14 @@ pub(crate) async fn write_sidecar(
 ) -> Outcome<()> {
     let media = path.to_path_buf();
     let source = source_sha256.map(ToOwned::to_owned);
-    let plan_payload = payload.payload.clone();
+    let plan_payload = payload.sidecar.clone();
+    let fields = settings.sidecar;
     let created_local = payload.created_local;
     let planned = tokio::task::spawn_blocking(move || {
         plan_sidecar_write(
             &media,
             &plan_payload,
+            fields,
             created_local.as_ref(),
             source.as_deref(),
         )
@@ -412,19 +468,27 @@ pub(crate) async fn write_sidecar(
     Outcome::Unchanged
 }
 
-/// Every field a payload can contribute to a sidecar. Source GPS facts are
-/// read from the media on each attempt. Native horizontal accuracy needs the
-/// exact downloaded bytes and matching coordinates.
+/// The sidecar fields `fields` lists. Fields it does not list are left as
+/// the sidecar holds them, neither written nor cleared. Source GPS facts are
+/// read from the media on each attempt that writes the location. Native
+/// horizontal accuracy needs the exact downloaded bytes and matching
+/// coordinates.
 #[cfg(feature = "xmp")]
 fn plan_sidecar_write(
     path: &Path,
     payload: &MetadataPayload,
+    fields: MetadataFlags,
     created_local: Option<&DateTime<FixedOffset>>,
     source_sha256: Option<&str>,
 ) -> (super::metadata::MetadataWrite, Option<anyhow::Error>) {
-    let (source_gps, mut source_error) = match super::metadata::read_source_gps(path) {
-        Ok(metadata) => (metadata, None),
-        Err(error) => (super::metadata::SourceGpsMetadata::default(), Some(error)),
+    let location = fields.contains(MetadataFlags::LOCATION);
+    let (source_gps, mut source_error) = if location {
+        match super::metadata::read_source_gps(path) {
+            Ok(metadata) => (metadata, None),
+            Err(error) => (super::metadata::SourceGpsMetadata::default(), Some(error)),
+        }
+    } else {
+        (super::metadata::SourceGpsMetadata::default(), None)
     };
     // CONTRACT: XMP_GPS_ACCURACY_REQUIRES_MATCHING_LOCATION
     // Exact decoded-coordinate equality is conservative: rounding differences
@@ -468,7 +532,43 @@ fn plan_sidecar_write(
     write.description.clone_from(&payload.description);
     write.keywords.clone_from(&payload.keywords);
     write.people.clone_from(&payload.people);
+    limit_sidecar_write(&mut write, fields);
     (write, source_error)
+}
+
+/// Drop the fields `fields` does not list from a sidecar write and mark
+/// them untouched, so the writer neither sets nor clears them.
+#[cfg(feature = "xmp")]
+fn limit_sidecar_write(write: &mut super::metadata::MetadataWrite, fields: MetadataFlags) {
+    if !fields.contains(MetadataFlags::CAPTURE_DATE) {
+        write.datetime = None;
+        write.datetime_subseconds = None;
+        write.offset_time_original = None;
+    }
+    if !fields.contains(MetadataFlags::LOCATION) {
+        write.gps = None;
+        write.gps_datetime = None;
+        write.gps_speed = None;
+        write.gps_speed_ref = None;
+        write.gps_h_positioning_error = None;
+        write.preserve_source_gps = false;
+    }
+    if !fields.contains(MetadataFlags::RATING) {
+        write.rating = None;
+    }
+    if !fields.contains(MetadataFlags::TITLE) {
+        write.title = None;
+    }
+    if !fields.contains(MetadataFlags::DESCRIPTION) {
+        write.description = None;
+    }
+    if !fields.intersects(MetadataFlags::KEYWORDS | MetadataFlags::ALBUMS) {
+        write.keywords.clear();
+    }
+    if !fields.contains(MetadataFlags::PEOPLE) {
+        write.people.clear();
+    }
+    write.untouched = MetadataFlags::all().difference(fields);
 }
 
 #[cfg(all(test, feature = "xmp"))]
@@ -508,20 +608,33 @@ mod tests {
         let off = crate::config::MetadataConfig::default();
         assert!(Settings::from_config(&off, CaptureTimestampRepair::Preserve, ".part").is_none());
         let rating = crate::config::MetadataConfig {
-            set_exif_rating: true,
-            ..crate::config::MetadataConfig::default()
+            embed: MetadataFlags::RATING,
+            sidecar: MetadataFlags::empty(),
         };
         let settings =
             Settings::from_config(&rating, CaptureTimestampRepair::Preserve, ".part").unwrap();
-        assert!(settings.flags.contains(MetadataFlags::RATING));
-        // Album names alone enrich a writer; they do not enable one.
-        let albums = crate::config::MetadataConfig {
-            include_albums: true,
-            ..crate::config::MetadataConfig::default()
-        };
+        assert!(settings.embed.contains(MetadataFlags::RATING));
+        assert!(!settings.writes_sidecar());
+        // In a config_version = 1 file, album names alone enrich a writer;
+        // they do not enable one.
+        let albums =
+            crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
+                include_albums: true,
+                include_people: true,
+                ..crate::config::MetadataSwitches::default()
+            });
         assert!(
             Settings::from_config(&albums, CaptureTimestampRepair::Preserve, ".part").is_none()
         );
+        // A sidecar-only list writes sidecars and leaves media bytes alone.
+        let sidecar = crate::config::MetadataConfig {
+            embed: MetadataFlags::empty(),
+            sidecar: MetadataFlags::RATING,
+        };
+        let settings =
+            Settings::from_config(&sidecar, CaptureTimestampRepair::Preserve, ".part").unwrap();
+        assert!(!settings.embeds());
+        assert!(settings.writes_sidecar());
     }
 
     #[test]
@@ -549,6 +662,7 @@ mod tests {
         let (write, error) = plan_sidecar_write(
             &path,
             &payload(latitude, longitude),
+            MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
             Some(&downloaded),
         );
@@ -559,21 +673,102 @@ mod tests {
         let (write, _) = plan_sidecar_write(
             &path,
             &payload(latitude + 0.001, longitude),
+            MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
             Some(&downloaded),
         );
         assert!(write.gps_h_positioning_error.is_none());
 
         // Without the downloaded bytes, kei cannot tell its own embed from the camera's.
-        let (write, _) =
-            plan_sidecar_write(&path, &payload(latitude, longitude), Some(&created), None);
+        let (write, _) = plan_sidecar_write(
+            &path,
+            &payload(latitude, longitude),
+            MetadataFlags::LEGACY_SIDECAR,
+            Some(&created),
+            None,
+        );
         assert!(write.gps_h_positioning_error.is_none());
         let (write, _) = plan_sidecar_write(
             &path,
             &payload(latitude, longitude),
+            MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
             Some(&"0".repeat(64)),
         );
         assert!(write.gps_h_positioning_error.is_none());
+    }
+
+    /// Each output gets the keywords its list names: the photo's own with
+    /// `keywords`, album names with `albums`, both, or neither.
+    #[test]
+    fn each_output_gets_only_the_keywords_it_lists() {
+        let base = MetadataPayload {
+            keywords: vec!["coast".into()],
+            ..MetadataPayload::default()
+        };
+        let albums = ["Trip".to_owned()];
+        for (fields, expected) in [
+            (MetadataFlags::KEYWORDS, vec!["coast"]),
+            (MetadataFlags::ALBUMS, vec!["Trip"]),
+            (
+                MetadataFlags::KEYWORDS | MetadataFlags::ALBUMS,
+                vec!["coast", "Trip"],
+            ),
+            (MetadataFlags::RATING, vec![]),
+        ] {
+            assert_eq!(
+                output_payload(&base, fields, &albums).keywords,
+                expected,
+                "{fields:?}"
+            );
+        }
+    }
+
+    /// A sidecar field the list leaves out is neither written nor cleared,
+    /// and the media's GPS is not even read for it.
+    #[test]
+    fn a_sidecar_writes_only_the_fields_it_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        std::fs::write(&path, jpeg_with_location()).unwrap();
+        let payload = MetadataPayload {
+            latitude: Some(37.7),
+            longitude: Some(-122.4),
+            rating: Some(5),
+            title: Some("Bridge".into()),
+            description: Some("Fog".into()),
+            keywords: vec!["coast".into()],
+            ..MetadataPayload::default()
+        };
+        let created = FixedOffset::east_opt(0)
+            .unwrap()
+            .with_ymd_and_hms(2024, 6, 15, 10, 0, 0)
+            .unwrap();
+        let without_location = MetadataFlags::LEGACY_SIDECAR.difference(MetadataFlags::LOCATION);
+        let (write, error) =
+            plan_sidecar_write(&path, &payload, without_location, Some(&created), None);
+        assert!(error.is_none());
+        assert!(write.gps.is_none());
+        assert!(write.gps_datetime.is_none());
+        assert!(write.gps_h_positioning_error.is_none());
+        assert!(!write.preserve_source_gps);
+        assert!(write.untouched.contains(MetadataFlags::LOCATION));
+        assert_eq!(write.rating, Some(5));
+        assert!(write.datetime.is_some());
+        assert_eq!(write.title.as_deref(), Some("Bridge"));
+
+        let (write, _) =
+            plan_sidecar_write(&path, &payload, MetadataFlags::RATING, Some(&created), None);
+        assert_eq!(write.rating, Some(5));
+        assert!(write.datetime.is_none() && write.title.is_none() && write.description.is_none());
+        assert!(write.keywords.is_empty());
+        assert!(write.untouched.contains(
+            MetadataFlags::CAPTURE_DATE
+                | MetadataFlags::TITLE
+                | MetadataFlags::DESCRIPTION
+                | MetadataFlags::KEYWORDS
+                | MetadataFlags::ALBUMS
+        ));
+        assert!(!write.untouched.contains(MetadataFlags::RATING));
     }
 }

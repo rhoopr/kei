@@ -107,6 +107,12 @@ pub(crate) struct RunOptions {
     pub xmp_sidecar: bool,
     pub include_albums: bool,
     pub include_people: bool,
+    /// Fields written into media files, as `[metadata].embed` names them.
+    /// The nine switch fields above describe the same output for configs
+    /// written with them.
+    pub metadata_embed: Vec<crate::config::MetadataField>,
+    /// Fields written into `.xmp` sidecars, as `[metadata].sidecar` names them.
+    pub metadata_sidecar: Vec<crate::config::MetadataField>,
     pub threads: u16,
     pub dry_run: bool,
 }
@@ -114,6 +120,7 @@ pub(crate) struct RunOptions {
 impl RunOptions {
     /// Build from the resolved Config. Only includes user-facing settings.
     pub(crate) fn from_config(config: &crate::config::Config) -> Self {
+        let switches = config.metadata.switches();
         Self {
             username: config.auth.username.clone(),
             download_dir: config.download.directory.clone(),
@@ -136,27 +143,17 @@ impl RunOptions {
             media: config.filters.media.to_kinds(),
             skip_videos: config.filters.skip_videos,
             skip_photos: config.filters.skip_photos,
-            set_exif_datetime: config.metadata.set_exif_datetime,
-            set_exif_orientation: config.metadata.set_exif_orientation,
-            set_exif_rating: config.metadata.set_exif_rating,
-            set_exif_gps: config.metadata.set_exif_gps,
-            set_exif_description: config.metadata.set_exif_description,
-            #[cfg(feature = "xmp")]
-            embed_xmp: config.metadata.embed_xmp,
-            #[cfg(not(feature = "xmp"))]
-            embed_xmp: false,
-            #[cfg(feature = "xmp")]
-            xmp_sidecar: config.metadata.xmp_sidecar,
-            #[cfg(not(feature = "xmp"))]
-            xmp_sidecar: false,
-            #[cfg(feature = "xmp")]
-            include_albums: config.metadata.include_albums,
-            #[cfg(not(feature = "xmp"))]
-            include_albums: false,
-            #[cfg(feature = "xmp")]
-            include_people: config.metadata.include_people,
-            #[cfg(not(feature = "xmp"))]
-            include_people: false,
+            set_exif_datetime: switches.set_exif_datetime,
+            set_exif_orientation: switches.set_exif_orientation,
+            set_exif_rating: switches.set_exif_rating,
+            set_exif_gps: switches.set_exif_gps,
+            set_exif_description: switches.set_exif_description,
+            embed_xmp: switches.embed_xmp,
+            xmp_sidecar: switches.xmp_sidecar,
+            include_albums: switches.include_albums,
+            include_people: switches.include_people,
+            metadata_embed: config.metadata.embed.to_list(),
+            metadata_sidecar: config.metadata.sidecar.to_list(),
             threads: config.download.threads_num,
             dry_run: config.runtime.dry_run,
         }
@@ -230,6 +227,8 @@ mod tests {
                 xmp_sidecar: false,
                 include_albums: false,
                 include_people: false,
+                metadata_embed: Vec::new(),
+                metadata_sidecar: Vec::new(),
                 threads: 4,
                 dry_run: false,
             },
@@ -417,6 +416,8 @@ mod tests {
                 xmp_sidecar: false,
                 include_albums: false,
                 include_people: false,
+                metadata_embed: Vec::new(),
+                metadata_sidecar: Vec::new(),
                 threads: 1,
                 dry_run: false,
             },
@@ -474,6 +475,8 @@ mod tests {
                 xmp_sidecar: false,
                 include_albums: false,
                 include_people: false,
+                metadata_embed: Vec::new(),
+                metadata_sidecar: Vec::new(),
                 threads: 1,
                 dry_run: false,
             },
@@ -526,6 +529,8 @@ mod tests {
                 xmp_sidecar: false,
                 include_albums: false,
                 include_people: false,
+                metadata_embed: Vec::new(),
+                metadata_sidecar: Vec::new(),
                 threads: 1,
                 dry_run: false,
             },
@@ -579,6 +584,8 @@ mod tests {
                 xmp_sidecar: false,
                 include_albums: false,
                 include_people: false,
+                metadata_embed: Vec::new(),
+                metadata_sidecar: Vec::new(),
                 threads: 3,
                 dry_run: false,
             },

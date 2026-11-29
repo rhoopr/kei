@@ -52,7 +52,7 @@ Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal
 - Sync never deletes files. A photo removed from iCloud, or no longer selected, keeps its local copy.
 - A copy is replaced, for a new version from iCloud or a metadata write, only while it still holds the bytes kei recorded. A file you changed is kept and counted as locally modified in `kei status`.
 - Failed downloads are retried on each of the next three cycles, then after an hour, doubling to at most once a day. Failed downloads alone do not make `/healthz` unhealthy while other downloads succeed.
-- Metadata writing is a separate pass after downloads. It is off unless a writer is enabled, and it never holds back the sync position.
+- Metadata writing is a separate pass after downloads. It is off unless `[metadata].embed` or `[metadata].sidecar` lists a field (or a `config_version = 1` switch enables a writer), and it never holds back the sync position.
 - Changing the download folder downloads again the copies that are missing from the new folder. Changing the folder layout or naming applies to copies planned after the change; existing copies keep their paths.
 - `import-existing --strict` and the `[import]` section are refused. Plain `import-existing` adopts files at their planned paths with the expected size.
 - Watch mode no longer runs a periodic reconcile, and `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule if you want that check.

@@ -53,8 +53,10 @@ pub(super) fn validate_capture_timestamp_repair(
         return Ok(repair);
     }
     anyhow::ensure!(
-        metadata.set_exif_datetime,
-        "--repair-capture-timestamps requires `metadata.set_exif_datetime = true` so the embedded datetime writer is enabled"
+        metadata
+            .embed
+            .contains(config::MetadataFields::CAPTURE_DATE),
+        "--repair-capture-timestamps requires the embedded capture date: list \"capture-date\" in [metadata].embed, or set metadata.set_exif_datetime = true in a config_version = 1 file"
     );
     Ok(repair)
 }

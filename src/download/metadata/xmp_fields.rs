@@ -128,6 +128,40 @@ impl ManagedXmpField {
         }
     }
 
+    /// The configured field this property belongs to; empty for retired
+    /// provider fields, which no configuration lists.
+    fn group(self) -> crate::config::MetadataFields {
+        use crate::config::MetadataFields as F;
+        match self {
+            Self::CreateDate
+            | Self::ModifyDate
+            | Self::DateTimeOriginal
+            | Self::DateCreated
+            | Self::OffsetTimeOriginal => F::CAPTURE_DATE,
+            Self::GpsDateTime
+            | Self::GpsSpeed
+            | Self::GpsSpeedRef
+            | Self::GpsHPositioningError
+            | Self::GpsLatitude
+            | Self::GpsLongitude
+            | Self::GpsAltitude
+            | Self::GpsAltitudeRef => F::LOCATION,
+            Self::Rating => F::RATING,
+            Self::Title => F::TITLE,
+            Self::Description => F::DESCRIPTION,
+            // One property holds both the photo's keywords and album names.
+            Self::Keywords => F::KEYWORDS.union(F::ALBUMS),
+            Self::People => F::PEOPLE,
+            Self::Hidden | Self::Archived | Self::MediaSubtype | Self::BurstId => F::empty(),
+        }
+    }
+
+    /// Whether this write leaves the property as the sidecar holds it.
+    fn is_untouched(self, write: &MetadataWrite) -> bool {
+        let group = self.group();
+        !group.is_empty() && write.untouched.contains(group)
+    }
+
     const fn is_source_gps(self) -> bool {
         matches!(
             self,
@@ -201,6 +235,7 @@ pub(super) fn apply_to_owned_sidecar(
     for field in MANAGED_XMP_FIELDS {
         if previous_tokens.contains(&field.token())
             && !field.is_present(write)
+            && !field.is_untouched(write)
             && !(write.preserve_source_gps && field.is_source_gps())
         {
             field.delete(meta)?;
@@ -209,20 +244,28 @@ pub(super) fn apply_to_owned_sidecar(
 
     apply_to_xmp(meta, write)?;
 
+    // Tokens kei does not manage stay first. Managed ones follow in one
+    // fixed order, whether written now or kept from an earlier write, so a
+    // sidecar whose values did not change keeps its bytes.
     let mut current_tokens: Vec<String> = previous_tokens
-        .into_iter()
+        .iter()
         .filter(|token| {
-            !MANAGED_XMP_FIELDS.iter().any(|field| {
-                field.token() == *token && !(write.preserve_source_gps && field.is_source_gps())
-            })
+            !MANAGED_XMP_FIELDS
+                .iter()
+                .any(|field| field.token() == **token)
         })
-        .map(str::to_owned)
+        .map(|token| (*token).to_owned())
         .collect();
     current_tokens.extend(
         MANAGED_XMP_FIELDS
             .iter()
             .copied()
-            .filter(|field| field.is_present(write))
+            .filter(|field| {
+                field.is_present(write)
+                    || (previous_tokens.contains(&field.token())
+                        && (field.is_untouched(write)
+                            || (write.preserve_source_gps && field.is_source_gps())))
+            })
             .map(|field| field.token().to_owned()),
     );
 

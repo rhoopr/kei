@@ -215,7 +215,7 @@ fn typed_effective_configuration_preserves_every_file_raw_and_live_mode() {
         super::runtime_configuration(&config)["set_exif_orientation"],
         false
     );
-    config.metadata.set_exif_orientation = true;
+    config.metadata.embed |= crate::config::MetadataFields::ORIENTATION;
     assert_eq!(
         super::runtime_configuration(&config)["set_exif_orientation"],
         true
@@ -227,8 +227,9 @@ fn typed_effective_configuration_preserves_every_file_raw_and_live_mode() {
     );
     #[cfg(feature = "xmp")]
     {
-        config.metadata.include_albums = true;
-        config.metadata.include_people = true;
+        config.metadata.sidecar = crate::config::MetadataFields::LEGACY_SIDECAR
+            | crate::config::MetadataFields::ALBUMS
+            | crate::config::MetadataFields::PEOPLE;
         assert_eq!(
             super::runtime_configuration(&config)["include_albums"],
             true
