@@ -106,13 +106,13 @@ threads = 10
 # Option: filters.libraries
 # Default value: ["primary"]
 # Valid values: array of selectors: primary, shared, all, none, zone name, !name exclusion, =literal escape
-# Description: Selects which iCloud Photos libraries are in scope for default library and unfiled passes.
+# Description: Selects which iCloud Photos libraries are synced. Albums, smart folders and unfiled photos come only from these libraries.
 libraries = ["primary"]
 
 # Option: filters.albums
 # Default value: ["all"]
 # Valid values: array of selectors: all, none, album name, !name exclusion, =literal escape
-# Description: Selects user album passes. Explicit album selectors are searched across visible libraries.
+# Description: Selects user album passes. Albums are looked up only in the libraries [filters].libraries selects.
 albums = ["all"]
 
 # Option: filters.smart_folders

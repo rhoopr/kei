@@ -41,6 +41,9 @@ const LIBRARY_VIEW_KEY: &str = "library_view_rule";
 /// changes, so the next cycle plans every such record again. 1: the library
 /// view decides (#1155). 2: and another saved record holds the photo.
 const LIBRARY_VIEW_RULES: &str = "2";
+/// Kv key set once photos deleted in iCloud were marked for planning, so
+/// they keep the copies the previous release carried over (#1166).
+const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
 
@@ -202,6 +205,14 @@ pub(crate) async fn run_cycle(
         }
         state.set_kv(LIBRARY_VIEW_KEY, LIBRARY_VIEW_RULES).await?;
     }
+    if state.get_kv(DELETED_COPIES_KEY).await?.is_none() {
+        // Only carried-over copies can be kept; without any there is
+        // nothing to plan again.
+        if state.has_imported().await? {
+            state.mark_gone_dirty().await?;
+        }
+        state.set_kv(DELETED_COPIES_KEY, "1").await?;
+    }
 
     // Observe every zone before planning any: a photo in one zone can be
     // placed by albums in another.
@@ -300,6 +311,7 @@ pub(crate) async fn run_cycle(
         // Every zone's ordinary photos first: a merged duplicate or burst
         // frame is left out only while another saved record, possibly in
         // another library, holds its photo.
+        let mut planned_every_zone = true;
         let mut ready = vec![false; libraries.len()];
         for ((library, zone_report), ready) in libraries
             .iter()
@@ -308,6 +320,7 @@ pub(crate) async fn run_cycle(
         {
             let zone = library.zone_name();
             if !smart_folders_read(state, zone, config).await? {
+                planned_every_zone = false;
                 // Placing a photo before its queried folder is known would
                 // file it as unfiled, and that copy would stay.
                 tracing::warn!(
@@ -340,6 +353,7 @@ pub(crate) async fn run_cycle(
                 Err(error) => {
                     // Planning waits for a new session rather than save
                     // copies the library view would have left out.
+                    planned_every_zone = false;
                     report.session_expired = true;
                     tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while reading the library view");
                     continue;
@@ -351,6 +365,18 @@ pub(crate) async fn run_cycle(
             };
             let stats = plan::plan_zone(state, zone, config, pass).await?;
             zone_report.plan.add(stats);
+        }
+        // A leftover may belong to a deleted photo in any zone, so every
+        // zone must be planned first.
+        if planned_every_zone {
+            let zones: Vec<String> = libraries
+                .iter()
+                .map(|library| library.zone_name().to_owned())
+                .collect();
+            let linked = plan::link_leftovers(state, &zones, config).await?;
+            for zone_report in &mut report.zones {
+                zone_report.plan.linked = linked.get(&zone_report.zone).copied().unwrap_or(0);
+            }
         }
     }
 
