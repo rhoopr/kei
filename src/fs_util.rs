@@ -77,6 +77,57 @@ pub(crate) fn move_file_no_replace_blocking(
     }
 }
 
+impl FileIdentity {
+    /// This identity as the same file would have on a volume mounted again
+    /// under another device or volume number.
+    #[cfg(test)]
+    pub(crate) fn remounted(self) -> Self {
+        #[cfg(unix)]
+        {
+            Self {
+                device: self.device.wrapping_add(1),
+                inode: self.inode,
+            }
+        }
+        #[cfg(windows)]
+        {
+            match self {
+                Self::Extended { volume, index } => Self::Extended {
+                    volume: volume.wrapping_add(1),
+                    index,
+                },
+                Self::Legacy { volume, index } => Self::Legacy {
+                    volume: volume.wrapping_add(1),
+                    index,
+                },
+            }
+        }
+    }
+
+    /// The same file number on a volume that may have been mounted again:
+    /// the inode, or the Windows file index, without the device or volume
+    /// number, which can change when a network or removable volume (NFS,
+    /// SMB, FUSE, USB) is mounted again. Callers must still check the bytes.
+    pub(crate) fn same_file_number(self, other: Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.inode == other.inode
+        }
+        #[cfg(windows)]
+        {
+            match (self, other) {
+                (Self::Extended { index: left, .. }, Self::Extended { index: right, .. }) => {
+                    left == right
+                }
+                (Self::Legacy { index: left, .. }, Self::Legacy { index: right, .. }) => {
+                    left == right
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
 pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentity> {
     #[cfg(unix)]
     {
@@ -430,6 +481,33 @@ impl ConfinedPath {
         #[cfg(windows)]
         {
             Ok(())
+        }
+    }
+
+    /// Remove the entry at this path while it is still the regular file
+    /// `expected`. On Unix the name is unlinked through the retained parent
+    /// directory, which is first checked to still be at its path, so a
+    /// swapped parent or a replaced leaf link is never followed. Windows
+    /// checks the identity again immediately before the removal.
+    pub(crate) fn remove_regular(&self, expected: FileIdentity) -> std::io::Result<()> {
+        drop(self.validate_identity(expected)?);
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            // SAFETY: the retained parent descriptor and NUL-terminated name
+            // remain live for the call; unlinkat removes the leaf entry
+            // without following it.
+            let result =
+                unsafe { libc::unlinkat(self.parent_dir.as_raw_fd(), self.name.as_ptr(), 0) };
+            if result != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            std::fs::remove_file(&self.path)
         }
     }
 

@@ -535,6 +535,15 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
         if row.sha256.is_some() {
             // Settle a replacement a crash interrupted before comparing bytes.
             core_io::recover_replacement(&path).await?;
+            if let Some(receipt) = &row.meta_temp {
+                // A metadata rewrite stopped beside this copy. Its temporary
+                // file goes only while it is still the one kei wrote.
+                if let Err(error) =
+                    super::metadata::settle_temp(state, &path, row.id, &row.path, receipt).await
+                {
+                    tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not settle a metadata rewrite's temporary file; it is checked again next cycle");
+                }
+            }
         }
         let replace = match &row.sha256 {
             None => None,
@@ -740,6 +749,7 @@ mod tests {
             slot: String::new(),
             wanted: true,
             may_replace: true,
+            meta_temp: None,
         }
     }
 

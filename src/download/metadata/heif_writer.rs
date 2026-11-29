@@ -1,7 +1,8 @@
 //! HEIF-family metadata preparation with media-preservation checks.
 
 use super::prepared::{
-    PreparedMetadataFile, TmpGuard, create_unique_embed_temp, keep_source_mtime,
+    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, handle_identity,
+    keep_source_mtime,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -19,12 +20,13 @@ thread_local! {
     static AFTER_STREAM_WRITE: std::cell::RefCell<Option<StreamWriteHook>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn prepare_metadata_heif(
+pub(super) fn prepare_metadata_heif<'a>(
     path: &Path,
     write: &MetadataWrite,
-    temp_suffix: &str,
+    temp: impl Into<EmbedTemp<'a>>,
     expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
 ) -> Result<PreparedMetadataFile> {
+    let temp = temp.into();
     let _admission = super::prepared::admit_heif_metadata();
 
     // CONTRACT: HEIF_EMBED_REWRITE_REQUIRES_STABLE_INPUT
@@ -84,7 +86,8 @@ pub(super) fn prepare_metadata_heif(
             None
         };
 
-        let (file, tmp_path) = create_unique_embed_temp(path, temp_suffix)?;
+        let (file, tmp_path) = create_embed_temp(path, temp)?;
+        let temp_identity = handle_identity(&file);
         let cleanup_permissions = file
             .metadata()
             .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?
@@ -195,6 +198,7 @@ pub(super) fn prepare_metadata_heif(
             guard,
             expected_input: expected,
             expected_output: rewritten_fingerprint,
+            temp_identity,
         })
     })();
     // Even validation/error paths must report source drift as InputChanged:

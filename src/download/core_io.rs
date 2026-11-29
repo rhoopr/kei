@@ -190,6 +190,32 @@ pub(crate) async fn recover_replacement(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) use super::file::RecordedTemp;
+
+/// Remove the temporary file at `path` only while it is the file kei
+/// recorded: `identity`, where the filesystem gave one, and `size` and
+/// `sha256` (lowercase hex) of the bytes kei wrote. Its folder is synced
+/// after a removal.
+pub(crate) async fn remove_recorded_temp(
+    path: &Path,
+    size: u64,
+    sha256: &str,
+    identity: Option<crate::fs_util::FileIdentity>,
+) -> anyhow::Result<RecordedTemp> {
+    let Some(sha256) = parse_sha256(sha256) else {
+        return Ok(RecordedTemp::Kept("its recorded SHA-256 is malformed"));
+    };
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        super::file::remove_recorded_temp_blocking(
+            &path,
+            ExistingFileFingerprint { size, sha256 },
+            identity,
+        )
+    })
+    .await?
+}
+
 /// SHA-256 and size of a regular file kei is about to adopt or replace.
 pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String)>> {
     match tokio::fs::symlink_metadata(path).await {

@@ -55,8 +55,8 @@ mod xmp_writer;
 pub(super) use embedded::apply_metadata_with_expected_fingerprint;
 pub(super) use embedded::prepare_metadata_with_expected_fingerprint;
 pub(crate) use formats::is_embed_writable_path;
-pub(super) use prepared::PreparedMetadataFile;
-pub(crate) use prepared::is_lasting_refusal;
+pub(crate) use prepared::{EMBED_TEMP_PREFIX, is_lasting_refusal};
+pub(super) use prepared::{EmbedTemp, PreparedMetadataFile, free_embed_temp_path};
 #[allow(
     unused_imports,
     reason = "preserve the existing facade type path in non-test builds"

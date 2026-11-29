@@ -196,12 +196,25 @@ pub(crate) enum Outcome<T> {
 /// A prepared embedded rewrite, not yet published.
 pub(crate) struct PreparedEmbed {
     prepared: super::metadata::PreparedMetadataFile,
+    temp_identity: Option<crate::fs_util::FileIdentity>,
 }
 
 impl PreparedEmbed {
-    /// SHA-256 of the bytes publication installs.
+    /// SHA-256 of the bytes publication installs, which are the bytes of
+    /// the temporary file.
     pub(crate) fn output_sha256(&self) -> String {
         super::core_io::hex(&self.prepared.output_fingerprint().sha256)
+    }
+
+    /// Size of the bytes publication installs.
+    pub(crate) fn output_size(&self) -> u64 {
+        self.prepared.output_fingerprint().size
+    }
+
+    /// The temporary file's identity once it was written, where the
+    /// filesystem gives one.
+    pub(crate) fn temp_identity(&self) -> Option<crate::fs_util::FileIdentity> {
+        self.temp_identity
     }
 
     /// The embedded fields kei owns after publication, as JSON.
@@ -215,21 +228,75 @@ pub(crate) fn embeds_into(settings: &Settings, path: &Path) -> bool {
     settings.embeds() && super::metadata::is_embed_writable_path(path)
 }
 
-/// Plan and prepare an embedded rewrite of `path`, which must still have the
-/// `expected` bytes. `source_sha256` names the bytes kei downloaded, the only
-/// proof that the file holds the untransformed original.
-pub(crate) async fn prepare_embed(
+/// A path beside `path` for an embedded rewrite's temporary file that
+/// nothing is at now. The caller records it before [`prepare_embed`]
+/// creates the file there.
+pub(crate) async fn reserve_embed_temp(
+    settings: &Settings,
+    path: &Path,
+) -> anyhow::Result<std::path::PathBuf> {
+    let path = path.to_path_buf();
+    let suffix = settings.temp_suffix.clone();
+    tokio::task::spawn_blocking(move || super::metadata::free_embed_temp_path(&path, &suffix))
+        .await?
+}
+
+/// An embedded rewrite planned from reading the file only. Preparing it
+/// checks again that the file still has the bytes it was planned against.
+pub(crate) struct PlannedEmbed {
+    write: super::metadata::MetadataWrite,
+    expected: ExistingFileFingerprint,
+}
+
+/// Plan an embedded rewrite of `path`, which must still have the `expected`
+/// bytes, reading it only. `Written` when the rewrite would change the file.
+/// `source_sha256` names the bytes kei downloaded, the only proof that the
+/// file holds the untransformed original.
+pub(crate) async fn plan_embed(
     settings: &Settings,
     path: &Path,
     expected: (u64, [u8; 32]),
     source_sha256: Option<&str>,
     payload: &Payload,
-) -> Outcome<PreparedEmbed> {
+) -> Outcome<PlannedEmbed> {
     let request = embed_request(settings, expected, source_sha256, payload);
     let path = path.to_path_buf();
     let dispatcher = tracing::dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
-        tracing::dispatcher::with_default(&dispatcher, || prepare_embed_blocking(&path, &request))
+        tracing::dispatcher::with_default(&dispatcher, || {
+            match plan_embed_blocking(&path, &request) {
+                Outcome::Written(write) => Outcome::Written(PlannedEmbed {
+                    write,
+                    expected: request.expected,
+                }),
+                Outcome::Unchanged => Outcome::Unchanged,
+                Outcome::Changed => Outcome::Changed,
+                Outcome::Failed => Outcome::Failed,
+                Outcome::Refused => Outcome::Refused,
+            }
+        })
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "Metadata planning task panicked");
+        Outcome::Failed
+    })
+}
+
+/// Prepare a planned rewrite of `path` in a temporary file created at
+/// `temp`.
+pub(crate) async fn prepare_embed(
+    path: &Path,
+    planned: PlannedEmbed,
+    temp: &Path,
+) -> Outcome<PreparedEmbed> {
+    let path = path.to_path_buf();
+    let temp = temp.to_path_buf();
+    let dispatcher = tracing::dispatcher::get_default(Clone::clone);
+    tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&dispatcher, || {
+            prepare_embed_blocking(&path, planned, &temp)
+        })
     })
     .await
     .unwrap_or_else(|error| {
@@ -287,7 +354,6 @@ fn embed_request(
         created_local: payload.created_local,
         flags: settings.embed,
         repair: settings.repair,
-        temp_suffix: settings.temp_suffix.clone(),
     }
 }
 
@@ -298,7 +364,6 @@ struct EmbedRequest {
     created_local: Option<DateTime<FixedOffset>>,
     flags: MetadataFlags,
     repair: CaptureTimestampRepair,
-    temp_suffix: String,
 }
 
 /// The embedded write `request` asks of `path`, from reading it only.
@@ -379,26 +444,18 @@ fn plan_embed_blocking(
     Outcome::Written(write)
 }
 
-fn prepare_embed_blocking(path: &Path, request: &EmbedRequest) -> Outcome<PreparedEmbed> {
-    let write = match plan_embed_blocking(path, request) {
-        Outcome::Written(write) => write,
-        Outcome::Unchanged => return Outcome::Unchanged,
-        Outcome::Changed => return Outcome::Changed,
-        Outcome::Failed => return Outcome::Failed,
-        Outcome::Refused => return Outcome::Refused,
-    };
-    let EmbedRequest {
-        expected,
-        temp_suffix,
-        ..
-    } = request;
-    match super::metadata::prepare_metadata_with_expected_fingerprint(
+fn prepare_embed_blocking(
+    path: &Path,
+    planned: PlannedEmbed,
+    temp: &Path,
+) -> Outcome<PreparedEmbed> {
+    let prepared = match super::metadata::prepare_metadata_with_expected_fingerprint(
         path,
-        &write,
-        temp_suffix,
-        Some(*expected),
+        &planned.write,
+        super::metadata::EmbedTemp::Reserved(temp),
+        Some(planned.expected),
     ) {
-        Ok(prepared) => Outcome::Written(PreparedEmbed { prepared }),
+        Ok(prepared) => prepared,
         Err(error) => {
             crate::support::metadata_error(path, "metadata_prepare", &error, Some(false));
             let disposition = super::file::classify_conditional_publish_error(&error);
@@ -408,15 +465,20 @@ fn prepare_embed_blocking(path: &Path, request: &EmbedRequest) -> Outcome<Prepar
                 retained_paths = ?disposition.retained_paths,
                 "Failed to prepare metadata"
             );
-            if disposition.target_changed {
+            return if disposition.target_changed {
                 Outcome::Changed
             } else if super::metadata::is_lasting_refusal(&error) {
                 Outcome::Refused
             } else {
                 Outcome::Failed
-            }
+            };
         }
-    }
+    };
+    let temp_identity = prepared.temp_identity();
+    Outcome::Written(PreparedEmbed {
+        prepared,
+        temp_identity,
+    })
 }
 
 /// Install a prepared rewrite over `path` while it still has the bytes it
