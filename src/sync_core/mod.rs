@@ -279,7 +279,16 @@ pub(crate) async fn run_cycle(
     // be read: health, the report and a one-time sync's exit status treat
     // it as a cycle kei could not run. No library is listed, so none is
     // caught up. The next cycle checks again.
-    if let Some(problem) = unmounted_folder(state, &config.directory).await? {
+    let problem = match unmounted_folder(state, &config.directory).await? {
+        // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
+        // Every download would fail on a folder kei cannot publish into
+        // without risking an overwrite, so the cycle stops the same way.
+        None if config.transfer == Transfer::All => {
+            crate::download::file::unpublishable_folder(&config.directory).await
+        }
+        problem => problem,
+    };
+    if let Some(problem) = problem {
         tracing::warn!("{problem}");
         let completeness = state.completeness().await?;
         state

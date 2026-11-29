@@ -183,8 +183,29 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         tracing::warn!("{problem}");
     }
 
+    // A folder on a filesystem with neither hard links nor a no-replace
+    // rename, such as exFAT on macOS, would fail every copy. Stop as for an
+    // unmounted folder: before signing in, creating the folder or writing
+    // state. Watch mode warns and each cycle stops the same way.
+    // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
+    let unpublishable =
+        if !config.runtime.dry_run && at_start == crate::sync_core::FolderAtStart::Ready {
+            download::file::unpublishable_folder(&config.download.directory).await
+        } else {
+            None
+        };
+    if let Some(problem) = &unpublishable {
+        if !is_watch_mode {
+            anyhow::bail!(problem.clone());
+        }
+        tracing::warn!("{problem}");
+    }
+
     // Validate download directory is writable before spending time on authentication.
-    if !config.runtime.dry_run && at_start == crate::sync_core::FolderAtStart::Ready {
+    if !config.runtime.dry_run
+        && at_start == crate::sync_core::FolderAtStart::Ready
+        && unpublishable.is_none()
+    {
         crate::fs_util::create_dir_all_durable_async(&config.download.directory)
             .await
             .with_context(|| {

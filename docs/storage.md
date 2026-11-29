@@ -12,8 +12,8 @@ This page says which filesystems kei supports for each, and what kei does to pro
 | Tier | What it covers |
 |------|----------------|
 | Supported | The download folder and the data directory on a local filesystem of the machine running kei: ext4, xfs, btrfs, ZFS, APFS or NTFS. This includes Docker bind mounts of such folders on a Linux host, and kei running in a container on a NAS with its folders on the NAS's own volumes. |
-| Unverified | The download folder on an NFS, SMB/CIFS or FUSE mount (sshfs, rclone, mergerfs and similar), or on another network or cluster filesystem. The download folder on an exFAT or FAT drive. Folders shared from a macOS or Windows host into Docker Desktop, which reach the container through a file-sharing layer such as virtiofs, FUSE or 9p. These may work; nobody has tested them, and the notes below say where they can differ. |
-| Unsupported | The data directory on a network filesystem (NFS, SMB/CIFS and others), a FUSE mount, or a Docker Desktop host share. Two kei processes writing to the same download folder. |
+| Unverified | The download folder on an NFS, SMB/CIFS or FUSE mount (sshfs, rclone, mergerfs and similar), or on another network or cluster filesystem. The download folder on an exFAT or FAT drive on Linux or Windows. Folders shared from a macOS or Windows host into Docker Desktop, which reach the container through a file-sharing layer such as virtiofs, FUSE or 9p. These may work; nobody has tested them, and the notes below say where they can differ. |
+| Unsupported | The data directory on a network filesystem (NFS, SMB/CIFS and others), a FUSE mount, or a Docker Desktop host share. Two kei processes writing to the same download folder. The download folder on an exFAT or FAT drive on macOS, or on any filesystem where kei cannot publish a file without risking replacing one; sync refuses to start there (see [Publishing a download without replacing anything](#publishing-a-download-without-replacing-anything)). |
 
 "Local" is about how the folder is mounted on the machine running kei, not where the disks are. A NAS volume is local to a container running on that NAS. The same volume mounted over NFS or SMB on another computer is a network filesystem there, and so is a Docker bind mount of such a mount.
 
@@ -35,8 +35,10 @@ How the no-replace publish works:
 | Tier | What holds |
 |------|------------|
 | Supported | No existing file is replaced. A crash leaves either the `.kei-tmp` file or the published file, never a partly written final file. |
-| Unverified | NFS supports hard links, so the Linux and macOS fallbacks work there. exFAT and FAT have no hard links. On macOS kei publishes there with `renamex_np`, and the macOS platform tests run the publication, replacement and sync core tests on an exFAT disk image. On Linux where `RENAME_NOREPLACE` is also unavailable, every publish fails and each copy is reported as failed. SMB shares vary by server. Whether a network server enforces "no replace" for clients other than this one is up to the server. |
-| Unsupported | Two kei processes on one download folder can each publish to the same name. The no-replace rule still stops one from overwriting the other, but the second copy then fails or adopts the first's file. |
+| Unverified | NFS supports hard links, so the Linux and macOS fallbacks work there. exFAT and FAT have no hard links; on Linux, kei publishes there with `RENAME_NOREPLACE` where the filesystem driver supports it. SMB shares vary by server. Whether a network server enforces "no replace" for clients other than this one is up to the server. |
+| Unsupported | Two kei processes on one download folder can each publish to the same name. The no-replace rule still stops one from overwriting the other, but the second copy then fails or adopts the first's file. On macOS, exFAT and FAT refuse both `RENAME_EXCL` and hard links, so no copy can be published there. |
+
+Before signing in, and at the start of each cycle, kei publishes an empty test file in the download folder (or, when the folder does not exist yet, in its nearest existing parent) through the same route and removes it. When that publish fails, a one-time sync stops with exit status 1 before signing in, creating the folder or writing state, and in watch mode each cycle stops before reading iCloud and counts against `/healthz`. The message names the filesystem type, says that kei cannot save a file there without risking replacing one, and says what to do: on macOS, format the drive as APFS or Mac OS Extended, or choose a download folder on another disk. The macOS platform tests check this stop on an exFAT disk image.
 
 ### Replacing a copy
 
@@ -90,7 +92,7 @@ kei does not check read-only flags or link counts on saved copies. Replacing a c
 
 ### Permissions and a full disk
 
-Before signing in, kei creates the download folder if needed, syncing each new folder into its parent, writes and removes a `.kei_probe` file in it, and refuses to start with less than 1 GiB free. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
+Before signing in, kei publishes and removes a `.kei-publish-probe-<pid>` test file (see [above](#publishing-a-download-without-replacing-anything)), creates the download folder if needed, syncing each new folder into its parent, writes and removes a `.kei_probe` file in it, and refuses to start with less than 1 GiB free. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
 
 | Tier | What holds |
 |------|------------|

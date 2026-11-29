@@ -107,6 +107,116 @@ pub(in crate::download) async fn publish_part_to_final(
     }
 }
 
+/// What to do about a download folder kei cannot publish into.
+const UNPUBLISHABLE_ADVICE: &str = if cfg!(target_os = "macos") {
+    "Format the drive as APFS or Mac OS Extended, or choose a download folder on another disk."
+} else if cfg!(windows) {
+    "Format the drive as NTFS, or choose a download folder on another disk."
+} else {
+    "Use a drive formatted with ext4, xfs or btrfs, or choose a download folder on another disk."
+};
+
+/// Why kei cannot save copies in `directory` without risking replacing a
+/// file already there, if it cannot. Publishes an empty test file through
+/// the same no-replace route downloads use, in the folder or, when the
+/// folder does not exist yet, in its nearest existing parent, then removes
+/// it. Neither the folder nor anything in it is created. A folder kei cannot
+/// create files in at all is left to the writability check: `None`.
+pub(crate) async fn unpublishable_folder(directory: &Path) -> Option<String> {
+    // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
+    let parent = directory
+        .ancestors()
+        .find(|path| !path.as_os_str().is_empty() && path.is_dir())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = fs::canonicalize(parent).await.ok()?;
+    let name = format!(".kei-publish-probe-{}", std::process::id());
+    let part = parent.join(format!("{name}{}", crate::download::PARTIAL_SUFFIX));
+    let target = parent.join(name);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .await
+        .ok()?;
+    match probe_publish(&part, &target).await {
+        Ok(PublishResult::Published) => {
+            remove_probe(&target).await;
+            None
+        }
+        Ok(PublishResult::DestinationExists) => {
+            remove_probe(&part).await;
+            None
+        }
+        Err(error) => {
+            remove_probe(&part).await;
+            let on = crate::fs_util::filesystem_type(&parent).map_or_else(
+                || "a filesystem".to_owned(),
+                |fstype| format!("a filesystem of type {fstype}"),
+            );
+            Some(format!(
+                "The download folder {} is on {on}, where kei cannot save a file without \
+                 risking replacing one already there: publishing a test file failed \
+                 ({error}). {UNPUBLISHABLE_ADVICE}",
+                directory.display()
+            ))
+        }
+    }
+}
+
+async fn probe_publish(part: &Path, target: &Path) -> std::io::Result<PublishResult> {
+    #[cfg(test)]
+    if refused_for_tests(part) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Operation not supported",
+        ));
+    }
+    publish_part_no_replace(part, target).await
+}
+
+async fn remove_probe(path: &Path) {
+    if let Err(error) = fs::remove_file(path).await {
+        tracing::debug!(path = %path.display(), %error, "Could not remove the publication test file");
+    }
+}
+
+#[cfg(test)]
+static REFUSED_FOR_TESTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Make the publication probe below `directory` fail, as on a filesystem
+/// with neither hard links nor a no-replace rename, until the guard drops.
+#[cfg(test)]
+pub(crate) fn refuse_publication_for_tests(directory: &Path) -> RefusedPublication {
+    let directory = std::fs::canonicalize(directory).unwrap();
+    REFUSED_FOR_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(directory.clone());
+    RefusedPublication(directory)
+}
+
+#[cfg(test)]
+pub(crate) struct RefusedPublication(PathBuf);
+
+#[cfg(test)]
+impl Drop for RefusedPublication {
+    fn drop(&mut self) {
+        REFUSED_FOR_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|directory| directory != &self.0);
+    }
+}
+
+#[cfg(test)]
+fn refused_for_tests(path: &Path) -> bool {
+    REFUSED_FOR_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|directory| path.starts_with(directory))
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
@@ -175,6 +285,39 @@ mod tests {
         assert!(error.downcast_ref::<FinalPathCollision>().is_some());
         assert_eq!(tokio::fs::read(&final_path).await.unwrap(), b"winner");
         assert_eq!(tokio::fs::read(&part).await.unwrap(), b"loser");
+    }
+
+    #[tokio::test]
+    async fn the_publication_probe_leaves_nothing_behind() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(super::unpublishable_folder(dir.path()).await, None);
+        let missing = dir.path().join("photos/2024");
+        assert_eq!(super::unpublishable_folder(&missing).await, None);
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+
+        let refused = super::refuse_publication_for_tests(dir.path());
+        let problem = super::unpublishable_folder(&missing).await.unwrap();
+        assert!(
+            problem.starts_with(&format!(
+                "The download folder {} is on a filesystem",
+                missing.display()
+            )),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("cannot save a file without risking replacing one already there"),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("or choose a download folder on another disk"),
+            "{problem}"
+        );
+        assert!(
+            std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "the probe is removed and no folder is created"
+        );
+        drop(refused);
+        assert_eq!(super::unpublishable_folder(&missing).await, None);
     }
 
     #[tokio::test]
