@@ -69,13 +69,14 @@ function Expect([bool]$Ok, [string]$What) {
     if ($Ok) { Write-Host "ok: $What" } else { Write-Host "FAILED: $What"; $failures.Add($What) }
 }
 function Is-CurrentUser([string]$UserId) {
-    return $UserId -eq $env:USERNAME -or $UserId -eq "$env:USERDOMAIN\$env:USERNAME" -or $UserId -like "*\$env:USERNAME"
+    return $UserId -eq $env:USERNAME -or $UserId -eq "$env:USERDOMAIN\$env:USERNAME"
 }
 
 try {
     $null = . ([scriptblock]::Create($block))
     $task = Get-ScheduledTask -TaskName $CheckTask
     $info = Get-ScheduledTaskInfo -TaskName $CheckTask
+    Write-Host "Current user: $env:USERNAME or $env:USERDOMAIN\$env:USERNAME"
     $task.Triggers | Format-List * | Out-String | Write-Host
     $task.Triggers | ForEach-Object { $_.Repetition } | Format-List Interval, Duration | Out-String | Write-Host
     $task.Settings | Format-List MultipleInstances, ExecutionTimeLimit, StartWhenAvailable,

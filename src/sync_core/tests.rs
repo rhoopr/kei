@@ -7403,16 +7403,31 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_
 #[cfg(windows)]
 struct SubstDrive(char);
 
+/// The name of the folder a [`SubstDrive`] maps, so a mapping left by an
+/// aborted run can be told apart from the user's own.
+#[cfg(windows)]
+const SUBST_FOLDER: &str = "kei-subst-drive";
+
 #[cfg(windows)]
 impl SubstDrive {
-    /// Map the last free letter from D to Z to `folder`.
+    /// Map the last free letter from D to Z to `folder`, which is named
+    /// [`SUBST_FOLDER`]. Mappings an aborted run left to a deleted folder of
+    /// that name are removed first.
     fn map(folder: &Path) -> Self {
-        for letter in ('D'..='Z').rev() {
-            if !Path::new(&format!("{letter}:\\")).exists() && subst(letter, folder.as_os_str()) {
-                return Self(letter);
+        assert!(folder.ends_with(SUBST_FOLDER), "{}", folder.display());
+        let mut mapped = HashSet::new();
+        for (letter, target) in subst_mappings() {
+            if target.ends_with(SUBST_FOLDER) && !target.exists() && subst(letter, "/d".as_ref()) {
+                continue;
             }
+            mapped.insert(letter);
         }
-        panic!("no free drive letter for subst");
+        let free = ('D'..='Z')
+            .rev()
+            .find(|letter| !mapped.contains(letter) && !Path::new(&format!("{letter}:\\")).exists())
+            .expect("a drive letter is free");
+        assert!(subst(free, folder.as_os_str()), "subst maps {free}:");
+        Self(free)
     }
 
     fn root(&self) -> PathBuf {
@@ -7437,6 +7452,22 @@ fn subst(letter: char, arg: &std::ffi::OsStr) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The letters `subst` has mapped, and their folders. It lists each as
+/// `Z:\: => C:\folder`.
+#[cfg(windows)]
+fn subst_mappings() -> Vec<(char, PathBuf)> {
+    let output = std::process::Command::new("subst").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (drive, target) = line.split_once(" => ")?;
+            let letter = drive.chars().next()?.to_ascii_uppercase();
+            Some((letter, PathBuf::from(target.trim())))
+        })
+        .collect()
+}
+
 /// The Windows form of the test above: the download folder is on a drive
 /// letter, and the drive goes away while downloads run and a saved copy on
 /// it is open. `subst` stands in for the removed drive.
@@ -7445,7 +7476,7 @@ fn subst(letter: char, arg: &std::ffi::OsStr) -> bool {
 async fn contract_download_folder_must_hold_saved_copies_a_drive_removed_mid_cycle_is_not_recreated()
  {
     let mut h = Harness::new().await;
-    let backing = h.root.path().join("drive");
+    let backing = h.root.path().join(SUBST_FOLDER);
     std::fs::create_dir(&backing).unwrap();
     let drive = SubstDrive::map(&backing);
     h.photos_at = Some(drive.root().join("photos"));
@@ -7478,11 +7509,13 @@ async fn contract_download_folder_must_hold_saved_copies_a_drive_removed_mid_cyc
     drop(open);
     let problem = report.stopped.clone().expect("the cycle stops");
     assert!(problem.contains("went away during the sync"), "{problem}");
-    assert!(!drive.root().exists(), "the drive is not created again");
+    // The folder behind the drive holds only what the first cycle
+    // published: no new folder, no new copy and no partial file.
+    assert_eq!(entries(&backing), ["photos"]);
+    assert_eq!(entries(&backing.join("photos")), ["2023", "Trip"]);
     assert_eq!(
-        entries(&backing),
-        ["photos"],
-        "nothing is written beside the folder"
+        sorted_files(&backing.join("photos")),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
     );
     let state = h.state().await;
     assert_eq!(
