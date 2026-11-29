@@ -135,27 +135,15 @@ pub(crate) async fn run_import_existing(
         refresh_metadata: false,
     };
     let client = shared_session.read().await.download_client().clone();
-    let report =
-        crate::sync_core::run_cycle(&state, &libraries, &core, &client, &shutdown_token).await?;
-    if let Some(zone) = report
-        .zones
-        .iter()
-        .find(|zone| zone.error.is_some() || !zone.caught_up)
-    {
-        anyhow::bail!(
-            "Could not list {} completely{}; nothing was adopted from the incomplete part. Run import-existing again.",
-            zone.zone,
-            zone.error
-                .as_deref()
-                .map(|error| format!(": {error}"))
-                .unwrap_or_default()
-        );
-    }
-    let listed = state.asset_count().await?;
-    anyhow::ensure!(
-        listed > 0 || args.force_empty,
-        "iCloud returned no photos for the selected libraries. If the library really is empty, rerun with --force-empty."
-    );
+    let (report, granted) = import_cycle(
+        &state,
+        &libraries,
+        &core,
+        &client,
+        &shutdown_token,
+        args.force_empty,
+    )
+    .await?;
 
     let files = state.list_files(&[]).await?;
     let count = |state: &str| {
@@ -172,15 +160,14 @@ pub(crate) async fn run_import_existing(
         println!("  Already recorded:               {}", count("done"));
         println!("  Copies with no local file yet:  {}", count("pending"));
     } else {
-        // Running import-existing hands kei the files sync found in place
-        // on its own, as well as the ones adopted now (#1048).
-        let granted = state.grant_replacement().await?;
         let adopted: u64 = report.zones.iter().map(|zone| zone.drain.adopted).sum();
         println!("Adopted {adopted} existing local files.");
-        if granted > 0 {
+        if granted.copies > 0 {
             println!(
-                "  Found in place by an earlier sync: {granted} (kei now updates them like its own \
-                 copies, while they hold the bytes it recorded)"
+                "  Found in place by an earlier sync: {} (kei now updates them like its own \
+                 copies while they hold the bytes it recorded; {} kept back until now are \
+                 updated by the next sync)",
+                granted.copies, granted.released
             );
         }
         println!(
@@ -199,6 +186,51 @@ pub(crate) async fn run_import_existing(
         }
     }
     Ok(())
+}
+
+/// One import-existing cycle over `libraries`: adopt files at their planned
+/// paths, refuse an incomplete listing or an empty library, then, unless
+/// `core` transfers nothing (a preview), hand kei the selected files an
+/// earlier sync found in place on its own (#1048). Files adopted now are
+/// kei's already.
+pub(crate) async fn import_cycle(
+    state: &crate::sync_core::State,
+    libraries: &[crate::icloud::photos::PhotoLibrary],
+    core: &crate::sync_core::CoreConfig,
+    client: &reqwest::Client,
+    cancel: &tokio_util::sync::CancellationToken,
+    force_empty: bool,
+) -> anyhow::Result<(
+    crate::sync_core::CycleReport,
+    crate::sync_core::state::Granted,
+)> {
+    let report = crate::sync_core::run_cycle(state, libraries, core, client, cancel).await?;
+    if let Some(zone) = report
+        .zones
+        .iter()
+        .find(|zone| zone.error.is_some() || !zone.caught_up)
+    {
+        anyhow::bail!(
+            "Could not list {} completely{}; nothing was adopted from the incomplete part. Run import-existing again.",
+            zone.zone,
+            zone.error
+                .as_deref()
+                .map(|error| format!(": {error}"))
+                .unwrap_or_default()
+        );
+    }
+    let listed = state.asset_count().await?;
+    anyhow::ensure!(
+        listed > 0 || force_empty,
+        "iCloud returned no photos for the selected libraries. If the library really is empty, rerun with --force-empty."
+    );
+    let granted = if core.transfer == crate::sync_core::Transfer::AdoptOnly {
+        let zones = report.zones.iter().map(|zone| zone.zone.clone()).collect();
+        state.grant_replacement(zones).await?
+    } else {
+        crate::sync_core::state::Granted::default()
+    };
+    Ok((report, granted))
 }
 
 /// Remove a preview's scratch state file and its SQLite companions.

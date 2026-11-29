@@ -478,6 +478,7 @@ impl MetricsHandle {
             ("pending", completeness.pending),
             ("failed", completeness.failed),
             ("locally_modified", completeness.modified),
+            ("needs_you", completeness.needs_you),
         ]
         .into_iter()
         .zip(completeness.bytes)
@@ -1117,7 +1118,7 @@ mod tests {
         handle.update_db_stats(
             &crate::sync_core::state::Completeness {
                 done: 1,
-                bytes: [1024, 0, 0, 0],
+                bytes: [1024, 0, 0, 0, 0],
                 ..Default::default()
             },
             1,

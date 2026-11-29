@@ -78,7 +78,7 @@ pub(crate) async fn run_reconcile(
 
 /// Print one copy's fingerprint and, when confirmed, owe it again so the
 /// next sync replaces exactly these bytes.
-async fn inspect(
+pub(crate) async fn inspect(
     state: &crate::sync_core::State,
     directory: &std::path::Path,
     path: &std::path::Path,
@@ -120,9 +120,18 @@ async fn inspect(
         !row.may_replace || row.sha256.as_deref() != Some(sha256.as_str()),
         "File matches its recorded local checksum; no damage to confirm"
     );
+    // Checked before the confirmation is saved, so a failed check cannot
+    // stop the command after it.
+    let read_only = match crate::download::core_io::read_only(&path).await {
+        Ok(read_only) => read_only == Some(true),
+        Err(error) => {
+            tracing::warn!(error = %format!("{error:#}"), "Could not check whether the file is read-only");
+            false
+        }
+    };
     state.confirm_damage(row.id, &sha256).await?;
     println!("Damage confirmed. The next sync replaces this copy if it still has these bytes.");
-    if crate::download::core_io::read_only(&path).await? == Some(true) {
+    if read_only {
         println!(
             "The file is read-only, so kei will not replace it. Make it writable before the next sync."
         );

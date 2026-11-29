@@ -10,7 +10,6 @@ use anyhow::Context;
 use crate::cli;
 use crate::config;
 use crate::download;
-use crate::sync_core::state::FileState;
 
 use super::{LISTING_CAP, print_truncation_tail};
 
@@ -29,8 +28,9 @@ pub(crate) async fn run_verify(
     let directory = super::state_directory(toml, &state)
         .await?
         .context("Set [download].directory in the config file to verify downloaded files.")?;
+    // A copy kept as it was for a hold is a saved file too (#1048).
     let mut targets: Vec<(String, String, Option<String>)> = state
-        .list_files(&[FileState::Done])
+        .saved_or_held()
         .await?
         .into_iter()
         .map(|file| (file.path, file.asset, file.sha256))
