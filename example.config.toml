@@ -116,7 +116,7 @@ libraries = ["primary"]
 # Option: filters.albums
 # Default value: ["all"]
 # Valid values: array of selectors: all, none, album name, !name exclusion, =literal escape
-# Description: Selects user album passes. Albums are looked up only in the libraries [filters].libraries selects.
+# Description: Selects user album passes. Albums are looked up only in the libraries [filters].libraries selects. A photo gets one copy in each selected album it is in. Set ["none"] to keep one copy of each photo in the date folders instead.
 albums = ["all"]
 
 # Option: filters.smart_folders
@@ -159,7 +159,7 @@ live_photo_mov_filename_policy = "suffix"
 # Option: photos.file_match_policy
 # Default value: name-size-dedup-with-suffix
 # Valid values: name-size-dedup-with-suffix, name-id7
-# Description: Controls path matching for import-existing and skip-existing decisions. If you are moving from icloudpd, match your old icloudpd flag; otherwise leave the default. Changing it later affects only new copies; existing files keep their names.
+# Description: Sets how new copies are named. The default keeps the iCloud filename and, when that path is taken, adds the file size, then the asset ID. name-id7 adds the first 7 characters of the encoded asset ID to every filename, as icloudpd does, and starts collisions at the asset ID. import-existing uses the same naming to find files icloudpd saved. It does not decide whether a photo is already backed up. If you are moving from icloudpd, match your old icloudpd flag; otherwise leave the default. Changing it later affects only new copies; existing files keep their names.
 file_match_policy = "name-size-dedup-with-suffix"
 
 # Option: photos.keep_unicode_in_filenames
