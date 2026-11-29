@@ -78,6 +78,32 @@ pub(crate) async fn open(
     Ok(Some(state))
 }
 
+/// Open the account's state file read-only, without upgrading or binding
+/// it. `None` when the account has no state in the current format. Refuses
+/// state bound to another account.
+pub(crate) fn open_read_only(
+    location: &Location,
+    owner: &AccountOwner,
+) -> anyhow::Result<Option<rusqlite::Connection>> {
+    if !location.current.exists() {
+        return Ok(None);
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &location.current,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    let key: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
+        "SELECT value FROM kv WHERE key = ?1",
+        [ACCOUNT_KEY],
+        |row| row.get(0),
+    ))?;
+    if key.as_deref() != Some(owner.key()) {
+        return Err(StateError::AccountOwnerMismatch.into());
+    }
+    Ok(Some(conn))
+}
+
 /// Create state for an account that has none. Refuses existing state.
 pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow::Result<State> {
     anyhow::ensure!(

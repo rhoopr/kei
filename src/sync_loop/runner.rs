@@ -143,9 +143,49 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         anyhow::bail!(message);
     }
 
+    warn_if_network_data_directory(&config.auth.cookie_directory);
+
+    // An existing backup's folder that looks unmounted is not created,
+    // probed or measured here. Each cycle checks it again and stops until it
+    // is back. A new backup's folder is created and checked as before.
+    // State that exists but cannot be read yet is no proof of a new backup:
+    // the folder is left alone and the cycle checks it once the state opens.
+    let at_start = if config.runtime.dry_run {
+        crate::sync_core::FolderAtStart::Ready
+    } else {
+        match crate::sync_core::access::Location::resolve(
+            &config.auth.cookie_directory,
+            &config.auth.username,
+            config.auth.domain.as_str(),
+        )
+        .await
+        {
+            Ok(location) => {
+                crate::sync_core::unmounted_folder_before_start(
+                    location,
+                    state::db::account::AccountOwner::configured(
+                        &config.auth.username,
+                        config.auth.domain.as_str(),
+                    ),
+                    config.download.directory.clone(),
+                )
+                .await
+            }
+            Err(_) => crate::sync_core::FolderAtStart::Unknown,
+        }
+    };
+    if let crate::sync_core::FolderAtStart::Unmounted(problem) = &at_start {
+        // A one-time sync would only stop in its cycle: stop before signing
+        // in, which may ask for a 2FA code. Watch mode waits for the folder.
+        if !is_watch_mode {
+            anyhow::bail!(problem.clone());
+        }
+        tracing::warn!("{problem}");
+    }
+
     // Validate download directory is writable before spending time on authentication.
-    if !config.runtime.dry_run {
-        tokio::fs::create_dir_all(&config.download.directory)
+    if !config.runtime.dry_run && at_start == crate::sync_core::FolderAtStart::Ready {
+        crate::fs_util::create_dir_all_durable_async(&config.download.directory)
             .await
             .with_context(|| {
                 format!(
@@ -316,3 +356,25 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     })
     .await
 }
+
+/// Warn when the data directory, which holds the sync state, is on a network
+/// or FUSE filesystem. kei keeps running.
+fn warn_if_network_data_directory(data_dir: &std::path::Path) {
+    let resolved = data_dir
+        .ancestors()
+        .find_map(|ancestor| std::fs::canonicalize(ancestor).ok());
+    let Some(resolved) = resolved else {
+        return;
+    };
+    if let Some(fstype) = crate::fs_util::network_filesystem(&resolved) {
+        tracing::warn!(
+            data_directory = %data_dir.display(),
+            filesystem = %fstype,
+            "The data directory is on a network or FUSE filesystem ({fstype}), which kei does not \
+             support: its sync state and account lock may not hold there. Move the data \
+             directory to a local disk. See {STORAGE_DOC}"
+        );
+    }
+}
+
+const STORAGE_DOC: &str = "https://github.com/rhoopr/kei/blob/main/docs/storage.md";
