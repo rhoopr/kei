@@ -32,7 +32,10 @@ pub(crate) use reconciliation::RecordedTemp;
 pub(super) use reconciliation::remove_recorded_temp_blocking;
 
 #[cfg(test)]
+pub(crate) use publication::refuse_publication_for_tests;
+#[cfg(test)]
 pub(super) use publication::rename_part_to_final;
+pub(crate) use publication::{FolderPublication, folder_publication};
 #[cfg_attr(
     not(feature = "xmp"),
     allow(

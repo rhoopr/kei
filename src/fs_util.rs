@@ -1158,6 +1158,25 @@ pub(crate) fn network_filesystem(path: &Path) -> Option<String> {
     }
 }
 
+/// The type of the filesystem holding `path`, such as `ext4`, `apfs` or
+/// `exfat`, for messages. `None` where it cannot be read, and on platforms
+/// other than Linux and macOS.
+pub(crate) fn filesystem_type(path: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_mount(path).map(|(fstype, _read_only)| fstype)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_filesystem_type(path)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// The type and read-only flag of the mount holding `path`, from
 /// `/proc/self/mountinfo`. The longest matching mount point wins, and a
 /// later line wins a tie, since a later mount covers an earlier one.

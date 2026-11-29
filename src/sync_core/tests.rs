@@ -7600,6 +7600,84 @@ async fn contract_download_folder_must_hold_saved_copies_an_empty_mount_point_st
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// A download folder on a filesystem with neither hard links nor a
+/// no-replace rename, such as exFAT on macOS, stops the cycle before iCloud
+/// is read: every download would fail, and none may replace a file. Nothing
+/// is written to the folder, and the copies are saved once the folder can
+/// take them. The test runs on the first cycle, after a cycle it stopped,
+/// and when the folder's filesystem changes, as when another drive is
+/// mounted there. The macOS platform tests run the real case on an exFAT
+/// disk image.
+#[tokio::test]
+async fn contract_download_folder_must_publish_without_replacing_stops_the_cycle() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    // A new backup: the folder does not exist yet, so its parent is tested.
+    assert!(!h.photos().exists());
+    let refused = crate::download::file::refuse_publication_for_tests(h.root.path());
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+    let report = h.run().await;
+    let error = report.stopped.clone().unwrap();
+    assert!(
+        error.contains("cannot save a file without risking replacing one already there"),
+        "{error}"
+    );
+    assert_cycle_failed(&report, &error);
+    assert_eq!(h.pages_served(), pages, "iCloud is not read");
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    assert!(!h.photos().exists(), "the folder is not created");
+    let state = h.state().await;
+    assert_eq!(
+        state.last_run().await.unwrap().unwrap().outcome.as_deref(),
+        Some("failed")
+    );
+    state.close().await.unwrap();
+    // A stopped cycle tests again.
+    let report = h.run().await;
+    assert_eq!(report.stopped.as_deref(), Some(error.as_str()));
+
+    drop(refused);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 2);
+    assert_quiet(&h).await;
+
+    // Another drive mounted at the folder that cannot take copies.
+    #[cfg(unix)]
+    {
+        let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+        h.push(m3);
+        h.push(asset("A3", "M3"));
+        let media = media_requests(&h).await;
+        let before = snapshot(&h.photos());
+        let device = crate::fs_util::device_id(&h.photos()).unwrap();
+        crate::fs_util::set_test_device(&h.photos(), Some(device + 1));
+        let refused = crate::download::file::refuse_publication_for_tests(&h.photos());
+        let report = h.run().await;
+        assert_eq!(report.stopped.as_deref(), Some(error.as_str()));
+        assert_cycle_failed(&report, &error);
+        assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+        assert_eq!(snapshot(&h.photos()), before, "nothing is written there");
+        assert_eq!(h.state().await.completeness().await.unwrap().done, 2);
+
+        drop(refused);
+        crate::fs_util::set_test_device(&h.photos(), None);
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 1, "only the new photo");
+        assert_eq!(
+            sorted_files(&h.photos()),
+            [
+                "2023/IMG_0001.JPG",
+                "2023/IMG_0003.JPG",
+                "Trip/IMG_0002.JPG"
+            ]
+        );
+        assert_quiet(&h).await;
+    }
+}
+
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_is_skipped_when_the_folder_setting_changes()
  {
