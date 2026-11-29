@@ -58,7 +58,7 @@ log_level = "info"
 domain = "com"
 
 # Plaintext [auth].password is not a supported config option. Use kei password set,
-# auth.password_file, auth.password_command, or ICLOUD_PASSWORD for automation.
+# or for unattended runs auth.password_file or auth.password_command.
 
 [download]
 # Option: download.directory
