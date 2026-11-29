@@ -233,8 +233,6 @@ fn namespace(username: &str) -> String {
 }
 
 struct Fixture {
-    /// Temporary files the killed run left, with their bytes then.
-    leftovers: Mutex<BTreeMap<String, Vec<u8>>>,
     _root: tempfile::TempDir,
     data: PathBuf,
     photos_dir: PathBuf,
@@ -291,7 +289,6 @@ impl Fixture {
         )
         .unwrap();
         let fixture = Self {
-            leftovers: Mutex::default(),
             marker: root.path().join("kill-point-reached"),
             _root: root,
             data,
@@ -396,11 +393,6 @@ impl Fixture {
         let status = child.wait().unwrap();
         assert!(!status.success(), "kei was killed at {point}");
         std::fs::remove_file(&self.marker).unwrap();
-        *self.leftovers.lock().unwrap() = self
-            .files()
-            .into_iter()
-            .filter(|(path, _)| is_temporary(path))
-            .collect();
     }
 
     fn state(&self) -> Connection {
@@ -408,12 +400,13 @@ impl Fixture {
         Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
     }
 
-    /// Every copy row: path, state, recorded SHA-256 and pending receipt.
+    /// Every copy row: path, state, recorded SHA-256, pending receipt and
+    /// temporary-file receipt.
     fn rows(&self) -> Vec<Row> {
         let conn = self.state();
         let mut statement = conn
             .prepare(
-                "SELECT path, state, sha256, pending_sha, meta_hash FROM files
+                "SELECT path, state, sha256, pending_sha, meta_hash, meta_temp FROM files
                  WHERE wanted = 1 ORDER BY path",
             )
             .unwrap();
@@ -425,6 +418,7 @@ impl Fixture {
                     sha256: row.get(2)?,
                     pending_sha: row.get(3)?,
                     meta_hash: row.get(4)?,
+                    meta_temp: row.get(5)?,
                 })
             })
             .unwrap()
@@ -456,32 +450,17 @@ impl Fixture {
 
     /// After a normal run: every wanted row is saved, its file holds the bytes
     /// the row records, no receipt is left and nothing else is in the download
-    /// folder. The one exception is a metadata rewrite's temporary file the
-    /// killed run left: kei never deletes or reuses it (no orphan sweep
-    /// matches it, and the next run writes its own), so it stays unchanged
-    /// for the user to remove. A download's temporary file is taken up again
-    /// and is gone once its copy is saved.
+    /// folder. A download's temporary file is taken up again and is gone once
+    /// its copy is saved; a metadata rewrite's temporary file the killed run
+    /// left is removed from its receipt.
     fn assert_settled(&self) -> BTreeMap<String, Vec<u8>> {
-        let mut files = self.files();
-        for (path, bytes) in self.leftovers.lock().unwrap().iter() {
-            if path
-                .rsplit('/')
-                .next()
-                .unwrap()
-                .starts_with(".kei-metadata-")
-            {
-                assert_eq!(
-                    files.remove(path).as_ref(),
-                    Some(bytes),
-                    "{path} is left alone"
-                );
-            }
-        }
+        let files = self.files();
         let rows = self.rows();
         assert_eq!(rows.len(), self.fake.photos.len(), "{rows:?}");
         for row in &rows {
             assert_eq!(row.state, "done", "{row:?}");
             assert_eq!(row.pending_sha, None, "{row:?}");
+            assert_eq!(row.meta_temp, None, "{row:?}");
             let bytes = files
                 .get(&row.path)
                 .unwrap_or_else(|| panic!("{} is recorded but missing", row.path));
@@ -546,6 +525,7 @@ struct Row {
     sha256: Option<String>,
     pending_sha: Option<String>,
     meta_hash: Option<String>,
+    meta_temp: Option<String>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -664,8 +644,9 @@ async fn contract_restart_resumes_owed_work_killed_after_publication_keeps_and_r
 }
 
 /// Killed after the metadata receipt was written, before the rewrite was
-/// published: the copy keeps kei's downloaded bytes, the next run writes the
-/// metadata once and records it, and nothing is taken for a local edit.
+/// published: the copy keeps kei's downloaded bytes, the next run removes
+/// the full-size temporary file the killed run prepared, writes the metadata
+/// once and records it, and nothing is taken for a local edit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_metadata_completes_after_restart_killed_after_a_metadata_receipt() {
     let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
@@ -677,17 +658,34 @@ async fn contract_metadata_completes_after_restart_killed_after_a_metadata_recei
         assert_eq!(rows[0].state, "done");
         assert_eq!(rows[0].sha256, Some(sha256_hex(&downloaded)));
         assert!(rows[0].pending_sha.is_some(), "the receipt is recorded");
-        let media: Vec<Vec<u8>> = fixture
+        let (media, temporary): (Vec<_>, Vec<_>) = fixture
             .files()
             .into_iter()
-            .filter(|(path, _)| !is_temporary(path))
-            .map(|(_, bytes)| bytes)
-            .collect();
+            .partition(|(path, _)| !is_temporary(path));
+        let media: Vec<Vec<u8>> = media.into_iter().map(|(_, bytes)| bytes).collect();
         assert_eq!(
             media,
             std::slice::from_ref(&downloaded),
             "the media is not rewritten yet"
         );
+        // The prepared rewrite, a full-size copy, is beside the photo, and
+        // the row recorded it with the bytes kei wrote.
+        assert_eq!(temporary.len(), 1, "{temporary:?}");
+        let (temp_path, temp_bytes) = &temporary[0];
+        assert!(
+            temp_path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .starts_with(".kei-metadata-"),
+            "{temp_path}"
+        );
+        assert!(!temp_bytes.is_empty() && temp_bytes != &downloaded);
+        assert_eq!(rows[0].pending_sha, Some(sha256_hex(temp_bytes)));
+        let receipt: Value = serde_json::from_str(rows[0].meta_temp.as_deref().unwrap()).unwrap();
+        assert_eq!(receipt["path"], json!(temp_path));
+        assert_eq!(receipt["written"]["sha256"], json!(sha256_hex(temp_bytes)));
+        assert_eq!(receipt["written"]["size"], json!(temp_bytes.len()));
 
         let media_before = fixture.media_requests();
         fixture.sync();
@@ -697,6 +695,10 @@ async fn contract_metadata_completes_after_restart_killed_after_a_metadata_recei
             "nothing is downloaded again"
         );
         let settled = fixture.assert_settled();
+        assert!(
+            !fixture.photos_dir.join(temp_path).exists(),
+            "the killed run's temporary file is removed"
+        );
         let written = settled.values().next().unwrap();
         assert_ne!(written, &downloaded, "the rating was embedded");
         assert!(fixture.rows()[0].meta_hash.is_some());

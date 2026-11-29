@@ -2,7 +2,8 @@
 
 use super::formats::native_file_type;
 use super::prepared::{
-    PreparedMetadataFile, TmpGuard, create_unique_embed_temp, fingerprint_bytes, keep_source_mtime,
+    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, fingerprint_bytes,
+    keep_source_mtime,
 };
 use super::values::MetadataWrite;
 use anyhow::{Context, Result};
@@ -12,10 +13,10 @@ use little_exif::metadata::Metadata;
 use little_exif::rational::uR64;
 use std::path::Path;
 
-pub(super) fn prepare_metadata_native(
+pub(super) fn prepare_metadata_native<'a>(
     path: &Path,
     write: &MetadataWrite,
-    temp_suffix: &str,
+    temp: impl Into<EmbedTemp<'a>>,
     expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
 ) -> Result<PreparedMetadataFile> {
     if write.orientation.is_some() {
@@ -189,7 +190,7 @@ pub(super) fn prepare_metadata_native(
         .write_to_vec(&mut output, file_type)
         .with_context(|| format!("Could not write native EXIF into {}", path.display()))?;
     let output_fingerprint = fingerprint_bytes(&output)?;
-    let (file, tmp_path) = create_unique_embed_temp(path, temp_suffix)?;
+    let (file, tmp_path) = create_embed_temp(path, temp.into())?;
     let cleanup_permissions = file
         .metadata()
         .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?

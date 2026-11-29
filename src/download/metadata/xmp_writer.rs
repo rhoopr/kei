@@ -4,7 +4,7 @@ use super::movie_layout::{
     is_movie_file, validate_movie_metadata_layout, validate_movie_rewrite_preserves_media,
 };
 use super::prepared::{
-    PreparedMetadataFile, TmpGuard, copy_fingerprinted, create_unique_embed_temp,
+    EmbedTemp, PreparedMetadataFile, TmpGuard, copy_fingerprinted, create_embed_temp,
     keep_source_mtime, lasting_unless_io,
 };
 use super::values::MetadataWrite;
@@ -60,15 +60,15 @@ fn run_after_toolkit_write(destination: &Path, temp: &Path) {
     }
 }
 
-pub(super) fn prepare_metadata_xmp_toolkit(
+pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     path: &Path,
     write: &MetadataWrite,
-    temp_suffix: &str,
+    temp: impl Into<EmbedTemp<'a>>,
     expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
 ) -> Result<PreparedMetadataFile> {
     ensure_initialized();
 
-    let (mut file, tmp_path) = create_unique_embed_temp(path, temp_suffix)?;
+    let (mut file, tmp_path) = create_embed_temp(path, temp.into())?;
     let cleanup_permissions = file
         .metadata()
         .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?

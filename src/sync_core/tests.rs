@@ -4692,6 +4692,206 @@ mod metadata_pass {
         assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), saved);
     }
 
+    /// Where a run killed mid-rewrite of `2023/IMG_0001.JPG` left its
+    /// temporary file, relative to the download folder.
+    const KILLED_TEMP: &str = "2023/.kei-metadata-999-0.kei-part";
+
+    /// One photo, downloaded with no metadata written.
+    async fn downloaded_photo(h: &Harness) {
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+    }
+
+    /// What a run killed after preparing an embedded rewrite of the photo
+    /// left: the temporary file beside it holding `bytes`, and the receipts
+    /// the row recorded for it, as `set_pending_embed` writes them.
+    async fn killed_after_preparing(h: &Harness, bytes: &[u8]) -> PathBuf {
+        let temp = h.photos().join(KILLED_TEMP);
+        std::fs::write(&temp, bytes).unwrap();
+        let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
+        let receipt = json!({
+            "path": KILLED_TEMP,
+            "written": {"size": bytes.len(), "sha256": sha256_hex(bytes), "identity": identity},
+        });
+        let state = h.state().await;
+        let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+        state
+            .set_pending_embed(row.id, &sha256_hex(bytes), "{}".into(), receipt.to_string())
+            .await
+            .unwrap();
+        temp
+    }
+
+    fn prepared() -> Vec<u8> {
+        [small_jpeg(), b"prepared by a killed run".to_vec()].concat()
+    }
+
+    async fn temp_receipt(h: &Harness) -> Option<String> {
+        super::row_at(h, "2023/IMG_0001.JPG").await.meta_temp
+    }
+
+    /// The rating is embedded and recorded as kei's bytes, with no receipt
+    /// left, and a repeat cycle changes nothing on disk.
+    async fn assert_written_then_quiet(h: &Harness, report: &CycleReport) {
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.modified, 0, "{report:?}");
+        let written = h.file("2023/IMG_0001.JPG").unwrap();
+        assert_ne!(written, small_jpeg(), "the rating was embedded");
+        let row = super::row_at(h, "2023/IMG_0001.JPG").await;
+        assert_eq!(row.sha256, Some(sha256_hex(&written)));
+        assert_eq!((row.pending_sha, row.meta_temp), (None, None));
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(snapshot(&h.photos()), before);
+        assert_eq!(temp_receipt(h).await, None);
+    }
+
+    /// #1048: a run killed between preparing an embedded rewrite and
+    /// publishing it left a full-size copy beside the photo. The next sync
+    /// proves it is the file kei recorded, removes it, then writes the
+    /// metadata once.
+    #[tokio::test]
+    async fn contract_temp_file_delete_requires_durable_ownership_a_recorded_temporary_file_is_removed()
+     {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = killed_after_preparing(&h, &prepared()).await;
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        let report = h.run().await;
+        assert!(!temp.exists(), "the recorded temporary file is removed");
+        assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+        assert_written_then_quiet(&h, &report).await;
+    }
+
+    /// #1048: whatever else is at the recorded path is kept as it is: another
+    /// file with the bytes kei wrote, or kei's file with other bytes. The
+    /// receipt is forgotten and the metadata is still written.
+    #[tokio::test]
+    async fn contract_temp_file_delete_requires_durable_ownership_another_file_at_the_recorded_path_is_kept()
+     {
+        fn another_file(temp: &Path) {
+            let other = temp.with_file_name("other");
+            std::fs::write(&other, prepared()).unwrap();
+            std::fs::rename(&other, temp).unwrap();
+        }
+        fn changed_bytes(temp: &Path) {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new().append(true).open(temp).unwrap();
+            file.write_all(b" and edited").unwrap();
+        }
+        for change in [another_file as fn(&Path), changed_bytes] {
+            let h = Harness::new().await;
+            downloaded_photo(&h).await;
+            let temp = killed_after_preparing(&h, &prepared()).await;
+            change(&temp);
+            let kept = std::fs::read(&temp).unwrap();
+
+            *h.tweak.lock().unwrap() = Some(rating);
+            let report = h.run().await;
+            assert_eq!(
+                std::fs::read(&temp).unwrap(),
+                kept,
+                "the file is left alone"
+            );
+            assert_eq!(
+                sorted_files(&h.photos()),
+                ["2023/.kei-metadata-999-0.kei-part", "2023/IMG_0001.JPG"]
+            );
+            assert_written_then_quiet(&h, &report).await;
+            assert_eq!(std::fs::read(&temp).unwrap(), kept);
+        }
+    }
+
+    /// #1048: a recorded temporary file that is already gone is forgotten.
+    #[tokio::test]
+    async fn contract_temp_file_delete_requires_durable_ownership_a_missing_temporary_file_is_forgotten()
+     {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = killed_after_preparing(&h, &prepared()).await;
+        std::fs::remove_file(&temp).unwrap();
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        let report = h.run().await;
+        assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+        assert_written_then_quiet(&h, &report).await;
+    }
+
+    /// #1048: the receipt survives restarts that do not visit the copy, and
+    /// the first visit after them removes the file.
+    #[tokio::test]
+    async fn contract_temp_file_delete_requires_durable_ownership_survives_a_restart_without_metadata()
+     {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = killed_after_preparing(&h, &prepared()).await;
+
+        // Metadata is off for this run, so nothing visits the copy.
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(std::fs::read(&temp).unwrap(), prepared());
+        assert!(temp_receipt(&h).await.is_some(), "the receipt is kept");
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        let report = h.run().await;
+        assert!(!temp.exists(), "the recorded temporary file is removed");
+        assert_written_then_quiet(&h, &report).await;
+    }
+
+    /// #1048: kei records the temporary file before creating it but its bytes
+    /// only once they are written. A file it stopped while writing cannot be
+    /// proven to be kei's, so it is kept.
+    #[tokio::test]
+    async fn contract_temp_file_delete_requires_durable_ownership_a_file_kei_stopped_writing_is_kept()
+     {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = h.photos().join(KILLED_TEMP);
+        std::fs::write(&temp, prepared()).unwrap();
+        let state = h.state().await;
+        let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+        state
+            .set_meta_temp(row.id, Some(json!({"path": KILLED_TEMP}).to_string()))
+            .await
+            .unwrap();
+        drop(state);
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        let report = h.run().await;
+        assert_eq!(std::fs::read(&temp).unwrap(), prepared(), "kept");
+        assert_written_then_quiet(&h, &report).await;
+    }
+
+    /// #1048: a new iCloud version replacing the copy settles the receipt
+    /// too, where the copy's interrupted replacements are settled, without
+    /// the metadata pass.
+    #[tokio::test]
+    async fn contract_temp_file_delete_requires_durable_ownership_a_new_version_removes_the_recorded_file()
+     {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = killed_after_preparing(&h, &prepared()).await;
+        super::new_version_of_the_first_photo(&h).await;
+
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 1, "{report:?}");
+        assert!(!temp.exists(), "the recorded temporary file is removed");
+        assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+        assert_eq!(temp_receipt(&h).await, None);
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
     fn rating_and_sidecar(config: &mut CoreConfig) {
         config.metadata = Some(Settings {
             embed: MetadataFlags::RATING | MetadataFlags::CAPTURE_DATE,

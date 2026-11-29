@@ -8,7 +8,7 @@ use super::formats::is_heif_file;
 use super::heif_writer::prepare_metadata_heif;
 #[cfg(not(feature = "xmp"))]
 use super::native_writer::prepare_metadata_native;
-use super::prepared::PreparedMetadataFile;
+use super::prepared::{EmbedTemp, PreparedMetadataFile};
 use super::values::MetadataWrite;
 #[cfg(feature = "xmp")]
 use super::xmp_writer::prepare_metadata_xmp_toolkit;
@@ -55,15 +55,20 @@ pub(in crate::download) fn apply_metadata_with_expected_fingerprint(
     if !is_embed_writable_path(path) {
         return Ok(None);
     }
-    prepare_metadata_with_expected_fingerprint(path, write, temp_suffix, expected_fingerprint)?
-        .publish(path)
-        .map(Some)
+    prepare_metadata_with_expected_fingerprint(
+        path,
+        write,
+        temp_suffix.into(),
+        expected_fingerprint,
+    )?
+    .publish(path)
+    .map(Some)
 }
 
 pub(in crate::download) fn prepare_metadata_with_expected_fingerprint(
     path: &Path,
     write: &MetadataWrite,
-    temp_suffix: &str,
+    temp: EmbedTemp<'_>,
     expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
 ) -> Result<PreparedMetadataFile> {
     #[cfg(target_os = "linux")]
@@ -76,7 +81,7 @@ pub(in crate::download) fn prepare_metadata_with_expected_fingerprint(
                 "operation": "prepare", "backend": "native_exif", "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             }),
         );
-        prepare_metadata_native(path, write, temp_suffix, expected_fingerprint)
+        prepare_metadata_native(path, write, temp, expected_fingerprint)
     }
     #[cfg(feature = "xmp")]
     let is_heif = if let Some(expected) = expected_fingerprint {
@@ -114,13 +119,13 @@ pub(in crate::download) fn prepare_metadata_with_expected_fingerprint(
             "support_metadata_v1",
             serde_json::json!({"operation": "prepare", "backend": "heif", "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.'))}),
         );
-        prepare_metadata_heif(path, write, temp_suffix, expected_fingerprint)
+        prepare_metadata_heif(path, write, temp, expected_fingerprint)
     } else {
         crate::support::observe(
             "support_metadata_v1",
             serde_json::json!({"operation": "prepare", "backend": "xmp", "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.'))}),
         );
-        prepare_metadata_xmp_toolkit(path, write, temp_suffix, expected_fingerprint)
+        prepare_metadata_xmp_toolkit(path, write, temp, expected_fingerprint)
     }
 }
 

@@ -46,18 +46,90 @@ pub(super) fn fingerprint_bytes(
     })
 }
 
+/// How every embedded rewrite's temporary file name starts.
+pub(crate) const EMBED_TEMP_PREFIX: &str = ".kei-metadata-";
+
 fn embed_temp_path(path: &Path, temp_suffix: &str, sequence: u64) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     parent.join(format!(
-        ".kei-metadata-{}-{sequence}{temp_suffix}",
+        "{EMBED_TEMP_PREFIX}{}-{sequence}{temp_suffix}",
         std::process::id()
     ))
 }
 
-pub(super) fn create_unique_embed_temp(
+/// Where an embedded rewrite's temporary file is created.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::download) enum EmbedTemp<'a> {
+    /// The next free `.kei-metadata-<pid>-<n><suffix>` beside the media.
+    Unique(&'a str),
+    /// Exactly this path beside the media, from [`free_embed_temp_path`]. The
+    /// metadata pass records it before the file is created.
+    Reserved(&'a Path),
+}
+
+impl<'a> From<&'a str> for EmbedTemp<'a> {
+    fn from(suffix: &'a str) -> Self {
+        Self::Unique(suffix)
+    }
+}
+
+/// A temporary-file path beside `path` that nothing is at now, for
+/// [`EmbedTemp::Reserved`].
+pub(in crate::download) fn free_embed_temp_path(path: &Path, temp_suffix: &str) -> Result<PathBuf> {
+    loop {
+        let candidate = embed_temp_path(
+            path,
+            temp_suffix,
+            EMBED_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        );
+        match std::fs::symlink_metadata(&candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Ok(_) => {}
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "Could not check temporary embedded metadata path {}",
+                        candidate.display()
+                    )
+                });
+            }
+        }
+    }
+}
+
+/// Create the temporary file `temp` names beside `path`, never opening an
+/// existing entry.
+pub(super) fn create_embed_temp(
     path: &Path,
-    temp_suffix: &str,
+    temp: EmbedTemp<'_>,
 ) -> Result<(std::fs::File, PathBuf)> {
+    match temp {
+        EmbedTemp::Unique(temp_suffix) => create_unique_embed_temp(path, temp_suffix),
+        EmbedTemp::Reserved(reserved) => {
+            let parent = |path: &Path| path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
+            anyhow::ensure!(
+                parent(reserved) == parent(path),
+                "Temporary embedded metadata file {} is not beside {}",
+                reserved.display(),
+                path.display()
+            );
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(reserved)
+                .with_context(|| {
+                    format!(
+                        "Could not create temporary embedded metadata file {}",
+                        reserved.display()
+                    )
+                })?;
+            Ok((file, reserved.to_path_buf()))
+        }
+    }
+}
+
+fn create_unique_embed_temp(path: &Path, temp_suffix: &str) -> Result<(std::fs::File, PathBuf)> {
     create_unique_embed_temp_with_sequence(path, temp_suffix, || {
         EMBED_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     })
@@ -154,6 +226,29 @@ impl PreparedMetadataFile {
         &self,
     ) -> crate::download::file::ExistingFileFingerprint {
         self.expected_output
+    }
+
+    /// The temporary file's identity now, without following a link, or
+    /// `None` where the filesystem gives none.
+    pub(in crate::download) fn temp_identity(
+        &self,
+    ) -> Result<Option<crate::fs_util::FileIdentity>> {
+        let path = &self.guard.path;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let file = crate::fs_util::ConfinedPath::open(
+            parent,
+            path,
+            crate::fs_util::ConfinedParents::Existing,
+        )
+        .and_then(|confined| confined.open_regular())
+        .with_context(|| format!("Could not open {}", path.display()))?;
+        match crate::fs_util::file_identity(&file) {
+            Ok(identity) => Ok(Some(identity)),
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+            Err(error) => {
+                Err(error).with_context(|| format!("Could not identify {}", path.display()))
+            }
+        }
     }
 
     pub(in crate::download) fn publish(

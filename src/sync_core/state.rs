@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::download::paths;
 use crate::icloud::photos::feed::Observation;
 
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS kv (
@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS smart_members (
 /// `held` says why kei last kept the copy as it was instead. `path_key` is
 /// the path's [`paths::path_key`], which new paths are compared by; two
 /// rows may share one, since paths already chosen never move.
+/// `meta_temp` (schema 7) is the receipt for the temporary file an embedded
+/// metadata rewrite writes beside the copy, recorded before it is created.
 const FILES_TABLE: &str = "
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -115,6 +117,7 @@ CREATE TABLE IF NOT EXISTS files (
     may_replace INTEGER NOT NULL DEFAULT 1,
     held TEXT CHECK (held IN ('not_written', 'read_only')),
     path_key TEXT NOT NULL DEFAULT '',
+    meta_temp TEXT,
     UNIQUE (zone, asset, rendition, album, slot)
 ) STRICT;
 ";
@@ -267,6 +270,8 @@ pub(crate) struct FileRow {
     pub(crate) wanted: bool,
     /// kei may replace or rewrite this copy in place.
     pub(crate) may_replace: bool,
+    /// Receipt for a metadata rewrite's temporary file beside this copy.
+    pub(crate) meta_temp: Option<String>,
 }
 
 /// A saved copy whose metadata the metadata pass checks.
@@ -289,6 +294,8 @@ pub(crate) struct MetadataRow {
     pub(crate) albums: Vec<String>,
     /// kei may rewrite this copy in place.
     pub(crate) may_replace: bool,
+    /// Receipt for a metadata rewrite's temporary file beside this copy.
+    pub(crate) meta_temp: Option<String>,
 }
 
 /// A copy the planner wants for one asset.
@@ -631,6 +638,12 @@ impl State {
                     "ALTER TABLE {table} ADD COLUMN path_key TEXT NOT NULL DEFAULT ''"
                 ))?;
             }
+        }
+        if !has_column(&conn, "files", "meta_temp")? {
+            // Schema 7 records an embedded rewrite's temporary file before
+            // kei creates it, so a later run can remove it once it proves
+            // the file is still the one kei wrote (#1048).
+            conn.execute_batch("ALTER TABLE files ADD COLUMN meta_temp TEXT")?;
         }
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS files_by_path_key ON files (path_key);
@@ -2400,6 +2413,46 @@ impl State {
         .await
     }
 
+    /// Record the receipt for a metadata rewrite's temporary file beside
+    /// this copy, or forget it with `None`. A receipt is written before
+    /// the file is created and forgotten once the file is gone or proven
+    /// not to be kei's.
+    pub(crate) async fn set_meta_temp(
+        &self,
+        id: i64,
+        receipt: Option<String>,
+    ) -> anyhow::Result<()> {
+        self.with(move |conn| {
+            conn.execute(
+                "UPDATE files SET meta_temp = ?2 WHERE id = ?1",
+                params![id, receipt],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// [`Self::set_pending`] for a prepared embedded rewrite, recording in
+    /// the same transaction what kei wrote into its temporary file.
+    pub(crate) async fn set_pending_embed(
+        &self,
+        id: i64,
+        sha256: &str,
+        fields: String,
+        receipt: String,
+    ) -> anyhow::Result<()> {
+        let sha256 = sha256.to_owned();
+        self.with(move |conn| {
+            conn.execute(
+                "UPDATE files SET pending_sha = ?2, pending_fields = ?3, meta_temp = ?4
+                 WHERE id = ?1",
+                params![id, sha256, fields, receipt],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// The file holds the bytes kei was publishing when it stopped: take
     /// them as the copy's recorded bytes.
     pub(crate) async fn accept_pending(&self, id: i64) -> anyhow::Result<()> {
@@ -2433,7 +2486,7 @@ impl State {
         self.with(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT f.id, f.asset, f.rendition, f.path, f.sha256, f.pending_sha, f.source_sha,
-                        f.meta_hash, f.meta_fields, a.body, m.body, f.may_replace
+                        f.meta_hash, f.meta_fields, a.body, m.body, f.may_replace, f.meta_temp
                  FROM files f
                  JOIN assets a ON a.zone = f.zone AND a.name = f.asset
                  LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
@@ -2457,6 +2510,7 @@ impl State {
                         master_body: row.get(10)?,
                         albums: Vec::new(),
                         may_replace: row.get::<_, i64>(11)? != 0,
+                        meta_temp: row.get(12)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2576,7 +2630,7 @@ impl State {
     }
 }
 
-const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted, may_replace FROM files";
+const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted, may_replace, meta_temp FROM files";
 
 fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>> {
     let state: String = row.get(9)?;
@@ -2598,6 +2652,7 @@ fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>
             slot: row.get(12)?,
             wanted: row.get::<_, i64>(13)? != 0,
             may_replace: row.get::<_, i64>(14)? != 0,
+            meta_temp: row.get(15)?,
         })
     })())
 }
@@ -3303,7 +3358,7 @@ mod tests {
         // Schema 5 records whether kei may replace a copy (#1048); a build
         // that ignored it could replace a file the user has not handed over,
         // so earlier builds refuse the file. Schema 6 adds path keys.
-        assert_eq!(version, 6);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(state.forget_leftovers().await.unwrap(), 1);
         assert!(state.list_leftovers().await.unwrap().is_empty());
     }
@@ -3362,7 +3417,7 @@ mod tests {
             .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
             .await
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, SCHEMA_VERSION);
         assert!(
             state
                 .file_at("found.jpg")
@@ -3466,9 +3521,51 @@ mod tests {
             .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
             .await
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, SCHEMA_VERSION);
         assert!(state.file_at("2023/img_0001.jpg").await.unwrap().is_some());
         assert_eq!(unkeyed(&state).await, 0);
+    }
+
+    /// #1048: a schema 6 file gains an empty temporary-file receipt on every
+    /// copy, keeps its rows as they were, and opens again unchanged.
+    #[tokio::test]
+    async fn a_schema_six_state_gains_temporary_file_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../../tests/data/sync-schema-6.sql"))
+            .unwrap();
+        // A saved copy with a metadata receipt, as schema 6 recorded one.
+        conn.execute_batch(
+            "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256,
+                 state, pending_sha, pending_fields, source_sha, meta_dirty, path_key)
+             VALUES ('Z', 'A1', 'original', '', '2023/IMG_0001.JPG', 1, 'c1', 'aa', 'done',
+                 'bb', '{}', 'aa', 1, '2023/img_0001.jpg');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let state = State::open(&path).await.unwrap();
+        let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+        assert_eq!(row.state, FileState::Done);
+        assert_eq!(row.sha256.as_deref(), Some("aa"));
+        assert_eq!(row.pending_sha.as_deref(), Some("bb"));
+        assert_eq!(row.meta_temp, None);
+        state
+            .set_meta_temp(row.id, Some("{\"path\":\"x\"}".into()))
+            .await
+            .unwrap();
+        drop(state);
+
+        let state = State::open(&path).await.unwrap();
+        let version: i64 = state
+            .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(version, 7);
+        let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+        assert_eq!(row.meta_temp.as_deref(), Some("{\"path\":\"x\"}"));
+        assert_eq!(row.pending_sha.as_deref(), Some("bb"));
     }
 
     /// #1048: keys stored by another version of the key function are all
