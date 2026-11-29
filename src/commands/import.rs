@@ -137,19 +137,36 @@ pub(crate) async fn run_import_existing(
     let client = shared_session.read().await.download_client().clone();
     let report =
         crate::sync_core::run_cycle(&state, &libraries, &core, &client, &shutdown_token).await?;
-    if let Some(zone) = report
-        .zones
-        .iter()
-        .find(|zone| zone.error.is_some() || !zone.caught_up)
-    {
-        anyhow::bail!(
-            "Could not list {} completely{}; nothing was adopted from the incomplete part. Run import-existing again.",
-            zone.zone,
-            zone.error
-                .as_deref()
-                .map(|error| format!(": {error}"))
-                .unwrap_or_default()
-        );
+    let failure = if let Some(problem) = &report.stopped {
+        Some(problem.clone())
+    } else {
+        report
+            .zones
+            .iter()
+            .find(|zone| zone.error.is_some() || !zone.caught_up)
+            .map(|zone| {
+                format!(
+                    "Could not list {} completely{}; nothing was adopted from the incomplete part. Run import-existing again.",
+                    zone.zone,
+                    zone.error
+                        .as_deref()
+                        .map(|error| format!(": {error}"))
+                        .unwrap_or_default()
+                )
+            })
+    };
+    if let Some(failure) = failure {
+        // Close the state, and remove a preview's scratch copy, first. The
+        // failure is what to report, whatever the cleanup does.
+        if let Err(error) = state.close().await {
+            tracing::warn!(error = %format!("{error:#}"), "Could not close the sync state");
+        }
+        if let Some(scratch) = &scratch
+            && let Err(error) = remove_scratch(scratch).await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "Could not remove the preview copy of the sync state");
+        }
+        anyhow::bail!(failure);
     }
     let listed = state.asset_count().await?;
     anyhow::ensure!(

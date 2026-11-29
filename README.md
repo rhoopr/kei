@@ -13,7 +13,7 @@
   <a href="https://ghcr.io/rhoopr/kei"><img src="https://img.shields.io/badge/ghcr.io-kei-blue?logo=docker" alt="Docker"></a>
   <a href="https://ghcr.io/rhoopr/kei"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgithub.com%2Fipitio%2Fbackage%2Fraw%2Findex%2Frhoopr%2Fkei%2Fkei.json&query=%24.downloads&logo=docker&label=pulls" alt="Pulls"></a></p>
 
-kei is a command-line tool that backs up iCloud Photos to folders you control. Use it on your computer, server or NAS for a one-time backup or regular automatic syncs.
+kei is a command-line tool that backs up iCloud Photos to folders you control. Use it on your computer, a server or in a container on a NAS for a one-time backup or regular automatic syncs. Keep the backup and kei's data directory on a disk of the machine running kei; [storage support](docs/storage.md) covers network shares, external drives and what kei guarantees on each.
 
 It supports large libraries, Shared Libraries, albums, Live Photos, RAW files and edited versions. It can resume interrupted downloads and check existing files before downloading them again.
 
@@ -24,7 +24,7 @@ It supports large libraries, Shared Libraries, albums, Live Photos, RAW files an
 
 ## Before you install
 
-- Use macOS, Linux or Windows, or run kei in Docker on a supported computer or NAS. Choose a folder kei can write to, with room for your photos, videos, accompanying files and temporary downloads. For a new backup, start in an empty folder.
+- Use macOS, Linux or Windows, or run kei in Docker on a supported computer or NAS. Choose a folder on a [supported filesystem](docs/storage.md) that kei can write to, with room for your photos, videos, accompanying files and temporary downloads. For a new backup, start in an empty folder.
 - Have your Apple Account password and a trusted Apple device ready for the
   six-digit 2FA code. SMS-only 2FA, app-specific passwords, and accounts with
   registered FIDO/WebAuthn security keys are not supported.
