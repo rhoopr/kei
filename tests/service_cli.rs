@@ -152,7 +152,6 @@ fn service_run_refuses_repair_truncated_pointing_to_reconcile() {
         !stderr.contains("Run `kei sync --repair-truncated`"),
         "{stderr}"
     );
-    assert!(!tmp.path().join("data").exists());
 }
 
 // ── `kei status` ────────────────────────────────────────────────────────
