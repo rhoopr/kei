@@ -97,6 +97,10 @@ folder_structure_albums = "{album}/%Y/%m/%d"
 
 Use `{album}` only in `folder_structure_albums`, not in `folder_structure`.
 
+`kei config setup` asks one layout question and writes the templates to match. A date layout such as `%Y/%m/%d` is also used inside each album folder (`folder_structure_albums = "{album}/%Y/%m/%d"`). "All in one folder" and a custom pattern leave albums at `{album}`, and smart folders stay at `{smart-folder}`. With `libraries = ["all"]`, setup puts `{library}/` in front of `folder_structure`. Edit the generated file if your archive used a different combination.
+
+Changing a template later affects only new copies. Existing files keep their paths, and kei does not move them.
+
 ### Date folders
 
 Kei uses the photo's capture timezone when Apple supplies a usable offset. Otherwise it uses the timezone of the computer running kei. Your Python archive may have used a different timezone, so the expected date folder can differ, especially for travel photos or downloads made on a UTC server.
@@ -115,6 +119,8 @@ file_match_policy = "name-id7"
 ```
 
 Kei supports icloudpd's size-suffixed duplicate names, replacement of unsupported filename characters, RAW naming and Live Photo video names. It normally removes Unicode characters from filenames. If you used `--keep-unicode-in-filenames`, set `[photos].keep_unicode_in_filenames = true` before import.
+
+The three filename settings, `file_match_policy`, `live_photo_mov_filename_policy` and `keep_unicode_in_filenames`, exist to match an icloudpd archive. Set each to match the flag you used with icloudpd, and leave the defaults otherwise. Changing one later affects only new copies; existing files keep their names.
 
 Always check the preview: collisions and existing ownership records can still prevent a match.
 
