@@ -7352,7 +7352,7 @@ async fn contract_download_folder_must_hold_saved_copies_lets_an_importer_empty_
 /// on the local disk, stops the cycle, and finishes once it is back.
 // Unix only: the test simulates the unmount by renaming the download folder
 // while downloads hold files open in it, and Windows refuses to rename a
-// folder with open files. A removed Windows drive is not covered here.
+// folder with open files. The Windows test below removes a drive instead.
 #[cfg(unix)]
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_cycle_is_not_recreated()
@@ -7399,6 +7399,108 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_
     assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
 }
 
+/// A drive letter that `subst` maps to a folder, removed when dropped.
+#[cfg(windows)]
+struct SubstDrive(char);
+
+#[cfg(windows)]
+impl SubstDrive {
+    /// Map the last free letter from D to Z to `folder`.
+    fn map(folder: &Path) -> Self {
+        for letter in ('D'..='Z').rev() {
+            if !Path::new(&format!("{letter}:\\")).exists() && subst(letter, folder.as_os_str()) {
+                return Self(letter);
+            }
+        }
+        panic!("no free drive letter for subst");
+    }
+
+    fn root(&self) -> PathBuf {
+        PathBuf::from(format!("{}:\\", self.0))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SubstDrive {
+    fn drop(&mut self) {
+        subst(self.0, "/d".as_ref());
+    }
+}
+
+/// Run `subst <letter>: <arg>`, as a user maps or removes a drive.
+#[cfg(windows)]
+fn subst(letter: char, arg: &std::ffi::OsStr) -> bool {
+    std::process::Command::new("subst")
+        .arg(format!("{letter}:"))
+        .arg(arg)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The Windows form of the test above: the download folder is on a drive
+/// letter, and the drive goes away while downloads run and a saved copy on
+/// it is open. `subst` stands in for the removed drive.
+#[cfg(windows)]
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_drive_removed_mid_cycle_is_not_recreated()
+ {
+    let mut h = Harness::new().await;
+    let backing = h.root.path().join("drive");
+    std::fs::create_dir(&backing).unwrap();
+    let drive = SubstDrive::map(&backing);
+    h.photos_at = Some(drive.root().join("photos"));
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    assert_eq!(
+        sorted_files(&backing.join("photos")),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"],
+        "the copies went through the drive letter"
+    );
+    delayed_photos(&h, 3, 12, 800).await;
+    let open = std::fs::File::open(h.photos().join("2023/IMG_0001.JPG")).unwrap();
+    let letter = drive.0;
+    let requested = media_requests(&h).await;
+    let remove = async {
+        // Remove the drive once the first new download is under way.
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while media_requests(&h).await == requested {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a download starts");
+        let removed = tokio::task::spawn_blocking(move || subst(letter, "/d".as_ref()))
+            .await
+            .unwrap();
+        assert!(removed, "subst removes a drive with open files");
+    };
+    let (report, ()) = tokio::join!(h.run(), remove);
+    drop(open);
+    let problem = report.stopped.clone().expect("the cycle stops");
+    assert!(problem.contains("went away during the sync"), "{problem}");
+    assert!(!drive.root().exists(), "the drive is not created again");
+    assert_eq!(
+        entries(&backing),
+        ["photos"],
+        "nothing is written beside the folder"
+    );
+    let state = h.state().await;
+    assert_eq!(
+        state.last_run().await.unwrap().unwrap().outcome.as_deref(),
+        Some("failed")
+    );
+    state.close().await.unwrap();
+
+    // The drive is back: copies that failed mid-write are retried.
+    assert!(subst(letter, backing.as_os_str()), "map the drive again");
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()).len(), 12);
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
 #[tokio::test]
 async fn the_startup_folder_check_reads_only_its_own_account() {
     let h = Harness::new().await;
@@ -7429,7 +7531,6 @@ async fn the_startup_folder_check_reads_only_its_own_account() {
 }
 
 /// Photos `first..=last`, each download taking `delay`.
-#[cfg(unix)]
 async fn delayed_photos(h: &Harness, first: usize, last: usize, delay: u64) {
     for index in first..=last {
         let file = format!("IMG_{index:04}.JPG");
@@ -7450,7 +7551,9 @@ async fn delayed_photos(h: &Harness, first: usize, last: usize, delay: u64) {
 /// fails on its own and the drain finishes, and the cycle still stops.
 // Unix only: the test simulates the unmount by renaming the download folder
 // while downloads hold files open in it, and Windows refuses to rename a
-// folder with open files. A removed Windows drive is not covered here.
+// folder with open files.
+// `contract_download_folder_must_hold_saved_copies_a_drive_removed_mid_cycle_is_not_recreated`
+// covers a removed Windows drive.
 #[cfg(unix)]
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_a_folder_gone_after_every_download_started_stops_the_cycle()
