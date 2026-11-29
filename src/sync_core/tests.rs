@@ -3971,6 +3971,218 @@ async fn an_upgrade_takes_over_a_copy_recorded_under_another_zone_in_the_same_fo
     assert_eq!(snapshot(&photos), before);
 }
 
+/// #1074: earlier releases saved selected smart folders from every
+/// library, so an upgrade can carry over copies from a library that is not
+/// selected. They are counted, the cleanup lists them as leftovers, and
+/// adding the library later adopts only the files at their planned paths.
+#[tokio::test]
+async fn copies_carried_over_from_an_unselected_library_are_counted_then_left_over() {
+    let h = Harness::new().await;
+    *h.zones.lock().unwrap() = vec![SHARED.into()];
+    let personal = h.master("M1", "IMG_0001.JPG", &jpeg("personal")).await;
+    let personal_checksum = checksum_of(&personal);
+    h.push(personal);
+    h.push(asset("A1", "M1"));
+    // Saved under an older name than the one current naming plans.
+    let renamed = h.master("M2", "IMG_0002.JPG", &jpeg("renamed")).await;
+    let renamed_checksum = checksum_of(&renamed);
+    h.push(renamed);
+    h.push(asset("A2", "M2"));
+    // A Shared Library photo the old state recorded under the personal
+    // library: the Shared Library's plan takes it over, so it is not counted.
+    let shared = h.master("MS1", "IMG_9999.JPG", &jpeg("shared")).await;
+    let shared_checksum = checksum_of(&shared);
+    h.push_to(SHARED, shared);
+    h.push_to(SHARED, asset("S1", "MS1"));
+    write_files(
+        &h,
+        &[
+            ("2023/IMG_0001.JPG", jpeg("personal")),
+            ("2023/IMG_0002-old.JPG", jpeg("renamed")),
+            ("2023/IMG_9999.JPG", jpeg("shared")),
+        ],
+    );
+    let photos = h.photos();
+    let import = upgrade_from(
+        &h,
+        &[
+            (
+                "PrimarySync",
+                "A1",
+                photos.join("2023/IMG_0001.JPG"),
+                jpeg("personal"),
+                personal_checksum,
+            ),
+            (
+                "PrimarySync",
+                "A2",
+                photos.join("2023/IMG_0002-old.JPG"),
+                jpeg("renamed"),
+                renamed_checksum,
+            ),
+            (
+                "PrimarySync",
+                "S1",
+                photos.join("2023/IMG_9999.JPG"),
+                jpeg("shared"),
+                shared_checksum,
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(import.imported, 3);
+    let before = snapshot(&photos);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    assert_eq!(report.unselected_imported, 2);
+    assert_eq!(snapshot(&photos), before, "no file was added or changed");
+    // The runner removes the old state after this fully listed cycle.
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 2);
+    drop(state);
+
+    // Adding the library: the file at its planned path is adopted, the one
+    // under the older name is downloaded again, and both old files stay.
+    h.zones.lock().unwrap().insert(0, "PrimarySync".into());
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(report.completeness.done, 3);
+    assert_eq!(report.unselected_imported, 0);
+    assert_eq!(
+        sorted_files(&photos),
+        [
+            "2023/IMG_0001.JPG",
+            "2023/IMG_0002-old.JPG",
+            "2023/IMG_0002.JPG",
+            "2023/IMG_9999.JPG"
+        ]
+    );
+    for (path, unchanged) in &before {
+        assert_eq!(
+            snapshot(&photos).get(path),
+            Some(unchanged),
+            "{path} changed"
+        );
+    }
+
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.unselected_imported, 0);
+}
+
+/// The recorded zone is not reliable, so only copies whose photo the
+/// selected libraries do not hold, and whose file is still there, count.
+#[tokio::test]
+async fn only_copies_outside_the_selected_catalog_with_their_file_on_disk_are_counted() {
+    let h = Harness::new().await;
+    // A hidden photo in the selected library, with Hidden not selected: it
+    // gets no copy, but it is not in another library.
+    let hidden = h.master("M1", "HIDDEN.JPG", &jpeg("hidden")).await;
+    let hidden_checksum = checksum_of(&hidden);
+    h.push(hidden);
+    h.push(with_fields(
+        asset("A1", "M1"),
+        json!({"isHidden": {"value": 1}}),
+    ));
+    write_files(
+        &h,
+        &[
+            ("2023/HIDDEN.JPG", jpeg("hidden")),
+            ("2023/ELSEWHERE.JPG", jpeg("elsewhere")),
+            ("2023/REMOVED.JPG", jpeg("removed")),
+            ("2023/CHANGED.JPG", jpeg("changed")),
+        ],
+    );
+    let photos = h.photos();
+    let unknown = |id: &str, name: &str| {
+        (
+            SHARED,
+            id.to_owned(),
+            photos.join(format!("2023/{name}")),
+            jpeg(&name.to_lowercase().replace(".jpg", "")),
+            "c".to_owned(),
+        )
+    };
+    let copies = [
+        (
+            SHARED,
+            "A1".to_owned(),
+            photos.join("2023/HIDDEN.JPG"),
+            jpeg("hidden"),
+            hidden_checksum,
+        ),
+        unknown("X1", "ELSEWHERE.JPG"),
+        unknown("X2", "REMOVED.JPG"),
+        unknown("X3", "CHANGED.JPG"),
+    ];
+    let copies: Vec<_> = copies
+        .iter()
+        .map(|(zone, id, path, bytes, checksum)| {
+            (
+                *zone,
+                id.as_str(),
+                path.clone(),
+                bytes.clone(),
+                checksum.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(upgrade_from(&h, &copies).await.imported, 4);
+    std::fs::remove_file(photos.join("2023/REMOVED.JPG")).unwrap();
+    std::fs::write(photos.join("2023/CHANGED.JPG"), b"different length").unwrap();
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.unselected_imported, 1, "only ELSEWHERE.JPG");
+}
+
+/// A copy recorded under an unselected library may belong to a photo a
+/// selected library has not listed yet, so nothing is counted until every
+/// selected library has been listed.
+#[tokio::test]
+async fn carried_over_copies_are_not_counted_before_every_selected_library_is_listed() {
+    let h = Harness::new().await;
+    // Three records fill the first page, so the photo arrives on the second.
+    h.push(album("AL1", "One"));
+    h.push(album("AL2", "Two"));
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    let checksum = checksum_of(&record);
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("one"))]);
+    let photos = h.photos();
+    upgrade_from(
+        &h,
+        &[(
+            SHARED,
+            "A1",
+            photos.join("2023/IMG_0001.JPG"),
+            jpeg("one"),
+            checksum,
+        )],
+    )
+    .await;
+
+    let cancel = CancellationToken::new();
+    h.world.0.lock().unwrap().cancel_after_pages = Some((1, cancel.clone()));
+    let report = h.run_with(&cancel).await;
+    assert!(!report.zones[0].caught_up);
+    assert_eq!(report.unselected_imported, 0);
+    h.world.0.lock().unwrap().cancel_after_pages = None;
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    assert_eq!(report.unselected_imported, 0);
+}
+
 /// #1146: albums that share a name never share a folder, whatever the case.
 #[tokio::test]
 async fn albums_with_the_same_name_get_their_own_folders() {
