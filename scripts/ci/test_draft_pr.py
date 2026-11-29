@@ -28,7 +28,7 @@ class PullRequestTests(unittest.TestCase):
         for job in ("quality", "clippy", "smoke"):
             body = re.split(r"(?m)^  [\w-]+:\n", jobs.split(f"  {job}:\n")[1], maxsplit=1)[0]
             self.assertNotRegex(body, r"(?m)^    needs:", "baseline jobs must start independently")
-        for name in ("ci.yml", "checks.yml", "qualification.yml", "artifacts.yml", "service-smoke.yml"):
+        for name in ("ci.yml", "checks.yml", "qualification.yml", "artifacts.yml"):
             self.assertNotIn("  pull_request:", (WORKFLOWS / name).read_text())
 
     def test_smoke_rejects_incomplete_libtest_success(self):

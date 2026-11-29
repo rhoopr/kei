@@ -937,12 +937,7 @@ async fn renamed_bound_album_actual_cli_preserves_user_tree_and_native_authority
     .unwrap();
     let mut stable = None;
     let writable_config = std::fs::read_to_string(&account.config).unwrap();
-    let pid = root.join("preview.pid");
-    std::fs::write(&pid, b"retained invalid pid").unwrap();
-    let preview_config = format!(
-        "{writable_config}\n[watch]\npid_file={}\n",
-        toml::Value::String(pid.to_string_lossy().into_owned())
-    );
+    let preview_config = writable_config.clone();
     #[cfg(unix)]
     let preview_config = {
         let mut preview_config = preview_config;

@@ -1,6 +1,11 @@
 pub(crate) const V020_MIGRATION_URL: &str =
     "https://github.com/rhoopr/kei/blob/main/docs/v0.20-migration.md";
 
+/// Guide for running `kei service run` under a supervisor, and for removing
+/// services that the removed `kei install` registered.
+pub(crate) const BACKGROUND_SYNC_URL: &str =
+    "https://github.com/rhoopr/kei/blob/main/docs/background-sync.md";
+
 pub(crate) const REMOVED_DURABLE_ENV_VARS: &[&str] = &[
     "KEI_DOWNLOAD_DIR",
     "KEI_DIRECTORY",

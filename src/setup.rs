@@ -73,7 +73,6 @@ struct SetupAnswers {
     // Running mode
     watch_interval: Option<u64>,
     notify_systemd: bool,
-    pid_file: Option<String>,
 
     // Extras
     notification_script: Option<String>,
@@ -120,7 +119,6 @@ impl Default for SetupAnswers {
             skip_created_after: None,
             watch_interval: None,
             notify_systemd: false,
-            pid_file: None,
             notification_script: None,
             threads_num: None,
             bandwidth_limit: None,
@@ -276,7 +274,7 @@ pub(crate) fn run_setup(
     section_header("Running mode");
     ask_running_mode(&mut answers)?;
     if answers.watch_interval.is_some() {
-        check("Watch interval selected. Setup does not install a background service.");
+        check("Watch interval selected. Setup does not set up background sync.");
     }
 
     // Step 9: Extras
@@ -371,10 +369,7 @@ pub(crate) fn run_setup(
     println!("  No sync or login has been attempted by setup.");
     if answers.watch_interval.is_some() {
         println!();
-        println!(
-            "  {} to run continuously in the background.",
-            bold.apply_to(crate::cli::command_for_config("install", Some(config_path)))
-        );
+        println!("{}", background_sync_hint(config_path, &bold));
     }
     println!();
 
@@ -407,6 +402,19 @@ pub(crate) fn run_setup(
         println!();
         Ok(SetupResult::Done)
     }
+}
+
+/// How to keep a watch-mode config running after setup. kei leaves the
+/// supervisor to the user, so setup names the command and links the guide.
+fn background_sync_hint(config_path: &Path, bold: &Style) -> String {
+    format!(
+        "  To run continuously in the background, start {} from systemd, launchd, Task Scheduler or Docker.\n  See {}",
+        bold.apply_to(crate::cli::command_for_config(
+            "service run",
+            Some(config_path)
+        )),
+        crate::upgrade_hints::BACKGROUND_SYNC_URL
+    )
 }
 
 fn apply_library_scoped_templates_for_all_libraries(answers: &mut SetupAnswers) {
@@ -1030,16 +1038,6 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
 
         if systemd {
             answers.notify_systemd = true;
-
-            let pid: String = Input::new()
-                .with_prompt("PID file path (blank = skip)")
-                .default(String::new())
-                .show_default(false)
-                .allow_empty(true)
-                .interact_text()?;
-            if !pid.trim().is_empty() {
-                answers.pid_file = Some(pid.trim().to_string());
-            }
         }
     }
 
@@ -1499,10 +1497,6 @@ fn generate_toml(answers: &SetupAnswers) -> String {
         } else {
             writeln!(out, "# notify_systemd = false")?;
         }
-        match &answers.pid_file {
-            Some(p) => writeln!(out, "pid_file = \"{}\"", escape_toml_string(p))?,
-            None => writeln!(out, "# pid_file = \"\"")?,
-        };
 
         // [notifications]
         writeln!(out)?;
@@ -1711,6 +1705,38 @@ mod tests {
                 "kei --config '/tmp/rob'\\''s-config.toml' sync"
             }
         );
+    }
+
+    #[test]
+    fn background_sync_hint_points_to_service_run_and_the_guide() {
+        let hint = background_sync_hint(Path::new("/tmp/kei/config.toml"), &Style::new());
+        assert!(
+            hint.contains("kei --config '/tmp/kei/config.toml' service run"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains(crate::upgrade_hints::BACKGROUND_SYNC_URL),
+            "{hint}"
+        );
+        assert!(!hint.contains("install"), "{hint}");
+    }
+
+    #[test]
+    fn systemd_watch_setup_writes_no_pid_file() {
+        let answers = SetupAnswers {
+            username: "user@example.com".to_string(),
+            directory: "~/Photos/iCloud".to_string(),
+            watch_interval: Some(3600),
+            notify_systemd: true,
+            ..Default::default()
+        };
+        let toml_str = generate_toml(&answers);
+        assert!(!toml_str.contains("pid_file"), "{toml_str}");
+        let parsed: TomlConfig = toml::from_str(&toml_str)
+            .unwrap_or_else(|e| panic!("Failed to parse: {e}\n\n{toml_str}"));
+        let watch = parsed.watch.unwrap();
+        assert_eq!(watch.interval, Some(3600));
+        assert_eq!(watch.notify_systemd, Some(true));
     }
 
     #[test]
@@ -2050,7 +2076,6 @@ mod tests {
             skip_created_after: Some("2025-01-01".to_string()),
             watch_interval: Some(1800),
             notify_systemd: true,
-            pid_file: Some("/var/run/kei.pid".to_string()),
             notification_script: Some("/usr/local/bin/notify.sh".to_string()),
             threads_num: Some(4),
             bandwidth_limit: Some("10MB".to_string()),
@@ -2124,7 +2149,6 @@ mod tests {
             skip_created_after: Some("2025-06-01".to_string()),
             watch_interval: Some(600),
             notify_systemd: true,
-            pid_file: Some("/tmp/pid".to_string()),
             notification_script: Some("/bin/notify".to_string()),
             threads_num: Some(2),
             bandwidth_limit: Some("1Mi".to_string()),
@@ -2192,7 +2216,7 @@ mod tests {
         let watch = parsed.watch.unwrap();
         assert_eq!(watch.interval, Some(600));
         assert_eq!(watch.notify_systemd, Some(true));
-        assert_eq!(watch.pid_file.as_deref(), Some("/tmp/pid"));
+        assert!(!toml_str.contains("pid_file"), "{toml_str}");
 
         let notif = parsed.notifications.unwrap();
         assert_eq!(notif.script.as_deref(), Some("/bin/notify"));

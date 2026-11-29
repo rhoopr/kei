@@ -51,6 +51,10 @@ fn docker_export_query_parses_only_arguments_without_collecting() {
         (vec!["--config", "support-export", "status"], 1),
         (vec!["sync", "--password-command", "support-export"], 1),
         (vec!["sync"], 1),
+        (vec!["install", "--user"], 0),
+        (vec!["uninstall", "--purge"], 0),
+        (vec!["service", "status"], 0),
+        (vec!["service", "run"], 1),
         (vec!["--version"], 1),
         (vec![], 1),
     ] {
