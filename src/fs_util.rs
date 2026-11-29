@@ -885,6 +885,27 @@ pub(crate) async fn log_remove_async(path: &Path) {
     }
 }
 
+/// Run blocking filesystem work on tokio's blocking pool instead of a runtime
+/// worker. The closure runs inside the caller's tracing span, and a panic in
+/// it resumes on the caller as if the closure had run inline. The only error
+/// is a task the runtime cancelled before it ran, which happens at shutdown.
+pub(crate) async fn run_blocking<T, F>(f: F) -> std::io::Result<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let span = tracing::Span::current();
+    match tokio::task::spawn_blocking(move || span.in_scope(f)).await {
+        Ok(value) => Ok(value),
+        Err(error) => match error.try_into_panic() {
+            Ok(payload) => std::panic::resume_unwind(payload),
+            Err(error) => Err(std::io::Error::other(format!(
+                "blocking filesystem task did not finish: {error}"
+            ))),
+        },
+    }
+}
+
 /// Open `path`'s parent directory and `fsync` it so a preceding `rename`'s
 /// directory entry survives a power loss. Unix-only; on Windows this is a
 /// no-op because the std API doesn't expose a directory handle for fsync.
