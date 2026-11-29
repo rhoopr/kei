@@ -4794,6 +4794,102 @@ mod metadata_pass {
         let quiet = h.run().await;
         assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
     }
+
+    /// #1048: a copy kept from a newer iCloud version leaves the backup
+    /// incomplete with `needs_you`, and the recorded run follows. A copy
+    /// whose embedded metadata was held stays complete: metadata never
+    /// affects the backup. Neither is a failure. Handing the copy over and
+    /// the next sync make the backup complete again.
+    #[tokio::test]
+    async fn a_copy_kept_from_a_newer_version_leaves_the_backup_incomplete_until_handed_over() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        write_files(&h, &[("2023/IMG_0001.JPG", small_jpeg())]);
+
+        // Sync adopts the file on its own and holds only its metadata rewrite.
+        let report = h.run().await;
+        assert_eq!(report.zones[0].drain.adopted, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.held, 1, "{report:?}");
+        assert_eq!(held(&h).await.not_written_by_kei, 1);
+        assert_eq!(report.completeness.needs_you, 0);
+        assert!(report.backup().is_complete(), "{report:?}");
+        assert_eq!(super::last_outcome(&h).await.as_deref(), Some("complete"));
+
+        // iCloud publishes a newer version: the file is kept as it is.
+        let mut newer = small_jpeg();
+        newer[15] = 0x48;
+        let m1 = h.master("M1", "IMG_0001.JPG", &newer).await;
+        h.push(m1);
+        let media = media_requests(&h).await;
+        let report = h.run().await;
+        assert_eq!(report.zones[0].drain.held, 1, "{report:?}");
+        assert_eq!(
+            super::backup_reasons(&report),
+            [("needs_you", 1)],
+            "{report:?}"
+        );
+        assert_eq!(report.backup().reasons_line(), "needs_you=1");
+        assert_eq!(
+            crate::sync_core::runner::cycle_status(&report, false),
+            "success",
+            "a held copy is not a failure"
+        );
+        assert_eq!(report.health_problem(), None);
+        assert_eq!(media_requests(&h).await, media, "nothing was downloaded");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+        assert_eq!(super::last_outcome(&h).await.as_deref(), Some("incomplete"));
+        let state = h.state().await;
+        assert_eq!(state.completeness().await.unwrap().needs_you, 1);
+        assert_eq!(
+            state
+                .file_at("2023/IMG_0001.JPG")
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            FileState::Modified
+        );
+        drop(state);
+        // A restart reads the same: the hold is durable.
+        let again = h.run().await;
+        assert_eq!(super::backup_reasons(&again), [("needs_you", 1)]);
+        assert_eq!(again.zones[0].drain, drain::DrainStats::default());
+
+        // `kei import-existing` hands the file to kei; the next sync
+        // downloads the newer version and embeds its metadata.
+        let (_, granted) = import_existing(&h).await;
+        assert_eq!(
+            granted,
+            state::Granted {
+                copies: 1,
+                released: 1
+            }
+        );
+        let report = h.run().await;
+        assert_eq!(report.zones[0].drain.downloaded, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        assert!(report.backup().is_complete(), "{report:?}");
+        assert_eq!(super::last_outcome(&h).await.as_deref(), Some("complete"));
+        assert_eq!(held(&h).await, state::HeldCopies::default());
+        let written = h.file("2023/IMG_0001.JPG").unwrap();
+        assert_ne!(written, small_jpeg());
+        assert_eq!(
+            recorded(&h, "2023/IMG_0001.JPG").await,
+            (Some(sha256_hex(&written)), FileState::Done)
+        );
+
+        let media = media_requests(&h).await;
+        let quiet = h.run().await;
+        assert!(quiet.backup().is_complete(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(media_requests(&h).await, media);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), written);
+        assert_eq!(super::last_outcome(&h).await.as_deref(), Some("complete"));
+    }
 }
 
 #[tokio::test]
@@ -7637,12 +7733,18 @@ async fn held(h: &Harness) -> state::HeldCopies {
     h.state().await.held_copies().await.unwrap()
 }
 
-/// A later cycle does nothing for a copy kept as it is.
-async fn assert_quiet(h: &Harness) {
+/// A later cycle does nothing for a copy kept as it is. `needs_you` copies
+/// kept from a newer version still leave the backup incomplete.
+async fn assert_quiet(h: &Harness, needs_you: u64) {
     let media = media_requests(h).await;
     h.take_lookups();
     let quiet = h.run().await;
-    assert!(quiet.complete(), "{quiet:?}");
+    let expected: &[(&str, u64)] = if needs_you == 0 {
+        &[]
+    } else {
+        &[("needs_you", needs_you)]
+    };
+    assert_eq!(backup_reasons(&quiet), expected, "{quiet:?}");
     assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
     assert!(
         h.take_lookups().is_empty(),
@@ -7665,7 +7767,13 @@ async fn contract_adopted_copy_replace_requires_explicit_import_a_new_version_ke
     new_version_of_the_first_photo(&h).await;
     let media = media_requests(&h).await;
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
+    assert_eq!(backup_reasons(&report), [("needs_you", 1)], "{report:?}");
+    assert_eq!(last_outcome(&h).await.as_deref(), Some("incomplete"));
+    assert_eq!(
+        super::runner::cycle_status(&report, false),
+        "success",
+        "a held copy is not a failure"
+    );
     let drain = report.zones[0].drain;
     assert_eq!((drain.held, drain.downloaded, drain.failed), (1, 0, 0));
     assert_eq!(report.health_problem(), None);
@@ -7694,7 +7802,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_a_new_version_ke
         }
     );
 
-    assert_quiet(&h).await;
+    assert_quiet(&h, 1).await;
     assert_eq!(held(&h).await.not_written_by_kei, 1);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("uno"));
 }
@@ -7718,7 +7826,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_the_plain_name_k
     let edited = edited_asset(&h, "A1", "M1", &jpeg("edit one")).await;
     h.push(edited);
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
+    assert_eq!(backup_reasons(&report), [("needs_you", 1)], "{report:?}");
     assert_eq!(report.zones[0].drain.held, 1);
     assert_eq!(report.zones[0].drain.downloaded, 1);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("origin@l"));
@@ -7727,7 +7835,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_the_plain_name_k
         jpeg("original")
     );
     assert_eq!(held(&h).await.not_written_by_kei, 1);
-    assert_quiet(&h).await;
+    assert_quiet(&h, 1).await;
 }
 
 /// #1048: `kei import-existing` hands kei the files sync found in place
@@ -7764,7 +7872,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_import_existing_
         row.sha256.as_deref(),
         Some(sha256_hex(&jpeg("one v2")).as_str())
     );
-    assert_quiet(&h).await;
+    assert_quiet(&h, 0).await;
     assert_eq!(import_existing(&h).await.1, state::Granted::default());
 }
 
@@ -7785,7 +7893,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_a_file_import_ex
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].drain.held, 0);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
-    assert_quiet(&h).await;
+    assert_quiet(&h, 0).await;
 }
 
 /// #1048: `kei reconcile --confirm-damage` hands one file sync found in
@@ -7814,7 +7922,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_confirmed_damage
     assert_eq!(report.zones[0].drain.downloaded, 1);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
     assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
-    assert_quiet(&h).await;
+    assert_quiet(&h, 0).await;
 }
 
 /// #1048: a copy the previous release carried over is kei's, even when kei
@@ -7876,7 +7984,7 @@ async fn a_file_found_in_place_before_schema_five_still_follows_new_versions() {
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].drain.held, 0);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
-    assert_quiet(&h).await;
+    assert_quiet(&h, 0).await;
 }
 
 /// #1048: `kei reset state` keeps a file sync found in place the user's.
@@ -7921,7 +8029,7 @@ async fn contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_
     new_version_of_the_first_photo(&h).await;
     let media = media_requests(&h).await;
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
+    assert_eq!(backup_reasons(&report), [("needs_you", 1)], "{report:?}");
     assert_eq!(report.zones[0].drain.held, 1);
     assert_eq!(report.completeness.modified, 0);
     assert_eq!(media_requests(&h).await, media);
@@ -7933,7 +8041,7 @@ async fn contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_
             read_only: 1
         }
     );
-    assert_quiet(&h).await;
+    assert_quiet(&h, 1).await;
     assert_eq!(held(&h).await.read_only, 1);
 
     set_mode(&path, 0o644);
@@ -7942,7 +8050,7 @@ async fn contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_
     assert_eq!(report.zones[0].drain.downloaded, 1);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
     assert_eq!(held(&h).await, state::HeldCopies::default());
-    assert_quiet(&h).await;
+    assert_quiet(&h, 0).await;
 }
 
 /// #1048: a hardlinked copy is replaced like any other. The replacement is
@@ -7963,7 +8071,7 @@ async fn a_hardlinked_copy_is_replaced_and_its_other_links_keep_their_bytes() {
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
     assert_eq!(std::fs::read(&link).unwrap(), jpeg("one"));
     assert_eq!(held(&h).await, state::HeldCopies::default());
-    assert_quiet(&h).await;
+    assert_quiet(&h, 0).await;
 }
 
 /// #1048: a file kept as not written by kei that is then deleted is saved
@@ -7991,7 +8099,7 @@ async fn a_kept_file_that_is_deleted_is_downloaded_again() {
     assert_eq!(row.state, state::FileState::Done);
     assert!(row.may_replace);
     assert_eq!(held(&h).await, state::HeldCopies::default());
-    assert_quiet(&h).await;
+    assert_quiet(&h, 0).await;
 }
 
 /// #1048: a copy made read-only while its new version downloads is kept;
@@ -8022,7 +8130,7 @@ async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_durin
         set_mode(&path, 0o444);
     };
     let (report, ()) = tokio::join!(h.run(), chmod);
-    assert!(report.complete(), "{report:?}");
+    assert_eq!(backup_reasons(&report), [("needs_you", 1)], "{report:?}");
     let drain = report.zones[0].drain;
     assert_eq!((drain.held, drain.downloaded, drain.failed), (1, 0, 0));
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
@@ -8032,5 +8140,5 @@ async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_durin
         "the download was discarded"
     );
     assert_eq!(held(&h).await.read_only, 1);
-    assert_quiet(&h).await;
+    assert_quiet(&h, 1).await;
 }

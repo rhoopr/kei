@@ -117,6 +117,45 @@ fn status_reports_backup_counts_and_lists_each_section() {
     );
 }
 
+/// A copy kept from a newer iCloud version makes the backup record
+/// incomplete; a saved copy whose embedded metadata was held does not, but
+/// both are counted as needing you (#1048).
+#[test]
+fn status_names_copies_kept_from_a_newer_version_in_the_backup_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    add_file(&state, "a.jpg", "done", Some(&sha256_hex(b"aaaa")), None);
+    add_file(
+        &state,
+        "b.jpg",
+        "modified",
+        Some(&sha256_hex(b"bbbb")),
+        None,
+    );
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(
+            "UPDATE files SET may_replace = 0, held = 'not_written' WHERE path = 'a.jpg';
+             UPDATE files SET held = 'read_only' WHERE path = 'b.jpg';
+             INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'p1', 1);
+             INSERT INTO runs (started_at, finished_at, outcome, downloaded, failed, pending)
+                 VALUES (1700000000, 1700000060, 'incomplete', 0, 0, 0);",
+        )
+        .unwrap();
+
+    let out = stdout(&mut kei(dir.path(), &["status"]));
+    for expected in [
+        "Saved:            1",
+        "Locally modified: 0",
+        "Not written by kei; needs you: 1",
+        "Read-only; needs you: 1",
+        "Backup record: last sync status is incomplete; 1 copy kept from a newer iCloud \
+         version needs you\n",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+}
+
 /// The scope line comes from the config's resolved selection, and says
 /// unknown without a config rather than guessing.
 #[test]
