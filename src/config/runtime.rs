@@ -425,7 +425,6 @@ pub struct PhotoConfig {
 pub struct WatchConfig {
     pub interval: Option<u64>,
     pub notify_systemd: bool,
-    pub pid_file: Option<PathBuf>,
 }
 
 #[derive(Debug)]

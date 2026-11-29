@@ -20,7 +20,7 @@ destructive cleanup, provider-to-provider sync, or downstream upload workflows.
 
 - People backing up iCloud Photos to a local disk, NAS, server, or external
   drive.
-- Docker, systemd, launchd, Windows service, and other headless users.
+- Docker, systemd, launchd, Task Scheduler, and other headless users.
 - Large-library users who need retryable sync, progress, reports, and clear
   failure states.
 - People migrating from `icloudpd` or adopting an existing local archive.

@@ -46,12 +46,7 @@ fn xdg_discovery_and_overrides_use_one_root() {
     for root in [&xdg, &legacy] {
         std::fs::write(root.join("state.db"), b"original state").unwrap();
     }
-    for args in [
-        &["config", "show"][..],
-        &["uninstall", "--purge"],
-        &["sync"],
-        &["support-export"],
-    ] {
+    for args in [&["config", "show"][..], &["sync"], &["support-export"]] {
         command()
             .args(args)
             .assert()
@@ -61,12 +56,6 @@ fn xdg_discovery_and_overrides_use_one_root() {
             .stderr(predicate::str::contains(xdg.to_str().unwrap()));
     }
     assert!(!home.path().join("kei-support.json").exists());
-    command()
-        .env("KEI_CONFIG", legacy.join("config.toml"))
-        .args(["install", "--user", "--dry-run"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Found two kei roots"));
     for root in [&xdg, &legacy] {
         assert_eq!(
             std::fs::read(root.join("state.db")).unwrap(),
@@ -1727,20 +1716,4 @@ fn removed_sync_env_vars_do_not_supply_import_config() {
         "stale sync env vars must not provide import config; stderr: {stderr}"
     );
     assert_removed_env_config_hint(&stderr);
-}
-
-#[test]
-fn removed_sync_env_vars_do_not_block_service_status() {
-    // Regression: issue #385 - same class of bug on a different non-sync
-    // subcommand (service status does not carry SyncArgs).
-    let temp = tempfile::tempdir().unwrap();
-    let mut cmd = clean_cmd();
-    cmd.current_dir(temp.path());
-    cmd.env("KEI_DOWNLOAD_DIR", "/photos");
-    cmd.env("KEI_ALBUM", "none");
-    cmd.env("KEI_LIVE_PHOTO_MODE", "image-only");
-    cmd.env("ICLOUD_USERNAME", "test@example.com");
-    cmd.args(["service", "status"]);
-    cmd.assert()
-        .stderr(predicate::str::contains("sync-only flag").not());
 }

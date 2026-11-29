@@ -26,13 +26,15 @@ mod test_support;
 )]
 pub(crate) use input::{
     TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata, TomlNotifications, TomlPhotos,
-    TomlReport, TomlServer, TomlUi, TomlWatch, load_toml_config,
+    TomlReport, TomlServer, TomlUi, TomlWatch,
 };
 pub(crate) use metadata::MetadataSwitches;
 pub use metadata::{MetadataField, MetadataFields};
+#[cfg(test)]
+pub(crate) use paths::kei_data_dir;
 pub(crate) use paths::{
-    GlobalArgs, bootstrap_config, expand_tilde, kei_data_dir, resolve_data_dir,
-    resolve_password_command, resolve_password_file, validate_download_dir,
+    GlobalArgs, bootstrap_config, expand_tilde, resolve_data_dir, resolve_password_command,
+    resolve_password_file, validate_download_dir,
 };
 pub(crate) use persistence::persist_first_run_config;
 #[expect(
