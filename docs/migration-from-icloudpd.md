@@ -173,7 +173,7 @@ folder_structure_albums = "{library}/{album}/%Y/%m/%d"
 
 Import reads album, smart-folder and unfiled choices from the configuration; it has no `--album`, `--smart-folder` or `--unfiled` flags.
 
-Explicit album and smart-folder selections are searched across all visible libraries. The library selector still controls photos outside albums. Setting `libraries = ["primary"]` therefore does not restrict an explicitly named album to the primary library. Check the preview before importing.
+Albums, smart folders and photos outside albums all come only from the libraries `libraries` selects. An album or smart folder in a library you did not select, such as the personal library's Hidden folder with `libraries = ["shared"]`, is not imported or synced. Check the preview before importing.
 
 ## Step 2: sync
 
@@ -253,7 +253,7 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `kei password set` | Save the password in the operating system keyring or an encrypted file. |
 | `--save-password` | For sync and service runs, save a password supplied directly by command line or environment after login. Use `password set` for other sources. |
 | `[filters].libraries` | Select primary, shared, all, named, or excluded iCloud libraries. |
-| `[filters].smart_folders` | Sync Favorites, Screenshots, Hidden, Recently Deleted, and other Apple smart folders across visible libraries when explicitly set. |
+| `[filters].smart_folders` | Sync Favorites, Screenshots, Hidden, Recently Deleted, and other Apple smart folders from the selected libraries when explicitly set. |
 | `[filters].unfiled = false` | Skip photos and videos that are in no selected album. |
 | `[download].bandwidth_limit` | Limit total download speed, for example `10M` or `1.5Mi`. |
 | `[metadata].embed` | Fields written into downloaded media, such as rating, location and description. |
