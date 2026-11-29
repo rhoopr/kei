@@ -98,6 +98,12 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         );
     }
     let clearing = write.clear_embedded != Default::default();
+    let png = super::png_layout::is_png(&tmp_path)?;
+    let png_has_xmp = png
+        .then(|| super::png_layout::validate_source(&tmp_path))
+        .transpose()
+        .map_err(lasting_unless_io)?
+        .unwrap_or(false);
     let native_before = if clearing
         || write.description.is_some()
         || write.prior_embedded.native_description.is_some()
@@ -112,15 +118,16 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let result: Result<(
         crate::state::types::EmbeddedMetadataFields,
         crate::state::types::EmbeddedMetadataFields,
+        Option<String>,
     )> = (|| {
         let mut file = XmpFile::new().context("Could not create XMP handle")?;
         file.open_file(
             &tmp_path,
             // Smart handlers reconcile XMP deletions into native TIFF, IPTC,
-            // and container fields. Those namespaces have independent owners.
-            // Packet-only updates leave all companions untouched; below we
-            // clear only native properties with their own matching write proof.
-            if clearing {
+            // and container fields. PNG's handler writes only its XMP chunk,
+            // and supports growing a packet. Use packet scanning elsewhere so
+            // companion fields can be cleared only with matching ownership.
+            if clearing && !png {
                 OpenFileOptions::default()
                     .for_update()
                     .use_packet_scanning()
@@ -130,9 +137,15 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         )
         .with_context(|| format!("Could not open {} for XMP update", tmp_path.display()))?;
 
-        let mut meta = file
-            .xmp()
-            .unwrap_or_else(|| XmpMeta::new().unwrap_or_default());
+        let mut meta = match (png_has_xmp, file.xmp()) {
+            (true, None) => {
+                return Err(lasting_unless_io(anyhow::anyhow!(
+                    "PNG XMP packet is not readable"
+                )));
+            }
+            (_, Some(meta)) => meta,
+            (false, None) => XmpMeta::new()?,
+        };
         let before = super::xmp_fields::embedded_fields(&meta);
         // The toolkit maps these two properties onto the movie header's
         // native creation and modification times, importing them on open and
@@ -150,6 +163,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             }
         }
         let after = super::xmp_fields::embedded_fields(&meta);
+        let expected_xmp = png.then(|| meta.to_string());
 
         if !file.can_put_xmp(&meta) {
             anyhow::bail!(
@@ -161,15 +175,22 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             .with_context(|| format!("Could not write XMP metadata into {}", tmp_path.display()))?;
         file.try_close()
             .with_context(|| format!("Could not close {} after XMP update", tmp_path.display()))?;
-        Ok((before, after))
+        Ok((before, after, expected_xmp))
     })();
 
-    let (mut before, mut after) = result?;
+    let (mut before, mut after, expected_xmp) = result?;
     if let Some((file_type, original)) = native_before {
         native_companion_values(&original, &mut before);
         if clearing {
             let bytes = std::fs::read(&tmp_path)?;
-            let mut native = little_exif::metadata::Metadata::new_from_vec(&bytes, file_type)?;
+            let mut native = match little_exif::metadata::Metadata::new_from_vec(&bytes, file_type)
+            {
+                Ok(native) => native,
+                Err(error) if super::is_missing_native_metadata(&error) => {
+                    little_exif::metadata::Metadata::new()
+                }
+                Err(error) => return Err(error.into()),
+            };
             let mut removed = false;
             for ((tag, prior), actual) in original
                 .iter()
@@ -207,6 +228,31 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     }
     #[cfg(test)]
     run_after_toolkit_write(path, &tmp_path);
+    let png_output = if png {
+        let intended_xmp = expected_xmp
+            .as_deref()
+            .context("PNG write did not capture its intended XMP")?;
+        match super::png_layout::validate_rewrite(path, &tmp_path, intended_xmp) {
+            Ok(output) => Some(output),
+            Err(error) => {
+                let current =
+                    crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
+                        .map(|snapshot| snapshot.fingerprint)
+                        .ok();
+                if current != Some(expected) {
+                    return Err(
+                        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
+                            path: path.to_path_buf(),
+                        }
+                        .into(),
+                    );
+                }
+                return Err(lasting_unless_io(error));
+            }
+        }
+    } else {
+        None
+    };
     let checked_output = if movie {
         match validate_movie_rewrite_preserves_media(path, &tmp_path) {
             Ok(checked) => checked,
@@ -229,7 +275,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             }
         }
     } else {
-        None
+        png_output
     };
     let embedded_fields = write.ownership_after(&before, &after);
     // The toolkit replaces the file kei created with its own on close, so
@@ -297,7 +343,7 @@ fn native_gps(
     source.read_to_end(&mut bytes)?;
     let native = match Metadata::new_from_vec(&bytes, kind) {
         Ok(native) => native,
-        Err(error) if error.to_string().contains("No EXIF data found") => Metadata::new(),
+        Err(error) if super::is_missing_native_metadata(&error) => Metadata::new(),
         Err(error) => return Err(error.into()),
     };
     let tags = [
@@ -570,6 +616,184 @@ mod tests {
         let rating = meta.property_i32(xmp_ns::XMP, "Rating").unwrap();
         assert_eq!(rating.value, 4);
         fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn metadata_less_png_can_clear_embedded_rating() {
+        let gps = GpsCoords {
+            latitude: 37.5,
+            longitude: -122.25,
+            altitude: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rating.png");
+        fs::write(&path, include_bytes!("../../../assets/logo3.png")).unwrap();
+        let prepared = prepare_metadata_xmp_toolkit(
+            &path,
+            &MetadataWrite {
+                datetime: Some("2024:06:15 10:00:00".to_string()),
+                gps: Some(gps),
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            None,
+        )
+        .unwrap();
+        let owned = (*prepared.embedded_fields).clone();
+        prepared.publish(&path).unwrap();
+        assert_eq!(
+            read_meta(&path)
+                .property_i32(xmp_ns::XMP, "Rating")
+                .unwrap()
+                .value,
+            4
+        );
+
+        let mut cleared_fields = crate::state::types::EmbeddedMetadataFields::default();
+        cleared_fields.rating.clone_from(&owned.rating);
+        let caption = "caption ".repeat(512);
+        let cleared = prepare_metadata_xmp_toolkit(
+            &path,
+            &MetadataWrite {
+                datetime: Some("2024:06:15 10:00:00".to_string()),
+                gps: Some(gps),
+                description: Some(caption.clone()),
+                prior_embedded: owned.clone(),
+                clear_embedded: cleared_fields,
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            None,
+        )
+        .unwrap();
+        cleared.publish(&path).unwrap();
+        let meta = read_meta(&path);
+        assert!(meta.property(xmp_ns::XMP, "Rating").is_none());
+        assert!(meta.property(xmp_ns::EXIF, "GPSLatitude").is_some());
+        assert_eq!(
+            meta.localized_text(xmp_ns::DC, "description", None, "x-default")
+                .unwrap()
+                .0
+                .value,
+            caption
+        );
+    }
+
+    #[test]
+    fn png_with_trailing_bytes_is_refused_without_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trailing.png");
+        let mut original = include_bytes!("../../../assets/logo3.png").to_vec();
+        original.extend_from_slice(b"tail");
+        fs::write(&path, &original).unwrap();
+
+        let error = prepare_metadata_xmp_toolkit(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            None,
+        )
+        .err()
+        .unwrap();
+        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
+    #[test]
+    fn png_with_bad_ancillary_crc_preserves_that_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad-crc.png");
+        let mut original = include_bytes!("../../../assets/logo3.png").to_vec();
+        let kind = original
+            .windows(4)
+            .position(|window| window == b"caBX")
+            .unwrap();
+        let chunk_start = kind - 4;
+        let length = u32::from_be_bytes(original[chunk_start..kind].try_into().unwrap()) as usize;
+        let chunk_end = kind + 4 + length + 4;
+        original[kind + 4 + length] ^= 1;
+        let bad_chunk = original[chunk_start..chunk_end].to_vec();
+        fs::write(&path, &original).unwrap();
+
+        prepare_metadata_xmp_toolkit(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            None,
+        )
+        .unwrap()
+        .publish(&path)
+        .unwrap();
+
+        let rewritten = fs::read(&path).unwrap();
+        let rewritten_kind = rewritten
+            .windows(4)
+            .position(|window| window == b"caBX")
+            .unwrap();
+        let rewritten_start = rewritten_kind - 4;
+        let rewritten_length = u32::from_be_bytes(
+            rewritten[rewritten_start..rewritten_kind]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let rewritten_end = rewritten_kind + 4 + rewritten_length + 4;
+        assert_eq!(&rewritten[rewritten_start..rewritten_end], bad_chunk);
+        assert_eq!(
+            read_meta(&path)
+                .property_i32(xmp_ns::XMP, "Rating")
+                .unwrap()
+                .value,
+            4
+        );
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
+    #[test]
+    fn png_title_accepts_a_rating_without_reordering_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("title.png");
+        fs::write(&path, include_bytes!("../../../assets/logo3.png")).unwrap();
+        prepare_metadata_xmp_toolkit(
+            &path,
+            &MetadataWrite {
+                title: Some("Existing title".into()),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            None,
+        )
+        .unwrap()
+        .publish(&path)
+        .unwrap();
+        prepare_metadata_xmp_toolkit(
+            &path,
+            &MetadataWrite {
+                rating: Some(5),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            None,
+        )
+        .unwrap()
+        .publish(&path)
+        .unwrap();
+        let meta = read_meta(&path);
+        assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 5);
+        assert_eq!(
+            meta.localized_text(xmp_ns::DC, "title", None, "x-default")
+                .unwrap()
+                .0
+                .value,
+            "Existing title"
+        );
     }
 
     #[test]

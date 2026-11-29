@@ -17,6 +17,8 @@ A copy is visited when its metadata may be stale: after it is downloaded or adop
 7. Writes or updates the `.xmp` sidecar when enabled.
 8. Records the payload hash and, after an embedded write, the new SHA-256 and owned fields.
 
+A supported media file with no native EXIF or XMP metadata is valid empty input. Missing native metadata does not refuse an embedded XMP write or prevent the sidecar write.
+
 A failure leaves only that copy to retry on the next pass. A lasting refusal, where the
 writer rejects the file's own layout (a HEIF item graph it cannot rewrite safely, or
 a movie the toolkit would change outside its XMP), is recorded against the payload
