@@ -739,9 +739,11 @@ mod tests {
             .position(|window| window == b"caBX")
             .unwrap();
         let rewritten_start = rewritten_kind - 4;
-        let rewritten_length =
-            u32::from_be_bytes(rewritten[rewritten_start..rewritten_kind].try_into().unwrap())
-                as usize;
+        let rewritten_length = u32::from_be_bytes(
+            rewritten[rewritten_start..rewritten_kind]
+                .try_into()
+                .unwrap(),
+        ) as usize;
         let rewritten_end = rewritten_kind + 4 + rewritten_length + 4;
         assert_eq!(&rewritten[rewritten_start..rewritten_end], bad_chunk);
         assert_eq!(

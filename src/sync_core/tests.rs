@@ -4709,7 +4709,10 @@ mod metadata_pass {
             std::fs::read_dir(destination.parent().unwrap())
                 .unwrap()
                 .map(Result::unwrap)
-                .all(|entry| !entry.file_name().to_string_lossy().starts_with(".kei-metadata-")),
+                .all(|entry| !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".kei-metadata-")),
             "the refused rewrite must clean its temporary file"
         );
     }
