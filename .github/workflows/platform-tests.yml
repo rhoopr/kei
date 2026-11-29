@@ -68,6 +68,48 @@ jobs:
           # Requiring it where it is installed stops a failed install quietly
           # retiring that coverage.
           KEI_REQUIRE_HEIF_ORACLE: ${{ runner.os == 'Linux' && '1' || '' }}
+      # exFAT has no hard links, so this runs publication, replacement and
+      # the sync core acceptance tests with their temporary folders on an
+      # exFAT disk image. The library test binary from the offline suite is
+      # reused; only TMPDIR moves onto the volume.
+      - name: Publication suites on an exFAT volume (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$RUNNER_TEMP/exfat.dmg"
+          mnt="$RUNNER_TEMP/exfat"
+          log="$RUNNER_TEMP/exfat.log"
+          filters=(download::file::publication:: download::file::replacement:: download::file::platform:: sync_core::tests::)
+          bin="$(cargo test --locked --all-features --lib --no-run --message-format=json |
+            python3 -c 'import json, sys
+          for line in sys.stdin:
+              m = json.loads(line)
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["kind"] == ["lib"]:
+                  print(m["executable"])')"
+          test -x "$bin"
+          rm -f "$image"
+          hdiutil create -size 512m -fs ExFAT -volname KEIEXFAT "$image"
+          mkdir -p "$mnt"
+          hdiutil attach -nobrowse -mountpoint "$mnt" "$image"
+          trap 'hdiutil detach "$mnt" || hdiutil detach -force "$mnt"' EXIT
+          # Run nothing unless the folder really is an exFAT mount.
+          real="$(cd "$mnt" && pwd -P)"
+          fstype="$(mount | awk -v m="$real" '$2 == "on" && $3 == m { sub(/^\(/, "", $4); sub(/,$/, "", $4); print $4 }')"
+          if [ "$fstype" != exfat ]; then
+            echo "exFAT step: $real is not an exFAT mount (found '${fstype:-nothing}')" >&2
+            exit 1
+          fi
+          mkdir "$real/tmp"
+          TMPDIR="$real/tmp" scripts/require-tests.sh "$bin" "${filters[@]}" \
+            --skip sync_core::tests::copies_stress --skip sync_core::tests::bench_ \
+            --skip sync_core::tests::storage_faults:: --color never 2>&1 | tee "$log"
+          for filter in "${filters[@]}"; do
+            if ! grep -E '^test [^ ]+ \.\.\. ok$' "$log" | grep -Fq -- "$filter"; then
+              echo "exFAT step: no passing test for $filter" >&2
+              exit 1
+            fi
+          done
       # Reuse the all-features debug binaries from the offline suite.
       - name: Record the ignored-test inventory without running live tests
         if: inputs.heavy && runner.os == 'Linux'

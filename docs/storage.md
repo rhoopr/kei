@@ -28,18 +28,19 @@ kei downloads to a `.kei-tmp` file beside the destination, checks its size and f
 How the no-replace publish works:
 
 - Linux: `renameat2` with `RENAME_NOREPLACE`. On a filesystem that does not support that flag, kei creates a hard link at the final name and then removes the `.kei-tmp` file.
-- macOS and other Unix systems: a hard link at the final name, then removal of the `.kei-tmp` file.
+- macOS: `renamex_np` with `RENAME_EXCL`. On a filesystem that does not support that flag, kei creates a hard link at the final name and then removes the `.kei-tmp` file.
+- Other Unix systems: a hard link at the final name, then removal of the `.kei-tmp` file.
 - Windows: `MoveFileExW` without permission to replace, with write-through.
 
 | Tier | What holds |
 |------|------------|
 | Supported | No existing file is replaced. A crash leaves either the `.kei-tmp` file or the published file, never a partly written final file. |
-| Unverified | NFS supports hard links, so the Linux fallback and macOS work there. exFAT and FAT have no hard links: on macOS, and on Linux where `RENAME_NOREPLACE` is also unavailable, every publish fails and each copy is reported as failed. SMB shares vary by server. Whether a network server enforces "no replace" for clients other than this one is up to the server. |
+| Unverified | NFS supports hard links, so the Linux and macOS fallbacks work there. exFAT and FAT have no hard links. On macOS kei publishes there with `renamex_np`, and the macOS platform tests run the publication, replacement and sync core tests on an exFAT disk image. On Linux where `RENAME_NOREPLACE` is also unavailable, every publish fails and each copy is reported as failed. SMB shares vary by server. Whether a network server enforces "no replace" for clients other than this one is up to the server. |
 | Unsupported | Two kei processes on one download folder can each publish to the same name. The no-replace rule still stops one from overwriting the other, but the second copy then fails or adopts the first's file. |
 
 ### Replacing a copy
 
-kei replaces a saved copy only for a new iCloud version or a metadata write, and only while the copy still hashes to the SHA-256 kei recorded when it wrote it. A copy whose bytes changed is kept and reported as locally modified. Replacement is an atomic swap: `renameat2` with `RENAME_EXCHANGE` on Linux, `renamex_np` with `RENAME_SWAP` on macOS, and `ReplaceFileW` with a backup on Windows. On a Linux filesystem without exchange support, such as NFS, kei uses a journaled replacement that a restart finishes or undoes.
+kei replaces a saved copy only for a new iCloud version or a metadata write, and only while the copy still hashes to the SHA-256 kei recorded when it wrote it. A copy whose bytes changed is kept and reported as locally modified. Replacement is an atomic swap: `renameat2` with `RENAME_EXCHANGE` on Linux, `renamex_np` with `RENAME_SWAP` on macOS, and `ReplaceFileW` with a backup on Windows. On a Linux filesystem without exchange support, such as NFS, kei uses a journaled replacement that a restart finishes or undoes. macOS has no such fallback: where `RENAME_SWAP` is refused, the copy is kept as it is and the replacement is reported as failed.
 
 | Tier | What holds |
 |------|------------|
