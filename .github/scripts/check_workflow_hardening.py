@@ -205,8 +205,8 @@ def check_qualification(errors: list[str]) -> None:
                    "PR_BODY: ${{ github.event.pull_request.body }}"],
         "ci.yml": ["  push:\n    branches: [main]", "  workflow_dispatch:",
                    "uses: ./.github/workflows/checks.yml"],
-        "qualification.yml": ["needs: [quality, artifacts, service, fuzz, optimized]",
-                              "python3 scripts/ci/gate.py quality artifacts service fuzz optimized",
+        "qualification.yml": ["needs: [quality, artifacts, fuzz, optimized]",
+                              "python3 scripts/ci/gate.py quality artifacts fuzz optimized",
                               "cargo test --locked --release --all-features --lib",
                               "cargo fetch --locked\n          just test packaging",
                               "bash scripts/ci/seeded-fuzz.sh",
@@ -232,14 +232,6 @@ def check_qualification(errors: list[str]) -> None:
             errors.append(f"{name}: qualification must not receive publication credentials")
 
 
-def check_service_smoke(errors: list[str]) -> None:
-    text = workflow_text("service-smoke.yml")
-    if "group: service-smoke-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}" not in text:
-        errors.append("service-smoke.yml: cancel obsolete runs without cancelling another caller")
-    if "  workflow_call:" not in text or "  pull_request:" in text:
-        errors.append("service-smoke.yml: service smoke must be reusable only; CI owns routing")
-
-
 def check_windows_stack_link_arg(errors: list[str]) -> None:
     text = Path("build.rs").read_text()
     if 'cargo:rustc-link-arg=/STACK:4194304' not in text:
@@ -257,7 +249,6 @@ def main() -> int:
     check_release(errors)
     check_rust_ci(errors)
     check_qualification(errors)
-    check_service_smoke(errors)
     check_windows_stack_link_arg(errors)
 
     if errors:

@@ -81,9 +81,6 @@ fn subcommand_help_links_to_relevant_documentation() {
         ("import-existing", "Import-Existing"),
         ("verify", "Verify"),
         ("reconcile", "Reconcile"),
-        ("install", "Install"),
-        ("uninstall", "Service"),
-        ("service", "Service"),
     ] {
         common::cmd()
             .args([command, "--help"])
@@ -147,7 +144,7 @@ fn friendly_flags_are_not_shown_on_non_sync_help() {
     for args in [
         &["password", "--help"][..],
         &["config", "setup", "--help"][..],
-        &["service", "status", "--help"][..],
+        &["service", "run", "--help"][..],
     ] {
         common::cmd()
             .args(args)

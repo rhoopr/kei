@@ -47,7 +47,6 @@ pub(crate) struct SyncConfigOverrides {
     pub live_photo_mov_filename_policy: Option<LivePhotoMovFilenamePolicy>,
     pub file_match_policy: Option<FileMatchPolicy>,
     pub notify_systemd: Option<bool>,
-    pub pid_file: Option<PathBuf>,
     pub notification_script: Option<String>,
     pub report_json: Option<PathBuf>,
     pub http_port: Option<u16>,
@@ -672,11 +671,6 @@ impl Config {
             toml_watch.and_then(|w| w.notify_systemd),
             std::env::var_os("NOTIFY_SOCKET").is_some(),
         );
-        let pid_file = overrides.pid_file.or_else(|| {
-            toml_watch
-                .and_then(|w| w.pid_file.as_ref())
-                .map(PathBuf::from)
-        });
 
         // Notifications
         let toml_notif = toml.and_then(|t| t.notifications.as_ref());
@@ -761,7 +755,6 @@ impl Config {
             watch: WatchConfig {
                 interval: watch_with_interval,
                 notify_systemd,
-                pid_file,
             },
             notifications: NotificationConfig {
                 script: notification_script,
@@ -1545,7 +1538,6 @@ mod tests {
         let toml_str = r#"
             [watch]
             interval = 1800
-            pid_file = "/run/test.pid"
         "#;
         let toml: TomlConfig = toml::from_str(toml_str).unwrap();
         let cfg = Config::build(
@@ -1556,7 +1548,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.watch.interval, Some(1800));
-        assert_eq!(cfg.watch.pid_file, Some(PathBuf::from("/run/test.pid")));
     }
     #[test]
     fn test_build_watch_interval_below_minimum_from_toml_rejected() {
@@ -1967,7 +1958,6 @@ mod tests {
         // Watch
         assert!(cfg.watch.interval.is_none());
         assert!(!cfg.watch.notify_systemd);
-        assert!(cfg.watch.pid_file.is_none());
         // Misc
         assert!(!cfg.runtime.dry_run);
         assert!(!cfg.runtime.only_print_filenames);
@@ -2676,7 +2666,6 @@ mod tests {
 
             [watch]
             interval = 900
-            pid_file = "/full/pid"
         "#;
         let toml: TomlConfig = toml::from_str(toml_str).unwrap();
         let cfg = Config::build(
@@ -2718,7 +2707,6 @@ mod tests {
         ));
         assert!(cfg.photos.force_resolution);
         assert_eq!(cfg.watch.interval, Some(900));
-        assert_eq!(cfg.watch.pid_file, Some(PathBuf::from("/full/pid")));
     }
     #[test]
     fn test_resolve_auth_all_from_toml() {
