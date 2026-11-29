@@ -57,7 +57,7 @@ jobs:
         env:
           KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/check-roundtrip-gate.sh
-      # Runs on description edits too, so a footer added after opening fails the PR.
+      # Runs on description edits too, so attribution added after opening fails the PR.
       - name: No Claude attribution in commits or the PR description
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
