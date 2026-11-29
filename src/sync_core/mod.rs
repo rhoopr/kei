@@ -34,9 +34,13 @@ pub(crate) use state::State;
 /// Pages read before a zone yields to planning and downloads.
 const MAX_PAGES_PER_CYCLE: usize = 100_000;
 const PLAN_CONFIG_KEY: &str = "plan_config";
-/// Kv key set once every merged duplicate and burst frame planned before
-/// kei checked the library view has been marked for planning again.
+/// Kv key holding the [`LIBRARY_VIEW_RULES`] every merged duplicate and
+/// burst frame was last marked for planning under.
 const LIBRARY_VIEW_KEY: &str = "library_view_rule";
+/// Bumped when the rule for leaving out merged duplicates and burst frames
+/// changes, so the next cycle plans every such record again. 1: the library
+/// view decides (#1155). 2: and another saved record holds the photo.
+const LIBRARY_VIEW_RULES: &str = "2";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
 
@@ -188,7 +192,7 @@ pub(crate) async fn run_cycle(
         state.mark_all_dirty().await?;
         state.set_kv(PLAN_CONFIG_KEY, &fingerprint).await?;
     }
-    if state.get_kv(LIBRARY_VIEW_KEY).await?.is_none() {
+    if state.get_kv(LIBRARY_VIEW_KEY).await?.as_deref() != Some(LIBRARY_VIEW_RULES) {
         let marked = state.mark_foldable_dirty().await?;
         if marked > 0 {
             tracing::info!(
@@ -196,7 +200,7 @@ pub(crate) async fn run_cycle(
                 "Checking merged duplicates and burst frames against the Photos library view"
             );
         }
-        state.set_kv(LIBRARY_VIEW_KEY, "1").await?;
+        state.set_kv(LIBRARY_VIEW_KEY, LIBRARY_VIEW_RULES).await?;
     }
 
     // Observe every zone before planning any: a photo in one zone can be
@@ -293,10 +297,14 @@ pub(crate) async fn run_cycle(
                 }
             );
         }
-        for ((library, zone_report), indexed) in libraries
+        // Every zone's ordinary photos first: a merged duplicate or burst
+        // frame is left out only while another saved record, possibly in
+        // another library, holds its photo.
+        let mut ready = vec![false; libraries.len()];
+        for ((library, zone_report), ready) in libraries
             .iter()
             .zip(report.zones.iter_mut())
-            .zip(indexed.iter().copied())
+            .zip(ready.iter_mut())
         {
             let zone = library.zone_name();
             if !smart_folders_read(state, zone, config).await? {
@@ -308,6 +316,25 @@ pub(crate) async fn run_cycle(
                 );
                 continue;
             }
+            zone_report.plan = plan::plan_zone(state, zone, config, plan::Pass::Ordinary).await?;
+            *ready = true;
+        }
+        let planned: std::collections::HashSet<String> = libraries
+            .iter()
+            .zip(&ready)
+            .filter(|(_, ready)| **ready)
+            .map(|(library, _)| library.zone_name().to_owned())
+            .collect();
+        for (((library, zone_report), indexed), ready) in libraries
+            .iter()
+            .zip(report.zones.iter_mut())
+            .zip(indexed.iter().copied())
+            .zip(ready)
+        {
+            if !ready {
+                continue;
+            }
+            let zone = library.zone_name();
             let view = match library_view(state, library, indexed).await {
                 Ok(view) => view,
                 Err(error) => {
@@ -318,7 +345,12 @@ pub(crate) async fn run_cycle(
                     continue;
                 }
             };
-            zone_report.plan = plan::plan_zone(state, zone, config, view.as_ref()).await?;
+            let pass = plan::Pass::Foldable {
+                view: view.as_ref(),
+                planned: &planned,
+            };
+            let stats = plan::plan_zone(state, zone, config, pass).await?;
+            zone_report.plan.add(stats);
         }
     }
 
