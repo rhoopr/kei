@@ -62,8 +62,8 @@ for line in sys.stdin:
         print(m["executable"])'
 }
 
-# libtest exits 0 when filters select nothing. Require a passing test from
-# every filter and no failures. LOG FILTER...
+# scripts/require-tests.sh rejects a run that selected no test. On top of
+# that, require a passing test from every filter and no failures. LOG FILTER...
 require_tests() {
     local log=$1 passed filter
     shift
@@ -211,7 +211,7 @@ run_suites() {
             return 1
         fi
     fi
-    if TMPDIR="$tmp" "$bin" "${SUITES[@]}" "${SKIPS[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
+    if TMPDIR="$tmp" scripts/require-tests.sh "$bin" "${SUITES[@]}" "${SKIPS[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
         require_tests "$log" "${SUITES[@]}"; then
         record "$name" "passed ($(grep -Eo '^test result: ok\. [0-9]+ passed' "$log" | grep -Eo '[0-9]+') tests)"
         return 0
@@ -248,7 +248,8 @@ tier() {
 run_fault() {
     local name=$1 log="$work/$1.log" full="sync_core::tests::storage_faults::$1"
     shift
-    if "$@" "$bin" --ignored --exact "$full" --color never >"$log" 2>&1 && require_tests "$log" "$full"; then
+    if scripts/require-tests.sh "$@" "$bin" --ignored --exact "$full" --color never >"$log" 2>&1 &&
+        require_tests "$log" "$full"; then
         record "$name" passed
         return 0
     fi

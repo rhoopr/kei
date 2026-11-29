@@ -25,7 +25,7 @@ class StorageMatrixTests(unittest.TestCase):
         script = SCRIPT.read_text()
         self.assertIn("mkfs.ext4 -q -F -m 0 -O casefold", script)
         self.assertIn('sudo chattr +F "$tmp"', script)
-        self.assertIn('TMPDIR="$tmp" "$bin" "${SUITES[@]}"', script)
+        self.assertIn('TMPDIR="$tmp" scripts/require-tests.sh "$bin" "${SUITES[@]}"', script)
 
     def test_runs_the_decided_suites(self):
         script = SCRIPT.read_text()
@@ -33,6 +33,8 @@ class StorageMatrixTests(unittest.TestCase):
         self.assertEqual(suites, ["download::file::publication::", "download::file::replacement",
                                   "fs_util::", "sync_core::"])
         self.assertIn('require_tests "$log" "${SUITES[@]}"', script)
+        # The shared zero-match guard wraps every run (#1048 decision 4.2).
+        self.assertEqual(len(re.findall(r'scripts/require-tests\.sh "\$', script)), 2)
 
     def test_every_fault_is_an_ignored_linux_test(self):
         listed = subprocess.run(["bash", str(SCRIPT), "list"], capture_output=True, text=True, check=True).stdout
