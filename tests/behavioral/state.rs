@@ -640,7 +640,7 @@ fn verify_empty_db() {
         .clone();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("Verifying 0 downloaded assets"),
+        stdout.contains("Verifying 0 saved copies"),
         "stdout: {stdout}"
     );
 }

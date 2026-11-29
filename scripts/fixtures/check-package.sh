@@ -25,7 +25,10 @@ export CARGO_TARGET_DIR="$target_dir/fixture-package"
 # CARGO_MANIFEST_DIR instead of reusing a test binary from a removed directory.
 cargo clean --offline --release --package kei
 
+# Library tests that read the checked-in media: HEIF editing and the metadata
+# writers and planner. require-tests.sh fails if a rename leaves none selected.
+require_tests="$repo_root/scripts/require-tests.sh"
 for feature in --all-features --no-default-features; do
-    cargo test --offline --release "$feature" --test media_fixtures
-    cargo test --offline --release "$feature" --lib bundled_ -- --test-threads=1
+    "$require_tests" cargo test --offline --release "$feature" --test media_fixtures
+    "$require_tests" cargo test --offline --release "$feature" --lib -- download::heif download::metadata --test-threads=1
 done

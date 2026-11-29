@@ -207,7 +207,8 @@ jobs:
       - run: cargo +"${RUST_NIGHTLY_TOOLCHAIN}" udeps --all-targets
 
   # Fast unused-dependency check on the stable toolchain. Main pushes run this;
-  # the deeper nightly cargo-udeps analysis stays in heavy qualification.
+  # the deeper cargo-udeps job above also runs on main unless
+  # CI_LIGHT_PR_ENABLED is true, and always in heavy qualification.
   machete:
     name: Unused dependencies (machete)
     if: inputs.heavy == false

@@ -45,7 +45,7 @@ impl ManifestRow {
             album: file.album,
             size_bytes: file.size,
             local_checksum: file.sha256,
-            status: file.state.to_owned(),
+            status: status_word(file.state),
             selected: file.wanted,
             is_deleted: deleted.is_some(),
             deleted_at: deleted.flatten(),
@@ -88,6 +88,22 @@ impl Deletions {
     fn of_identity(&self, identity: &str) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
         self.by_identity.get(identity).copied()
     }
+}
+
+/// The `kei status` word for a recorded copy state: `saved`, `owed`,
+/// `failed` or `locally_modified`. A file waiting to be checked and taken
+/// over is owed, as `kei status` counts it. A state this kei does not know
+/// is passed through unchanged rather than guessed.
+fn status_word(state: &str) -> String {
+    use crate::sync_core::state::FileState;
+    match FileState::parse(state) {
+        Ok(FileState::Done) => "saved",
+        Ok(FileState::Pending | FileState::Adopt) => "owed",
+        Ok(FileState::Failed) => "failed",
+        Ok(FileState::Modified) => "locally_modified",
+        Err(_) => return state.to_owned(),
+    }
+    .to_owned()
 }
 
 pub(crate) async fn run_manifest(
@@ -332,8 +348,23 @@ mod tests {
         let csv = render_csv(&rows);
         assert_eq!(
             csv.lines().nth(1).unwrap(),
-            "PrimarySync,A1,original,2023/a1.jpg,,3,,done,false,true,2023-11-14T22:13:20+00:00"
+            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20+00:00"
         );
+    }
+
+    #[test]
+    fn status_uses_the_kei_status_words() {
+        use crate::sync_core::state::FileState;
+        for (state, word) in [
+            (FileState::Done, "saved"),
+            (FileState::Pending, "owed"),
+            (FileState::Adopt, "owed"),
+            (FileState::Failed, "failed"),
+            (FileState::Modified, "locally_modified"),
+        ] {
+            assert_eq!(status_word(state.as_str()), word);
+        }
+        assert_eq!(status_word("archived"), "archived");
     }
 
     #[test]
@@ -346,7 +377,7 @@ mod tests {
             album: String::new(),
             size_bytes: 3,
             local_checksum: None,
-            status: "done".into(),
+            status: "saved".into(),
             selected: true,
             is_deleted: false,
             deleted_at: None,
@@ -359,7 +390,7 @@ mod tests {
         );
         assert_eq!(
             lines.next().unwrap(),
-            "PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,done,true,false,"
+            "PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,"
         );
     }
 }
