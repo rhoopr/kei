@@ -19,12 +19,8 @@ use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy, LogLevel
 /// Result of the setup wizard — either the user wants to sync now or just exit.
 #[derive(Debug)]
 pub(crate) enum SetupResult {
-    /// User chose to sync now. Contains the config path and any one-shot
-    /// password needed for explicit `.env` fallback.
-    SyncNow {
-        config_path: PathBuf,
-        one_shot_password: Option<secrecy::SecretString>,
-    },
+    /// User chose to sync now with the config written at this path.
+    SyncNow { config_path: PathBuf },
     /// User chose not to sync now (or cancelled).
     Done,
 }
@@ -139,19 +135,17 @@ enum SetupSecretSource {
     CredentialStore,
     PasswordFile(String),
     PasswordCommand(String),
-    EnvFile,
 }
 
 impl SetupSecretSource {
     fn needs_password_prompt(&self) -> bool {
-        matches!(self, Self::CredentialStore | Self::EnvFile)
+        matches!(self, Self::CredentialStore)
     }
 }
 
 #[derive(Debug)]
 struct SetupWriteResult {
     credential_backend: Option<CredentialBackend>,
-    env_path: Option<PathBuf>,
 }
 
 // ── Delight helpers ──────────────────────────────────────────────
@@ -380,21 +374,13 @@ pub(crate) fn run_setup(
         .interact()?;
 
     if sync_now {
-        let one_shot_password = match answers.secret_source {
-            SetupSecretSource::EnvFile => Some(answers.password),
-            _ => None,
-        };
         Ok(SetupResult::SyncNow {
             config_path: config_path.to_path_buf(),
-            one_shot_password,
         })
     } else {
         println!();
         println!("No rush. When you're ready:");
         println!();
-        if let Some(env_path) = &write_result.env_path {
-            print_load_env_snippet(env_path);
-        }
         println!(
             "  {}",
             crate::cli::command_for_config("sync", Some(config_path))
@@ -442,37 +428,6 @@ fn library_template_or_default(template: Option<&str>, default: &str) -> String 
     ensure_library_token(template.unwrap_or(default))
 }
 
-/// Print the right "load .env into this shell" command for the user's shell.
-/// Detects the shell from `$SHELL`. Defaults to the bash/zsh form because
-/// it's the most common on Linux and macOS; calls out fish explicitly because
-/// `set -a` doesn't exist there and the bash snippet would silently no-op.
-fn print_load_env_snippet(env_path: &Path) {
-    let shell = std::env::var("SHELL").unwrap_or_default();
-    let shell_name = Path::new(&shell)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    let env_arg = format!(
-        "'{}'",
-        shell_single_quote_escape(&env_path.to_string_lossy())
-    );
-    match shell_name {
-        "fish" => {
-            // fish doesn't have `set -a`, and the .env file's single-quoted
-            // values would be passed through verbatim by a naive
-            // `(cat | string split)` loop. Cleanest reliable one-liner: have
-            // bash do the parsing, then exec fish so the inherited env
-            // carries through.
-            println!("  # fish: load .env via a bash subshell, then continue in fish");
-            println!("  bash -c 'set -a; source \"$1\"; set +a; exec fish' bash {env_arg}");
-        }
-        _ => {
-            // bash / zsh / sh / dash / ksh: POSIX `set -a` + source.
-            println!("  set -a; . {env_arg}; set +a");
-        }
-    }
-}
-
 fn write_setup_files(
     config_path: &Path,
     toml_content: &str,
@@ -507,29 +462,17 @@ fn write_setup_files_with_store(
             .with_context(|| format!("Could not create directory {}", parent.display()))?;
     }
 
-    let (credential_backend, write_env) = match &answers.secret_source {
-        SetupSecretSource::CredentialStore => {
-            let backend = store_password(
-                &answers.username,
-                &config_dir,
-                answers.password.expose_secret(),
-            )?;
-            (Some(backend), false)
-        }
-        SetupSecretSource::PasswordFile(_) | SetupSecretSource::PasswordCommand(_) => (None, false),
-        SetupSecretSource::EnvFile => (None, true),
+    let credential_backend = match &answers.secret_source {
+        SetupSecretSource::CredentialStore => Some(store_password(
+            &answers.username,
+            &config_dir,
+            answers.password.expose_secret(),
+        )?),
+        SetupSecretSource::PasswordFile(_) | SetupSecretSource::PasswordCommand(_) => None,
     };
     write_config_file(config_path, toml_content)?;
-    let env_path = if write_env {
-        Some(write_env_file(config_path, answers)?)
-    } else {
-        None
-    };
 
-    Ok(SetupWriteResult {
-        credential_backend,
-        env_path,
-    })
+    Ok(SetupWriteResult { credential_backend })
 }
 
 fn write_config_file(config_path: &Path, toml_content: &str) -> anyhow::Result<()> {
@@ -545,26 +488,6 @@ fn credential_store_dir(
     env_data_dir: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     crate::config::resolve_data_dir(env_data_dir, answers.data_dir.as_deref())
-}
-
-fn write_env_file(config_path: &Path, answers: &SetupAnswers) -> anyhow::Result<PathBuf> {
-    let env_path = config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(".env");
-    let escaped_user = shell_single_quote_escape(&answers.username);
-    let escaped_pass = shell_single_quote_escape(answers.password.expose_secret());
-    let env_content =
-        format!("ICLOUD_USERNAME='{escaped_user}'\nICLOUD_PASSWORD='{escaped_pass}'\n",);
-    std::fs::write(&env_path, &env_content)
-        .with_context(|| format!("Could not write {}", env_path.display()))?;
-    #[cfg(unix)]
-    set_restricted_permissions(&env_path)?;
-    Ok(env_path)
-}
-
-fn shell_single_quote_escape(value: &str) -> String {
-    value.replace('\'', "'\\''")
 }
 
 #[cfg(unix)]
@@ -602,13 +525,6 @@ fn secret_summary_lines(
         }
         SetupSecretSource::PasswordCommand(_) => {
             vec!["  Secrets →  password command from config (not executed)".to_string()]
-        }
-        SetupSecretSource::EnvFile => {
-            if let Some(env_path) = &write_result.env_path {
-                vec![format!("  Secrets →  {}", env_path.display())]
-            } else {
-                Vec::new()
-            }
         }
     }
 }
@@ -743,6 +659,11 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
 
 // ── Step 3: Secrets ────────────────────────────────────────────────
 
+/// Password sources offered when the user declines the credential store.
+/// Both keep the password out of kei's files and environment.
+const SECRET_SOURCE_CHOICES: [&str; 2] =
+    ["Use an existing password file", "Use a password command"];
+
 fn ask_secret_source(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     println!();
     let use_store = Confirm::new()
@@ -757,14 +678,9 @@ fn ask_secret_source(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let secret_items = [
-        "Use an existing password file",
-        "Use a password command",
-        "Write a local .env file next to the config (last resort)",
-    ];
     let choice = Select::new()
         .with_prompt("How should kei read the password?")
-        .items(secret_items)
+        .items(SECRET_SOURCE_CHOICES)
         .default(0)
         .interact()?;
     answers.secret_source = match choice {
@@ -781,7 +697,7 @@ fn ask_secret_source(answers: &mut SetupAnswers) -> anyhow::Result<()> {
                 .interact_text()?;
             SetupSecretSource::PasswordFile(path.trim().to_string())
         }
-        1 => {
+        _ => {
             let command: String = Input::new()
                 .with_prompt("Password command")
                 .validate_with(|input: &String| {
@@ -794,7 +710,6 @@ fn ask_secret_source(answers: &mut SetupAnswers) -> anyhow::Result<()> {
                 .interact_text()?;
             SetupSecretSource::PasswordCommand(command.trim().to_string())
         }
-        _ => SetupSecretSource::EnvFile,
     };
 
     Ok(())
@@ -1324,12 +1239,6 @@ fn generate_toml(answers: &SetupAnswers) -> String {
                     escape_toml_string(command)
                 )?;
             }
-            SetupSecretSource::EnvFile => {
-                writeln!(
-                    out,
-                    "# Password is stored in .env file, not here (last-resort fallback)."
-                )?;
-            }
         }
         match answers.domain {
             Some(domain) => writeln!(out, "domain = \"{}\"", domain.as_str())?,
@@ -1616,7 +1525,6 @@ mod tests {
     #[test]
     fn setup_secret_source_password_prompt_policy_is_explicit() {
         assert!(SetupSecretSource::CredentialStore.needs_password_prompt());
-        assert!(SetupSecretSource::EnvFile.needs_password_prompt());
         assert!(
             !SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string())
                 .needs_password_prompt()
@@ -1816,7 +1724,6 @@ mod tests {
     #[test]
     fn test_password_prompt_only_runs_for_setup_owned_secrets() {
         assert!(SetupSecretSource::CredentialStore.needs_password_prompt());
-        assert!(SetupSecretSource::EnvFile.needs_password_prompt());
         assert!(
             !SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string())
                 .needs_password_prompt()
@@ -1931,7 +1838,6 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.credential_backend, Some(CredentialBackend::Keyring));
-        assert!(result.env_path.is_none());
         assert!(!dir.path().join(".env").exists());
         let summary = secret_summary_lines(&answers, &result, None);
         assert_eq!(summary[0], "  Secrets →  keyring backend");
@@ -1977,7 +1883,6 @@ mod tests {
             result.credential_backend,
             Some(CredentialBackend::EncryptedFile)
         );
-        assert!(result.env_path.is_none());
 
         let summary = secret_summary_lines(&answers, &result, None);
         assert_eq!(summary[0], "  Secrets →  encrypted-file backend");
@@ -2023,36 +1928,54 @@ mod tests {
     }
 
     #[test]
-    fn test_write_setup_files_env_fallback_writes_env_not_toml_password() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.toml");
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            secret_source: SetupSecretSource::EnvFile,
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
+    fn setup_secret_choices_offer_only_file_and_command_sources() {
+        assert_eq!(
+            SECRET_SOURCE_CHOICES,
+            ["Use an existing password file", "Use a password command"]
+        );
+    }
 
-        let result = write_setup_files_with_store(
-            &config_path,
-            &toml_str,
-            &answers,
-            None,
-            |_username, _credential_dir, _password| {
-                panic!("env fallback must not touch credential storage");
-            },
-        )
-        .unwrap();
+    #[test]
+    fn write_setup_files_never_writes_the_password_or_icloud_password() {
+        for secret_source in [
+            SetupSecretSource::CredentialStore,
+            SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string()),
+            SetupSecretSource::PasswordCommand("op read item kei".to_string()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config_path = dir.path().join("config.toml");
+            let answers = SetupAnswers {
+                username: "user@example.com".to_string(),
+                password: secrecy::SecretString::from("setup-secret-value"),
+                secret_source,
+                directory: "~/Photos/iCloud".to_string(),
+                ..Default::default()
+            };
+            let toml_str = generate_toml(&answers);
 
-        let env_path = result.env_path.expect("env fallback should write .env");
-        assert_eq!(env_path, dir.path().join(".env"));
-        let written = std::fs::read_to_string(&config_path).unwrap();
-        assert!(!written.contains("secret"));
-        let env_content = std::fs::read_to_string(&env_path).unwrap();
-        assert!(env_content.contains("ICLOUD_USERNAME='user@example.com'"));
-        assert!(env_content.contains("ICLOUD_PASSWORD='secret'"));
+            write_setup_files_with_store(
+                &config_path,
+                &toml_str,
+                &answers,
+                None,
+                |_username, _credential_dir, _password| Ok(CredentialBackend::Keyring),
+            )
+            .unwrap();
+
+            let written: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(
+                written,
+                [std::ffi::OsString::from("config.toml")],
+                "setup must write only the config for {:?}",
+                answers.secret_source
+            );
+            let config = std::fs::read_to_string(&config_path).unwrap();
+            assert!(!config.contains("setup-secret-value"), "{config}");
+            assert!(!config.contains("ICLOUD_PASSWORD"), "{config}");
+        }
     }
 
     #[test]
@@ -2532,11 +2455,11 @@ mod tests {
         assert_eq!(escape_toml_string("c:\\path"), "c:\\\\path");
     }
 
-    /// T-5: The .env file created by the setup wizard must have mode 0o600
-    /// so credentials are not world-readable.
+    /// T-5: The config file the setup wizard writes must have mode 0o600,
+    /// since it names the account and may name a password file or command.
     #[cfg(unix)]
     #[test]
-    fn test_env_file_created_with_restricted_permissions() {
+    fn test_config_file_created_with_restricted_permissions() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
@@ -2544,48 +2467,40 @@ mod tests {
         let answers = SetupAnswers {
             username: "test@example.com".to_string(),
             password: secrecy::SecretString::from("secret"),
-            secret_source: SetupSecretSource::EnvFile,
+            secret_source: SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string()),
             directory: "~/Photos/iCloud".to_string(),
             ..Default::default()
         };
         let toml_str = generate_toml(&answers);
-        let result = write_setup_files_with_store(
+        write_setup_files_with_store(
             &config_path,
             &toml_str,
             &answers,
             None,
             |_username, _credential_dir, _password| {
-                panic!("env fallback must not touch credential storage");
+                panic!("a password file source must not touch credential storage");
             },
         )
         .unwrap();
-        let env_path = result.env_path.unwrap();
 
-        // Verify permissions
-        let metadata = std::fs::metadata(&env_path).unwrap();
-        let mode = metadata.permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&config_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(
             mode, 0o600,
             "expected mode 0o600 (owner rw only), got {mode:#o}"
         );
-
-        // Verify content
-        let content = std::fs::read_to_string(&env_path).unwrap();
-        assert!(content.contains("ICLOUD_USERNAME='test@example.com'"));
-        assert!(content.contains("ICLOUD_PASSWORD='secret'"));
     }
 
     #[test]
     fn secret_summary_lines_covers_every_secret_source() {
-        let env_dir = tempfile::tempdir().unwrap();
-        let env_path = env_dir.path().join(".env");
-
         for (secret_source, write_result, expected) in [
             (
                 SetupSecretSource::CredentialStore,
                 SetupWriteResult {
                     credential_backend: None,
-                    env_path: None,
                 },
                 vec![
                     "  Secrets →  credential-store backend".to_string(),
@@ -2597,7 +2512,6 @@ mod tests {
                 SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string()),
                 SetupWriteResult {
                     credential_backend: None,
-                    env_path: None,
                 },
                 vec!["  Secrets →  password file: /run/secrets/icloud (access not checked; run doctor on the sync host)".to_string()],
             ),
@@ -2605,17 +2519,8 @@ mod tests {
                 SetupSecretSource::PasswordCommand("op read item kei".to_string()),
                 SetupWriteResult {
                     credential_backend: None,
-                    env_path: None,
                 },
                 vec!["  Secrets →  password command from config (not executed)".to_string()],
-            ),
-            (
-                SetupSecretSource::EnvFile,
-                SetupWriteResult {
-                    credential_backend: None,
-                    env_path: Some(env_path.clone()),
-                },
-                vec![format!("  Secrets →  {}", env_path.display())],
             ),
         ] {
             let answers = SetupAnswers {
@@ -2633,13 +2538,6 @@ mod tests {
                 answers.secret_source
             );
         }
-    }
-
-    #[test]
-    fn shell_single_quote_escape_handles_embedded_quotes() {
-        assert_eq!(shell_single_quote_escape("plain"), "plain");
-        assert_eq!(shell_single_quote_escape("don't"), "don'\\''t");
-        assert_eq!(shell_single_quote_escape("a'b'c"), "a'\\''b'\\''c");
     }
 
     #[test]
@@ -2691,7 +2589,6 @@ mod tests {
             .expect("setup files");
 
             assert_eq!(result.credential_backend, None);
-            assert_eq!(result.env_path, None);
             assert!(config_path.exists());
             assert!(!dir.path().join(".env").exists());
         }

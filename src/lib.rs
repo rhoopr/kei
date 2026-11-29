@@ -1071,19 +1071,15 @@ async fn dispatch_command(
                 match setup::run_setup(&path, input_mode)? {
                     setup::SetupResult::SyncNow {
                         config_path: cfg_path,
-                        one_shot_password,
                     } => {
                         // Reload TOML from the newly written config
                         let (loaded, source) =
                             config::load_toml_config_with_source(&cfg_path, true)?;
                         toml_config = loaded;
                         globals.config_source = source;
-                        let sync_pw = cli::PasswordArgs {
-                            password: one_shot_password.map(|p| p.expose_secret().to_string()),
-                            ..cli::PasswordArgs::default()
-                        };
                         // Setup "sync now" is a one-shot initial sync, not a daemon.
-                        (true, sync_pw, cli::SyncArgs::default())
+                        // The password comes from the source setup just configured.
+                        (true, cli::PasswordArgs::default(), cli::SyncArgs::default())
                     }
                     setup::SetupResult::Done => return Ok(()),
                 }
