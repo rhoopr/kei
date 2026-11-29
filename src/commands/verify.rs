@@ -29,12 +29,14 @@ pub(crate) async fn run_verify(
     let directory = super::state_directory(toml, &state)
         .await?
         .context("Set [download].directory in the config file to verify downloaded files.")?;
+    // A copy kept as it was for a hold is a saved file too, not a locally
+    // modified one (#1048).
     let mut targets: Vec<Target> = state
         .list_files(&[FileState::Done, FileState::Modified])
         .await?
         .into_iter()
         .map(|file| Target {
-            modified: file.state == FileState::Modified.as_str(),
+            modified: file.state == FileState::Modified.as_str() && !file.held,
             selected: file.wanted,
             path: file.path,
             asset: file.asset,

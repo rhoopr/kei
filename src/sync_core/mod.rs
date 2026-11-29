@@ -636,13 +636,13 @@ pub(crate) async fn run_cycle(
 }
 
 /// Saved, wanted copies whose file is missing from `directory`, as relative
-/// paths.
+/// paths. Copies kept as they were for a hold count as saved.
 pub(crate) async fn missing_saved_copies(
     state: &State,
     directory: &std::path::Path,
 ) -> anyhow::Result<Vec<String>> {
     let mut missing = Vec::new();
-    for file in state.list_files(&[state::FileState::Done]).await? {
+    for file in state.saved_or_held().await? {
         if !file.wanted {
             continue;
         }

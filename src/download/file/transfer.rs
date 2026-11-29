@@ -624,6 +624,23 @@ pub(in crate::download) struct DownloadedFile {
 }
 
 impl DownloadedFile {
+    /// Remove a download that will not be published, while its path still
+    /// names the file kei wrote. Any other file there is left alone.
+    pub(in crate::download) async fn discard(self) {
+        let retained = self.retained;
+        let path = retained.path.path().to_path_buf();
+        let ours = tokio::task::spawn_blocking(move || {
+            retained
+                .path
+                .validate_identity(file_identity(&retained.file)?)
+                .map(drop)
+        })
+        .await;
+        if matches!(ours, Ok(Ok(()))) {
+            crate::fs_util::log_remove_async(&path).await;
+        }
+    }
+
     pub(in crate::download) async fn fingerprint(&self) -> anyhow::Result<ExistingFileFingerprint> {
         let retained = Arc::clone(&self.retained);
         tokio::task::spawn_blocking(move || {

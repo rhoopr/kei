@@ -1,6 +1,6 @@
 # Backup maintenance
 
-Keep an independent backup before local repairs. Do not delete conflicting files, temporary siblings or the state database to make a warning go away. Sync never deletes files, and it replaces a file only while the file still holds the bytes kei recorded for it.
+Keep an independent backup before local repairs. Do not delete conflicting files, temporary siblings or the state database to make a warning go away. Sync never deletes files, and it replaces a file only while the file still holds the bytes kei recorded for it. It never replaces a file it found in place on its own, or a read-only file; see [copies that need you](#copies-that-need-you).
 
 ## Choose the operation
 
@@ -12,6 +12,7 @@ Keep an independent backup before local repairs. Do not delete conflicting files
 | Download missing copies again | `kei reconcile`, then `kei sync` | State only; the next sync downloads them |
 | Inspect one changed copy | `kei reconcile --inspect-path /absolute/path` | Nothing; prints its fingerprint |
 | Replace that copy | Repeat inspection with `--confirm-damage SHA256:SIZE`, then `kei sync` | That one file, if it still has the inspected bytes |
+| Let kei update files sync found in place | `kei import-existing`, then `kei sync` | Those files, while they hold the bytes kei recorded |
 | Rewrite metadata for every saved copy | `kei sync --refresh-metadata` | Configured metadata outputs |
 | Replace embedded capture timestamps | `kei sync --refresh-metadata --repair-capture-timestamps` | Embedded timestamps, including camera values |
 | Move the backup | Change `[download].directory`, then `kei sync` | Missing copies are downloaded into the new folder |
@@ -65,6 +66,17 @@ The next sync downloads the current version from iCloud and publishes it over th
 
 `kei verify --checksums` hashes every copy and reports differences without treating them as damage. Ordinary sync hashes a copy only when it needs the copy's bytes, for a new version or a metadata write; a copy that changed is then kept and reported as locally modified. `--repair-truncated` is retired because file size cannot tell damage from a local edit.
 
+## Copies that need you
+
+`kei status` and the JSON report's `needs_you` count copies kei keeps as they are:
+
+- **Not written by kei; needs you.** A sync found the file already at its planned path with the expected size and adopted it. Name and size can match a different photo or a file you edited, so kei does not replace it with a new iCloud version, give its plain filename to an edit with `edited_as_primary`, or embed metadata into it. Its sidecar is still written. Files adopted by `kei import-existing` are not affected. To hand the files over, run `kei import-existing` with the same configuration: kei may then update the files it adopts and the files an earlier sync adopted in the selected libraries, except copies no longer selected or locally modified, and the next sync downloads any new version kept back. To hand over one copy, inspect it and confirm it with `kei reconcile --inspect-path` and `--confirm-damage`, as above; the confirmation is accepted even while the file holds the bytes kei recorded.
+- **Read-only; needs you.** The file has no owner write permission, or the Windows read-only attribute. kei never replaces it or rewrites it in place, even if kei wrote it. Make it writable if kei should update it; the next sync checks it again.
+
+A kept copy is not a failure and does not make a cycle unhealthy. Nothing is downloaded for it until you act, except that a kept file you delete is downloaded again to its path. A copy you hand over is still replaced only while it holds the bytes kei recorded.
+
+A hardlinked copy is replaced like any other copy. The new version is a new file at the path, so other links to the old file keep the old bytes.
+
 ## Missing files
 
 `kei reconcile` lists saved, selected copies whose file is missing and owes them again; the next sync downloads them to the same paths. `--dry-run` only lists them. Copies carried over from an earlier release that nothing has taken over yet are listed too; the next sync downloads those as new copies.
@@ -103,11 +115,11 @@ When reporting a problem, include `kei --version`, the Docker image ID if you us
 
 ### Report and notifications
 
-With `[report].json` set, each cycle writes the report (schema version 6). `status` is the cycle's outcome: `success`, `partial_failure` or `interrupted`. `backup` is `complete` or `incomplete`. It is complete when the cycle ran to the end, every library finished its listing and is not waiting on iCloud's index, and no copy is owed or failed. `backup_reasons` lists what is left, each with a count: `owed` and `failed` count copies, `listing_unfinished` and `indexing` count libraries, and `interrupted` is 1. `scope` is `whole_library` or `partial`, and `scope_reasons` names each reason, from `named_albums`, `album_exclusions`, `unfiled_off`, `smart_folders`, `excludes`, `date_range`, `library_not_selected` and `unselected_shared_library` (with `photos`). With a metadata output enabled, `metadata` holds `owed` and `refused` counts. The `Backup status` line in the sync log carries the same `backup`, reasons and scope.
+With `[report].json` set, each cycle writes the report (schema version 6). `status` is the cycle's outcome: `success`, `partial_failure` or `interrupted`. `backup` is `complete` or `incomplete`. It is complete when the cycle ran to the end, every library finished its listing and is not waiting on iCloud's index, and no copy is owed or failed. `backup_reasons` lists what is left, each with a count: `owed` and `failed` count copies, `listing_unfinished` and `indexing` count libraries, and `interrupted` is 1. `scope` is `whole_library` or `partial`, and `scope_reasons` names each reason, from `named_albums`, `album_exclusions`, `unfiled_off`, `smart_folders`, `excludes`, `date_range`, `library_not_selected` and `unselected_shared_library` (with `photos`). With a metadata output enabled, `metadata` holds `owed` and `refused` counts. `needs_you` counts [copies kept until you act](#copies-that-need-you), as `not_written_by_kei` and `read_only`. The `Backup status` line in the sync log carries the same `backup`, reasons and scope.
 
 The notification script receives `KEI_EVENT`, `KEI_MESSAGE` and `KEI_ICLOUD_USERNAME`. After a cycle it also receives `KEI_ASSETS_SEEN`, `KEI_DOWNLOADED`, `KEI_FAILED`, `KEI_BYTES_DOWNLOADED`, `KEI_EXIF_FAILURES`, `KEI_ELAPSED_SECS`, `KEI_INTERRUPTED`, `KEI_BACKUP` (`complete` or `incomplete`) and `KEI_BACKUP_REASONS` (such as `owed=3,failed=1`, empty when complete), and `KEI_REPORT_JSON` when `[report].json` is set.
 
-Prometheus metrics in watch mode count copies in `kei_db_assets_total` and `kei_db_assets_size_bytes` with `status` set to `saved`, `owed`, `failed` or `locally_modified`.
+Prometheus metrics in watch mode count copies in `kei_db_assets_total` and `kei_db_assets_size_bytes` with `status` set to `saved`, `owed`, `failed`, `locally_modified` or `needs_you` (copies kept from a new version until you act).
 
 ## Retired maintenance
 

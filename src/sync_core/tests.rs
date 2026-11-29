@@ -4352,6 +4352,109 @@ mod metadata_pass {
         assert_eq!(state, FileState::Done);
         assert_eq!(sha, Some(sha256_hex(&h.file("2023/IMG_0001.JPG").unwrap())));
     }
+
+    fn rating_and_sidecar(config: &mut CoreConfig) {
+        config.metadata = Some(Settings {
+            embed: MetadataFlags::RATING | MetadataFlags::CAPTURE_DATE,
+            sidecar: MetadataFlags::LEGACY_SIDECAR,
+            repair: CaptureTimestampRepair::Preserve,
+            temp_suffix: ".kei-part".into(),
+        });
+    }
+
+    async fn held(h: &Harness) -> state::HeldCopies {
+        h.state().await.held_copies().await.unwrap()
+    }
+
+    /// #1048: kei does not embed metadata into a file sync found in place;
+    /// its sidecar is still written. After `kei import-existing` the next
+    /// sync embeds it.
+    #[tokio::test]
+    async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadata_waits_for_import_existing()
+     {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        write_files(&h, &[("2023/IMG_0001.JPG", small_jpeg())]);
+
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].drain.adopted, 1);
+        assert_eq!(report.zones[0].metadata.held, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.failed, 0, "{report:?}");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+        assert_eq!(
+            sorted_files(&h.photos()),
+            ["2023/IMG_0001.JPG", "2023/IMG_0001.JPG.xmp"],
+            "the sidecar is written and no prepared copy is left"
+        );
+        assert_eq!(
+            recorded(&h, "2023/IMG_0001.JPG").await,
+            (Some(sha256_hex(&small_jpeg())), FileState::Done)
+        );
+        assert_eq!(held(&h).await.not_written_by_kei, 1);
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+        assert_eq!(held(&h).await.not_written_by_kei, 1);
+
+        let (_, granted) = import_existing(&h).await;
+        assert_eq!(
+            granted,
+            state::Granted {
+                copies: 1,
+                released: 1
+            }
+        );
+        let report = h.run().await;
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        let written = h.file("2023/IMG_0001.JPG").unwrap();
+        assert_ne!(written, small_jpeg());
+        assert_eq!(
+            recorded(&h, "2023/IMG_0001.JPG").await,
+            (Some(sha256_hex(&written)), FileState::Done)
+        );
+        assert_eq!(held(&h).await, state::HeldCopies::default());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+    }
+
+    /// #1048: kei does not embed metadata into a read-only copy, even one it
+    /// downloaded, until the copy is writable again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable()
+     {
+        let h = Harness::new().await;
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        h.run().await;
+        let path = h.photos().join("2023/IMG_0001.JPG");
+        set_mode(&path, 0o444);
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].metadata.held, 1, "{report:?}");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+        assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+        assert_eq!(held(&h).await.read_only, 1);
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+
+        set_mode(&path, 0o644);
+        let report = h.run().await;
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+        assert_eq!(held(&h).await, state::HeldCopies::default());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+    }
 }
 
 #[tokio::test]
@@ -6870,4 +6973,450 @@ fn an_unreadable_download_folder_is_worded_by_its_error() {
         advice.contains("mounted") && !advice.contains("reconcile"),
         "{advice}"
     );
+}
+
+/// A library where sync finds `2023/IMG_0001.JPG` already on disk with the
+/// expected size but other bytes, as icloudpd or the user may have left it,
+/// and downloads `Trip/IMG_0002.JPG` itself (#1048).
+async fn found_in_place(h: &Harness) {
+    library_with_album(h).await;
+    write_files(h, &[("2023/IMG_0001.JPG", jpeg("uno"))]);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(
+        (
+            report.zones[0].drain.adopted,
+            report.zones[0].drain.downloaded
+        ),
+        (1, 1)
+    );
+}
+
+/// iCloud publishes a new version of `IMG_0001.JPG`.
+async fn new_version_of_the_first_photo(h: &Harness) {
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
+    h.push(m1);
+}
+
+/// `kei import-existing`: its adopt-only cycle and the hand-over after it.
+async fn import_existing(h: &Harness) -> (CycleReport, state::Granted) {
+    let mut core = h.config();
+    core.transfer = Transfer::AdoptOnly;
+    let state = h.state().await;
+    crate::commands::import::import_cycle(
+        &state,
+        &h.libraries(),
+        &core,
+        &reqwest::Client::new(),
+        &CancellationToken::new(),
+        false,
+    )
+    .await
+    .unwrap()
+}
+
+async fn row_at(h: &Harness, path: &str) -> state::FileRow {
+    h.state().await.file_at(path).await.unwrap().unwrap()
+}
+
+async fn held(h: &Harness) -> state::HeldCopies {
+    h.state().await.held_copies().await.unwrap()
+}
+
+/// A later cycle does nothing for a copy kept as it is.
+async fn assert_quiet(h: &Harness) {
+    let media = media_requests(h).await;
+    h.take_lookups();
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert!(
+        h.take_lookups().is_empty(),
+        "a quiet cycle looks nothing up"
+    );
+    assert_eq!(media_requests(h).await, media);
+}
+
+/// #1048: a file sync found in place keeps its bytes when iCloud publishes a
+/// new version. Nothing is downloaded for it, then or on later cycles, it is
+/// not a failure, and every restart reports it as not written by kei.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_a_new_version_keeps_the_found_file()
+{
+    let h = Harness::new().await;
+    found_in_place(&h).await;
+    assert!(!row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+    assert!(row_at(&h, "Trip/IMG_0002.JPG").await.may_replace);
+
+    new_version_of_the_first_photo(&h).await;
+    let media = media_requests(&h).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let drain = report.zones[0].drain;
+    assert_eq!((drain.held, drain.downloaded, drain.failed), (1, 0, 0));
+    assert_eq!(report.health_problem(), None);
+    assert_eq!(
+        report.completeness.modified, 0,
+        "not counted as locally modified"
+    );
+    assert_eq!(media_requests(&h).await, media, "nothing was downloaded");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("uno"));
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"],
+        "no partial download is left"
+    );
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.state, state::FileState::Modified);
+    assert_eq!(
+        row.sha256.as_deref(),
+        Some(sha256_hex(&jpeg("uno")).as_str())
+    );
+    assert_eq!(
+        held(&h).await,
+        state::HeldCopies {
+            not_written_by_kei: 1,
+            read_only: 0
+        }
+    );
+
+    assert_quiet(&h).await;
+    assert_eq!(held(&h).await.not_written_by_kei, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("uno"));
+}
+
+/// #1048: with `edited_as_primary`, a plain filename sync found in place
+/// keeps its bytes when the photo is edited; the original is still saved
+/// beside it.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_the_plain_name_keeps_a_found_file()
+{
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| {
+        config.paths.edited_naming = crate::types::EditedNaming::Primary;
+    });
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("original")).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("origin@l"))]);
+    assert_eq!(h.run().await.zones[0].drain.adopted, 1);
+
+    let edited = edited_asset(&h, "A1", "M1", &jpeg("edit one")).await;
+    h.push(edited);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.held, 1);
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("origin@l"));
+    assert_eq!(
+        h.file("2023/IMG_0001_original.JPG").unwrap(),
+        jpeg("original")
+    );
+    assert_eq!(held(&h).await.not_written_by_kei, 1);
+    assert_quiet(&h).await;
+}
+
+/// #1048: `kei import-existing` hands kei the files sync found in place
+/// earlier. The version kept back is then downloaded over them, while they
+/// still hold the bytes kei recorded.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_import_existing_hands_found_files_to_kei()
+ {
+    let h = Harness::new().await;
+    found_in_place(&h).await;
+    new_version_of_the_first_photo(&h).await;
+    assert_eq!(h.run().await.zones[0].drain.held, 1);
+
+    let (import, granted) = import_existing(&h).await;
+    assert_eq!(downloads(&import), 0);
+    // The copy downloaded by kei had the permission already.
+    assert_eq!(
+        granted,
+        state::Granted {
+            copies: 1,
+            released: 1
+        }
+    );
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.state, state::FileState::Done);
+    assert!(row.may_replace);
+    assert_eq!(
+        row.sha256.as_deref(),
+        Some(sha256_hex(&jpeg("one v2")).as_str())
+    );
+    assert_quiet(&h).await;
+    assert_eq!(import_existing(&h).await.1, state::Granted::default());
+}
+
+/// #1048: a file `kei import-existing` adopts is kei's to update.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_a_file_import_existing_adopts_follows_new_versions()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("uno"))]);
+    let (import, granted) = import_existing(&h).await;
+    assert_eq!((import.zones[0].drain.adopted, downloads(&import)), (1, 0));
+    assert_eq!(granted, state::Granted::default(), "adopted as kei's");
+    assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+
+    new_version_of_the_first_photo(&h).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.held, 0);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    assert_quiet(&h).await;
+}
+
+/// #1048: `kei reconcile --confirm-damage` hands one file sync found in
+/// place to kei, so the next sync replaces exactly the confirmed bytes.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_confirmed_damage_hands_over_one_copy()
+ {
+    let h = Harness::new().await;
+    found_in_place(&h).await;
+    new_version_of_the_first_photo(&h).await;
+    assert_eq!(h.run().await.zones[0].drain.held, 1);
+
+    // `kei reconcile --inspect-path` and `--confirm-damage` with the
+    // fingerprint it printed.
+    let path = h.photos().join("2023/IMG_0001.JPG");
+    let token = format!("{}:7", sha256_hex(&jpeg("uno")));
+    let state = h.state().await;
+    crate::commands::reconcile::inspect(&state, &h.photos(), &path, Some(&token))
+        .await
+        .unwrap();
+    drop(state);
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+    assert_quiet(&h).await;
+}
+
+/// #1048: a copy the previous release carried over is kei's, even when kei
+/// had to hash it on takeover.
+#[tokio::test]
+async fn a_carried_over_copy_hashed_on_takeover_still_follows_new_versions() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("uno"))]);
+    let state = h.state().await;
+    state
+        .insert_imported(vec![state::ImportedCopy {
+            path: "2023/IMG_0001.JPG".into(),
+            zone: "PrimarySync".into(),
+            master: "M1".into(),
+            rendition: "original".into(),
+            size: 7,
+            sha256: None,
+            checksum: "old".into(),
+            source_sha: None,
+            meta_fields: None,
+            meta_hash: None,
+            may_replace: true,
+        }])
+        .await
+        .unwrap();
+    drop(state);
+    let first = h.run().await;
+    assert_eq!(first.zones[0].drain.adopted, 1);
+    assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+
+    new_version_of_the_first_photo(&h).await;
+    let report = h.run().await;
+    assert_eq!(report.zones[0].drain.held, 0);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+}
+
+/// #1048: a state file from before the permission existed cannot tell a
+/// file sync found in place from one kei downloaded, so its copies keep
+/// being replaced by new versions as before.
+#[tokio::test]
+async fn a_file_found_in_place_before_schema_five_still_follows_new_versions() {
+    let h = Harness::new().await;
+    found_in_place(&h).await;
+    // The same rows as a schema 4 build recorded them.
+    rusqlite::Connection::open(h.root.path().join("state.sync.db"))
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE files DROP COLUMN held;
+             ALTER TABLE files DROP COLUMN may_replace;
+             ALTER TABLE imported DROP COLUMN may_replace;
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+
+    new_version_of_the_first_photo(&h).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.held, 0);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    assert_quiet(&h).await;
+}
+
+/// #1048: `kei reset state` keeps a file sync found in place the user's.
+#[tokio::test]
+async fn a_reset_keeps_a_file_sync_found_in_place_the_users() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    found_in_place(&h).await;
+    let reset = upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 2);
+    let taken = h.run().await;
+    assert_eq!(downloads(&taken), 0);
+    assert!(!row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+    assert!(row_at(&h, "Trip/IMG_0002.JPG").await.may_replace);
+
+    new_version_of_the_first_photo(&h).await;
+    let report = h.run().await;
+    assert_eq!(report.zones[0].drain.held, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("uno"));
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// #1048: a read-only copy is never replaced, even one kei downloaded. It
+/// waits without downloading anything until it is writable again.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert_eq!(downloads(&h.run().await), 2);
+    let path = h.photos().join("2023/IMG_0001.JPG");
+    set_mode(&path, 0o444);
+
+    new_version_of_the_first_photo(&h).await;
+    let media = media_requests(&h).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.held, 1);
+    assert_eq!(report.completeness.modified, 0);
+    assert_eq!(media_requests(&h).await, media);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+    assert_eq!(
+        held(&h).await,
+        state::HeldCopies {
+            not_written_by_kei: 0,
+            read_only: 1
+        }
+    );
+    assert_quiet(&h).await;
+    assert_eq!(held(&h).await.read_only, 1);
+
+    set_mode(&path, 0o644);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+    assert_quiet(&h).await;
+}
+
+/// #1048: a hardlinked copy is replaced like any other. The replacement is
+/// a new file at the path, so the other links keep the old bytes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hardlinked_copy_is_replaced_and_its_other_links_keep_their_bytes() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    let link = h.root.path().join("elsewhere.jpg");
+    std::fs::hard_link(h.photos().join("2023/IMG_0001.JPG"), &link).unwrap();
+
+    new_version_of_the_first_photo(&h).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    assert_eq!(std::fs::read(&link).unwrap(), jpeg("one"));
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+    assert_quiet(&h).await;
+}
+
+/// #1048: a file kept as not written by kei that is then deleted is saved
+/// again: reconcile and verify still see it, and the next sync downloads
+/// the current version to its path.
+#[tokio::test]
+async fn a_kept_file_that_is_deleted_is_downloaded_again() {
+    let h = Harness::new().await;
+    found_in_place(&h).await;
+    new_version_of_the_first_photo(&h).await;
+    assert_eq!(h.run().await.zones[0].drain.held, 1);
+    std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
+    let state = h.state().await;
+    assert_eq!(
+        missing_saved_copies(&state, &h.photos()).await.unwrap(),
+        ["2023/IMG_0001.JPG"]
+    );
+    drop(state);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.state, state::FileState::Done);
+    assert!(row.may_replace);
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+    assert_quiet(&h).await;
+}
+
+/// #1048: a copy made read-only while its new version downloads is kept;
+/// the download is discarded rather than published over it.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_its_download() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    let path = h.photos().join("2023/IMG_0001.JPG");
+    let m1 = h
+        .master_delayed(
+            "M1",
+            "IMG_0001.JPG",
+            &jpeg("one v2"),
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+    h.push(m1);
+    let media = media_requests(&h).await;
+
+    let chmod = async {
+        // The batch was prepared once its download has been requested.
+        while media_requests(&h).await == media {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        set_mode(&path, 0o444);
+    };
+    let (report, ()) = tokio::join!(h.run(), chmod);
+    assert!(report.complete(), "{report:?}");
+    let drain = report.zones[0].drain;
+    assert_eq!((drain.held, drain.downloaded, drain.failed), (1, 0, 0));
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"],
+        "the download was discarded"
+    );
+    assert_eq!(held(&h).await.read_only, 1);
+    assert_quiet(&h).await;
 }

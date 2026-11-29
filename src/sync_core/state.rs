@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::icloud::photos::feed::Observation;
 
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS kv (
@@ -81,8 +81,11 @@ CREATE TABLE IF NOT EXISTS smart_members (
 ) STRICT;
 ";
 
-/// `files` as of schema 3. A copy in a primary-naming slot keeps its path
+/// `files` as of schema 5. A copy in a primary-naming slot keeps its path
 /// while the rendition that fills it changes, so `slot` is part of its key.
+/// `may_replace` says whether kei may replace or rewrite the copy in place;
+/// a file sync found already in place may not until the user says so.
+/// `held` says why kei last kept the copy as it was instead.
 const FILES_TABLE: &str = "
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,
@@ -106,6 +109,8 @@ CREATE TABLE IF NOT EXISTS files (
     meta_dirty INTEGER NOT NULL DEFAULT 1,
     meta_hash TEXT,
     meta_fields TEXT,
+    may_replace INTEGER NOT NULL DEFAULT 1,
+    held TEXT CHECK (held IN ('not_written', 'read_only')),
     UNIQUE (zone, asset, rendition, album, slot)
 ) STRICT;
 ";
@@ -124,7 +129,8 @@ CREATE TABLE IF NOT EXISTS imported (
     checksum TEXT NOT NULL,
     source_sha TEXT,
     meta_fields TEXT,
-    meta_hash TEXT
+    meta_hash TEXT,
+    may_replace INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 DROP INDEX IF EXISTS imported_by_asset;
 CREATE INDEX IF NOT EXISTS imported_by_identity ON imported (master, rendition);
@@ -185,6 +191,53 @@ impl FileState {
     }
 }
 
+/// Why kei kept a copy as it was instead of replacing it with a new version
+/// or rewriting it in place. The user has to act before kei will.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// Sync found the file already at its path; kei did not write it.
+    /// `kei import-existing` or `kei reconcile --confirm-damage` hands it
+    /// to kei.
+    NotWritten,
+    /// The file is read-only. Making it writable hands it back.
+    ReadOnly,
+}
+
+impl Hold {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotWritten => "not_written",
+            Self::ReadOnly => "read_only",
+        }
+    }
+
+    fn parse(value: &str) -> anyhow::Result<Self> {
+        Ok(match value {
+            "not_written" => Self::NotWritten,
+            "read_only" => Self::ReadOnly,
+            other => anyhow::bail!("Unknown hold {other}"),
+        })
+    }
+}
+
+/// What `kei import-existing` handed to kei.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Granted {
+    /// Copies an earlier sync found in place that kei may now replace or
+    /// rewrite.
+    pub(crate) copies: u64,
+    /// Of those, copies kept as they were that the next sync updates.
+    pub(crate) released: u64,
+}
+
+/// Wanted copies kept as they were, by [`Hold`]: "not written by kei;
+/// needs you" and "read-only; needs you".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct HeldCopies {
+    pub(crate) not_written_by_kei: u64,
+    pub(crate) read_only: u64,
+}
+
 /// One local copy kei owes or has written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileRow {
@@ -207,6 +260,8 @@ pub(crate) struct FileRow {
     pub(crate) slot: String,
     /// The last plan still asked for this copy.
     pub(crate) wanted: bool,
+    /// kei may replace or rewrite this copy in place.
+    pub(crate) may_replace: bool,
 }
 
 /// A saved copy whose metadata the metadata pass checks.
@@ -227,6 +282,8 @@ pub(crate) struct MetadataRow {
     pub(crate) master_body: Option<String>,
     /// Titles of the albums the photo is in.
     pub(crate) albums: Vec<String>,
+    /// kei may rewrite this copy in place.
+    pub(crate) may_replace: bool,
 }
 
 /// A copy the planner wants for one asset.
@@ -273,11 +330,13 @@ pub(crate) struct ImportedCopy {
     /// starts without.
     pub(crate) meta_fields: Option<String>,
     pub(crate) meta_hash: Option<String>,
+    /// kei may replace or rewrite the copy in place. A previous release's
+    /// copies may; `kei reset state` carries what the copy's row said.
+    pub(crate) may_replace: bool,
 }
 
 /// `imported` columns in the order [`imported_from_row`] reads them.
-const IMPORTED_COLUMNS: &str =
-    "path, zone, master, rendition, size, sha256, checksum, source_sha, meta_fields, meta_hash";
+const IMPORTED_COLUMNS: &str = "path, zone, master, rendition, size, sha256, checksum, source_sha, meta_fields, meta_hash, may_replace";
 
 /// The `iCloud` checksum a carried-over copy gets when its row was owed or
 /// locally modified. iCloud never sends an empty checksum, so the takeover
@@ -303,6 +362,7 @@ fn imported_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportedCopy> 
         source_sha: row.get(7)?,
         meta_fields: row.get(8)?,
         meta_hash: row.get(9)?,
+        may_replace: row.get::<_, i64>(10)? != 0,
     })
 }
 
@@ -427,8 +487,10 @@ pub(crate) struct Completeness {
     pub(crate) pending: u64,
     pub(crate) failed: u64,
     pub(crate) modified: u64,
+    /// Copies kept from a new version for a [`Hold`]; they need the user.
+    pub(crate) needs_you: u64,
     /// Bytes iCloud reports for the copies in each count above, in order.
-    pub(crate) bytes: [u64; 4],
+    pub(crate) bytes: [u64; 5],
 }
 
 /// Metadata writes still due on saved copies, from durable state.
@@ -528,6 +590,19 @@ impl State {
         }
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(FILES_TABLE)?;
+        if !has_column(&conn, "files", "may_replace")? {
+            // Schema 5 records whether kei may replace or rewrite a copy in
+            // place. Rows from schema 4 and earlier cannot tell a file sync
+            // found in place from one kei downloaded or carried over, so
+            // they keep the permission they had (#1048).
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE files ADD COLUMN may_replace INTEGER NOT NULL DEFAULT 1;
+                 ALTER TABLE files ADD COLUMN held TEXT
+                     CHECK (held IN ('not_written', 'read_only'));",
+            )?;
+            tx.commit()?;
+        }
         conn.execute_batch(SCHEMA_TAIL)?;
         // Added without a schema bump, like `leftovers`: older builds name
         // the columns they read and write, so they open the file and ignore
@@ -536,6 +611,13 @@ impl State {
             if !has_column(&conn, "imported", column)? {
                 conn.execute_batch(&format!("ALTER TABLE imported ADD COLUMN {column} TEXT"))?;
             }
+        }
+        if !has_column(&conn, "imported", "may_replace")? {
+            // Schema 5: a carried-over copy keeps its permission through
+            // `kei reset state`.
+            conn.execute_batch(
+                "ALTER TABLE imported ADD COLUMN may_replace INTEGER NOT NULL DEFAULT 1",
+            )?;
         }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
@@ -1206,7 +1288,8 @@ impl State {
             conn.execute(
                 "UPDATE files SET state = 'done', sha256 = ?2, source_sha = ?2, last_error = NULL,
                      pending_sha = NULL, pending_fields = NULL,
-                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL
+                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
+                     may_replace = 1, held = NULL
                  WHERE id = ?1",
                 params![id, sha256],
             )?;
@@ -1217,16 +1300,24 @@ impl State {
 
     /// Take ownership of a file kei found already in place. Its bytes are
     /// recorded, but not as bytes kei downloaded: kei cannot tell where
-    /// they came from.
-    pub(crate) async fn mark_adopted(&self, id: i64, sha256: &str) -> anyhow::Result<()> {
+    /// they came from. `grant` lets kei replace or rewrite it later, as
+    /// `kei import-existing` does; otherwise the copy keeps the permission
+    /// its row was planned with.
+    pub(crate) async fn mark_adopted(
+        &self,
+        id: i64,
+        sha256: &str,
+        grant: bool,
+    ) -> anyhow::Result<()> {
         let sha256 = sha256.to_owned();
         self.with(move |conn| {
             conn.execute(
                 "UPDATE files SET state = 'done', sha256 = ?2, source_sha = NULL, last_error = NULL,
                      pending_sha = NULL, pending_fields = NULL,
-                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL
+                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
+                     may_replace = CASE WHEN ?3 THEN 1 ELSE may_replace END, held = NULL
                  WHERE id = ?1",
-                params![id, sha256],
+                params![id, sha256, grant],
             )?;
             Ok(())
         })
@@ -1236,10 +1327,158 @@ impl State {
     pub(crate) async fn mark_modified(&self, id: i64) -> anyhow::Result<()> {
         self.with(move |conn| {
             conn.execute(
-                "UPDATE files SET state = 'modified', last_error = NULL WHERE id = ?1",
+                "UPDATE files SET state = 'modified', last_error = NULL, held = NULL WHERE id = ?1",
                 [id],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Keep a copy owed a new version as it is, for `hold`. Like a locally
+    /// modified copy it leaves the work queue, so nothing is downloaded for
+    /// it until the user acts; see [`Hold`].
+    pub(crate) async fn hold(&self, id: i64, hold: Hold) -> anyhow::Result<()> {
+        self.with(move |conn| {
+            conn.execute(
+                "UPDATE files SET state = 'modified', last_error = NULL, held = ?2 WHERE id = ?1",
+                params![id, hold.as_str()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Record that the metadata pass left a saved copy's media as it is for
+    /// `hold`. `marker` stands in for the payload kei did not embed, so the
+    /// pass does not retry it until the values or the hold change.
+    pub(crate) async fn hold_metadata(
+        &self,
+        id: i64,
+        hold: Hold,
+        marker: &str,
+    ) -> anyhow::Result<()> {
+        let marker = marker.to_owned();
+        self.with(move |conn| {
+            conn.execute(
+                "UPDATE files SET held = ?2, meta_hash = ?3, meta_dirty = 0 WHERE id = ?1",
+                params![id, hold.as_str(), marker],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Wanted copies of `zone` kept as they were, as
+    /// `(id, relative path, why)`.
+    pub(crate) async fn held(&self, zone: &str) -> anyhow::Result<Vec<(i64, String, Hold)>> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, path, held FROM files
+                 WHERE zone = ?1 AND held IS NOT NULL AND wanted = 1 ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([zone], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+                })?
+                .collect::<Result<Vec<(i64, String, String)>, _>>()?;
+            rows.into_iter()
+                .map(|(id, path, held)| Ok((id, path, Hold::parse(&held)?)))
+                .collect()
+        })
+        .await
+    }
+
+    /// The reason a copy was kept no longer applies: a copy owed a new
+    /// version is owed again, and a saved copy's metadata is checked again.
+    /// Either is still replaced only while it holds the bytes kei recorded.
+    pub(crate) async fn release_hold(&self, id: i64) -> anyhow::Result<()> {
+        self.with(move |conn| {
+            conn.execute(
+                "UPDATE files SET
+                     state = CASE WHEN state = 'modified' THEN 'pending' ELSE state END,
+                     meta_dirty = 1, held = NULL
+                 WHERE id = ?1 AND held IS NOT NULL",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// `kei import-existing`: the user hands kei the selected copies of
+    /// `zones` that sync found in place, so kei may replace or rewrite them
+    /// from now on. A copy kept from a new version for that reason is owed
+    /// again, and one whose metadata was left alone is checked again. Copies
+    /// no longer selected, and locally modified ones, are left as they are;
+    /// `kei reconcile --confirm-damage` hands over one of those.
+    pub(crate) async fn grant_replacement(&self, zones: Vec<String>) -> anyhow::Result<Granted> {
+        self.with(move |conn| {
+            const GRANTABLE: &str = "zone = ?1 AND may_replace = 0 AND sha256 IS NOT NULL
+                 AND wanted = 1
+                 AND (state IN ('done', 'pending', 'failed')
+                      OR (state = 'modified' AND held = 'not_written'))";
+            let tx = conn.transaction()?;
+            let mut out = Granted::default();
+            for zone in zones {
+                let released: i64 = tx.query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM files WHERE {GRANTABLE} AND held = 'not_written'"
+                    ),
+                    [&zone],
+                    |row| row.get(0),
+                )?;
+                let copies = tx.execute(
+                    &format!(
+                        "UPDATE files SET may_replace = 1,
+                             state = CASE WHEN state = 'modified' THEN 'pending' ELSE state END,
+                             meta_dirty = CASE WHEN held = 'not_written' THEN 1 ELSE meta_dirty END,
+                             held = NULL
+                         WHERE {GRANTABLE}"
+                    ),
+                    [&zone],
+                )?;
+                out.copies += u64::try_from(copies)?;
+                out.released += u64::try_from(released)?;
+            }
+            tx.commit()?;
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Saved copies, and copies kept as they were for a [`Hold`]: the copies
+    /// whose file kei expects at their path.
+    pub(crate) async fn saved_or_held(&self) -> anyhow::Result<Vec<ListedFile>> {
+        Ok(self
+            .list_files(&[FileState::Done, FileState::Modified])
+            .await?
+            .into_iter()
+            .filter(|file| file.state == FileState::Done.as_str() || file.held)
+            .collect())
+    }
+
+    /// Wanted copies kept as they were, by reason.
+    pub(crate) async fn held_copies(&self) -> anyhow::Result<HeldCopies> {
+        self.with(|conn| {
+            let mut out = HeldCopies::default();
+            let mut stmt = conn.prepare(
+                "SELECT held, COUNT(*) FROM files
+                 WHERE wanted = 1 AND held IS NOT NULL GROUP BY held",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (held, count) = row?;
+                let count = u64::try_from(count)?;
+                match held.as_str() {
+                    "not_written" => out.not_written_by_kei += count,
+                    _ => out.read_only += count,
+                }
+            }
+            Ok(out)
         })
         .await
     }
@@ -1295,7 +1534,7 @@ impl State {
                 inserted += u64::try_from(tx.execute(
                     &format!(
                         "INSERT OR IGNORE INTO imported ({IMPORTED_COLUMNS})
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
                     ),
                     params![
                         copy.path,
@@ -1307,7 +1546,8 @@ impl State {
                         copy.checksum,
                         copy.source_sha,
                         copy.meta_fields,
-                        copy.meta_hash
+                        copy.meta_hash,
+                        i64::from(copy.may_replace)
                     ],
                 )?)?;
             }
@@ -1429,7 +1669,7 @@ impl State {
             let mut stmt = conn.prepare(
                 "SELECT path, zone, asset, rendition, size, sha256,
                      CASE WHEN state = 'done' THEN checksum ELSE ?1 END,
-                     source_sha, meta_fields, meta_hash
+                     source_sha, meta_fields, meta_hash, may_replace
                  FROM files
                  WHERE sha256 IS NOT NULL AND state IN ('done', 'pending', 'failed', 'modified')
                  ORDER BY path",
@@ -1749,7 +1989,12 @@ impl State {
         self.with(|conn| {
             let mut out = Completeness::default();
             let mut stmt = conn.prepare(
-                "SELECT state, COUNT(*), TOTAL(size) FROM files WHERE wanted = 1 GROUP BY state",
+                // A copy kept from a new version for a hold needs the user;
+                // it is not counted as locally modified.
+                "SELECT CASE WHEN state = 'modified' AND held IS NOT NULL
+                             THEN 'needs_you' ELSE state END,
+                        COUNT(*), TOTAL(size)
+                 FROM files WHERE wanted = 1 GROUP BY 1",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok((
@@ -1767,7 +2012,12 @@ impl State {
                     reason = "TOTAL of non-negative integer sizes; a metric, not an exact count"
                 )]
                 let bytes = bytes as u64;
-                let [done, pending, failed, modified] = &mut out.bytes;
+                let [done, pending, failed, modified, needs_you] = &mut out.bytes;
+                if state == "needs_you" {
+                    out.needs_you += count;
+                    *needs_you += bytes;
+                    continue;
+                }
                 let (count_slot, bytes_slot) = match FileState::parse(&state)? {
                     FileState::Done => (&mut out.done, done),
                     FileState::Pending | FileState::Adopt => (&mut out.pending, pending),
@@ -1873,6 +2123,8 @@ pub(crate) struct ListedFile {
     /// Still selected; copies that stopped being wanted keep their files.
     pub(crate) wanted: bool,
     pub(crate) last_error: Option<String>,
+    /// Kept as it was for a [`Hold`].
+    pub(crate) held: bool,
 }
 
 /// The most recent cycle.
@@ -1899,7 +2151,8 @@ impl State {
         let states: Vec<&'static str> = states.iter().map(|state| state.as_str()).collect();
         self.with(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT path, zone, asset, rendition, album, size, sha256, state, wanted, last_error
+                "SELECT path, zone, asset, rendition, album, size, sha256, state, wanted, last_error,
+                     held IS NOT NULL
                  FROM files ORDER BY path",
             )?;
             let rows = stmt
@@ -1915,11 +2168,12 @@ impl State {
                         row.get::<_, String>(7)?,
                         row.get::<_, i64>(8)? != 0,
                         row.get::<_, Option<String>>(9)?,
+                        row.get::<_, bool>(10)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             let mut out = Vec::new();
-            for (path, zone, asset, rendition, album, size, sha256, state, wanted, last_error) in
+            for (path, zone, asset, rendition, album, size, sha256, state, wanted, last_error, held) in
                 rows
             {
                 let state = FileState::parse(&state)?.as_str();
@@ -1937,6 +2191,7 @@ impl State {
                     state,
                     wanted,
                     last_error,
+                    held,
                 });
             }
             Ok(out)
@@ -2135,7 +2390,7 @@ impl State {
         self.with(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT f.id, f.asset, f.rendition, f.path, f.sha256, f.pending_sha, f.source_sha,
-                        f.meta_hash, f.meta_fields, a.body, m.body
+                        f.meta_hash, f.meta_fields, a.body, m.body, f.may_replace
                  FROM files f
                  JOIN assets a ON a.zone = f.zone AND a.name = f.asset
                  LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
@@ -2158,6 +2413,7 @@ impl State {
                         asset_body: row.get(9)?,
                         master_body: row.get(10)?,
                         albums: Vec::new(),
+                        may_replace: row.get::<_, i64>(11)? != 0,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2190,12 +2446,12 @@ impl State {
             match written {
                 Some((sha256, fields)) => conn.execute(
                     "UPDATE files SET meta_dirty = 0, meta_hash = ?2, sha256 = ?3, meta_fields = ?4,
-                         pending_sha = NULL, pending_fields = NULL
+                         pending_sha = NULL, pending_fields = NULL, held = NULL
                      WHERE id = ?1",
                     params![id, hash, sha256, fields],
                 )?,
                 None => conn.execute(
-                    "UPDATE files SET meta_dirty = 0, meta_hash = ?2 WHERE id = ?1",
+                    "UPDATE files SET meta_dirty = 0, meta_hash = ?2, held = NULL WHERE id = ?1",
                     params![id, hash],
                 )?,
             };
@@ -2250,7 +2506,25 @@ impl State {
         let sha256 = sha256.map(ToOwned::to_owned);
         self.with(move |conn| {
             conn.execute(
-                "UPDATE files SET state = 'pending', sha256 = ?2, last_error = NULL WHERE id = ?1",
+                "UPDATE files SET state = 'pending', sha256 = ?2, last_error = NULL, held = NULL
+                 WHERE id = ?1",
+                params![id, sha256],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// `kei reconcile --confirm-damage`: owe the copy again so the next sync
+    /// replaces exactly `sha256`, and let kei replace it even when sync found
+    /// it in place.
+    pub(crate) async fn confirm_damage(&self, id: i64, sha256: &str) -> anyhow::Result<()> {
+        let sha256 = sha256.to_owned();
+        self.with(move |conn| {
+            conn.execute(
+                "UPDATE files SET state = 'pending', sha256 = ?2, last_error = NULL, held = NULL,
+                     may_replace = 1
+                 WHERE id = ?1",
                 params![id, sha256],
             )?;
             Ok(())
@@ -2259,7 +2533,7 @@ impl State {
     }
 }
 
-const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted FROM files";
+const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted, may_replace FROM files";
 
 fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>> {
     let state: String = row.get(9)?;
@@ -2280,6 +2554,7 @@ fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>
             pending_sha: row.get(11)?,
             slot: row.get(12)?,
             wanted: row.get::<_, i64>(13)? != 0,
+            may_replace: row.get::<_, i64>(14)? != 0,
         })
     })())
 }
@@ -2359,6 +2634,14 @@ fn apply_one(
                 // as original; a carried-over hash alone does not.
                 // The embedded values kei wrote into those bytes stay kei's,
                 // so later writes can still update them (#1168).
+                // A file sync finds in place is not kei's to replace or
+                // rewrite (`ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT`);
+                // a carried-over copy keeps what it had, and a copy kei
+                // downloads is kei's once it is published.
+                let may_replace = match &file.imported {
+                    Some(copy) => copy.may_replace,
+                    None => !file.adopt,
+                };
                 let (state, sha256, source_sha) = match &file.imported {
                     Some(copy) => {
                         tx.execute("DELETE FROM imported WHERE path = ?1", [&copy.path])?;
@@ -2384,8 +2667,8 @@ fn apply_one(
                     _ => (None, None),
                 };
                 tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted, meta_fields, meta_hash)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted, meta_fields, meta_hash, may_replace)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         zone,
                         asset,
@@ -2400,7 +2683,8 @@ fn apply_one(
                         source_sha,
                         i64::from(!file.kept),
                         meta_fields,
-                        meta_hash
+                        meta_hash,
+                        i64::from(may_replace)
                     ],
                 )?;
             }
@@ -2872,7 +3156,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schema_four_file_gains_leftovers_and_stays_at_schema_four() {
+    async fn a_schema_four_file_gains_leftovers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.sync.db");
         let conn = Connection::open(&path).unwrap();
@@ -2925,10 +3209,130 @@ mod tests {
             .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
             .await
             .unwrap();
-        // beta.4 can still open the file.
-        assert_eq!(version, 4);
+        // Schema 5 records whether kei may replace a copy (#1048); a build
+        // that ignored it could replace a file the user has not handed over,
+        // so earlier builds refuse the file.
+        assert_eq!(version, 5);
         assert_eq!(state.forget_leftovers().await.unwrap(), 1);
         assert!(state.list_leftovers().await.unwrap().is_empty());
+    }
+
+    /// #1048: a state file beta.4 wrote cannot tell a file sync found in
+    /// place from one kei downloaded or carried over, so every copy it
+    /// recorded keeps the permission it had, and nothing is held.
+    #[tokio::test]
+    async fn a_beta4_state_keeps_every_copy_replaceable_at_schema_five() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!(
+            "../../tests/data/released-v0300-beta4-sync-schema.sql"
+        ))
+        .unwrap();
+        // A downloaded copy, a file sync found in place (no downloaded
+        // bytes recorded), a locally modified copy and a carried-over copy.
+        conn.execute_batch(
+            "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256,
+                 state, source_sha)
+             VALUES ('Z', 'A1', 'original', '', 'downloaded.jpg', 1, 'c1', 'aa', 'done', 'aa'),
+                    ('Z', 'A2', 'original', '', 'found.jpg', 2, 'c2', 'bb', 'done', NULL),
+                    ('Z', 'A3', 'original', '', 'edited.jpg', 3, 'c3', 'cc', 'modified', 'cc');
+             INSERT INTO imported VALUES ('old.jpg', 'Z', 'M4', 'original', 4, 'dd', 'c4', NULL);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let state = State::open(&path).await.unwrap();
+        for path in ["downloaded.jpg", "found.jpg", "edited.jpg"] {
+            let row = state.file_at(path).await.unwrap().unwrap();
+            assert!(row.may_replace, "{path}");
+        }
+        assert_eq!(state.held_copies().await.unwrap(), HeldCopies::default());
+        let completeness = state.completeness().await.unwrap();
+        assert_eq!((completeness.done, completeness.modified), (2, 1));
+        let carried = state.list_imported().await.unwrap();
+        assert_eq!(carried.len(), 1);
+        assert!(carried[0].may_replace);
+        assert!(carried[0].meta_fields.is_none());
+        assert!(state.list_leftovers().await.unwrap().is_empty());
+        drop(state);
+
+        // Opening it again changes nothing.
+        let state = State::open(&path).await.unwrap();
+        let version: i64 = state
+            .with(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(version, 5);
+        assert!(
+            state
+                .file_at("found.jpg")
+                .await
+                .unwrap()
+                .unwrap()
+                .may_replace
+        );
+    }
+
+    /// #1048: `kei import-existing` hands over only the selected libraries'
+    /// copies that are still wanted and not locally modified.
+    #[tokio::test]
+    async fn import_existing_hands_over_only_selected_wanted_unmodified_copies() {
+        let state = State::open_in_memory().unwrap();
+        let found = |path: &str| WantedFile {
+            rendition: "original".into(),
+            album: String::new(),
+            slot: String::new(),
+            row: None,
+            path: path.into(),
+            size: 1,
+            checksum: "c".into(),
+            adopt: true,
+            missing: false,
+            imported: None,
+            kept: false,
+        };
+        for (zone, asset, path) in [
+            ("Z", "A1", "saved.jpg"),
+            ("Z", "A2", "edited.jpg"),
+            ("Z", "A3", "departed.jpg"),
+            ("Y", "A4", "other.jpg"),
+        ] {
+            state
+                .apply_plan(zone, asset, vec![found(path)])
+                .await
+                .unwrap();
+            let row = state.file_at(path).await.unwrap().unwrap();
+            state.mark_adopted(row.id, "aa", false).await.unwrap();
+        }
+        let id = |path: &'static str| {
+            let state = state.clone();
+            async move { state.file_at(path).await.unwrap().unwrap().id }
+        };
+        state.mark_modified(id("edited.jpg").await).await.unwrap();
+        state.apply_plan("Z", "A3", Vec::new()).await.unwrap();
+        state
+            .hold(id("saved.jpg").await, Hold::NotWritten)
+            .await
+            .unwrap();
+
+        let granted = state.grant_replacement(vec!["Z".into()]).await.unwrap();
+        assert_eq!(
+            granted,
+            Granted {
+                copies: 1,
+                released: 1
+            }
+        );
+        let saved = state.file_at("saved.jpg").await.unwrap().unwrap();
+        assert!(saved.may_replace);
+        assert_eq!(saved.state, FileState::Pending);
+        for path in ["edited.jpg", "departed.jpg", "other.jpg"] {
+            assert!(
+                !state.file_at(path).await.unwrap().unwrap().may_replace,
+                "{path}"
+            );
+        }
     }
 
     #[tokio::test]
