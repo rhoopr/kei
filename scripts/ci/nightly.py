@@ -14,7 +14,8 @@ MARKER = "<!-- kei-nightly-qualification -->"
 RECORDS_HEADER = "Recorded findings:"
 FOOTER = "Release qualification remains independent and must pass on the release commit."
 NIGHTLY_ZONE = ZoneInfo("America/New_York")
-INCIDENT_LABELS = ("bug", "@infra", "@test", "nightly fail")
+INCIDENT_LABELS = ("@infra", "@test", "nightly fail")
+INCIDENT_TYPE = "Bug"
 INCIDENT_AUTHOR = "github-actions[bot]"
 MISSING_IDENTITY = "missing completed run"
 RUN_RECORD = re.compile(r"^-\s*run (\d+) attempt (\d+)\s*$", re.MULTILINE)
@@ -167,12 +168,15 @@ def notify(repo: str, finding: Finding) -> None:
         if open_incident is None:
             if finding.identity not in acknowledged:
                 api(f"repos/{repo}/issues", title="Nightly qualification needs attention",
-                    body=incident_body(finding), labels=missing_labels(repo, None))
+                    body=incident_body(finding), type=INCIDENT_TYPE,
+                    labels=missing_labels(repo, None))
         else:
             number = open_incident["number"]
             labels = missing_labels(repo, open_incident)
             if labels:
                 api(f"repos/{repo}/issues/{number}/labels", labels=labels)
+            if (open_incident.get("type") or {}).get("name") != INCIDENT_TYPE:
+                api(f"repos/{repo}/issues/{number}", method="PATCH", type=INCIDENT_TYPE)
             if finding.identity not in acknowledged:
                 body = open_incident.get("body") or ""
                 api(f"repos/{repo}/issues/{number}", method="PATCH",

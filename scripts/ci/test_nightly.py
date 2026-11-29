@@ -43,6 +43,7 @@ def issue(
     body: str = "",
     author: dict = BOT,
     labels: tuple[str, ...] = (),
+    issue_type: str | None = None,
     comments: tuple[str, ...] = (),
 ) -> dict:
     return {
@@ -50,6 +51,7 @@ def issue(
         "state": state,
         "body": body,
         "user": author,
+        "type": {"name": issue_type} if issue_type else None,
         "labels": [{"name": label} for label in labels],
         "comments": list(comments),
     }
@@ -110,7 +112,12 @@ class FakeGitHub:
         if path == f"repos/{REPO}/issues":
             number = max((item["number"] for item in self.issues), default=0) + 1
             self.issues.append(
-                issue(number, body=fields["body"], labels=tuple(fields.get("labels", ())))
+                issue(
+                    number,
+                    body=fields["body"],
+                    labels=tuple(fields.get("labels", ())),
+                    issue_type=fields.get("type"),
+                )
             )
             return {"number": number}
         match = re.fullmatch(rf"repos/{REPO}/issues/(\d+)(?:/(comments|labels))?", path)
@@ -122,6 +129,8 @@ class FakeGitHub:
         elif match.group(2) == "labels":
             target["labels"] += [{"name": label} for label in fields["labels"]]
         else:
+            if "type" in fields:
+                fields = {**fields, "type": {"name": fields["type"]}}
             target.update(fields)
         return target
 
@@ -239,17 +248,16 @@ class HealthTests(NightlyCase):
         nightly.api("repos/example/repo/issues", labels=nightly.INCIDENT_LABELS)
         self.assertEqual(output.call_args.args[0], [
             "gh", "api", "--method", "POST", "repos/example/repo/issues",
-            "-f", "labels[]=bug", "-f", "labels[]=@infra", "-f", "labels[]=@test",
-            "-f", "labels[]=nightly fail",
+            "-f", "labels[]=@infra", "-f", "labels[]=@test", "-f", "labels[]=nightly fail",
         ])
 
     @patch.object(nightly, "api")
     @patch.object(nightly.subprocess, "check_output")
     def test_nightly_label_is_created_only_when_absent(self, output, api):
-        output.return_value = b'[[{"name":"bug"}], [{"name":"nightly fail"}]]'
+        output.return_value = b'[[{"name":"@infra"}], [{"name":"nightly fail"}]]'
         nightly.ensure_nightly_label("example/repo")
         api.assert_not_called()
-        output.return_value = b'[[{"name":"bug"}]]'
+        output.return_value = b'[[{"name":"@infra"}]]'
         nightly.ensure_nightly_label("example/repo")
         api.assert_called_once_with("repos/example/repo/labels", name="nightly fail",
                                    color="B60205", description="Nightly qualification failed or became stale")
@@ -438,18 +446,40 @@ class IncidentTests(NightlyCase):
         self.assertEqual(spoofed["comments"], [])
         self.assertEqual(spoofed["labels"], [])
 
-    def test_existing_incident_gets_only_missing_labels(self):
-        github = FakeGitHub(labels=("bug", "@infra", "@test"), runs=(completed_run(39125943231),))
+    def test_new_incident_has_bug_type_and_no_bug_label(self):
+        github = FakeGitHub(runs=(completed_run(39125943231),))
         self.assertEqual(
             self.run_nightly(github, ["report"], result="failure", run_id="39125943231"), 1
         )
         incident = github.open_incidents()[0]
-        incident["labels"] = [{"name": "bug"}, {"name": "priority:high"}]
+        self.assertEqual(incident["type"], {"name": nightly.INCIDENT_TYPE})
+        self.assertNotIn("bug", [label["name"] for label in incident["labels"]])
+
+    def test_existing_incident_gets_bug_type_once(self):
+        github = FakeGitHub(runs=(completed_run(39125943231),))
+        self.assertEqual(
+            self.run_nightly(github, ["report"], result="failure", run_id="39125943231"), 1
+        )
+        incident = github.open_incidents()[0]
+        incident["type"] = None
+        self.assertEqual(self.run_nightly(github, ["health"]), 1)
+        self.assertEqual(incident["type"], {"name": nightly.INCIDENT_TYPE})
+        snapshot = json.dumps(github.issues)
+        self.assertEqual(self.run_nightly(github, ["health"]), 1)
+        self.assertEqual(json.dumps(github.issues), snapshot)
+
+    def test_existing_incident_gets_only_missing_labels(self):
+        github = FakeGitHub(labels=("@infra", "@test"), runs=(completed_run(39125943231),))
+        self.assertEqual(
+            self.run_nightly(github, ["report"], result="failure", run_id="39125943231"), 1
+        )
+        incident = github.open_incidents()[0]
+        incident["labels"] = [{"name": "@infra"}, {"name": "priority:high"}]
         body = incident["body"]
         self.assertEqual(self.run_nightly(github, ["health"]), 1)
         self.assertEqual(
             [label["name"] for label in incident["labels"]],
-            ["bug", "priority:high", "@infra", "@test", "nightly fail"],
+            ["@infra", "priority:high", "@test", "nightly fail"],
         )
         self.assertIn("nightly fail", [label["name"] for label in github.labels])
         self.assertEqual(incident["body"], body)
