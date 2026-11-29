@@ -264,11 +264,24 @@ pub(crate) struct ImportedCopy {
     pub(crate) source_sha: Option<String>,
 }
 
+/// A leftover file given back to the photo deleted in iCloud it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftoverLink {
+    /// The photo's zone, which the new row is recorded under.
+    pub(crate) zone: String,
+    pub(crate) asset: String,
+    pub(crate) file: WantedFile,
+    /// The album whose folder the copy is in, as `(zone, album, folder)`.
+    pub(crate) folder: Option<(String, String, Vec<String>)>,
+}
+
 /// A photo deleted in iCloud, for exports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Deletion {
     pub(crate) zone: String,
     pub(crate) name: String,
+    /// The photo's master record name, when no photo still in iCloud uses
+    /// that master.
     pub(crate) master: Option<String>,
     /// iCloud's `dateExpunged`, when the record carries one.
     pub(crate) deleted_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -934,15 +947,17 @@ impl State {
         asset: &str,
         wanted: Vec<WantedFile>,
     ) -> anyhow::Result<()> {
-        self.apply_plans(zone, vec![(asset.to_owned(), wanted)])
+        self.apply_plans(zone, vec![(asset.to_owned(), wanted, false)])
             .await
     }
 
-    /// [`Self::apply_plan`] for several assets in one transaction.
+    /// [`Self::apply_plan`] for several assets in one transaction. An asset
+    /// whose flag is set keeps its dirty mark, so it is planned again next
+    /// cycle.
     pub(crate) async fn apply_plans(
         &self,
         zone: &str,
-        plans: Vec<(String, Vec<WantedFile>)>,
+        plans: Vec<(String, Vec<WantedFile>, bool)>,
     ) -> anyhow::Result<()> {
         if plans.is_empty() {
             return Ok(());
@@ -950,8 +965,8 @@ impl State {
         let zone = zone.to_owned();
         self.with(move |conn| {
             let tx = conn.transaction()?;
-            for (asset, wanted) in plans {
-                apply_one(&tx, &zone, &asset, wanted)?;
+            for (asset, wanted, again) in plans {
+                apply_one(&tx, &zone, &asset, wanted, again)?;
             }
             tx.commit()?;
             Ok(())
@@ -1251,20 +1266,19 @@ impl State {
         .await
     }
 
-    /// The leftovers of `zone` that no row has claimed, as path to recorded
-    /// rendition and size.
-    pub(crate) async fn leftovers_in(
+    /// The leftovers no row has claimed, as path to recorded rendition and
+    /// size. The zone a leftover recorded is left out: older releases could
+    /// record a copy under another zone than its photo's (#1146).
+    pub(crate) async fn unclaimed_leftovers(
         &self,
-        zone: &str,
     ) -> anyhow::Result<std::collections::HashMap<String, (String, u64)>> {
-        let zone = zone.to_owned();
         self.with(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT path, rendition, size FROM leftovers l
-                 WHERE zone = ?1 AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
+                 WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
             )?;
             let rows = stmt
-                .query_map([zone], |row| {
+                .query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -1282,53 +1296,52 @@ impl State {
     /// Give leftover files back to the photos deleted in iCloud they belong
     /// to, as copies that are not wanted, and set `done_key`, in one
     /// transaction. A link is skipped when its leftover changed or went, or
-    /// when its path or its copy already has a row. Returns the links made.
+    /// when its path or its copy already has a row. A linked copy waits to
+    /// be hashed: only its path and size were matched. An album's folder is
+    /// fixed only for a link that is made. Returns the links made per zone.
     // Sync never deletes: only the leftover record of a linked file goes;
     // the file stays where it is.
     pub(crate) async fn link_leftovers(
         &self,
-        zone: &str,
-        links: Vec<(String, WantedFile)>,
+        links: Vec<LeftoverLink>,
         done_key: &str,
-    ) -> anyhow::Result<u64> {
-        let (zone, done_key) = (zone.to_owned(), done_key.to_owned());
+    ) -> anyhow::Result<std::collections::HashMap<String, u64>> {
+        let done_key = done_key.to_owned();
+        let links = links
+            .into_iter()
+            .map(|link| {
+                let folder = link
+                    .folder
+                    .map(|(zone, album, folder)| {
+                        anyhow::Ok((zone, album, serde_json::to_string(&folder)?))
+                    })
+                    .transpose()?;
+                anyhow::Ok((link.zone, link.asset, link.file, folder))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
         self.with(move |conn| {
             let tx = conn.transaction()?;
-            let mut linked = 0u64;
-            for (asset, file) in links {
+            let mut linked = std::collections::HashMap::new();
+            for (zone, asset, file, folder) in links {
                 let size = i64::try_from(file.size)?;
-                let recorded: Option<Option<String>> = tx
-                    .query_row(
-                        "SELECT sha256 FROM leftovers
-                         WHERE path = ?1 AND zone = ?2 AND rendition = ?3 AND size = ?4",
-                        params![file.path, zone, file.rendition, size],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let Some(sha256) = recorded else {
-                    continue;
-                };
+                let present: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM leftovers
+                         WHERE path = ?1 AND rendition = ?2 AND size = ?3)",
+                    params![file.path, file.rendition, size],
+                    |row| row.get(0),
+                )?;
                 let claimed: bool = tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1
                          OR (zone = ?2 AND asset = ?3 AND rendition = ?4 AND album = ?5 AND slot = ?6))",
                     params![file.path, zone, asset, file.rendition, file.album, file.slot],
                     |row| row.get(0),
                 )?;
-                if claimed {
+                if !present || claimed {
                     continue;
                 }
-                // The previous release recorded this hash for the file. Without
-                // one, the file is hashed if the copy is ever wanted again.
-                let sha256 =
-                    sha256.filter(|hash| crate::download::core_io::parse_sha256(hash).is_some());
-                let state = if sha256.is_some() {
-                    FileState::Done
-                } else {
-                    FileState::Adopt
-                };
                 tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, wanted)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, wanted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
                     params![
                         zone,
                         asset,
@@ -1338,12 +1351,18 @@ impl State {
                         file.path,
                         size,
                         file.checksum,
-                        state.as_str(),
-                        sha256
+                        FileState::Adopt.as_str()
                     ],
                 )?;
+                if let Some((album_zone, album, folder)) = folder {
+                    tx.execute(
+                        "UPDATE albums SET folder = ?3
+                         WHERE zone = ?1 AND name = ?2 AND folder IS NULL",
+                        params![album_zone, album, folder],
+                    )?;
+                }
                 tx.execute("DELETE FROM leftovers WHERE path = ?1", [&file.path])?;
-                linked += 1;
+                *linked.entry(zone).or_insert(0u64) += 1;
             }
             tx.execute(
                 "INSERT INTO kv (key, value) VALUES (?1, '1')
@@ -1587,14 +1606,21 @@ impl State {
     }
 
     /// Photos deleted in iCloud, or purged since, with when iCloud says
-    /// each was deleted, if it says.
+    /// each was deleted, if it says. Shared Library stand-ins are left out.
     pub(crate) async fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
         self.with(|conn| {
+            // A master is named only when no photo still in iCloud uses it.
             let mut stmt = conn.prepare(
-                "SELECT a.zone, a.name, a.master,
+                "SELECT a.zone, a.name,
+                        CASE WHEN COALESCE(m.purged, 0) = 1 OR NOT EXISTS (
+                            SELECT 1 FROM assets o
+                            WHERE o.zone = a.zone AND o.master = a.master AND o.sparse = 0
+                              AND o.deleted = 0 AND o.purged = 0)
+                        THEN a.master END,
                         json_extract(a.body, '$.fields.dateExpunged.value')
                  FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                 WHERE a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1",
+                 WHERE a.sparse = 0
+                   AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
             )?;
             let rows = stmt
                 .query_map([], |row| {
@@ -1943,6 +1969,7 @@ fn apply_one(
     zone: &str,
     asset: &str,
     wanted: Vec<WantedFile>,
+    again: bool,
 ) -> anyhow::Result<()> {
     // CONTRACT: SYNC_NEVER_DELETES
     // A copy that is no longer planned only stops being wanted; its
@@ -2040,8 +2067,8 @@ fn apply_one(
         }
     }
     tx.execute(
-        "UPDATE assets SET dirty = 0 WHERE zone = ?1 AND name = ?2",
-        params![zone, asset],
+        "UPDATE assets SET dirty = ?3 WHERE zone = ?1 AND name = ?2",
+        params![zone, asset, i64::from(again)],
     )?;
     Ok(())
 }

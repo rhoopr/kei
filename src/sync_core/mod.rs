@@ -304,6 +304,7 @@ pub(crate) async fn run_cycle(
                 }
             );
         }
+        let mut planned_every_zone = true;
         for ((library, zone_report), indexed) in libraries
             .iter()
             .zip(report.zones.iter_mut())
@@ -311,6 +312,7 @@ pub(crate) async fn run_cycle(
         {
             let zone = library.zone_name();
             if !smart_folders_read(state, zone, config).await? {
+                planned_every_zone = false;
                 // Placing a photo before its queried folder is known would
                 // file it as unfiled, and that copy would stay.
                 tracing::warn!(
@@ -324,12 +326,25 @@ pub(crate) async fn run_cycle(
                 Err(error) => {
                     // Planning waits for a new session rather than save
                     // copies the library view would have left out.
+                    planned_every_zone = false;
                     report.session_expired = true;
                     tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while reading the library view");
                     continue;
                 }
             };
             zone_report.plan = plan::plan_zone(state, zone, config, view.as_ref()).await?;
+        }
+        // A leftover may belong to a deleted photo in any zone, so every
+        // zone must be planned first.
+        if planned_every_zone {
+            let zones: Vec<String> = libraries
+                .iter()
+                .map(|library| library.zone_name().to_owned())
+                .collect();
+            let linked = plan::link_leftovers(state, &zones, config).await?;
+            for zone_report in &mut report.zones {
+                zone_report.plan.linked = linked.get(&zone_report.zone).copied().unwrap_or(0);
+            }
         }
     }
 

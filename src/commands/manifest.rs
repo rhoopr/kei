@@ -221,7 +221,9 @@ mod tests {
 
     /// #1166: copies of photos deleted in iCloud are exported with
     /// `is_deleted` and, when iCloud gave one, `deleted_at`, whether their
-    /// row is a copy row or a carried-over copy recorded by its master.
+    /// row is a copy row or a carried-over copy recorded by its master. A
+    /// master another photo still in iCloud uses, and a Shared Library
+    /// stand-in, do not mark a copy deleted.
     #[tokio::test]
     async fn rows_report_photos_deleted_in_icloud() {
         let dir = tempfile::tempdir().unwrap();
@@ -245,6 +247,9 @@ mod tests {
                 1,
                 0,
             ),
+            // One master, one deleted photo and one still in iCloud.
+            ("A5", "M5", "{}", 1, 0),
+            ("A6", "M5", "{}", 0, 0),
         ] {
             db.execute(
                 "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
@@ -253,6 +258,13 @@ mod tests {
             )
             .unwrap();
         }
+        // A deleted Shared Library stand-in is not a deleted photo.
+        db.execute(
+            "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, sparse, dirty)
+             VALUES ('PrimarySync', 'STAND-IN', 'M7', '{}', 1, 0, 0, 1, 0)",
+            [],
+        )
+        .unwrap();
         for (asset, path, wanted) in [
             ("A1", "2023/a1.jpg", 0),
             ("A2", "2023/a2.jpg", 1),
@@ -265,13 +277,24 @@ mod tests {
             )
             .unwrap();
         }
-        db.execute(
-            "INSERT INTO imported (path, zone, master, rendition, size, checksum)
-             VALUES ('2023/a4.jpg', 'PrimarySync', 'M4', 'original', 3, 'c')",
-            [],
-        )
-        .unwrap();
+        for (path, master) in [
+            ("2023/a4.jpg", "M4"),
+            ("2023/a5.jpg", "M5"),
+            ("2023/a7.jpg", "M7"),
+        ] {
+            db.execute(
+                "INSERT INTO imported (path, zone, master, rendition, size, checksum)
+                 VALUES (?1, 'PrimarySync', ?2, 'original', 3, 'c')",
+                [path, master],
+            )
+            .unwrap();
+        }
         drop(db);
+        let deletions = state.deletions().await.unwrap();
+        assert!(
+            deletions.iter().all(|deletion| deletion.name != "STAND-IN"),
+            "{deletions:?}"
+        );
 
         let rows = manifest_rows(&state).await.unwrap();
         let deleted: Vec<(&str, bool, Option<String>)> = rows
@@ -295,6 +318,8 @@ mod tests {
                 ("2023/a2.jpg", false, None),
                 ("2023/a3.jpg", true, None),
                 ("2023/a4.jpg", true, None),
+                ("2023/a5.jpg", false, None),
+                ("2023/a7.jpg", false, None),
             ]
         );
         let json = serde_json::to_value(&rows[0]).unwrap();

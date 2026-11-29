@@ -21,7 +21,9 @@ use crate::icloud::photos::smart_folders::{sensitive_smart_folder_names, smart_f
 use crate::selection::{AlbumSelector, SmartFolderSelector};
 
 use super::CoreConfig;
-use super::state::{AlbumRow, DirtyAsset, FileRow, FileState, ImportedCopy, State, WantedFile};
+use super::state::{
+    AlbumRow, DirtyAsset, FileRow, FileState, ImportedCopy, LeftoverLink, State, WantedFile,
+};
 
 const BATCH: usize = 256;
 /// `files.album` prefix for smart folder copies.
@@ -51,6 +53,9 @@ struct Planned {
     wanted: Vec<WantedFile>,
     /// iCloud sent no capture date, and the asset has copies.
     undated: bool,
+    /// Plan the asset again next cycle: a carried-over copy of the deleted
+    /// photo may still be kept once its album's name is known.
+    again: bool,
 }
 
 /// Plan every marked asset in a zone.
@@ -97,13 +102,13 @@ pub(crate) async fn plan_zone(
             // Its copies stop being wanted; files already saved stay.
             if folded_away(&asset, library_view) {
                 stats.folded += 1;
-                plans.push((asset.name, Vec::new()));
+                plans.push((asset.name, Vec::new(), false));
                 continue;
             }
             match plan_asset(state, zone, config, &albums, &smart, &asset, &mut taken).await? {
                 Some(planned) => {
                     stats.undated += u64::from(planned.undated);
-                    plans.push((asset.name, planned.wanted));
+                    plans.push((asset.name, planned.wanted, planned.again));
                 }
                 None => stats.waiting += 1,
             }
@@ -111,7 +116,6 @@ pub(crate) async fn plan_zone(
         stats.planned += plans.len() as u64;
         state.apply_plans(zone, plans).await?;
     }
-    stats.linked = link_leftovers(state, zone, config, &albums, &smart).await?;
     let unresolved = albums.unresolved();
     if unresolved > 0 && !matches!(config.albums, AlbumSelector::None) {
         tracing::warn!(
@@ -157,6 +161,7 @@ async fn plan_asset(
     let nothing = Planned {
         wanted: Vec::new(),
         undated: false,
+        again: false,
     };
     if asset.sparse {
         return Ok(Some(nothing));
@@ -185,19 +190,19 @@ async fn plan_asset(
     // where it would be placed if it were not deleted. They stay in the
     // catalog, not wanted, instead of becoming leftovers (#1166).
     let gone = asset.deleted || asset.purged;
-    let kept_placements = if gone {
+    let (kept_placements, again) = if gone {
         match placements(config, zone, albums, smart, asset, &photo, false) {
             Some(mut kept) => {
                 kept.retain(|placement| live.iter().all(|other| other.key != placement.key));
-                kept
+                (kept, false)
             }
-            // Wait for the album's name only while a carried-over copy
-            // could still be kept.
-            None if state.has_imported().await? => return Ok(None),
-            None => Vec::new(),
+            // An album's name is not known yet. The photo's copies stop
+            // being wanted now; while a carried-over copy could still be
+            // kept, the photo is planned again next cycle.
+            None => (Vec::new(), state.has_imported().await?),
         }
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
 
     let existing = state.files_for_asset(zone, &asset.name).await?;
@@ -309,6 +314,7 @@ async fn plan_asset(
     Ok(Some(Planned {
         undated: photo.created().is_none() && wanted.iter().any(|file| !file.kept),
         wanted,
+        again,
     }))
 }
 
@@ -387,12 +393,13 @@ fn placements(
     Some(placements)
 }
 
-/// `kv` key prefix, per zone, set once its leftovers were checked against
-/// the photos deleted in iCloud.
-const LEFTOVERS_LINKED_KEY: &str = "leftovers_linked:";
+/// `kv` key set once the leftovers were checked against the photos deleted
+/// in iCloud.
+const LEFTOVERS_LINKED_KEY: &str = "leftovers_linked";
 
 /// A deleted photo whose copy would be at a leftover's path.
 struct LeftoverClaim {
+    zone: String,
     asset: String,
     file: WantedFile,
     /// The album whose folder the copy is in, as `(zone, album)`.
@@ -406,75 +413,101 @@ struct LeftoverClaim {
 /// leftover is linked to a deleted photo when it is at the exact path that
 /// photo's copy would have if the photo were not deleted, with the same
 /// rendition and size, the file is still there with that size, and no other
-/// deleted photo claims the path. It becomes a copy that is not wanted.
-/// Anything else stays a leftover. No file is touched. This runs once per
-/// zone, after the zone has leftovers.
-async fn link_leftovers(
+/// deleted photo in `zones` claims the path. The zone the leftover recorded
+/// is not compared, as in the upgrade's takeover (#1146). The link becomes a
+/// copy that is not wanted and waits to be hashed. Anything else stays a
+/// leftover, and no file is touched.
+///
+/// Call it only after every zone in `zones` was planned this cycle. It runs
+/// once, when there are leftovers. While a deleted photo cannot be placed
+/// yet, such as one whose master record or album name has not arrived,
+/// nothing is linked and the check runs again next cycle, since that photo
+/// could claim a path too. Returns the links made per zone.
+pub(crate) async fn link_leftovers(
     state: &State,
-    zone: &str,
+    zones: &[String],
     config: &CoreConfig,
-    albums: &Albums,
-    smart: &[(String, SmartRule)],
-) -> anyhow::Result<u64> {
-    let key = format!("{LEFTOVERS_LINKED_KEY}{zone}");
-    if state.get_kv(&key).await?.is_some() {
-        return Ok(0);
+) -> anyhow::Result<HashMap<String, u64>> {
+    if state.get_kv(LEFTOVERS_LINKED_KEY).await?.is_some() {
+        return Ok(HashMap::new());
     }
-    let leftovers = state.leftovers_in(zone).await?;
+    let leftovers = state.unclaimed_leftovers().await?;
     if leftovers.is_empty() {
-        return Ok(0);
+        return Ok(HashMap::new());
     }
+    let mut albums = Albums::new(state.albums().await?, &config.albums);
+    albums
+        .assign_folders(state, &config.paths.folder_structure_albums)
+        .await?;
+    let smart = selected_smart_folders(&config.smart_folders);
     let mut claims: BTreeMap<String, Vec<LeftoverClaim>> = BTreeMap::new();
-    let mut after = String::new();
-    loop {
-        let batch = state.gone_assets(zone, &after, BATCH).await?;
-        let Some(last) = batch.last() else {
-            break;
-        };
-        after.clone_from(&last.name);
-        for asset in batch {
-            let Some(master) = &asset.master_body else {
-                continue;
+    let mut unplaced = 0u64;
+    for zone in zones {
+        let mut after = String::new();
+        loop {
+            let batch = state.gone_assets(zone, &after, BATCH).await?;
+            let Some(last) = batch.last() else {
+                break;
             };
-            let Ok(photo) = stored_asset(master, &asset.asset_body) else {
-                continue;
-            };
-            let Some(placements) = placements(config, zone, albums, smart, &asset, &photo, false)
-            else {
-                continue;
-            };
-            for placement in placements {
-                for file in expected_files(&photo, &placement.config) {
-                    let relative = relative_path(&config.directory, &file.path)?;
-                    let Some((rendition, size)) = leftovers.get(&relative) else {
-                        continue;
-                    };
-                    if rendition != file.rendition || *size != file.size {
-                        continue;
+            after.clone_from(&last.name);
+            for asset in batch {
+                // A purged photo whose master never arrived has no copy to
+                // place, now or later.
+                let Some(master) = &asset.master_body else {
+                    unplaced += u64::from(!asset.purged);
+                    continue;
+                };
+                let Ok(photo) = stored_asset(master, &asset.asset_body) else {
+                    unplaced += 1;
+                    continue;
+                };
+                let Some(placements) =
+                    placements(config, zone, &albums, &smart, &asset, &photo, false)
+                else {
+                    unplaced += 1;
+                    continue;
+                };
+                for placement in placements {
+                    for file in expected_files(&photo, &placement.config) {
+                        let relative = relative_path(&config.directory, &file.path)?;
+                        let Some((rendition, size)) = leftovers.get(&relative) else {
+                            continue;
+                        };
+                        if rendition != file.rendition || *size != file.size {
+                            continue;
+                        }
+                        claims
+                            .entry(relative.clone())
+                            .or_default()
+                            .push(LeftoverClaim {
+                                zone: zone.clone(),
+                                asset: asset.name.clone(),
+                                file: WantedFile {
+                                    rendition: file.rendition.to_owned(),
+                                    album: placement.key.clone(),
+                                    slot: file.slot.to_owned(),
+                                    row: None,
+                                    path: relative,
+                                    size: file.size,
+                                    checksum: file.checksum,
+                                    adopt: false,
+                                    missing: false,
+                                    imported: None,
+                                    kept: true,
+                                },
+                                album: placement.album.clone(),
+                            });
                     }
-                    claims
-                        .entry(relative.clone())
-                        .or_default()
-                        .push(LeftoverClaim {
-                            asset: asset.name.clone(),
-                            file: WantedFile {
-                                rendition: file.rendition.to_owned(),
-                                album: placement.key.clone(),
-                                slot: file.slot.to_owned(),
-                                row: None,
-                                path: relative,
-                                size: file.size,
-                                checksum: file.checksum,
-                                adopt: false,
-                                missing: false,
-                                imported: None,
-                                kept: true,
-                            },
-                            album: placement.album.clone(),
-                        });
                 }
             }
         }
+    }
+    if unplaced > 0 {
+        tracing::debug!(
+            photos = unplaced,
+            "Some deleted photos cannot be placed yet; leftovers are checked again next cycle"
+        );
+        return Ok(HashMap::new());
     }
     let mut links = Vec::new();
     let mut ambiguous = 0u64;
@@ -484,7 +517,7 @@ async fn link_leftovers(
             continue;
         };
         // Another placement of the same photo is the same claim.
-        if claims.any(|other| other.asset != claim.asset) {
+        if claims.any(|other| other.zone != claim.zone || other.asset != claim.asset) {
             ambiguous += 1;
             continue;
         }
@@ -492,25 +525,29 @@ async fn link_leftovers(
             Ok(meta) if meta.is_file() && meta.len() == claim.file.size => {}
             _ => continue,
         }
-        if let Some((album_zone, album)) = &claim.album
-            && let Some(folder) = albums.folder(album_zone, album)
-        {
-            state.fix_album_folder(album_zone, album, &folder).await?;
-        }
-        links.push((claim.asset, claim.file));
+        let folder = claim.album.and_then(|(album_zone, album)| {
+            albums
+                .folder(&album_zone, &album)
+                .map(|folder| (album_zone, album, folder))
+        });
+        links.push(LeftoverLink {
+            zone: claim.zone,
+            asset: claim.asset,
+            file: claim.file,
+            folder,
+        });
     }
     if ambiguous > 0 {
         tracing::info!(
-            zone,
             files = ambiguous,
             "Some leftover files could belong to more than one deleted photo; they stay leftovers"
         );
     }
-    let linked = state.link_leftovers(zone, links, &key).await?;
-    if linked > 0 {
+    let linked = state.link_leftovers(links, LEFTOVERS_LINKED_KEY).await?;
+    let total: u64 = linked.values().sum();
+    if total > 0 {
         tracing::info!(
-            zone,
-            files = linked,
+            files = total,
             "Gave leftover files back to the photos deleted in iCloud they belong to"
         );
     }
