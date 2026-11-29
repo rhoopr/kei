@@ -33,6 +33,8 @@ mod heif_writer;
 mod movie_layout;
 #[cfg(not(feature = "xmp"))]
 mod native_writer;
+#[cfg(feature = "xmp")]
+mod png_layout;
 mod prepared;
 mod probe;
 #[cfg(feature = "xmp")]
@@ -57,6 +59,11 @@ pub(super) use embedded::prepare_metadata_with_expected_fingerprint;
 pub(crate) use formats::is_embed_writable_path;
 pub(crate) use prepared::{EMBED_TEMP_PREFIX, is_lasting_refusal};
 pub(super) use prepared::{EmbedTemp, PreparedMetadataFile, free_embed_temp_path};
+
+fn is_missing_native_metadata(error: &std::io::Error) -> bool {
+    let message = error.to_string();
+    message.contains("No EXIF data found") || message.contains("No metadata found")
+}
 #[allow(
     unused_imports,
     reason = "preserve the existing facade type path in non-test builds"

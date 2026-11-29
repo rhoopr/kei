@@ -131,8 +131,7 @@ pub(in crate::download) fn original_orientation_missing(path: &Path) -> Result<b
     let metadata = match Metadata::new_from_vec(&bytes, file_type) {
         Ok(metadata) => metadata,
         Err(error)
-            if file_type == FileExtension::JPEG
-                && error.to_string().contains("No EXIF data found") =>
+            if file_type == FileExtension::JPEG && super::is_missing_native_metadata(&error) =>
         {
             Metadata::new()
         }
