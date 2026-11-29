@@ -81,11 +81,13 @@ class AttributionTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("no Claude attribution", result.stderr)
 
-    def test_ci_rejects_the_tool_footer_and_session_link_in_the_description(self):
+    def test_ci_rejects_attribution_in_the_description_but_allows_the_tool_footer(self):
         self.repo.commit("Fix", OWNER)
-        for body in ("Summary" + FOOTER, "Summary\n\nhttps://claude.ai/code/session_0123"):
+        for body in ("Summary\n\nhttps://claude.ai/code/session_0123",
+                     "Summary\n\nCo-Authored-By: Claude <noreply@anthropic.com>"):
             with self.subTest(body=body):
                 self.assertEqual(self.ci(body).returncode, 1)
+        self.assertEqual(self.ci("Summary" + FOOTER).returncode, 0, "the GitHub tools' footer may stay")
 
     def test_ci_ignores_commits_already_on_the_base(self):
         self.repo.git("reset", "-q", "--hard", self.base)
@@ -126,7 +128,7 @@ class AttributionTests(unittest.TestCase):
 
     def test_pre_tool_use_blocks_attribution_in_github_writes(self):
         for tool, tool_input in [
-            ("mcp__github__create_pull_request", {"title": "Fix", "body": "Summary" + FOOTER}),
+            ("mcp__github__create_pull_request", {"title": "Fix", "body": "Summary\n\nClaude-Session: cse_1"}),
             ("mcp__github__add_issue_comment", {"body": "Done.\n\nhttps://claude.ai/code/session_9"}),
             ("mcp__github__push_files", {"message": "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>"}),
         ]:
@@ -134,14 +136,15 @@ class AttributionTests(unittest.TestCase):
                 self.assertEqual(self.hook("pre-tool-use", {"tool_name": tool, "tool_input": tool_input}).returncode, 2)
         clean = {"tool_name": "mcp__github__create_pull_request", "tool_input": {"body": "Summary"}}
         self.assertEqual(self.hook("pre-tool-use", clean).returncode, 0)
+        footer = {"tool_name": "mcp__github__update_pull_request", "tool_input": {"body": "Summary" + FOOTER}}
+        self.assertEqual(self.hook("pre-tool-use", footer).returncode, 0, "the tool footer may stay")
         read = {"tool_name": "mcp__github__pull_request_read", "tool_input": {"body": "Summary" + FOOTER}}
         self.assertEqual(self.hook("pre-tool-use", read).returncode, 0)
 
-    def test_post_tool_use_asks_to_remove_the_footer_after_creating_items(self):
-        created = self.hook("post-tool-use", {"tool_name": "mcp__github__create_pull_request"})
-        self.assertEqual(created.returncode, 2)
-        self.assertIn("draft state", created.stderr)
-        self.assertEqual(self.hook("post-tool-use", {"tool_name": "mcp__github__pull_request_read"}).returncode, 0)
+    def test_pre_tool_use_still_blocks_the_footer_line_in_commit_messages(self):
+        command = "git commit -m 'Fix\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'"
+        result = self.hook("pre-tool-use", {"tool_name": "Bash", "tool_input": {"command": command}})
+        self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_stop_blocks_unpushed_commits_that_credit_claude(self):
         self.repo.commit("Fix\n\nClaude-Session: https://claude.ai/code/session_2", OWNER)
@@ -155,8 +158,8 @@ class AttributionTests(unittest.TestCase):
     def test_project_settings_keep_attribution_off_and_the_hooks_wired(self):
         settings = json.loads((SCRIPT.parents[2] / ".claude/settings.json").read_text())
         self.assertEqual(settings["attribution"], {"commit": "", "pr": "", "sessionUrl": False})
+        self.assertNotIn("PostToolUse", settings["hooks"], "no hook asks to remove the tool footer")
         for event, mode, matcher in [("PreToolUse", "pre-tool-use", "Bash|mcp__github__.*"),
-                                     ("PostToolUse", "post-tool-use", "mcp__github__.*"),
                                      ("Stop", "stop", None)]:
             with self.subTest(event=event):
                 [entry] = settings["hooks"][event]
