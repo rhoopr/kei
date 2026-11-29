@@ -170,7 +170,8 @@ keep_unicode_in_filenames = false
 # Fields: capture-date, orientation (embedded only), rating, location,
 # description, title, keywords, albums, people.
 # A listed field authorizes later updates to it in kei-managed files.
-# Removing a field stops new writes; values already written stay.
+# Removing a field stops new writes; values already written stay. Keywords and
+# albums share one list, rewritten with whichever of the two is still listed.
 # Option: metadata.embed
 # Default value: []
 # Valid values: list of fields; title, keywords, albums and people need the xmp feature, available in default builds

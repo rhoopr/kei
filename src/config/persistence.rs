@@ -270,7 +270,7 @@ pub(crate) fn persist_first_run_config(
     let data_dir = data_dir_cli.map(String::from);
 
     let minimal = TomlConfig {
-        config_version: Some(1),
+        config_version: full.config_version,
         data_dir,
         log_level: None,
         auth: full.auth.map(|a| TomlAuth {
@@ -797,6 +797,24 @@ mod tests {
             assert_eq!(metadata.include_albums, Some(false));
             assert_eq!(metadata.include_people, Some(false));
         }
+    }
+    #[test]
+    fn first_run_config_keeps_the_version_its_metadata_is_written_for() {
+        let (_td, path) = persist_test_dir("version_2");
+        let mut config = build_config_for_persist("test@example.com", Some("/photos"), None);
+        config.runtime.config_version = 2;
+        config.metadata.embed = crate::config::MetadataFields::RATING;
+        persist_first_run_config(&path, &config, None).unwrap();
+        let parsed: TomlConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.config_version, Some(2));
+        let reopened = Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            Some(&parsed),
+        )
+        .unwrap();
+        assert_eq!(reopened.metadata, config.metadata);
     }
     #[cfg(feature = "xmp")]
     #[test]

@@ -1395,7 +1395,11 @@ fn generate_toml(answers: &SetupAnswers) -> String {
         )?;
         writeln!(
             out,
-            "# Removing a field stops new writes; values already written stay."
+            "# Removing a field stops new writes; values already written stay. Keywords and"
+        )?;
+        writeln!(
+            out,
+            "# albums share one list, rewritten with whichever of the two is still listed."
         )?;
         writeln!(out, "embed = {}", answers.metadata_embed.to_toml_array())?;
         writeln!(

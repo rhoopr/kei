@@ -266,6 +266,12 @@ pub(crate) fn load_toml_config_with_source(
                 }
                 anyhow::anyhow!(message)
             })?;
+            if let Some(version) = config.config_version.filter(|version| *version > 2) {
+                anyhow::bail!(
+                    "config_version = {version} in {} is not supported by this kei; use 1 or 2. Configuration was not changed.",
+                    path.display()
+                );
+            }
             anyhow::ensure!(
                 matches!(config.config_version, Some(1 | 2)),
                 "Configuration migration required: selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), remove retired rendition restrictions, then set config_version = 1 at the top of {}. Configuration was not changed.",
@@ -802,7 +808,6 @@ mod tests {
             "",
             "[photos]",
             "config_version=0",
-            "config_version=3",
             "[download]\ndirectory='/photos'",
             "[photos]\nedited=false\nalternative=false",
         ] {
@@ -812,6 +817,15 @@ mod tests {
             assert!(error.contains("full-resolution"), "{error}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+        // A version from a newer kei is named, not treated as a migration.
+        std::fs::write(&path, "config_version=3").unwrap();
+        let error = load_toml_config(&path, false).unwrap_err().to_string();
+        assert!(
+            error.contains("config_version = 3") && error.contains("use 1 or 2"),
+            "{error}"
+        );
+        assert!(!error.contains("full-resolution"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "config_version=3");
         std::fs::write(
             &path,
             "config_version=1\n[filters]\nexclude=['live-photo-videos']",
