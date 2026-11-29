@@ -50,6 +50,9 @@ const LIBRARY_VIEW_RULES: &str = "2";
 const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
+/// Kv key holding the filesystem id (`st_dev`) the download folder was on
+/// at the end of the last cycle that was not stopped. Unix only.
+const DEVICE_KEY: &str = "download_device";
 
 /// The download folder the last sync used, which saved paths are relative to.
 pub(crate) async fn recorded_directory(state: &State) -> anyhow::Result<Option<PathBuf>> {
@@ -241,6 +244,19 @@ pub(crate) async fn run_cycle(
         });
     }
     follow_directory_change(state, &config.directory).await?;
+    // The check passed, so a missing folder belongs to a new backup, or to
+    // one whose copies are all owed again: create it, as startup does when
+    // it could not read the state.
+    if config.transfer == Transfer::All
+        && !tokio::fs::try_exists(&config.directory)
+            .await
+            .unwrap_or(false)
+    {
+        crate::fs_util::create_dir_all_durable_async(&config.directory).await?;
+    }
+    // Downloads create folders only while the download folder stays on
+    // this filesystem.
+    let device = crate::fs_util::device_id(&config.directory);
     let fingerprint = config.plan_fingerprint();
     if state.get_kv(PLAN_CONFIG_KEY).await?.as_deref() != Some(fingerprint.as_str()) {
         state.mark_all_dirty().await?;
@@ -448,7 +464,7 @@ pub(crate) async fn run_cycle(
         if cancel.is_cancelled() || config.transfer == Transfer::None {
             break;
         }
-        match drain::drain_zone(state, library, config, client, cancel).await {
+        match drain::drain_zone(state, library, config, client, cancel, device).await {
             Ok(stats) => zone_report.drain = stats,
             Err(error) => {
                 report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
@@ -456,20 +472,24 @@ pub(crate) async fn run_cycle(
                 zone_report
                     .error
                     .get_or_insert_with(|| format!("{error:#}"));
-                // The download folder went away during the drain: stop
-                // the cycle as the check before it would have.
-                if !tokio::fs::try_exists(&config.directory)
-                    .await
-                    .unwrap_or(false)
-                {
-                    report.stopped = unmounted_folder(state, &config.directory).await?;
-                    if let Some(problem) = &report.stopped {
-                        tracing::warn!("{problem}");
-                    }
-                    break;
-                }
             }
         }
+        if folder_gone(&config.directory, device) {
+            break;
+        }
+    }
+    // The download folder went away while downloads ran, as an unmounted
+    // drive does: stop the cycle as the check before it would have. Copies
+    // not saved yet stay owed, and nothing is written there.
+    if config.transfer != Transfer::None && folder_gone(&config.directory, device) {
+        let problem = format!(
+            "The download folder {} went away during the sync, so it looks unmounted. Check \
+             that the drive or share is mounted. Copies not saved yet are downloaded once it \
+             is back.",
+            config.directory.display()
+        );
+        tracing::warn!("{problem}");
+        report.stopped = Some(problem);
     }
 
     // Metadata comes after every download and never touches a position.
@@ -525,6 +545,8 @@ pub(crate) async fn run_cycle(
     let failed = report.completeness.failed;
     let outcome = if cancel.is_cancelled() {
         "interrupted"
+    } else if report.stopped.is_some() {
+        "failed"
     } else if report.complete() {
         "complete"
     } else {
@@ -540,6 +562,13 @@ pub(crate) async fn run_cycle(
             report.completeness.pending,
         )
         .await?;
+    // The filesystem the next cycle compares the folder with.
+    if report.stopped.is_none()
+        && config.transfer != Transfer::None
+        && let Some(device) = crate::fs_util::device_id(&config.directory)
+    {
+        state.set_kv(DEVICE_KEY, &device.to_string()).await?;
+    }
     Ok(report)
 }
 
@@ -563,13 +592,21 @@ pub(crate) async fn missing_saved_copies(
     Ok(missing)
 }
 
-/// Why the download folder looks unmounted or emptied, if it does: the
-/// state records saved copies in the configured folder, and the folder is
-/// missing or has no entries at all, as an unmounted mount point or an
-/// empty bind mount has. A folder that still has anything in it, such as
-/// the year folders an importer that moves photos out leaves behind, is
-/// not stopped. Skipped when the folder setting changed, which
-/// [`follow_directory_change`] handles.
+/// Saved copies looked for when the download folder is on another
+/// filesystem than in the last cycle.
+const FOLDER_SAMPLE: u64 = 8;
+
+/// Why the download folder looks unmounted or emptied, if it does. It
+/// applies while the state records saved copies in the configured folder,
+/// and is skipped when the folder setting changed, which
+/// [`follow_directory_change`] handles. The folder looks unmounted when it
+/// is missing, cannot be read, or has no entries at all, as an unmounted
+/// mount point or an empty bind mount has; or when it is on another
+/// filesystem than the last cycle saw and holds none of a sample of the
+/// saved copies, as a mount point that kei or another program wrote into
+/// after an unmount is. A folder that still has anything in it on the same
+/// filesystem, such as the year folders an importer that moves photos out
+/// leaves behind, is not stopped.
 pub(crate) async fn unmounted_folder(
     state: &State,
     directory: &Path,
@@ -578,44 +615,63 @@ pub(crate) async fn unmounted_folder(
     if !same_directory(recorded.as_deref(), directory) {
         return Ok(None);
     }
-    let saved = state.saved_copy_count().await?;
+    let device = parse_device(state.get_kv(DEVICE_KEY).await?.as_deref());
+    let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
     let directory = directory.to_path_buf();
-    Ok(tokio::task::spawn_blocking(move || folder_problem(&directory, saved)).await?)
+    Ok(
+        tokio::task::spawn_blocking(move || folder_problem(&directory, saved, device, &sample))
+            .await?,
+    )
+}
+
+/// What startup found before signing in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FolderAtStart {
+    /// No state of the account's own records copies in the folder, or the
+    /// folder holds them: create and probe it as for a new backup.
+    Ready,
+    /// [`unmounted_folder`] reports this problem.
+    Unmounted(String),
+    /// The state exists but could not be read. The folder is left alone;
+    /// each cycle checks it once the state is open.
+    Unknown,
 }
 
 /// [`unmounted_folder`], read before sync signs in and opens the state, so
-/// startup neither creates nor writes to such a folder. Reads only. `None`
-/// when the account has no state of its own that can be read; each cycle
-/// checks again with the open state.
+/// startup neither creates nor writes to such a folder. Reads only.
 pub(crate) async fn unmounted_folder_before_start(
     location: access::Location,
     owner: AccountOwner,
     directory: PathBuf,
-) -> Option<String> {
-    let read = move || -> anyhow::Result<Option<String>> {
+) -> FolderAtStart {
+    let read = move || -> anyhow::Result<FolderAtStart> {
         let Some(conn) = access::open_read_only(&location, &owner)? else {
-            return Ok(None);
+            // Only a previous release's state, if any: its upgrade checks
+            // the files itself.
+            return Ok(FolderAtStart::Ready);
         };
-        let recorded: Option<String> = conn
-            .query_row(
-                "SELECT value FROM kv WHERE key = ?1",
-                [DIRECTORY_KEY],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if !same_directory(recorded.as_deref(), &directory) {
-            return Ok(None);
+        let kv = |key: &str| -> anyhow::Result<Option<String>> {
+            Ok(conn
+                .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
+                    row.get(0)
+                })
+                .optional()?)
+        };
+        if !same_directory(kv(DIRECTORY_KEY)?.as_deref(), &directory) {
+            return Ok(FolderAtStart::Ready);
         }
-        let saved = state::saved_copy_count(&conn)?;
-        Ok(folder_problem(&directory, saved))
+        let device = parse_device(kv(DEVICE_KEY)?.as_deref());
+        let (saved, sample) = state::saved_copy_sample(&conn, FOLDER_SAMPLE)?;
+        Ok(folder_problem(&directory, saved, device, &sample)
+            .map_or(FolderAtStart::Ready, FolderAtStart::Unmounted))
     };
     match tokio::task::spawn_blocking(read).await {
-        Ok(Ok(problem)) => problem,
+        Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            tracing::debug!(error = %format!("{error:#}"), "Could not read the sync state before signing in");
-            None
+            tracing::warn!(error = %format!("{error:#}"), "Could not read the sync state before signing in; the download folder is checked once it is open");
+            FolderAtStart::Unknown
         }
-        Err(_join) => None,
+        Err(_join) => FolderAtStart::Unknown,
     }
 }
 
@@ -623,28 +679,82 @@ fn same_directory(recorded: Option<&str>, directory: &Path) -> bool {
     recorded == Some(directory.to_string_lossy().as_ref())
 }
 
-fn folder_problem(directory: &Path, saved: u64) -> Option<String> {
+fn parse_device(value: Option<&str>) -> Option<u64> {
+    value.and_then(|value| value.parse().ok())
+}
+
+/// The download folder is gone, or no longer on the filesystem the cycle
+/// started on.
+fn folder_gone(directory: &Path, device: Option<u64>) -> bool {
+    !directory.is_dir() || (device.is_some() && crate::fs_util::device_id(directory) != device)
+}
+
+/// What to say about a download folder that exists but cannot be read.
+/// A permission problem is not an unmounted drive, so it gets no mount or
+/// `kei reconcile` advice.
+fn unreadable_folder(error: &std::io::Error) -> (String, String) {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        (
+            "cannot be read: permission denied".to_owned(),
+            "Check that the user kei runs as can read and write it (in Docker, PUID and PGID)."
+                .to_owned(),
+        )
+    } else {
+        (
+            format!("cannot be read ({error}), so the drive or share may be unavailable"),
+            "Check that the drive or share is mounted and responding.".to_owned(),
+        )
+    }
+}
+
+fn folder_problem(
+    directory: &Path,
+    saved: u64,
+    device: Option<u64>,
+    sample: &[String],
+) -> Option<String> {
     if saved == 0 {
         return None;
     }
-    let advice = "Check that the drive or share is mounted. If you moved the backup on purpose, \
-                  set [download].directory to its new location. If you deleted it, run \
-                  `kei reconcile` so the next sync downloads the missing copies again. Nothing \
-                  was downloaded.";
-    let state = match std::fs::read_dir(directory) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
-        Err(error) => format!("could not be read ({error})"),
+    let mount = "Check that the drive or share is mounted.";
+    let moved = "If you moved the backup on purpose, set [download].directory to its new \
+                 location. If you deleted it, run `kei reconcile` so the next sync downloads \
+                 the missing copies again.";
+    let folder = directory.display();
+    let (problem, advice) = match std::fs::read_dir(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+            "is missing, so it looks unmounted".to_owned(),
+            format!("{mount} {moved}"),
+        ),
+        Err(error) => unreadable_folder(&error),
         Ok(mut entries) => {
-            if entries.next().is_some() {
+            if entries.next().is_none() {
+                (
+                    "is empty, so it looks unmounted".to_owned(),
+                    format!("{mount} {moved}"),
+                )
+            } else if device.is_some()
+                && crate::fs_util::device_id(directory) != device
+                && !sample
+                    .iter()
+                    .any(|path| std::fs::symlink_metadata(directory.join(path)).is_ok())
+            {
+                (
+                    format!(
+                        "is on another filesystem than in the last sync and holds none of the {} \
+                         saved copies kei checked, so it looks unmounted",
+                        sample.len()
+                    ),
+                    format!("{mount} {moved}"),
+                )
+            } else {
                 return None;
             }
-            "is empty".to_owned()
         }
     };
     Some(format!(
-        "The download folder {} {state}, so it looks unmounted: kei has {saved} saved copies \
-         recorded there. {advice}",
-        directory.display()
+        "The download folder {folder} {problem}: kei has {saved} saved copies recorded there. \
+         {advice} Nothing was downloaded."
     ))
 }
 
@@ -669,6 +779,8 @@ async fn follow_directory_change(state: &State, directory: &std::path::Path) -> 
             "The download folder changed; saved copies not found in the new folder are downloaded again"
         );
     }
+    // The filesystem the old folder was on says nothing about the new one.
+    state.set_kv(DEVICE_KEY, "").await?;
     state.set_kv(DIRECTORY_KEY, &current).await
 }
 

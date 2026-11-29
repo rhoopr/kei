@@ -47,6 +47,7 @@ pub(crate) async fn drain_zone(
     config: &CoreConfig,
     client: &Client,
     cancel: &CancellationToken,
+    device: Option<u64>,
 ) -> anyhow::Result<DrainStats> {
     let zone = library.zone_name().to_owned();
     let mut stats = Tally::start(&zone, state.owed(&zone).await?);
@@ -56,6 +57,7 @@ pub(crate) async fn drain_zone(
         config,
         client,
         cancel,
+        device,
     };
     let slots = config.concurrency.max(1);
     let mut source = Source::default();
@@ -181,6 +183,8 @@ struct Ctx<'a> {
     config: &'a CoreConfig,
     client: &'a Client,
     cancel: &'a CancellationToken,
+    /// The filesystem the download folder was on when the cycle started.
+    device: Option<u64>,
 }
 
 enum Work {
@@ -548,19 +552,17 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
     // their parents, so a power loss cannot drop a folder whose file was
     // synced and marked saved.
     let parent_ready = match path.parent() {
-        Some(parent) => crate::fs_util::create_dir_below_async(&config.directory, parent).await,
+        Some(parent) => {
+            crate::fs_util::create_dir_below_async(&config.directory, parent, ctx.device).await
+        }
         None => Ok(()),
     };
-    // The download folder went away mid-cycle, as an unmounted drive does.
-    // Recreating it would put copies on another disk. The copy stays owed
-    // and the drain stops.
-    if parent_ready.is_err()
-        && !tokio::fs::try_exists(&config.directory)
-            .await
-            .unwrap_or(false)
-    {
+    // The download folder went away mid-cycle, as an unmounted drive does,
+    // or an empty mount point took its place. Creating folders there would
+    // put copies on another disk. The copy stays owed and the drain stops.
+    if parent_ready.is_err() && super::folder_gone(&config.directory, ctx.device) {
         anyhow::bail!(
-            "The download folder {} is missing, so {} was not downloaded",
+            "The download folder {} is missing or on another filesystem, so {} was not downloaded",
             config.directory.display(),
             row.path
         );

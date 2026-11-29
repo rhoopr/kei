@@ -157,8 +157,10 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     // An existing backup's folder that looks unmounted is not created,
     // probed or measured here. Each cycle checks it again and stops until it
     // is back. A new backup's folder is created and checked as before.
-    let unmounted = if config.runtime.dry_run {
-        None
+    // State that exists but cannot be read yet is no proof of a new backup:
+    // the folder is left alone and the cycle checks it once the state opens.
+    let at_start = if config.runtime.dry_run {
+        crate::sync_core::FolderAtStart::Ready
     } else {
         match crate::sync_core::access::Location::resolve(
             &config.auth.cookie_directory,
@@ -178,10 +180,10 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
                 )
                 .await
             }
-            Err(_) => None,
+            Err(_) => crate::sync_core::FolderAtStart::Unknown,
         }
     };
-    if let Some(problem) = &unmounted {
+    if let crate::sync_core::FolderAtStart::Unmounted(problem) = &at_start {
         // A one-time sync would only stop in its cycle: stop before signing
         // in, which may ask for a 2FA code. Watch mode waits for the folder.
         if !is_watch_mode {
@@ -191,7 +193,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
 
     // Validate download directory is writable before spending time on authentication.
-    if !config.runtime.dry_run && unmounted.is_none() {
+    if !config.runtime.dry_run && at_start == crate::sync_core::FolderAtStart::Ready {
         crate::fs_util::create_dir_all_durable_async(&config.download.directory)
             .await
             .with_context(|| {

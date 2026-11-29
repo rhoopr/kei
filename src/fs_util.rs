@@ -817,7 +817,11 @@ pub(crate) async fn log_remove_async(path: &Path) {
 pub(crate) fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let parent = path.parent().unwrap_or(Path::new("."));
+        // A bare relative name's parent is the current folder.
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let dir = std::fs::File::open(parent)?;
         dir.sync_all()
     }
@@ -861,44 +865,112 @@ pub(crate) async fn fsync_parent_dir_async_best_effort(path: &Path) {
 
 /// Create `path` and any missing parents below `root`, which must already
 /// exist: a missing `root`, such as an unmounted download folder, is an
-/// error and nothing is created. Each folder from `root` down to `path` has
-/// its parent synced once per process, whether this call created it or
-/// another download did a moment earlier, so the folders survive a power
-/// loss along with the files later synced inside them. A failed sync is
-/// returned and tried again by the next call. The parent sync follows
-/// [`fsync_parent_dir`], so it is Unix-only.
-pub(crate) fn create_dir_below(root: &Path, path: &Path) -> std::io::Result<()> {
+/// error and nothing is created. With `device`, `root` must also still be
+/// on that filesystem, so nothing is created in the empty mount point an
+/// unmounted drive leaves behind.
+///
+/// A folder this call creates always has its parent synced. A folder that
+/// already existed has its parent synced once per process, since another
+/// download may have created it a moment earlier without syncing yet, or
+/// an earlier sync may have failed. A failed sync is returned and tried
+/// again by the next call. The parent sync follows [`fsync_parent_dir`],
+/// so it is Unix-only.
+pub(crate) fn create_dir_below(
+    root: &Path,
+    path: &Path,
+    device: Option<u64>,
+) -> std::io::Result<()> {
+    if device.is_some() && device_id(root) != device {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the folder {} is no longer on the same filesystem",
+                root.display()
+            ),
+        ));
+    }
     create_dir_below_with(root, path, durable_folders(), &mut fsync_parent_dir)
 }
 
 /// Async wrapper around [`create_dir_below`] on the blocking pool.
-pub(crate) async fn create_dir_below_async(root: &Path, path: &Path) -> std::io::Result<()> {
+pub(crate) async fn create_dir_below_async(
+    root: &Path,
+    path: &Path,
+    device: Option<u64>,
+) -> std::io::Result<()> {
     let (root, path) = (root.to_path_buf(), path.to_path_buf());
-    tokio::task::spawn_blocking(move || create_dir_below(&root, &path))
+    tokio::task::spawn_blocking(move || create_dir_below(&root, &path, device))
         .await
         .map_err(std::io::Error::other)?
 }
 
-/// [`create_dir_below`] from the nearest folder of `path` that exists.
+/// [`create_dir_below`] from the nearest folder of `path` that exists. A
+/// relative `path` is taken from the current folder.
 pub(crate) async fn create_dir_all_durable_async(path: &Path) -> std::io::Result<()> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let root = path
-            .ancestors()
-            .find(|ancestor| ancestor.is_dir())
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("no part of {} exists", path.display()),
-                )
-            })?;
-        create_dir_below(root, &path)
-    })
-    .await
-    .map_err(std::io::Error::other)?
+    let path = std::path::absolute(path)?;
+    tokio::task::spawn_blocking(move || create_dir_all_durable(&path))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
-/// Folders whose entry in their parent this process has synced.
+fn create_dir_all_durable(path: &Path) -> std::io::Result<()> {
+    let root = path
+        .ancestors()
+        .find(|ancestor| ancestor.is_dir())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no part of {} exists", path.display()),
+            )
+        })?;
+    create_dir_below(root, path, None)
+}
+
+/// The id of the filesystem holding `path` (`st_dev`), on Unix. `None`
+/// where it cannot be read, and always on Windows.
+pub(crate) fn device_id(path: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(device) = test_devices()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(path)
+    {
+        return Some(*device);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|meta| meta.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Test seam: report `device` as the filesystem of `path`, as if another
+/// filesystem were mounted there, or remove the override with `None`.
+#[cfg(test)]
+pub(crate) fn set_test_device(path: &Path, device: Option<u64>) {
+    let mut devices = test_devices()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match device {
+        Some(device) => devices.insert(path.to_path_buf(), device),
+        None => devices.remove(path),
+    };
+}
+
+#[cfg(test)]
+fn test_devices() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, u64>> {
+    static DEVICES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>> =
+        std::sync::OnceLock::new();
+    DEVICES.get_or_init(std::sync::Mutex::default)
+}
+
+/// Folders that existed and whose entry in their parent this process has
+/// synced.
 fn durable_folders() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
     static FOLDERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
         std::sync::OnceLock::new();
@@ -923,7 +995,7 @@ fn create_dir_below_with(
             format!("{} is outside {}", path.display(), root.display()),
         )
     })?;
-    let is_synced = |folder: &Path| {
+    let known = |folder: &Path| {
         synced
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -932,13 +1004,15 @@ fn create_dir_below_with(
     let mut folder = root.to_path_buf();
     for part in relative.components() {
         folder.push(part);
-        match std::fs::create_dir(&folder) {
-            Ok(()) => {}
+        let created = match std::fs::create_dir(&folder) {
+            Ok(()) => true,
             // It existed, or another download created it a moment ago.
-            Err(_) if folder.is_dir() => {}
+            Err(_) if folder.is_dir() => false,
             Err(error) => return Err(error),
-        }
-        if !is_synced(&folder) {
+        };
+        // A folder made here is always synced, even one the cache knows
+        // from before it was removed.
+        if created || !known(&folder) {
             sync_parent(&folder)?;
             synced
                 .lock()
@@ -1218,7 +1292,7 @@ mod tests {
             synced.is_empty(),
             "folders already synced are not synced again"
         );
-        create_dir_below(&photos, &photos.join("a/b")).unwrap();
+        create_dir_below(&photos, &photos.join("a/b"), None).unwrap();
         assert!(photos.join("a/b").is_dir());
     }
 
@@ -1257,16 +1331,62 @@ mod tests {
         assert_eq!(synced, [root.path().join("a"), target]);
         // A file in the way is an error, as with create_dir_all.
         std::fs::write(root.path().join("file"), b"x").unwrap();
-        assert!(create_dir_below(root.path(), &root.path().join("file/sub")).is_err());
+        assert!(create_dir_below(root.path(), &root.path().join("file/sub"), None).is_err());
     }
 
     #[test]
     fn nothing_is_created_under_a_missing_root() {
         let root = tempfile::tempdir().unwrap();
         let photos = root.path().join("photos");
-        let error = create_dir_below(&photos, &photos.join("Trip")).unwrap_err();
+        let error = create_dir_below(&photos, &photos.join("Trip"), None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(!photos.exists(), "the missing root is not created");
+    }
+
+    /// A folder removed and created again in a long watch run is synced
+    /// again, though the cache knows its path.
+    #[test]
+    fn a_folder_created_again_is_synced_again() {
+        let root = tempfile::tempdir().unwrap();
+        let trip = root.path().join("Trip");
+        let known = std::sync::Mutex::default();
+        let mut synced = Vec::new();
+        create_dir_below_with(root.path(), &trip, &known, &mut recording(&mut synced)).unwrap();
+        std::fs::remove_dir(&trip).unwrap();
+        create_dir_below_with(root.path(), &trip, &known, &mut recording(&mut synced)).unwrap();
+        assert_eq!(synced, [trip.clone(), trip]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_created_once_the_root_is_on_another_filesystem() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        let device = device_id(&photos);
+        create_dir_below(&photos, &photos.join("Trip"), device).unwrap();
+        // The drive is unmounted: the empty mount point is on another one.
+        set_test_device(&photos, Some(device.unwrap_or(0) + 1));
+        let error = create_dir_below(&photos, &photos.join("2024"), device).unwrap_err();
+        set_test_device(&photos, None);
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!photos.join("2024").exists());
+    }
+
+    #[test]
+    fn a_bare_relative_name_syncs_the_current_folder() {
+        fsync_parent_dir(Path::new("Cargo.toml")).unwrap();
+    }
+
+    /// `--directory photos` names a folder in the current folder.
+    #[tokio::test]
+    async fn a_bare_relative_new_folder_is_created_in_the_current_folder() {
+        let name = format!("kei-relative-folder-test-{}", std::process::id());
+        let created = create_dir_all_durable_async(Path::new(&name)).await;
+        let exists = Path::new(&name).is_dir();
+        let _ = std::fs::remove_dir(&name);
+        created.unwrap();
+        assert!(exists);
     }
 
     #[tokio::test]

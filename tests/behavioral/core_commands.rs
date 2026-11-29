@@ -398,6 +398,24 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
     std::fs::remove_dir(photos.join("2024")).unwrap();
     std::fs::remove_dir(&photos).unwrap();
 
+    // State startup cannot read as this account's is no proof of a new
+    // backup: the folder is left for the cycle to check.
+    let conn = rusqlite::Connection::open(&state).unwrap();
+    conn.execute(
+        "UPDATE kv SET value = 'someone-else' WHERE key = 'account_key'",
+        [],
+    )
+    .unwrap();
+    let key = sanitize_username(USER);
+    run(&["sync"]).assert().success();
+    assert!(
+        !photos.exists(),
+        "unreadable state does not create the folder"
+    );
+    conn.execute("UPDATE kv SET value = ?1 WHERE key = 'account_key'", [key])
+        .unwrap();
+    drop(conn);
+
     run(&["reconcile"]).assert().success();
     assert_eq!(file_state(&state, "2024/a.jpg").0, "pending");
     run(&["sync"]).assert().success();

@@ -321,15 +321,6 @@ impl Harness {
     async fn run_with(&self, cancel: &CancellationToken) -> CycleReport {
         let state = self.state().await;
         let config = self.config();
-        // As sync's startup does: create the download folder unless it
-        // looks unmounted.
-        if super::unmounted_folder(&state, &config.directory)
-            .await
-            .unwrap()
-            .is_none()
-        {
-            std::fs::create_dir_all(&config.directory).unwrap();
-        }
         run_cycle(
             &state,
             &self.libraries(),
@@ -6312,10 +6303,11 @@ async fn contract_download_folder_must_hold_saved_copies_a_missing_folder_stops_
     let media = media_requests(&h).await;
 
     let (location, owner) = bound_location(&h).await;
-    let before_start =
-        super::unmounted_folder_before_start(location.clone(), owner.clone(), h.photos())
-            .await
-            .expect("startup sees the missing folder");
+    let super::FolderAtStart::Unmounted(before_start) =
+        super::unmounted_folder_before_start(location.clone(), owner.clone(), h.photos()).await
+    else {
+        panic!("startup sees the missing folder");
+    };
     assert!(before_start.contains("is missing"), "{before_start}");
 
     let report = h.run().await;
@@ -6347,7 +6339,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_missing_folder_stops_
     std::fs::rename(&away, h.photos()).unwrap();
     assert_eq!(
         super::unmounted_folder_before_start(location, owner, h.photos()).await,
-        None
+        super::FolderAtStart::Ready
     );
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -6422,7 +6414,7 @@ async fn contract_download_folder_must_hold_saved_copies_is_skipped_when_the_fol
     let (location, owner) = bound_location(&h).await;
     assert_eq!(
         super::unmounted_folder_before_start(location, owner, moved.clone()).await,
-        None,
+        super::FolderAtStart::Ready,
         "startup creates and probes the new folder as before"
     );
 
@@ -6518,8 +6510,14 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_
     };
     let (report, ()) = tokio::join!(h.run(), unmount);
     let problem = report.stopped.clone().expect("the cycle stops");
-    assert!(problem.contains("is missing"), "{problem}");
+    assert!(problem.contains("went away during the sync"), "{problem}");
     assert!(!h.photos().exists(), "the folder is not created again");
+    let state = h.state().await;
+    assert_eq!(
+        state.last_run().await.unwrap().unwrap().outcome.as_deref(),
+        Some("failed")
+    );
+    state.close().await.unwrap();
 
     std::fs::rename(&away, h.photos()).unwrap();
     // Copies that failed mid-write are retried on the next cycle.
@@ -6541,7 +6539,8 @@ async fn the_startup_folder_check_reads_only_its_own_account() {
     let other = AccountOwner::configured("other@example.invalid", "com");
     assert_eq!(
         super::unmounted_folder_before_start(location.clone(), other, h.photos()).await,
-        None
+        super::FolderAtStart::Unknown,
+        "another account's state is no proof of a new backup"
     );
     let missing = access::Location {
         legacy: h.root.path().join("none.db"),
@@ -6554,6 +6553,163 @@ async fn the_startup_folder_check_reads_only_its_own_account() {
             h.photos()
         )
         .await,
-        None
+        super::FolderAtStart::Ready,
+        "no state: a new backup"
+    );
+}
+
+/// Photos `first..=last`, each download taking `delay`.
+async fn delayed_photos(h: &Harness, first: usize, last: usize, delay: u64) {
+    for index in first..=last {
+        let file = format!("IMG_{index:04}.JPG");
+        let record = h
+            .master_delayed(
+                &format!("M{index:02}"),
+                &file,
+                &jpeg(&file),
+                std::time::Duration::from_millis(delay),
+            )
+            .await;
+        h.push(record);
+        h.push(asset(&format!("A{index:02}"), &format!("M{index:02}")));
+    }
+}
+
+/// The folder goes away while every download is already writing: each one
+/// fails on its own and the drain finishes, and the cycle still stops.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_folder_gone_after_every_download_started_stops_the_cycle()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    delayed_photos(&h, 3, 4, 800).await;
+    let away = h.root.path().join("unmounted");
+    let unmount = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::fs::rename(h.photos(), &away).unwrap();
+    };
+    let (report, ()) = tokio::join!(h.run(), unmount);
+    assert!(
+        report
+            .stopped
+            .as_deref()
+            .is_some_and(|problem| problem.contains("went away")),
+        "{report:?}"
+    );
+    assert!(!h.photos().exists(), "the folder is not created again");
+
+    std::fs::rename(&away, h.photos()).unwrap();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()).len(), 4);
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+/// An empty mount point replaces the drive while downloads run: the folder
+/// still exists, but on another filesystem, so no folder is created in it.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_folder_on_another_filesystem_mid_cycle_gets_nothing()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    delayed_photos(&h, 3, 12, 800).await;
+    let device = crate::fs_util::device_id(&h.photos()).unwrap_or(0);
+    let unmount = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::fs_util::set_test_device(&h.photos(), Some(device + 1));
+    };
+    let (report, ()) = tokio::join!(h.run(), unmount);
+    crate::fs_util::set_test_device(&h.photos(), None);
+    assert!(
+        report
+            .stopped
+            .as_deref()
+            .is_some_and(|problem| problem.contains("went away")),
+        "{report:?}"
+    );
+    // Downloads that had not started stay owed.
+    assert!(report.completeness.pending > 0, "{report:?}");
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()).len(), 12);
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+/// Something wrote into the mount point after an unmount, so the folder is
+/// not empty, but it is on another filesystem than the last cycle saw and
+/// holds none of the saved copies: the cycle stops.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_mount_point_on_another_filesystem_stops_the_cycle()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let share = h.root.path().join("share");
+    std::fs::rename(h.photos(), &share).unwrap();
+    std::fs::create_dir_all(h.photos().join("Trip")).unwrap();
+    let device = crate::fs_util::device_id(&share).unwrap_or(0);
+    crate::fs_util::set_test_device(&h.photos(), Some(device + 1));
+    let report = h.run().await;
+    crate::fs_util::set_test_device(&h.photos(), None);
+    let problem = report.stopped.clone().expect("the cycle stops");
+    assert!(problem.contains("another filesystem"), "{problem}");
+    assert_eq!(entries(&h.photos()), ["Trip"], "nothing is written there");
+
+    // The share is mounted again.
+    std::fs::remove_dir_all(h.photos()).unwrap();
+    std::fs::rename(&share, h.photos()).unwrap();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain, drain::DrainStats::default());
+}
+
+/// A share mounted again under a new filesystem id, as NFS and FUSE mounts
+/// can be, still holds the saved copies, so syncing carries on and the new
+/// id is remembered.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_remount_with_a_new_id_keeps_syncing() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let device = crate::fs_util::device_id(&h.photos()).unwrap_or(0);
+    crate::fs_util::set_test_device(&h.photos(), Some(device + 1));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.stopped, None);
+    let state = h.state().await;
+    assert_eq!(
+        state.get_kv(super::DEVICE_KEY).await.unwrap(),
+        Some((device + 1).to_string())
+    );
+    state.close().await.unwrap();
+    crate::fs_util::set_test_device(&h.photos(), None);
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+#[test]
+fn an_unreadable_download_folder_is_worded_by_its_error() {
+    let (problem, advice) =
+        super::unreadable_folder(&std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    assert!(problem.contains("permission denied"), "{problem}");
+    assert!(advice.contains("PUID"), "{advice}");
+    assert!(
+        !advice.contains("reconcile") && !advice.contains("mounted"),
+        "{advice}"
+    );
+    let (problem, advice) = super::unreadable_folder(&std::io::Error::other("stale file handle"));
+    assert!(problem.contains("stale file handle"), "{problem}");
+    assert!(
+        advice.contains("mounted") && !advice.contains("reconcile"),
+        "{advice}"
     );
 }
