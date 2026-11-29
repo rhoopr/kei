@@ -149,19 +149,19 @@ exclude = []
 # Option: photos.live_photo_mov_filename_policy
 # Default value: suffix
 # Valid values: suffix, original
-# Description: Names Live Photo MOV files with kei's paired suffix or Apple's original MOV name.
+# Description: Names Live Photo MOV files with kei's paired suffix or Apple's original MOV name. If you are moving from icloudpd, match your old icloudpd flag; otherwise leave the default. Changing it later affects only new copies; existing files keep their names.
 live_photo_mov_filename_policy = "suffix"
 
 # Option: photos.file_match_policy
 # Default value: name-size-dedup-with-suffix
 # Valid values: name-size-dedup-with-suffix, name-id7
-# Description: Controls path matching for import-existing and skip-existing decisions.
+# Description: Controls path matching for import-existing and skip-existing decisions. If you are moving from icloudpd, match your old icloudpd flag; otherwise leave the default. Changing it later affects only new copies; existing files keep their names.
 file_match_policy = "name-size-dedup-with-suffix"
 
 # Option: photos.keep_unicode_in_filenames
 # Default value: false
 # Valid values: true, false
-# Description: When false, filenames are ASCII-safe for icloudpd-style compatibility.
+# Description: When false, filenames are ASCII-safe for icloudpd-style compatibility. If you are moving from icloudpd, match your old icloudpd flag; otherwise leave the default. Changing it later affects only new copies; existing files keep their names.
 keep_unicode_in_filenames = false
 
 [metadata]
