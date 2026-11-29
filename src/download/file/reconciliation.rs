@@ -22,7 +22,9 @@ pub(crate) enum RecordedTemp {
 // A temporary file a stopped run left is removed only while it is the exact
 // file kei recorded (its inode, or its file id on Windows where the
 // filesystem gives one) and still holds the bytes kei wrote; its folder is
-// synced afterwards. Links, folders and any other file stay.
+// synced afterwards. Links, folders and any other file stay. Only the file
+// number is compared, not the device or volume number, which can change when
+// a network or removable volume is mounted again; the bytes must still match.
 pub(crate) fn remove_recorded_temp_blocking(
     path: &Path,
     expected: ExistingFileFingerprint,
@@ -51,7 +53,7 @@ pub(crate) fn remove_recorded_temp_blocking(
     };
     let identity = file_identity(&file).ok();
     if let Some(expected_identity) = expected_identity
-        && identity != Some(expected_identity)
+        && !identity.is_some_and(|identity| identity.same_file_number(expected_identity))
     {
         return Ok(RecordedTemp::Kept("it is a different file"));
     }
@@ -60,18 +62,22 @@ pub(crate) fn remove_recorded_temp_blocking(
         return Ok(RecordedTemp::Kept("its bytes changed"));
     }
     drop(file);
-    if let Some(identity) = identity {
-        // The same file is still at the path just before removal.
-        match confined.validate_identity(identity) {
-            Ok(file) => drop(file),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(RecordedTemp::Kept("it was replaced while kei checked it"));
-            }
-            Err(error) => return Err(error.into()),
+    let removed = match identity {
+        // The file just checked must still be at the path when it goes.
+        Some(identity) => confined.remove_regular(identity),
+        // Only a Windows filesystem without file ids; the bytes were checked.
+        None => std::fs::remove_file(path),
+    };
+    match removed {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RecordedTemp::Kept("it changed while kei checked it"));
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Could not remove temporary file {}", path.display()));
         }
     }
-    std::fs::remove_file(path)
-        .with_context(|| format!("Could not remove temporary file {}", path.display()))?;
     crate::fs_util::fsync_parent_dir(path)
         .with_context(|| format!("Could not sync the folder of {}", path.display()))?;
     Ok(RecordedTemp::Removed)
@@ -132,6 +138,22 @@ mod tests {
             remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(recorded)).unwrap(),
             RecordedTemp::Missing
         );
+    }
+
+    /// A volume mounted again can report another device number for the same
+    /// file; the file number and bytes still identify it.
+    #[test]
+    fn contract_temp_file_delete_requires_durable_ownership_survives_a_new_device_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
+        std::fs::write(&temp, b"prepared").unwrap();
+        let recorded = identity(&temp).remounted();
+        assert_ne!(recorded, identity(&temp));
+        assert_eq!(
+            remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(recorded)).unwrap(),
+            RecordedTemp::Removed
+        );
+        assert!(!temp.exists());
     }
 
     #[cfg(unix)]

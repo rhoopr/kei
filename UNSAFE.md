@@ -1,6 +1,6 @@
 # Unsafe usage audit
 
-Audit date: 2026-11-27.
+Audit date: 2026-11-29.
 
 This file lists each `unsafe` block or expression in repo-owned production
 Rust source. Test modules, `tests/`, plain-text mentions of "unsafe", Cargo
@@ -44,6 +44,10 @@ The Linux sidecar receipt regression uses a one-byte shared mapping of its priva
   directory's parent is synced before traversal continues.
 - `ConfinedPath::entry_exists` uses `fstatat` with `AT_SYMLINK_NOFOLLOW` and
   reads its output only after success. It never follows a replaced leaf.
+- `ConfinedPath::remove_regular` uses `unlinkat` on the retained parent
+  descriptor and NUL-terminated name, after the namespace and the leaf's
+  identity were checked through that descriptor. It removes the leaf entry
+  without following it, so a swapped parent or a leaf link is never followed.
 - `src/download/file/platform.rs::hard_link_confined` retains both parent
   descriptors and NUL-terminated names for no-overwrite publication.
 - `src/fs_util.rs::windows_file_information` and Windows attribute probes use

@@ -1748,6 +1748,21 @@ impl State {
         .await
     }
 
+    /// Copies with a receipt for a metadata rewrite's temporary file, as
+    /// `(id, path, receipt)`.
+    pub(crate) async fn temp_receipts(&self) -> anyhow::Result<Vec<(i64, String, String)>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, path, meta_temp FROM files WHERE meta_temp IS NOT NULL ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     /// The leftover list as stored, leaving out any path a copy row has
     /// claimed since: that file is the copy's, not a leftover.
     pub(crate) async fn leftover_records(&self) -> anyhow::Result<Vec<LeftoverRecord>> {

@@ -4869,6 +4869,56 @@ mod metadata_pass {
         assert_written_then_quiet(&h, &report).await;
     }
 
+    /// #1048 review: a receipt that cannot be settled stays, and no new
+    /// rewrite replaces it: the sidecar is still written and the embedded
+    /// write waits. Once the receipt can be settled, the write happens.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar()
+     {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = killed_after_preparing(&h, &prepared()).await;
+        // A socket cannot be opened, so the recorded path cannot be checked.
+        use std::os::unix::fs::FileTypeExt as _;
+        std::fs::remove_file(&temp).unwrap();
+        let socket = std::os::unix::net::UnixListener::bind(&temp).unwrap();
+        let receipt = temp_receipt(&h).await;
+
+        *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
+        let report = h.run().await;
+        assert_eq!(report.zones[0].metadata.failed, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 0, "{report:?}");
+        assert_eq!(
+            h.file("2023/IMG_0001.JPG").unwrap(),
+            small_jpeg(),
+            "not embedded"
+        );
+        assert!(
+            h.file("2023/IMG_0001.JPG.xmp").is_some(),
+            "the sidecar is written"
+        );
+        assert!(
+            std::fs::symlink_metadata(&temp)
+                .unwrap()
+                .file_type()
+                .is_socket()
+        );
+        assert_eq!(temp_receipt(&h).await, receipt, "the receipt is kept");
+
+        drop(socket);
+        std::fs::remove_file(&temp).unwrap();
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+        assert_eq!(temp_receipt(&h).await, None);
+        assert_eq!(
+            sorted_files(&h.photos()),
+            ["2023/IMG_0001.JPG", "2023/IMG_0001.JPG.xmp"]
+        );
+    }
+
     /// #1048: a new iCloud version replacing the copy settles the receipt
     /// too, where the copy's interrupted replacements are settled, without
     /// the metadata pass.
@@ -7082,6 +7132,42 @@ async fn saved_photo(h: &Harness, owner: &crate::state::db::account::AccountOwne
     h.push(record);
     h.push(asset("A1", "M1"));
     assert!(h.run().await.complete());
+}
+
+/// #1048 review: `kei reset state` does not carry a metadata rewrite's
+/// temporary-file receipt, so it settles it first: the recorded file goes,
+/// and the reset state records no receipt.
+#[tokio::test]
+async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_the_recorded_file() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    let temp_rel = "2023/.kei-metadata-999-0.kei-part";
+    let temp = h.photos().join(temp_rel);
+    let prepared = [jpeg("one"), b"prepared by a killed run".to_vec()].concat();
+    std::fs::write(&temp, &prepared).unwrap();
+    let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
+    let receipt = json!({
+        "path": temp_rel,
+        "written": {"size": prepared.len(), "sha256": sha256_hex(&prepared), "identity": identity},
+    });
+    edit_state(
+        &h,
+        "UPDATE files SET pending_sha = ?1, pending_fields = '{}', meta_temp = ?2",
+        rusqlite::params![sha256_hex(&prepared), receipt.to_string()],
+    );
+
+    let reset = upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 1);
+    assert!(!temp.exists(), "the recorded temporary file is removed");
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+    assert_eq!(row_at(&h, "2023/IMG_0001.JPG").await.meta_temp, None);
 }
 
 /// #1168 review: an embedded metadata write changes a copy's size. Through

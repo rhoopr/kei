@@ -276,8 +276,17 @@ pub(crate) const PREVIOUS_NEEDS_DIRECTORY: &str = "Set [download].directory in t
 
 /// Record the bytes of a publication kei finished but did not record, as
 /// the metadata pass would: a copy whose file holds its receipt's bytes
-/// takes them as its recorded bytes. Any other copy keeps its record.
+/// takes them as its recorded bytes. Any other copy keeps its record. A
+/// metadata rewrite's temporary file is settled as the metadata pass
+/// would, since the new state does not carry its receipt.
 async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> {
+    for (id, path, receipt) in state.temp_receipts().await? {
+        let copy = directory.join(&path);
+        crate::download::core_io::recover_replacement(&copy).await?;
+        if let Err(error) = super::metadata::settle_temp(state, &copy, id, &path, &receipt).await {
+            tracing::warn!(path = %path, error = %format!("{error:#}"), "Could not settle a metadata rewrite's temporary file; the reset state does not record it, so it is safe to delete while kei is not running");
+        }
+    }
     for (id, path, receipt) in state.receipts().await? {
         if let Ok(Some((_, sha256))) =
             crate::download::core_io::hash_file(&directory.join(&path)).await

@@ -241,25 +241,61 @@ pub(crate) async fn reserve_embed_temp(
         .await?
 }
 
-/// Plan and prepare an embedded rewrite of `path`, which must still have the
-/// `expected` bytes, in a temporary file created at `temp`. `source_sha256`
-/// names the bytes kei downloaded, the only proof that the file holds the
-/// untransformed original.
-pub(crate) async fn prepare_embed(
+/// An embedded rewrite planned from reading the file only. Preparing it
+/// checks again that the file still has the bytes it was planned against.
+pub(crate) struct PlannedEmbed {
+    write: super::metadata::MetadataWrite,
+    expected: ExistingFileFingerprint,
+}
+
+/// Plan an embedded rewrite of `path`, which must still have the `expected`
+/// bytes, reading it only. `Written` when the rewrite would change the file.
+/// `source_sha256` names the bytes kei downloaded, the only proof that the
+/// file holds the untransformed original.
+pub(crate) async fn plan_embed(
     settings: &Settings,
     path: &Path,
     expected: (u64, [u8; 32]),
     source_sha256: Option<&str>,
     payload: &Payload,
+) -> Outcome<PlannedEmbed> {
+    let request = embed_request(settings, expected, source_sha256, payload);
+    let path = path.to_path_buf();
+    let dispatcher = tracing::dispatcher::get_default(Clone::clone);
+    tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&dispatcher, || {
+            match plan_embed_blocking(&path, &request) {
+                Outcome::Written(write) => Outcome::Written(PlannedEmbed {
+                    write,
+                    expected: request.expected,
+                }),
+                Outcome::Unchanged => Outcome::Unchanged,
+                Outcome::Changed => Outcome::Changed,
+                Outcome::Failed => Outcome::Failed,
+                Outcome::Refused => Outcome::Refused,
+            }
+        })
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "Metadata planning task panicked");
+        Outcome::Failed
+    })
+}
+
+/// Prepare a planned rewrite of `path` in a temporary file created at
+/// `temp`.
+pub(crate) async fn prepare_embed(
+    path: &Path,
+    planned: PlannedEmbed,
     temp: &Path,
 ) -> Outcome<PreparedEmbed> {
-    let request = embed_request(settings, expected, source_sha256, payload);
     let path = path.to_path_buf();
     let temp = temp.to_path_buf();
     let dispatcher = tracing::dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&dispatcher, || {
-            prepare_embed_blocking(&path, &request, &temp)
+            prepare_embed_blocking(&path, planned, &temp)
         })
     })
     .await
@@ -410,30 +446,16 @@ fn plan_embed_blocking(
 
 fn prepare_embed_blocking(
     path: &Path,
-    request: &EmbedRequest,
+    planned: PlannedEmbed,
     temp: &Path,
 ) -> Outcome<PreparedEmbed> {
-    let write = match plan_embed_blocking(path, request) {
-        Outcome::Written(write) => write,
-        Outcome::Unchanged => return Outcome::Unchanged,
-        Outcome::Changed => return Outcome::Changed,
-        Outcome::Failed => return Outcome::Failed,
-        Outcome::Refused => return Outcome::Refused,
-    };
-    match super::metadata::prepare_metadata_with_expected_fingerprint(
+    let prepared = match super::metadata::prepare_metadata_with_expected_fingerprint(
         path,
-        &write,
+        &planned.write,
         super::metadata::EmbedTemp::Reserved(temp),
-        Some(request.expected),
-    )
-    .and_then(|prepared| {
-        let temp_identity = prepared.temp_identity()?;
-        Ok(PreparedEmbed {
-            prepared,
-            temp_identity,
-        })
-    }) {
-        Ok(prepared) => Outcome::Written(prepared),
+        Some(planned.expected),
+    ) {
+        Ok(prepared) => prepared,
         Err(error) => {
             crate::support::metadata_error(path, "metadata_prepare", &error, Some(false));
             let disposition = super::file::classify_conditional_publish_error(&error);
@@ -443,13 +465,45 @@ fn prepare_embed_blocking(
                 retained_paths = ?disposition.retained_paths,
                 "Failed to prepare metadata"
             );
-            if disposition.target_changed {
+            return if disposition.target_changed {
                 Outcome::Changed
             } else if super::metadata::is_lasting_refusal(&error) {
                 Outcome::Refused
             } else {
                 Outcome::Failed
-            }
+            };
+        }
+    };
+    identify_prepared(
+        path,
+        prepared,
+        super::metadata::PreparedMetadataFile::temp_identity,
+    )
+}
+
+/// Record the prepared temporary file's identity. Only the temporary file,
+/// not the media, is read here, so a failure says nothing about the media
+/// and is never taken for a local edit: the rewrite fails, its file is
+/// removed and it is retried next cycle.
+fn identify_prepared(
+    path: &Path,
+    prepared: super::metadata::PreparedMetadataFile,
+    identify: impl FnOnce(
+        &super::metadata::PreparedMetadataFile,
+    ) -> anyhow::Result<Option<crate::fs_util::FileIdentity>>,
+) -> Outcome<PreparedEmbed> {
+    match identify(&prepared) {
+        Ok(temp_identity) => Outcome::Written(PreparedEmbed {
+            prepared,
+            temp_identity,
+        }),
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %format!("{error:#}"),
+                "Could not identify a prepared metadata rewrite; it is retried next cycle"
+            );
+            Outcome::Failed
         }
     }
 }
@@ -695,6 +749,36 @@ mod tests {
             .write_to_vec(&mut bytes, little_exif::filetype::FileExtension::JPEG)
             .unwrap();
         bytes
+    }
+
+    /// #1048: a prepared temporary file that cannot be identified, as when
+    /// something removed it, fails the rewrite. The missing file is never
+    /// read as a change to the media.
+    #[test]
+    fn an_unidentifiable_prepared_file_fails_without_marking_the_media_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("IMG_0001.JPG");
+        std::fs::write(&media, jpeg_with_location()).unwrap();
+        let prepared = super::super::metadata::prepare_metadata_with_expected_fingerprint(
+            &media,
+            &super::super::metadata::MetadataWrite {
+                rating: Some(4),
+                ..Default::default()
+            },
+            super::super::metadata::EmbedTemp::Unique(".kei-tmp"),
+            None,
+        )
+        .unwrap();
+        let outcome = identify_prepared(&media, prepared, |_| {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound).into())
+        });
+        assert!(matches!(outcome, Outcome::Failed));
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "the prepared file is removed and the media kept"
+        );
+        assert_eq!(std::fs::read(&media).unwrap(), jpeg_with_location());
     }
 
     #[test]
