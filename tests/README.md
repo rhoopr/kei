@@ -2,7 +2,7 @@
 
 ## Test workflow
 
-Local iteration uses focused tests. Every PR runs the Linux baseline; pushes to main run complete offline and platform tests. Run live
+Local iteration uses focused tests. Every PR runs the Linux baseline, plus macOS and Windows tests when it changes platform-sensitive code; pushes to main run complete offline and platform tests. Run live
 provider checks only when relevant and authorized.
 `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` collects the local release
 prerequisites without replaying hosted offline checks. `just full-test` remains
@@ -51,6 +51,7 @@ tests/
 | `tests/shell/concurrency.sh` | yes | `just test concurrency` |
 | `tests/shell/state-machine.sh` | yes | `just test state` |
 | `tests/shell/docker.sh` | yes | `just test docker` |
+| `scripts/qualify-released-upgrade.py` | yes | Heavy qualification (`Released upgrade`) |
 | `scripts/full-test/run_live_import_rehearsal.sh` | yes | `just full-test` |
 | `scripts/full-test/run_cross_zone_album_hydration.sh` | yes | `just full-test` when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set |
 | `scripts/full-test/run_docker_puid_smoke.sh` | no | `just full-test` |
@@ -96,6 +97,8 @@ full set with `just test scenarios`.
 `icloudpd_layout` stages libraries with icloudpd's own fixture names and sizes and runs the adopt-only cycle `import-existing` uses. A divergence from icloudpd's layout leaves a copy owed. Collisions under the default policy get `<stem>-<size><ext>` first, as icloudpd and earlier kei did.
 
 `src/sync_core/state.rs` and `src/sync_core/access.rs` unit tests cover the commit-with-position rule, plan application and account binding. `download::file::replacement_recovery::tests::unsupported_rename_flags_exercise_the_production_publication_routes` reruns the replacement tests with `renameat2` flags refused, so the journaled fallback is exercised.
+
+`sync_core::tests::storage_faults` holds three ignored Linux tests for a full volume, a download folder the user may not write to, and a lazy unmount between cycles. They need a volume prepared for them, so only the nightly storage matrix runs them: `bash scripts/ci/storage-matrix.sh faults` (Linux, passwordless sudo, not as root). The same script's `verified` and `unverified` modes run the publication, replacement-recovery, `fs_util` and `sync_core` suites on loop-mounted filesystems, and in the unverified tier on exFAT and localhost NFS and SMB shares; see [CI qualification](../docs/ci.md#nightly-operation). Do not run `unverified` on a machine you use: it replaces `/etc/samba/smb.conf`, adds a Samba user, restarts `smbd` and adds an NFS export. It refuses outside GitHub Actions unless `KEI_STORAGE_MATRIX_HOST_SERVICES=1`, and restores `smb.conf` and removes the export and the Samba user on exit.
 
 ## State-transition proof
 
