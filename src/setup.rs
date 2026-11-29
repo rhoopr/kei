@@ -660,9 +660,13 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
 // ── Step 3: Secrets ────────────────────────────────────────────────
 
 /// Password sources offered when the user declines the credential store.
-/// Both keep the password out of kei's files and environment.
-const SECRET_SOURCE_CHOICES: [&str; 2] =
-    ["Use an existing password file", "Use a password command"];
+/// Both keep the password out of kei's files and environment. Password
+/// commands run through `sh -c`, which native Windows lacks, so Windows
+/// offers only the file.
+#[cfg(not(windows))]
+const SECRET_SOURCE_CHOICES: &[&str] = &["Use an existing password file", "Use a password command"];
+#[cfg(windows)]
+const SECRET_SOURCE_CHOICES: &[&str] = &["Use an existing password file"];
 
 fn ask_secret_source(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     println!();
@@ -1927,12 +1931,19 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn setup_secret_choices_offer_only_file_and_command_sources() {
         assert_eq!(
             SECRET_SOURCE_CHOICES,
             ["Use an existing password file", "Use a password command"]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_secret_choices_offer_only_the_password_file_on_windows() {
+        assert_eq!(SECRET_SOURCE_CHOICES, ["Use an existing password file"]);
     }
 
     #[test]

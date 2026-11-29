@@ -251,7 +251,7 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `--password-file <path>` | Read the password from a file or Docker secret. |
 | `--password-command <cmd>` | Read the password from Unix `sh -c`; unsupported on native Windows. |
 | `kei password set` | Save the password in the operating system keyring or an encrypted file. |
-| `--save-password` | For sync and service runs, save a password given with `--password` after login. `kei password set` is the usual way to store one. |
+| `--save-password` | For sync and service runs, save a directly supplied password after login; it does not save a password file, command or prompt. `kei password set` is the usual way to store one. |
 | `[filters].libraries` | Select primary, shared, all, named, or excluded iCloud libraries. |
 | `[filters].smart_folders` | Sync Favorites, Screenshots, Hidden, Recently Deleted, and other Apple smart folders from the selected libraries when explicitly set. |
 | `[filters].unfiled = false` | Skip photos and videos that are in no selected album. |
