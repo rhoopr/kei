@@ -13,21 +13,29 @@
 
 ## PR baseline
 
-[PR baseline](../.github/workflows/pr.yml) runs the same three Linux jobs in parallel for every PR, including drafts. Paths, labels and repository variables do not select work.
+[PR baseline](../.github/workflows/pr.yml) runs for every PR, including drafts, and again when the description is edited. Its **Route** job compares the PR merge commit with its base and applies the one rule in [`scripts/ci/routing.py`](../scripts/ci/routing.py):
+
+- **Docs-only:** every changed file is Markdown, under `docs/` or `assets/`, or `LICENSE`, and none was deleted. Only Repository checks runs. It holds every check that reads docs today: the safety contract catalog and the CI Python tests. Clippy and Sync safety are skipped.
+- **Platform-sensitive:** the PR changes file publication or replacement (`src/download/file.rs`, `src/download/file/`), `src/fs_util.rs`, `src/sync_core/drain.rs`, a metadata writer (`src/download/metadata.rs`, `src/download/metadata/`, `src/download/heif.rs`, `src/download/heif/`, `src/download/metadata_pass/`), a Rust file with `cfg(windows)`, `cfg(unix)`, `target_os`, `target_family`, `target_env` or `target_vendor` code, or a `std::os::unix`, `windows`, `macos`, `linux` or `wasi` path, before or after the change, any `Cargo.toml`, `Cargo.lock` or `build.rs`, or `.github/workflows/`. The three Linux jobs run, and so does **Platform tests**: the macOS and Windows offline suites from [platform-tests.yml](../.github/workflows/platform-tests.yml), the same jobs pushes to `main` run.
+- **Anything else:** the three Linux jobs.
+
+No trigger filter selects work, so `CI` reports on every PR. Labels and repository variables do not select work either. Clippy, Sync safety and Platform tests start after Route, which only reads two commits.
 
 | Job | What it checks |
 |-----|----------------|
 | Repository checks | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, no Claude attribution in the PR's commits or description (rechecked when the description is edited), shell/Python/workflow lint, the safety contract catalog, workflow hardening and CI policy tests. |
 | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`. |
-| Sync safety | Two threads in one all-feature library harness run the safety contract tests and the sync core (cycle acceptance, state and planning), file transfer and publication, metadata pass, asset parsing, destination path, import, selection and `fs_util` groups. The copies stress and benchmark tests are skipped. Run `bash scripts/ci/pr-smoke.sh` locally. Each group must contribute a passing test, and three named tests must pass: no-overwrite publication, resuming an interrupted listing, and a plain download. It then runs the process-kill recovery target, `tests/kill_recovery.rs`, built with the `__test_kill_points` feature, and each of its five kill cases must pass by name. |
+| Sync safety | Two threads in one all-feature library harness run the safety contract tests and the sync core (cycle acceptance, state and planning), file transfer and publication, metadata pass, asset parsing, destination path, import, selection and `fs_util` groups. The copies stress, benchmark and nightly storage fault tests are skipped. Run `bash scripts/ci/pr-smoke.sh` locally. Each group must contribute a passing test, and three named tests must pass: no-overwrite publication, resuming an interrupted listing, and a plain download. It then runs the process-kill recovery target, `tests/kill_recovery.rs`, built with the `__test_kill_points` feature, and each of its five kill cases must pass by name. |
 
-Branch protection requires `CI`. It passes only when all three jobs succeed for the PR merge commit. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates. Track cold and warm builds and code-changing PRs separately.
+Branch protection requires `CI`. It passes only when Route and every job Route selected succeed for the PR merge commit; a failed or missing Route fails it. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates without platform-sensitive changes. PRs with them also wait for the macOS and Windows suites. Track cold and warm builds, code-changing PRs and platform-routed PRs separately.
 
 ## Broader checks
 
 Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-default-feature checks, copies stress, docs, the dependency policy and a fast `cargo-machete` unused-dependency check. They also run the nightly-toolchain `cargo-udeps` analysis unless the repository variable `CI_LIGHT_PR_ENABLED` is `true`. To qualify a feature branch before merging, dispatch **Heavy qualification** for that branch. A manual **Rust CI** dispatch runs only the shared checks. Qualification adds the `cargo-udeps` analysis whatever that variable says, bounded fuzzing, optimized tests, five release archives and two container architectures. It lists ignored tests without running credentialed tests. Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
+
+Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../scripts/ci/upgrade-pins.json) names the latest stable release and the newest beta, each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each other release whose schema is checked in under `tests/data/` (v0.24.0 and v0.30.0-beta.3), and the beta pin names the checked-in v0.30.0-beta.4 sync schema: the default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable and beta pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
 
 Seeded fuzzing runs in parallel with source-package and optimized library tests. Each job has a 90-minute limit. Both must pass before release artifacts can be published.
 
@@ -39,24 +47,36 @@ selected fixtures. Ask for input if those prerequisites are unavailable or
 ambiguous. Never use an existing media/state tree as disposable test data. An
 ordinary PR or CI rehearsal does not authorize credential-bearing checks.
 
-1. Check out the final release commit with a clean worktree. Do not change it
+1. Make sure `scripts/ci/upgrade-pins.json` names the latest published stable
+   release (`stable`) and the newest published beta (`beta`), and change it in
+   the release PR when a release since the last update replaced either. For a
+   new pin, take `sha256` for `kei-linux-x86_64.tar.gz` from that release's
+   `SHA256SUMS.txt` and check it against the downloaded archive, set `version`
+   to the binary's `--version` output, `state` to `legacy` (`<account>.db`) or
+   `sync` (`<account>.sync.db`), `schema` to the `PRAGMA user_version` the
+   binary creates, `config_version` to the value its config needs (`null`
+   before v0.30), and `verified_label` and `changed_label` to the labels its
+   `verify --checksums` prints for a verified count and a changed file. Keep
+   one `schema` pin per `tests/data/released-*-schema.sql` file. Then run `python3 scripts/qualify-released-upgrade.py
+   --download --scratch DIR` with `DIR` outside `/tmp`.
+2. Check out the final release commit with a clean worktree. Do not change it
    after qualification starts.
-2. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
+3. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
    The variable is the explicit authorization for credential-bearing checks;
    without it the recipe stops with exit status 64 before any phase runs.
    This builds the live CLI/container fixtures, then runs provider, shell,
    release-binary and import checks. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized
    report and private logs.
-3. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
+4. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
    The validator rejects missing, skipped, rate-limited, failed, or dirty-head
    evidence. All discovered shell suites must pass. Cross-zone testing remains an explicit fixture-dependent extension.
-4. Post only the redacted summary and report digest to the release PR. Do not
+5. Post only the redacted summary and report digest to the release PR. Do not
    upload private logs, credentials, provider identifiers, or local account paths.
-5. As part of the authorized release, repeat the record command with
+6. As part of the authorized release, repeat the record command with
    `--publish --evidence-url COMMENT_URL`. The release gate accepts only the latest
    repository-owner status for that exact commit, no older than seven days.
-6. Start the release only after those prerequisites pass. A tag starts heavy
+7. Start the release only after those prerequisites pass. A tag starts heavy
    qualification; manual dispatch of Release rehearses it without publication.
 
 The attestation is a maintainer trust boundary, not independent proof that local
@@ -95,14 +115,17 @@ This is a post-publication check, not a release gate.
 
 ## Nightly operation
 
-`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same four independent jobs, pinned to the event SHA:
+`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same five independent jobs, pinned to the event SHA:
 
 - **Main push CI evidence:** require the latest `Rust CI` push run for that SHA and its shared checks result to have succeeded. A missing, running, cancelled or failed run is a gap; nightly reports it instead of replaying the platform matrix. If the push run was still running, rerun nightly after it finishes.
 - **Seeded fuzzing:** build every registered target and run each with its available seeds for 120 seconds per target, including on an unchanged commit. The job restores the `fuzz/corpus` cache from earlier nights and saves it after the run. Heavy qualification runs its own fixed-budget fuzz pass from checked-in seeds without the nightly cache.
 - **Dependency policy:** enforce `deny.toml` every day, covering advisories from the current RustSec database, license allow lists, duplicate-version warnings, and source restrictions.
 - **Optimized library tests:** run the all-feature release-mode library suite unless a prior successful nightly on the same SHA actually ran and passed it. A skipped test step is not evidence. If no qualifying result is found in the bounded history, run the tests.
+- **Storage matrix:** [`scripts/ci/storage-matrix.sh`](../scripts/ci/storage-matrix.sh) runs the publication, replacement-recovery, `fs_util` and `sync_core` library suites on loop-mounted ext4, xfs, btrfs and case-folded ext4 (`mkfs.ext4 -O casefold`, with `chattr +F` on the test directory) volumes, with `TMPDIR` inside each volume. Then it injects faults through ignored tests in `src/sync_core/tests/storage_faults.rs`: a full 16 MiB volume, a download folder the user may not write to, and a lazy unmount (`umount -l`) between two cycles. Each fault must fail the copy or stop the cycle, leave no file behind, keep the state consistent, and, where the fault clears, download the copy on the next cycle and change nothing on the one after. Every selection must run at least one test. APFS and NTFS are covered by the macOS and Windows platform tests on every push to `main`, not here.
 
-All four jobs must succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates. The **Live wiki check** runs on manual dispatch and reports documentation drift on its own Actions run. Heavy qualification still checks the wiki before a release.
+A sixth job, **Storage matrix (exFAT, NFS and SMB, unverified)**, runs the same suites on a loop-mounted exFAT volume and on NFS and SMB shares served from localhost (`nfs-kernel-server`, `samba`). It reports its results in its job summary, may fail without failing nightly, and does not open an incident. The suites are known not to pass on exFAT: under FUSE exFAT, most failures were test assumptions exFAT cannot meet (file modes, symlinks, the replacement journal tests), and the rest were kei safely refusing to replace a copy with a new version.
+
+The five jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates. The **Live wiki check** runs on manual dispatch and reports documentation drift on its own Actions run. Heavy qualification still checks the wiki before a release.
 
 `Nightly freshness` checks at 2:05 a.m. New York time. It inspects the newest scheduled or manually dispatched nightly on `main`. That run must have been created since the most recent 12:05 a.m. slot and finished successfully. A missing run, a still-running job, a failure, or yesterday's success cannot pass. Both schedules follow the local clock; when the spring transition skips the 2 a.m. hour, GitHub advances the check to 3 a.m.
 

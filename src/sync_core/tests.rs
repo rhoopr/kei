@@ -15,6 +15,9 @@ use super::*;
 use crate::config::{PathDerivationCliArgs, resolve_path_derivation_fields};
 use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 
+#[cfg(target_os = "linux")]
+mod storage_faults;
+
 /// A fake `PrimarySync` zone: an append-only change log with integer
 /// positions, current records for lookup, and switches for failure cases.
 #[derive(Default)]
@@ -223,6 +226,8 @@ struct Harness {
     tweak: Mutex<Option<fn(&mut CoreConfig)>>,
     server: MockServer,
     root: tempfile::TempDir,
+    /// The download folder, when it is not `photos` under `root`.
+    photos_at: Option<PathBuf>,
     bytes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
@@ -245,6 +250,7 @@ impl Harness {
             tweak: Mutex::new(None),
             server,
             root: tempfile::tempdir().unwrap(),
+            photos_at: None,
             bytes: Arc::default(),
         }
     }
@@ -254,7 +260,9 @@ impl Harness {
     }
 
     fn photos(&self) -> PathBuf {
-        self.root.path().join("photos")
+        self.photos_at
+            .clone()
+            .unwrap_or_else(|| self.root.path().join("photos"))
     }
 
     fn libraries(&self) -> Vec<PhotoLibrary> {
@@ -319,6 +327,10 @@ impl Harness {
     }
 
     async fn run_with(&self, cancel: &CancellationToken) -> CycleReport {
+        self.try_run(cancel).await.unwrap()
+    }
+
+    async fn try_run(&self, cancel: &CancellationToken) -> anyhow::Result<CycleReport> {
         let state = self.state().await;
         let config = self.config();
         run_cycle(
@@ -329,7 +341,6 @@ impl Harness {
             cancel,
         )
         .await
-        .unwrap()
     }
 
     fn push(&self, record: Value) {
@@ -7073,6 +7084,10 @@ async fn contract_download_folder_must_hold_saved_copies_lets_an_importer_empty_
 
 /// The folder goes away while downloads run: kei does not create it again
 /// on the local disk, stops the cycle, and finishes once it is back.
+// Unix only: the test simulates the unmount by renaming the download folder
+// while downloads hold files open in it, and Windows refuses to rename a
+// folder with open files. A removed Windows drive is not covered here.
+#[cfg(unix)]
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_cycle_is_not_recreated()
  {
@@ -7148,6 +7163,7 @@ async fn the_startup_folder_check_reads_only_its_own_account() {
 }
 
 /// Photos `first..=last`, each download taking `delay`.
+#[cfg(unix)]
 async fn delayed_photos(h: &Harness, first: usize, last: usize, delay: u64) {
     for index in first..=last {
         let file = format!("IMG_{index:04}.JPG");
@@ -7166,6 +7182,10 @@ async fn delayed_photos(h: &Harness, first: usize, last: usize, delay: u64) {
 
 /// The folder goes away while every download is already writing: each one
 /// fails on its own and the drain finishes, and the cycle still stops.
+// Unix only: the test simulates the unmount by renaming the download folder
+// while downloads hold files open in it, and Windows refuses to rename a
+// folder with open files. A removed Windows drive is not covered here.
+#[cfg(unix)]
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_a_folder_gone_after_every_download_started_stops_the_cycle()
  {
