@@ -101,13 +101,78 @@ fn status_reports_backup_counts_and_lists_each_section() {
         "PrimarySync: caught up",
         "Last sync finished:",
         "incomplete; 1 downloaded, 1 failed",
-        "Backup record: last sync status is incomplete; 1 failed copy remains; 1 owed copy remains",
+        "Owed:             1 (retried on its own",
+        "Failed:           1 (retried on its own",
+        "Locally modified: 1 (needs you",
+        "Backup record: last sync status is incomplete; 1 failed copy remains; 1 owed copy remains\n  Scope: whole library\n",
         "  c.jpg - iCloud refused the download URL twice",
-        "Pending assets:\n  b.jpg",
-        "Downloaded assets:\n  a.jpg",
+        "Owed copies:\n  b.jpg",
+        "Saved copies:\n  a.jpg",
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
     }
+    assert!(
+        !out.contains("Metadata:"),
+        "no metadata output is enabled:\n{out}"
+    );
+}
+
+/// The scope line comes from the config's resolved selection, and says
+/// unknown without a config rather than guessing.
+#[test]
+fn status_states_the_selection_scope_and_owed_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    add_file(&state, "a.jpg", "done", Some(&sha256_hex(b"aaaa")), None);
+    add_file(&state, "b.jpg", "done", Some(&sha256_hex(b"bbbb")), None);
+    add_file(&state, "c.jpg", "done", Some(&sha256_hex(b"cccc")), None);
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE files SET meta_dirty = 0 WHERE path = 'a.jpg';
+             UPDATE files SET meta_hash = 'refused:{}:abc' WHERE path = 'b.jpg';
+             UPDATE files SET meta_hash = 'refused:0.0.1:abc' WHERE path = 'c.jpg';",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .unwrap();
+    let config = dir.path().with_extension("scope.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 2\n[download]\ndirectory = {:?}\n[filters]\nalbums = [\"Trip\"]\n\
+             skip_created_before = \"2024-01-01\"\n[metadata]\nsidecar = [\"rating\"]\n",
+            dir.path().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let mut cmd = clean_cmd();
+    cmd.env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["--config", config.to_str().unwrap(), "status"]);
+    let out = stdout(&mut cmd);
+    for expected in [
+        "  Scope: partial: named albums, date range\n",
+        "Metadata:\n  Owed:             1 (retried on its own",
+        "  Refused:          1 (needs you",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+
+    let mut cmd = clean_cmd();
+    cmd.env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir.path())
+        .args([
+            "--config",
+            dir.path().join("absent.toml").to_str().unwrap(),
+            "status",
+        ]);
+    let out = stdout(&mut cmd);
+    assert!(
+        out.contains("  Scope: unknown (no config file, so the selection is not known)"),
+        "{out}"
+    );
+    assert!(!out.contains("Metadata:"), "{out}");
 }
 
 #[test]
@@ -310,7 +375,7 @@ fn manifest_exports_every_copy() {
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&mut kei(dir.path(), &["manifest"]))).unwrap();
     assert_eq!(json[0]["local_path"], "Trip, 2024/a.jpg");
-    assert_eq!(json[0]["status"], "done");
+    assert_eq!(json[0]["status"], "saved");
     assert_eq!(json[0]["selected"], true);
     let csv = stdout(&mut kei(dir.path(), &["manifest", "--format", "csv"]));
     assert!(csv.contains("\"Trip, 2024/a.jpg\""), "{csv}");

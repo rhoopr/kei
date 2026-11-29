@@ -83,7 +83,8 @@ The range limits capture dates, not file count. Album copies, Live Photo videos 
 
 1. Read the sync summary and warnings. Failed or unfinished work still needs attention, even if some files downloaded successfully.
 2. Open the destination in your file manager. Look for the recent photos you expected in the album and date folders, and open a photo and video if you selected both. Live Photos normally include a still image and a MOV video.
-3. Run `kei status` to check recorded progress. It does not inspect the files or determine whether your selection covers all of iCloud. Run `kei verify --checksums` to compare saved files with their recorded local checksums. A present file without a baseline has not been checksum-verified. A difference may be an intentional edit.
+3. Run `kei status` to check recorded progress. It does not inspect the files. Its `Scope:` line says whether your selection covers the whole library or only part of it, and why. Run `kei verify --checksums` to compare saved files with the SHA-256 kei recorded when it saved them; this does not compare with iCloud. A present file without a baseline has not been checksum-verified. A difference may be an intentional edit.
+4. In scripts, check the [exit code](docs/backup-maintenance.md#exit-codes): 0 means the cycle ran and is healthy, even with copies still owed, and 5 means some copies failed or a library could not be read. `backup` in the [JSON report](docs/backup-maintenance.md#report-and-notifications) says whether the backup is complete.
 
 Photos are saved in the folder set by `[download].directory`. On a fresh install, kei uses `$XDG_CONFIG_HOME/kei` if `XDG_CONFIG_HOME` is an absolute path. Otherwise it uses `~/.config/kei`. If only the legacy `~/.config/kei` directory exists, kei keeps using it. If both directories exist and point to different locations, automatic discovery stops and lists both. Inspect them before moving anything.
 

@@ -313,17 +313,30 @@ fn harden_process() {
     }
 }
 
-/// Exit code for partial sync (some sync failures occurred, but sync was not a total failure).
-const EXIT_PARTIAL: u8 = 2;
+// Exit codes. `docs/backup-maintenance.md#exit-codes` lists them all; keep
+// the two in step.
+//
+// 0: the cycle ran and is healthy; owed work may remain (see report.json
+//    `backup`). Also a requested stop in watch mode or `kei service run`.
+// 1: kei could not run the cycle: config, state, startup, a missing album.
+// 2: command-line usage error (clap).
+// 3, 4: authentication.
+// 5: partial: the cycle ran, but some copies failed or a library could not
+//    be read.
+// 128 + signal: a one-shot run stopped by a signal (130 SIGINT, 143 SIGTERM).
+
 /// Exit code for authentication failures.
 const EXIT_AUTH: u8 = 3;
 /// Exit code for terminal Apple authentication states that need operator action.
 const EXIT_TERMINAL_AUTH: u8 = 4;
+/// Exit code for a cycle that ran but left copies failed or a library unread.
+const EXIT_PARTIAL: u8 = 5;
 
-/// Returned when some (but not all) sync failures occurred during a cycle.
+/// A one-shot cycle ran, but some copies failed or a library could not be
+/// read. Holds the message shown to the user.
 #[derive(Debug, thiserror::Error)]
-#[error("{0} sync failures")]
-struct PartialSyncError(usize);
+#[error("{0}")]
+pub(crate) struct PartialSyncError(pub(crate) String);
 
 /// Maps a fatal `Err` from `run` to an exit code and decides whether to log it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,6 +345,8 @@ enum ExitClassification {
     Auth,
     TwoFactor,
     TerminalAuth,
+    /// A one-shot run stopped by a signal; carries the exit code.
+    Stopped(u8),
     Other,
 }
 
@@ -341,12 +356,14 @@ impl ExitClassification {
             Self::Partial => EXIT_PARTIAL,
             Self::Auth | Self::TwoFactor => EXIT_AUTH,
             Self::TerminalAuth => EXIT_TERMINAL_AUTH,
+            Self::Stopped(code) => code,
             Self::Other => 1,
         }
     }
 
+    /// A requested stop is not an error; it is logged as a warning instead.
     const fn should_log(self) -> bool {
-        true
+        !matches!(self, Self::Stopped(_))
     }
 
     const fn should_suggest_diagnostics(self) -> bool {
@@ -364,6 +381,8 @@ fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
         .is_some_and(auth::error::AuthError::is_terminal_apple_auth)
     {
         ExitClassification::TerminalAuth
+    } else if let Some(stopped) = e.downcast_ref::<shutdown::Stopped>() {
+        ExitClassification::Stopped(stopped.exit_code())
     } else if e.downcast_ref::<PartialSyncError>().is_some() {
         ExitClassification::Partial
     } else if e.downcast_ref::<auth::error::AuthError>().is_some() {
@@ -681,6 +700,9 @@ pub fn main_inner() -> ExitCode {
             }
 
             let classification = classify_exit_error(&e);
+            if !classification.should_log() {
+                tracing::warn!("{e:#}");
+            }
             if classification.should_log() {
                 // Route the final error through tracing so it carries the same
                 // timestamp + level prefix as the rest of the logs; makes
@@ -1908,12 +1930,25 @@ mod tests {
 
     #[test]
     fn classify_exit_error_partial_sync_uses_exit_partial() {
-        let e: anyhow::Error = PartialSyncError(7).into();
+        let e: anyhow::Error = PartialSyncError("2 failed downloads".into()).into();
         let c = classify_exit_error(&e);
         assert_eq!(c, ExitClassification::Partial);
         assert_eq!(c.exit_code(), EXIT_PARTIAL);
-        assert_eq!(c.exit_code(), 2);
+        assert_eq!(c.exit_code(), 5);
         assert!(c.should_log());
+    }
+
+    /// A one-shot run stopped by a signal exits 128 + the signal and is not
+    /// logged as an error; watch mode stops with success.
+    #[test]
+    fn classify_exit_error_stopped_one_shot_uses_128_plus_signal() {
+        let e = shutdown::stop_result(false).unwrap_err();
+        let c = classify_exit_error(&e);
+        assert_eq!(c, ExitClassification::Stopped(130));
+        assert_eq!(c.exit_code(), 130);
+        assert!(!c.should_log());
+        assert!(!c.should_suggest_diagnostics());
+        assert!(shutdown::stop_result(true).is_ok());
     }
 
     #[test]
@@ -1960,8 +1995,8 @@ mod tests {
             "context-wrapped 2FA-required must keep the documented auth exit code"
         );
 
-        let e: anyhow::Error =
-            anyhow::Error::from(PartialSyncError(3)).context("after final retry pass");
+        let e: anyhow::Error = anyhow::Error::from(PartialSyncError("3 failed".into()))
+            .context("after final retry pass");
         assert_eq!(classify_exit_error(&e), ExitClassification::Partial);
 
         let e: anyhow::Error = anyhow::Error::from(auth::error::AuthError::terminal_apple_auth(
@@ -1980,6 +2015,9 @@ mod tests {
             ExitClassification::Auth.exit_code(),
             ExitClassification::TerminalAuth.exit_code(),
             ExitClassification::Other.exit_code(),
+            ExitClassification::Stopped(130).exit_code(),
+            // clap's usage-error code.
+            2,
         ];
         let mut sorted: Vec<u8> = codes.to_vec();
         sorted.sort_unstable();
@@ -1987,7 +2025,7 @@ mod tests {
         assert_eq!(
             sorted.len(),
             codes.len(),
-            "documented partial, auth, terminal-auth and generic exit codes must be distinct; got {codes:?}"
+            "documented partial, auth, terminal-auth, generic, stop and usage exit codes must be distinct; got {codes:?}"
         );
     }
 }

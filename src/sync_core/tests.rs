@@ -1558,6 +1558,84 @@ async fn an_expired_url_is_refreshed_once_in_the_same_cycle() {
     assert!(retried.complete(), "{retried:?}");
 }
 
+fn backup_reasons(report: &CycleReport) -> Vec<(&'static str, u64)> {
+    report
+        .backup()
+        .reasons
+        .iter()
+        .map(|reason| (reason.reason, reason.count))
+        .collect()
+}
+
+async fn last_outcome(h: &Harness) -> Option<String> {
+    h.state().await.last_run().await.unwrap().unwrap().outcome
+}
+
+/// `report.json`'s `backup` and the run's recorded outcome come from one
+/// owner: the backup is complete exactly when the run is recorded complete.
+#[tokio::test]
+async fn the_backup_is_complete_exactly_when_the_run_is_recorded_complete() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+
+    // Interrupted after the first page: the listing is unfinished.
+    let cancel = CancellationToken::new();
+    h.world.0.lock().unwrap().cancel_after_pages = Some((1, cancel.clone()));
+    let stopped = h.run_with(&cancel).await;
+    assert_eq!(
+        backup_reasons(&stopped),
+        [("interrupted", 1), ("listing_unfinished", 1)]
+    );
+    assert_eq!(last_outcome(&h).await.as_deref(), Some("interrupted"));
+    h.world.0.lock().unwrap().cancel_after_pages = None;
+
+    // One copy keeps failing.
+    h.world
+        .0
+        .lock()
+        .unwrap()
+        .expire_next_lookups
+        .insert("M1".into(), 5);
+    let failing = h.run().await;
+    assert_eq!(backup_reasons(&failing), [("failed", 1)]);
+    assert_eq!(failing.backup().as_str(), "incomplete");
+    assert_eq!(last_outcome(&h).await.as_deref(), Some("incomplete"));
+
+    // iCloud is indexing: the copy is saved, but the listing is provisional.
+    h.world.0.lock().unwrap().expire_next_lookups.clear();
+    *h.indexing_finished.lock().unwrap() = false;
+    let indexing = h.run().await;
+    assert_eq!(backup_reasons(&indexing), [("indexing", 1)]);
+    assert_eq!(last_outcome(&h).await.as_deref(), Some("incomplete"));
+
+    *h.indexing_finished.lock().unwrap() = true;
+    let finished = h.run().await;
+    assert!(finished.backup().is_complete(), "{finished:?}");
+    assert_eq!(finished.backup().as_str(), "complete");
+    assert_eq!(last_outcome(&h).await.as_deref(), Some("complete"));
+
+    let quiet = h.run().await;
+    assert!(quiet.backup().is_complete(), "{quiet:?}");
+    assert_eq!(last_outcome(&h).await.as_deref(), Some("complete"));
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
+    );
+}
+
+#[test]
+fn an_owed_copy_leaves_the_backup_incomplete_with_its_count() {
+    let mut report = CycleReport::default();
+    report.zones.push(ZoneReport {
+        caught_up: true,
+        ..ZoneReport::default()
+    });
+    assert!(report.backup().is_complete());
+    report.completeness.pending = 4;
+    assert_eq!(backup_reasons(&report), [("owed", 4)]);
+    assert_eq!(report.backup().reasons_line(), "owed=4");
+}
+
 #[tokio::test]
 async fn contract_replace_requires_recorded_bytes_new_versions_replace_only_untouched_files() {
     let h = Harness::new().await;
@@ -2749,6 +2827,11 @@ async fn a_named_album_that_matches_nothing_stops_the_sync_before_downloading() 
     .unwrap_err();
     let message = format!("{error:#}");
     assert!(message.contains(r#"Album "Tirp" not found"#), "{message}");
+    assert_eq!(
+        crate::classify_exit_error(&error).exit_code(),
+        1,
+        "kei could not run the cycle"
+    );
     assert!(!message.contains(r#""Trip""#), "{message}");
     assert!(
         sorted_files(&h.photos()).is_empty(),
@@ -3930,6 +4013,16 @@ mod metadata_pass {
         assert_eq!(refused.zones[0].drain.downloaded, 1, "{refused:?}");
         assert_eq!(refused.zones[0].metadata.failed, 1, "{refused:?}");
         assert_eq!(refused.zones[0].metadata.written, 0, "{refused:?}");
+        let backlog = |owed, refused| crate::sync_core::state::MetadataBacklog { owed, refused };
+        assert_eq!(
+            super::metadata::backlog(&h.state().await).await.unwrap(),
+            backlog(0, 1),
+            "the refusal is recorded as needing the user"
+        );
+        assert!(
+            refused.backup().is_complete(),
+            "metadata never holds back the backup: {refused:?}"
+        );
         assert_eq!(h.file(relative).unwrap(), original);
         assert_eq!(
             recorded(&h, relative).await,
@@ -3941,6 +4034,10 @@ mod metadata_pass {
         let unchanged = h.run().await;
         assert_eq!(unchanged.zones[0].metadata.failed, 1, "{unchanged:?}");
         assert_eq!(unchanged.zones[0].metadata.written, 0, "{unchanged:?}");
+        assert_eq!(
+            super::metadata::backlog(&h.state().await).await.unwrap(),
+            backlog(0, 1)
+        );
         assert_eq!(unchanged.zones[0].drain.downloaded, 0, "{unchanged:?}");
         assert!(
             crate::download::metadata::take_after_toolkit_write(&destination),
@@ -3968,10 +4065,19 @@ mod metadata_pass {
             (Some(sha256_hex(&written)), FileState::Done)
         );
 
+        assert_eq!(
+            super::metadata::backlog(&h.state().await).await.unwrap(),
+            backlog(0, 0)
+        );
+
         let quiet = h.run().await;
         assert_eq!(quiet.zones[0].metadata, Default::default());
         assert_eq!(quiet.zones[0].drain.downloaded, 0);
         assert_eq!(h.file(relative).unwrap(), written);
+        assert_eq!(
+            super::metadata::backlog(&h.state().await).await.unwrap(),
+            backlog(0, 0)
+        );
     }
 
     #[tokio::test]

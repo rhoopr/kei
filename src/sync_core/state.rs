@@ -431,6 +431,15 @@ pub(crate) struct Completeness {
     pub(crate) bytes: [u64; 4],
 }
 
+/// Metadata writes still due on saved copies, from durable state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct MetadataBacklog {
+    /// Retried by the next metadata pass.
+    pub(crate) owed: u64,
+    /// The writer refused the file's layout; needs the user.
+    pub(crate) refused: u64,
+}
+
 #[derive(Clone)]
 pub(crate) struct State {
     conn: Arc<Mutex<Connection>>,
@@ -1769,6 +1778,33 @@ impl State {
                 *bytes_slot += bytes;
             }
             Ok(out)
+        })
+        .await
+    }
+
+    /// Saved, wanted copies whose metadata the pass still owes: `owed` are
+    /// retried by the next pass; `refused` hold a refusal from this kei
+    /// version, which is retried only when the file, its values, the
+    /// settings or kei change. `refusal_prefix` is the marker's start,
+    /// `refused:<version>:`.
+    pub(crate) async fn metadata_backlog(
+        &self,
+        refusal_prefix: &str,
+    ) -> anyhow::Result<MetadataBacklog> {
+        let prefix = refusal_prefix.to_owned();
+        self.with(move |conn| {
+            let (owed, refused): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*) - COUNT(refused), COUNT(refused) FROM (
+                     SELECT CASE WHEN substr(meta_hash, 1, length(?1)) = ?1 THEN 1 END AS refused
+                     FROM files WHERE meta_dirty = 1 AND state = 'done' AND wanted = 1
+                 )",
+                [prefix],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok(MetadataBacklog {
+                owed: u64::try_from(owed)?,
+                refused: u64::try_from(refused)?,
+            })
         })
         .await
     }

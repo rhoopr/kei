@@ -47,8 +47,10 @@ settings or kei change.
 Only copies that still hold the bytes kei recorded are written. A copy that
 changed locally is left alone and counted as locally modified. Each cycle logs
 how many copies were written, already up to date, locally modified or failed.
-The report's `metadata_capture_*` fields are kept for compatibility and stay
-zero; captured data alone does not authorize local writes.
+`kei status` and the JSON report count the writes still owed and the ones the
+writer refused, from the saved state; see [checking a run's
+result](backup-maintenance.md#report-and-notifications). Captured data alone
+does not authorize local writes.
 
 An explicit [metadata refresh](backup-maintenance.md#refresh-catalogue-and-configured-outputs)
 makes every saved copy in the selected libraries due without downloading media
