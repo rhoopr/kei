@@ -481,48 +481,10 @@ pub enum ConfigAction {
     },
 }
 
-/// Arguments for `kei install`.
-///
-/// Per-platform defaults: Linux installs a per-user systemd unit unless
-/// `--system` is passed; macOS installs a per-user launchd agent; Windows
-/// registers the service with the Service Control Manager under the
-/// current user's account.
-#[derive(Args, Debug, Clone)]
-pub struct InstallArgs {
-    /// Install per-user (Linux/macOS default; ignored on Windows).
-    #[arg(long, conflicts_with = "system")]
-    pub user: bool,
-
-    /// Install system-wide (Linux only; requires root). On macOS and
-    /// Windows this is rejected with a pointer to the per-user install.
-    #[arg(long, conflicts_with = "user")]
-    pub system: bool,
-
-    /// Render the service artifact and report what would happen, without
-    /// writing files or invoking the platform service manager (no
-    /// `systemctl daemon-reload`, no `launchctl bootstrap`, no SCM
-    /// `CreateService`).
-    #[arg(long)]
-    pub dry_run: bool,
-}
-
-/// Arguments for `kei uninstall`.
-#[derive(Args, Debug, Clone)]
-pub struct UninstallArgs {
-    /// Also remove the state database, configuration, and stored
-    /// credentials. Requires a single discovered kei root. For a symlinked
-    /// root or custom config/state paths, uninstall without --purge.
-    #[arg(long)]
-    pub purge: bool,
-}
-
 /// Arguments for `kei service run`.
 ///
 /// Shares the reduced runtime [`SyncArgs`] with `kei sync`, but omits
 /// friendly-mode toggles because service mode forces friendly output off.
-/// Carried as its own struct so the surrounding [`ServiceAction`] enum
-/// does not balloon by ~600 bytes (the size of `SyncArgs`) on the
-/// unrelated `Status` variant.
 #[derive(Args, Debug, Clone)]
 pub struct ServiceRunArgs {
     #[command(flatten)]
@@ -535,16 +497,12 @@ pub struct ServiceRunArgs {
 /// Subcommands under `kei service`.
 #[derive(Subcommand, Debug, Clone)]
 pub enum ServiceAction {
-    /// Run the service worker (invoked by launchd / systemd / Windows SCM,
-    /// or directly for testing). Equivalent to `kei sync` with service-mode
-    /// defaults: when no other source provides a watch interval, defaults
-    /// to once per day (24 hours / 86,400 seconds).
+    /// Run the long-running sync worker. Start it from systemd, launchd,
+    /// Task Scheduler or Docker, or directly for testing. Equivalent to
+    /// `kei sync` with service-mode defaults: when no other source provides
+    /// a watch interval, defaults to once per day (24 hours / 86,400
+    /// seconds).
     Run(Box<ServiceRunArgs>),
-
-    /// Show whether kei is registered as a service on this host and when
-    /// it last started. For a combined summary including photo library
-    /// stats, use `kei status` instead.
-    Status,
 }
 
 /// Subcommands for kei.
@@ -657,22 +615,10 @@ pub enum Command {
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Reconcile")]
     Reconcile(ReconcileArgs),
 
-    /// Register kei as a system service (launchd on macOS, systemd on
-    /// Linux, Service Control Manager on Windows). Inside a Docker
-    /// container the command logs that compose-managed deployments are
-    /// already supervised and exits without writing anything.
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Install")]
-    Install(InstallArgs),
-
-    /// Remove the kei service registered by `kei install`. Pass `--purge`
-    /// to also delete the state database, configuration, and stored
-    /// credentials.
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Service")]
-    Uninstall(UninstallArgs),
-
-    /// Service-mode operations: run the long-lived worker, or query
-    /// service registration status.
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Service")]
+    /// Run kei as a long-running background worker under a supervisor.
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/background-sync.md"
+    )]
     Service {
         #[command(subcommand)]
         action: ServiceAction,
@@ -694,7 +640,7 @@ pub enum Command {
         kei login           Sign in to iCloud\n  \
         kei list albums     Browse albums and libraries\n\n  \
         Advanced:\n  \
-        kei install         Register as a background service\n  \
+        kei service run     Run as a background worker under a supervisor\n  \
         kei verify          Verify downloaded files\n  \
         kei import-existing  Adopt an existing local photo tree\n\n  \
         Documentation: https://github.com/rhoopr/kei/wiki\n  \
@@ -835,9 +781,56 @@ fn with_removed_sync_surface_hint(message: String, command: Option<&str>) -> Str
     )
 }
 
+/// Guidance for the service-management commands removed in v0.30.0.
+///
+/// Clap would report these as an unrecognized subcommand. kei replaces that
+/// message so an old unit, script or habit gets a pointer to the supervisor
+/// that now owns the job. The exit status stays clap's usage-error code, the
+/// same as for removed flags.
+fn removed_service_command_message(argv: &[OsString], err: &clap::Error) -> Option<String> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    if err.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    let Some(ContextValue::String(invalid)) = err.get(ContextKind::InvalidSubcommand) else {
+        return None;
+    };
+    let command = <Cli as clap::CommandFactory>::command();
+    // The first token that is either a known command or the refused one tells
+    // whether the refused name was given at the top level or under `service`.
+    let parent = argv
+        .iter()
+        .skip(1)
+        .filter_map(|token| token.to_str())
+        .find(|token| *token == invalid || command.find_subcommand(token).is_some())
+        .filter(|token| *token != invalid);
+    let (removed, guidance) = match (parent, invalid.as_str()) {
+        (None, "install") => (
+            "kei install",
+            "kei no longer installs services. Run `kei service run --config /path/to/config.toml` from systemd, launchd, Task Scheduler or Docker instead. A service that an earlier `kei install` set up on Linux or macOS keeps working. On Windows it no longer starts: remove it with `sc.exe delete com.rhoopr.kei` and set up a scheduled task.",
+        ),
+        (None, "uninstall") => (
+            "kei uninstall",
+            "kei no longer removes services. The guide below lists the commands that remove a service an earlier `kei install` set up, and the files that `kei uninstall --purge` used to delete.",
+        ),
+        (Some("service"), "status") => (
+            "kei service status",
+            "Ask the program that runs kei instead, for example `systemctl --user status kei`, `launchctl print gui/$(id -u)/com.rhoopr.kei`, Task Scheduler or `docker compose ps`. `kei status` still shows the backup.",
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        "error: `{removed}` was removed in v0.30.0. Nothing was changed.\n\n{guidance}\n\nSee {}\n",
+        crate::upgrade_hints::BACKGROUND_SYNC_URL
+    ))
+}
+
 /// Classify the Docker launch before any volume ownership initialization.
 /// Clap still consumes option values, so a value named `support-export` cannot
 /// masquerade as the command. Partial export arguments must also avoid repair.
+/// The commands removed in v0.30.0 only print guidance, so they never repair
+/// volumes either.
 #[must_use]
 pub(crate) fn is_early_read_only_invocation<I, T>(itr: I) -> bool
 where
@@ -867,12 +860,18 @@ where
     // Derive help from the same tree rather than guessing from tokens or
     // rendering help. Discard captured env bindings so invalid configuration
     // or credential environment cannot alter this argv decision.
+    let argv: Vec<OsString> = itr.into_iter().map(Into::into).collect();
     let command = query_command(<Cli as clap::CommandFactory>::command());
     let help = clap::Command::new("help").subcommands(command.get_subcommands().cloned());
+    let command = command.subcommand(help);
+    if let Err(err) = command.clone().try_get_matches_from(&argv)
+        && removed_service_command_message(&argv, &err).is_some()
+    {
+        return true;
+    }
     command
-        .subcommand(help)
         .ignore_errors(true)
-        .try_get_matches_from(itr)
+        .try_get_matches_from(&argv)
         .is_ok_and(|matches| {
             matches.subcommand_name() == Some("support-export")
                 || matches
@@ -895,7 +894,9 @@ where
     let matches = cmd
         .try_get_matches_from(&argv)
         .map_err(|err| ParseCliError {
-            rendered: if should_append_removed_sync_surface_hint(&argv, &err) {
+            rendered: if let Some(message) = removed_service_command_message(&argv, &err) {
+                message
+            } else if should_append_removed_sync_surface_hint(&argv, &err) {
                 with_removed_sync_surface_hint(err.to_string(), command_context_from_argv(&argv))
             } else {
                 err.to_string()
@@ -954,12 +955,7 @@ impl Command {
             | Self::SupportExport(_)
             | Self::Manifest(_)
             | Self::Verify(_)
-            | Self::Reconcile(_)
-            | Self::Install(_)
-            | Self::Uninstall(_)
-            | Self::Service {
-                action: ServiceAction::Status,
-            } => None,
+            | Self::Reconcile(_) => None,
         }
     }
 }
@@ -1361,32 +1357,98 @@ mod tests {
     }
 
     #[test]
-    fn install_dry_run_parses_with_user_flag() {
-        let cli = Cli::try_parse_from(["kei", "install", "--user", "--dry-run"]).unwrap();
-        let args = match cli.command {
-            Command::Install(a) => a.clone(),
-            other => panic!("expected Install, got {other:?}"),
+    fn removed_service_commands_refuse_with_background_sync_guidance() {
+        for (argv, removed) in [
+            (&["kei", "install"][..], "kei install"),
+            (
+                &["kei", "install", "--user", "--dry-run"][..],
+                "kei install",
+            ),
+            (&["kei", "install", "--system"][..], "kei install"),
+            (&["kei", "install", "--user", "--system"][..], "kei install"),
+            (&["kei", "install", "--help"][..], "kei install"),
+            (
+                &["kei", "--config", "/tmp/kei.toml", "install"][..],
+                "kei install",
+            ),
+            (&["kei", "uninstall"][..], "kei uninstall"),
+            (&["kei", "uninstall", "--purge"][..], "kei uninstall"),
+            (&["kei", "service", "status"][..], "kei service status"),
+            (
+                &["kei", "--log-level", "debug", "service", "status"][..],
+                "kei service status",
+            ),
+        ] {
+            let err = parse_cli_with_sources(argv).expect_err("removed command must not parse");
+            let rendered = err.rendered();
+            assert!(
+                rendered.starts_with(&format!(
+                    "error: `{removed}` was removed in v0.30.0. Nothing was changed."
+                )),
+                "{argv:?}: {rendered}"
+            );
+            assert!(
+                rendered.contains(crate::upgrade_hints::BACKGROUND_SYNC_URL),
+                "{argv:?}: {rendered}"
+            );
+            assert!(
+                !rendered.contains("unrecognized subcommand"),
+                "{argv:?}: {rendered}"
+            );
+            assert_eq!(err.exit_code(), 2, "{argv:?}");
+            assert!(err.use_stderr(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn removed_service_command_guidance_names_each_supervisor_step() {
+        let install = parse_cli_with_sources(["kei", "install"]).unwrap_err();
+        assert!(install.rendered().contains("sc.exe delete com.rhoopr.kei"));
+        assert!(install.rendered().contains("kei service run --config"));
+        let uninstall = parse_cli_with_sources(["kei", "uninstall", "--purge"]).unwrap_err();
+        assert!(uninstall.rendered().contains("kei uninstall --purge"));
+        let status = parse_cli_with_sources(["kei", "service", "status"]).unwrap_err();
+        assert!(status.rendered().contains("systemctl --user status kei"));
+    }
+
+    #[test]
+    fn unrelated_unknown_subcommands_keep_clap_error() {
+        for argv in [
+            &["kei", "instal"][..],
+            &["kei", "list", "status"][..],
+            &["kei", "service", "install"][..],
+        ] {
+            let err = parse_cli_with_sources(argv).expect_err("unknown subcommand");
+            assert!(
+                err.rendered().contains("unrecognized subcommand"),
+                "{argv:?}: {}",
+                err.rendered()
+            );
+            assert!(!err.rendered().contains("background-sync"), "{argv:?}");
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    #[test]
+    fn service_run_still_parses_config_and_runtime_flags() {
+        let cli = parse_cli_with_sources([
+            "kei",
+            "service",
+            "run",
+            "--config",
+            "/etc/kei/config.toml",
+            "--skip-created-before",
+            "2025-01-01",
+        ])
+        .unwrap();
+        assert_eq!(cli.config.as_deref(), Some("/etc/kei/config.toml"));
+        let Command::Service {
+            action: ServiceAction::Run(args),
+        } = cli.command
+        else {
+            panic!("expected service run");
         };
-        assert!(args.user);
-        assert!(args.dry_run);
-        assert!(!args.system);
-    }
-
-    #[test]
-    fn install_user_and_system_conflict_at_parse_time() {
-        // clap rejects mutually exclusive flags during parse; this guards
-        // the `conflicts_with` annotation on InstallArgs.
-        let err = Cli::try_parse_from(["kei", "install", "--user", "--system"]).unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
-    }
-
-    #[test]
-    fn uninstall_purge_parses_to_struct_field() {
-        let cli = Cli::try_parse_from(["kei", "uninstall", "--purge"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Command::Uninstall(UninstallArgs { purge: true })
-        ));
+        assert_eq!(args.sync.skip_created_before.as_deref(), Some("2025-01-01"));
     }
 
     #[test]
@@ -2776,6 +2838,39 @@ mod read_only_entrypoint_tests {
             vec!["kei", "sync"],
         ] {
             assert!(!super::is_early_read_only_invocation(arguments));
+        }
+    }
+
+    #[test]
+    fn removed_service_commands_skip_volume_repair() {
+        for arguments in [
+            vec!["kei", "install"],
+            vec!["kei", "install", "--user", "--dry-run"],
+            vec!["kei", "install", "--system"],
+            vec!["kei", "install", "--help"],
+            vec!["kei", "--config", "/config/config.toml", "install"],
+            vec!["kei", "uninstall"],
+            vec!["kei", "uninstall", "--purge"],
+            vec!["kei", "service", "status"],
+            vec!["kei", "--log-level", "debug", "service", "status"],
+        ] {
+            assert!(
+                super::is_early_read_only_invocation(arguments.clone()),
+                "{arguments:?}"
+            );
+        }
+        for arguments in [
+            vec!["kei", "service", "run"],
+            vec!["kei", "service", "run", "--config", "/config/config.toml"],
+            vec!["kei", "--config", "install", "sync"],
+            vec!["kei", "service", "install"],
+            vec!["kei", "instal"],
+            vec!["kei", "status"],
+        ] {
+            assert!(
+                !super::is_early_read_only_invocation(arguments.clone()),
+                "{arguments:?}"
+            );
         }
     }
 }

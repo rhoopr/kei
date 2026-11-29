@@ -5,6 +5,10 @@ For an existing archive, use the [migration preview](migration-from-icloudpd.md)
 instead. These steps use Docker Compose on the Docker host and a fresh empty
 photo directory. NAS users can create the same mounts and settings in their
 container manager; see [Synology](https://github.com/rhoopr/kei/wiki/Synology).
+Bind-mount folders on the Docker host's own disks or volumes. A host folder that
+is itself an NFS or SMB mount, and a folder shared from a macOS or Windows host
+into Docker Desktop, is unverified for photos and unsupported for `/config`; see
+[storage support](storage.md).
 
 The `latest` image and config below describe released v0.26 builds. When testing the v0.30 development branch, use your locally built candidate image instead and add `config_version = 1` before the first config table. Do not add that marker to a v0.26 config: the released parser rejects it. Review the [rendition-policy migration](rendition-policy-migration.md) before using existing settings with the candidate.
 
@@ -114,6 +118,7 @@ PUID/PGID, or `0:0` for the default root setup), and `123456` with the new code.
 waiting service resumes from the saved session. See
 [Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for details.
 Do not run a second sync against the same state while the service is active.
+To run kei outside Docker, see [Background sync](background-sync.md).
 
 See [Docker reference](https://github.com/rhoopr/kei/wiki/Docker) for monitoring,
 secrets, and version tags. To collect offline diagnostics from this service, follow the [Compose stop, export, and restart procedure](support-export.md#first-backup-compose-service). Pin a release tag for intentional upgrades and read

@@ -34,7 +34,7 @@ rendition of one photo in one album folder, or its unfiled copy.
     "album": "",
     "size_bytes": 123456,
     "local_checksum": "local-file-sha256",
-    "status": "done",
+    "status": "saved",
     "selected": true,
     "is_deleted": false,
     "deleted_at": null
@@ -47,10 +47,13 @@ rendition of one photo in one album folder, or its unfiled copy.
   empty for the unfiled copy.
 - `local_checksum` is the SHA-256 kei recorded for the file's bytes, or `null`
   before the copy is saved.
-- `status` is `pending` (owed), `adopt` (a file at the path waits to be
-  checked), `done`, `failed` (retried later), `modified` (changed locally and
-  left alone) or `carried_over` (recorded by the previous release and not yet
-  taken over by a sync). A carried-over row's `asset_id` is the identity the
+- `status` uses the `kei status` words: `saved`, `owed` (still to be
+  downloaded, or a file at the path waiting to be checked; retried on its
+  own), `failed` (retried on its own), `locally_modified` (changed locally and
+  left alone; needs you), `needs_you` (kept from a new version because sync
+  found the file in place or it is read-only; needs you) or `carried_over`
+  (recorded by the previous release
+  and not yet taken over by a sync). A carried-over row's `asset_id` is the identity the
   previous release recorded: the photo's asset record name, or for older rows
   its master record name.
 - `selected` is false for a copy the current selection no longer wants. Its

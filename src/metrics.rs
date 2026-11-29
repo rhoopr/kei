@@ -1,12 +1,10 @@
 //! HTTP observability server (watch-mode only).
 //!
-//! In watch mode, spawns an axum HTTP server on `[server] port` (default 9091) that serves:
+//! In watch mode, spawns an axum HTTP server on `[server] port` (default 9090) that serves:
 //! - `GET /healthz`  — liveness JSON; after the first cycle, same data as `health.json`
 //! - `GET /metrics`  — Prometheus text format
 //!
 //! Metrics are updated after every sync cycle by calling [`MetricsHandle::update`].
-//! On skipped cycles (no changes detected), call [`MetricsHandle::update_health_only`]
-//! to refresh the health gauges without clobbering cycle counters or duration.
 //! All counters are cumulative across cycles (they never reset while the process
 //! is running), matching Prometheus conventions.
 
@@ -57,12 +55,6 @@ const UNHEALTHY_CONSECUTIVE_FAILURES: u32 = 1;
 const STARTING_HEALTH_BODY: &str = r#"{"status":"no sync cycle completed yet"}"#;
 
 // ── Label types ──────────────────────────────────────────────────────────────
-
-/// Label set for the `kei_sync_skipped_total` counter family.
-#[derive(Debug, Clone, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
-struct SkipLabels {
-    reason: &'static str,
-}
 
 /// Label set for the `kei_sync_full_enumeration_reason_total` counter family.
 #[derive(Debug, Clone, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -120,19 +112,8 @@ pub(crate) struct MetricsHandle {
     assets_seen: Counter,
     downloaded: Counter,
     failed: Counter,
-    skipped: Family<SkipLabels, Counter>,
     bytes_downloaded: Counter,
-    disk_bytes_written: Counter,
     exif_failures: Counter,
-    state_write_failures: Counter,
-    enumeration_errors: Counter,
-    pagination_shortfall_warnings: Counter,
-    pagination_shortfall_assets: Counter,
-    tail_probes: Counter,
-    count_undercount_assets: Counter,
-    sync_token_blocked_cycles: Counter,
-    same_cycle_recovery_attempts: Counter,
-    same_cycle_recovery_successes: Counter,
     full_enumeration_reasons: Family<FullEnumerationLabels, Counter>,
     session_expirations: Counter,
     cycle_duration_seconds: Gauge<f64, AtomicU64>,
@@ -172,13 +153,6 @@ impl MetricsHandle {
             failed.clone(),
         );
 
-        let skipped: Family<SkipLabels, Counter> = Family::default();
-        registry.register(
-            "kei_sync_skipped",
-            "Total number of assets skipped, by reason",
-            skipped.clone(),
-        );
-
         let bytes_downloaded = Counter::default();
         registry.register(
             "kei_sync_bytes_downloaded",
@@ -186,79 +160,11 @@ impl MetricsHandle {
             bytes_downloaded.clone(),
         );
 
-        let disk_bytes_written = Counter::default();
-        registry.register(
-            "kei_sync_disk_bytes_written",
-            "Total bytes written to disk",
-            disk_bytes_written.clone(),
-        );
-
         let exif_failures = Counter::default();
         registry.register(
             "kei_sync_exif_failures",
             "Total number of EXIF stamping failures",
             exif_failures.clone(),
-        );
-
-        let state_write_failures = Counter::default();
-        registry.register(
-            "kei_sync_state_write_failures",
-            "Total number of SQLite state write failures",
-            state_write_failures.clone(),
-        );
-
-        let enumeration_errors = Counter::default();
-        registry.register(
-            "kei_sync_enumeration_errors",
-            "Total number of iCloud API enumeration errors",
-            enumeration_errors.clone(),
-        );
-
-        let pagination_shortfall_warnings = Counter::default();
-        registry.register(
-            "kei_sync_pagination_shortfall_warnings",
-            "Total number of count-only pagination shortfall warnings",
-            pagination_shortfall_warnings.clone(),
-        );
-
-        let pagination_shortfall_assets = Counter::default();
-        registry.register(
-            "kei_sync_pagination_shortfall_assets",
-            "Total number of missing assets reported by pagination shortfall warnings",
-            pagination_shortfall_assets.clone(),
-        );
-
-        let sync_token_blocked_cycles = Counter::default();
-        registry.register(
-            "kei_sync_token_blocked_cycles",
-            "Total number of sync cycles that blocked sync-token advancement for safety",
-            sync_token_blocked_cycles.clone(),
-        );
-
-        let tail_probes = Counter::default();
-        registry.register(
-            "kei_sync_tail_probes",
-            "Total number of count-backed tail probes opened to prove natural EOF",
-            tail_probes.clone(),
-        );
-        let count_undercount_assets = Counter::default();
-        registry.register(
-            "kei_sync_count_undercount_assets",
-            "Total assets discovered beyond provider count hints",
-            count_undercount_assets.clone(),
-        );
-
-        let same_cycle_recovery_attempts = Counter::default();
-        registry.register(
-            "kei_sync_same_cycle_recovery_attempts",
-            "Total number of bounded same-cycle checkpoint recovery rounds attempted",
-            same_cycle_recovery_attempts.clone(),
-        );
-        let same_cycle_recovery_successes = Counter::default();
-        registry.register(
-            "kei_sync_same_cycle_recovery_successes",
-            "Total number of same-cycle checkpoint recovery rounds that completed proof",
-            same_cycle_recovery_successes.clone(),
         );
 
         let full_enumeration_reasons: Family<FullEnumerationLabels, Counter> = Family::default();
@@ -372,19 +278,8 @@ impl MetricsHandle {
             assets_seen,
             downloaded,
             failed,
-            skipped,
             bytes_downloaded,
-            disk_bytes_written,
             exif_failures,
-            state_write_failures,
-            enumeration_errors,
-            pagination_shortfall_warnings,
-            pagination_shortfall_assets,
-            tail_probes,
-            count_undercount_assets,
-            sync_token_blocked_cycles,
-            same_cycle_recovery_attempts,
-            same_cycle_recovery_successes,
             full_enumeration_reasons,
             session_expirations,
             cycle_duration_seconds,
@@ -408,26 +303,7 @@ impl MetricsHandle {
         self.downloaded.inc_by(stats.downloaded as u64);
         self.failed.inc_by(stats.failed as u64);
         self.bytes_downloaded.inc_by(stats.bytes_downloaded);
-        self.disk_bytes_written.inc_by(stats.disk_bytes_written);
         self.exif_failures.inc_by(stats.exif_failures as u64);
-        self.state_write_failures
-            .inc_by(stats.state_write_failures as u64);
-        self.enumeration_errors
-            .inc_by(stats.enumeration_errors as u64);
-        self.pagination_shortfall_warnings
-            .inc_by(stats.pagination_shortfall_warnings as u64);
-        self.pagination_shortfall_assets
-            .inc_by(stats.pagination_shortfall_assets);
-        self.tail_probes.inc_by(stats.tail_probes as u64);
-        self.count_undercount_assets
-            .inc_by(stats.count_undercount_assets);
-        if stats.sync_token_blocked {
-            self.sync_token_blocked_cycles.inc();
-        }
-        self.same_cycle_recovery_attempts
-            .inc_by(stats.same_cycle_recovery_attempts as u64);
-        self.same_cycle_recovery_successes
-            .inc_by(stats.same_cycle_recovery_successes as u64);
         if let Some(reason) = stats.full_enumeration_reason {
             self.full_enumeration_reasons
                 .get_or_create(&FullEnumerationLabels {
@@ -439,19 +315,6 @@ impl MetricsHandle {
         if stats.interrupted {
             self.interrupted_cycles.inc();
         }
-
-        // Skip breakdown counters with reason labels.
-        self.inc_skip("by_state", stats.skipped.by_state);
-        self.inc_skip("on_disk", stats.skipped.on_disk);
-        self.inc_skip("by_media_type", stats.skipped.by_media_type);
-        self.inc_skip("by_date_range", stats.skipped.by_date_range);
-        self.inc_skip("by_live_photo", stats.skipped.by_live_photo);
-        self.inc_skip("by_filename", stats.skipped.by_filename);
-        self.inc_skip("by_excluded_album", stats.skipped.by_excluded_album);
-        self.inc_skip("ampm_variant", stats.skipped.ampm_variant);
-        self.inc_skip("duplicates", stats.skipped.duplicates);
-        self.inc_skip("retry_exhausted", stats.skipped.retry_exhausted);
-        self.inc_skip("retry_only", stats.skipped.retry_only);
 
         // Gauges — set to latest value.
         self.cycle_duration_seconds.set(stats.elapsed_secs);
@@ -468,14 +331,16 @@ impl MetricsHandle {
     }
 
     /// Update state-backed gauges from the sync core's backup completeness.
+    /// The `status` label uses `kei status`'s words: `saved`, `owed`,
+    /// `failed` and `locally_modified`.
     pub(crate) fn update_db_stats(
         &self,
         completeness: &crate::sync_core::state::Completeness,
         assets_seen: u64,
     ) {
         for ((status, count), bytes) in [
-            ("downloaded", completeness.done),
-            ("pending", completeness.pending),
+            ("saved", completeness.done),
+            ("owed", completeness.pending),
             ("failed", completeness.failed),
             ("locally_modified", completeness.modified),
             ("needs_you", completeness.needs_you),
@@ -521,17 +386,7 @@ impl MetricsHandle {
             last_success_at: health.last_success_at,
             consecutive_failures: health.consecutive_failures,
             last_error: health.last_error.clone(),
-            unattributed_legacy_assets: health.unattributed_legacy_assets,
-            unattributed_legacy_pending: health.unattributed_legacy_pending,
         });
-    }
-
-    fn inc_skip(&self, reason: &'static str, count: usize) {
-        if count > 0 {
-            self.skipped
-                .get_or_create(&SkipLabels { reason })
-                .inc_by(count as u64);
-        }
     }
 }
 
@@ -770,41 +625,28 @@ mod tests {
         );
     }
 
+    /// Counters the v0.30 engine never set are not exported.
     #[tokio::test]
-    async fn pagination_shortfall_warning_does_not_increment_failed_counter() {
+    async fn counters_the_sync_core_never_sets_are_not_exported() {
         let handle = MetricsHandle::new(None);
-        let stats = SyncStats {
-            failed: 0,
-            enumeration_errors: 0,
-            pagination_shortfall_warnings: 1,
-            pagination_shortfall_assets: 41,
-            sync_token_blocked: true,
-            sync_token_blocked_reason: Some("pagination_shortfall"),
-            ..SyncStats::default()
-        };
-        handle.update(&stats, &healthy_status(0)).await;
+        handle
+            .update(&SyncStats::default(), &healthy_status(0))
+            .await;
 
         let output = render_metrics(&handle).await;
-        assert!(
-            output.contains("kei_sync_failed_total 0"),
-            "count-only shortfall must not hit failed counter:\n{output}"
-        );
-        assert!(
-            output.contains("kei_sync_enumeration_errors_total 0"),
-            "count-only shortfall must not hit hard enumeration errors:\n{output}"
-        );
-        assert!(
-            output.contains("kei_sync_pagination_shortfall_warnings_total 1"),
-            "output:\n{output}"
-        );
-        assert!(
-            output.contains("kei_sync_pagination_shortfall_assets_total 41"),
-            "output:\n{output}"
-        );
-        assert!(
-            output.contains("kei_sync_token_blocked_cycles_total 1"),
-            "output:\n{output}"
-        );
+        for retired in [
+            "kei_sync_skipped",
+            "kei_sync_disk_bytes_written",
+            "kei_sync_state_write_failures",
+            "kei_sync_enumeration_errors",
+            "kei_sync_pagination_shortfall",
+            "kei_sync_token_blocked_cycles",
+            "kei_sync_tail_probes",
+            "kei_sync_count_undercount_assets",
+            "kei_sync_same_cycle_recovery",
+        ] {
+            assert!(!output.contains(retired), "{retired} in:\n{output}");
+        }
     }
 
     #[tokio::test]
@@ -825,8 +667,6 @@ mod tests {
             "output:\n{output}"
         );
     }
-
-    // ── update_health_only does not clobber cycle duration ────────────────────
 
     // ── interrupted counter ───────────────────────────────────────────────────
 
@@ -859,32 +699,6 @@ mod tests {
         );
     }
 
-    // ── skip breakdown labels ─────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn skip_breakdown_emits_labelled_counters() {
-        let handle = MetricsHandle::new(None);
-        let mut stats = SyncStats::default();
-        stats.skipped.by_state = 10;
-        stats.skipped.on_disk = 3;
-        stats.skipped.retry_exhausted = 1;
-        handle.update(&stats, &healthy_status(0)).await;
-
-        let output = render_metrics(&handle).await;
-        assert!(
-            output.contains(r#"reason="by_state""#) && output.contains("10"),
-            "by_state label missing:\n{output}"
-        );
-        assert!(
-            output.contains(r#"reason="on_disk""#) && output.contains("3"),
-            "on_disk label missing:\n{output}"
-        );
-        assert!(
-            output.contains(r#"reason="retry_exhausted""#) && output.contains("1"),
-            "retry_exhausted label missing:\n{output}"
-        );
-    }
-
     /// The `mark_downloaded_zero_rows` counter is registered into the global
     /// registry by `MetricsHandle::new`, so a /metrics scrape should
     /// surface the series even before the state DB has incremented it.
@@ -897,20 +711,6 @@ mod tests {
         assert!(
             output.contains("kei_state_mark_downloaded_zero_rows"),
             "mark_downloaded_zero_rows series missing from /metrics:\n{output}"
-        );
-    }
-
-    #[tokio::test]
-    async fn zero_skips_do_not_create_label_series() {
-        let handle = MetricsHandle::new(None);
-        handle
-            .update(&SyncStats::default(), &healthy_status(0))
-            .await;
-
-        let output = render_metrics(&handle).await;
-        assert!(
-            !output.contains(r#"reason="by_state""#),
-            "zero-count skip series should not appear:\n{output}"
         );
     }
 
@@ -1019,6 +819,11 @@ mod tests {
             json.get("last_success_at").is_some(),
             "missing last_success_at"
         );
+        assert!(
+            json.get("unattributed_legacy_assets").is_none()
+                && json.get("unattributed_legacy_pending").is_none(),
+            "{json}"
+        );
     }
 
     // ── /healthz staleness threshold ───────────────────────────────────────
@@ -1118,13 +923,30 @@ mod tests {
         handle.update_db_stats(
             &crate::sync_core::state::Completeness {
                 done: 1,
+                pending: 2,
+                failed: 3,
+                modified: 4,
+                needs_you: 5,
                 bytes: [1024, 0, 0, 0, 0],
-                ..Default::default()
             },
             1,
         );
 
         let output = render_metrics(&handle).await;
+        for (status, count) in [
+            ("saved", 1),
+            ("owed", 2),
+            ("failed", 3),
+            ("locally_modified", 4),
+            ("needs_you", 5),
+        ] {
+            let line = format!("kei_db_assets_total{{status=\"{status}\"}} {count}");
+            assert!(output.contains(&line), "missing {line:?} in:\n{output}");
+        }
+        assert!(
+            !output.contains("status=\"downloaded\"") && !output.contains("status=\"pending\""),
+            "{output}"
+        );
         assert!(
             output.contains("kei_db_assets_total"),
             "kei_db_assets_total missing from /metrics output:\n{output}"

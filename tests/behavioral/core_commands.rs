@@ -101,13 +101,176 @@ fn status_reports_backup_counts_and_lists_each_section() {
         "PrimarySync: caught up",
         "Last sync finished:",
         "incomplete; 1 downloaded, 1 failed",
-        "Backup record: last sync status is incomplete; 1 failed copy remains; 1 owed copy remains",
+        "Owed:             1 (retried on its own",
+        "Failed:           1 (retried on its own",
+        "Locally modified: 1 (needs you",
+        "Backup record: last sync status is incomplete; 1 failed copy remains; 1 owed copy remains\n  Scope: whole library\n",
         "  c.jpg - iCloud refused the download URL twice",
-        "Pending assets:\n  b.jpg",
-        "Downloaded assets:\n  a.jpg",
+        "Owed copies:\n  b.jpg",
+        "Saved copies:\n  a.jpg",
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
     }
+    assert!(
+        !out.contains("Metadata:"),
+        "no metadata output is enabled:\n{out}"
+    );
+}
+
+/// The scope line comes from the config's resolved selection, and says
+/// unknown without a config rather than guessing.
+#[test]
+fn status_states_the_selection_scope_and_owed_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    add_file(&state, "a.jpg", "done", Some(&sha256_hex(b"aaaa")), None);
+    add_file(&state, "b.jpg", "done", Some(&sha256_hex(b"bbbb")), None);
+    add_file(&state, "c.jpg", "done", Some(&sha256_hex(b"cccc")), None);
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'p1', 1);
+             INSERT INTO assets (zone, name, body, deleted, hidden)
+                 SELECT zone, asset, '{{}}', 0, 0 FROM files;
+             UPDATE files SET meta_dirty = 0 WHERE path = 'a.jpg';
+             UPDATE files SET meta_hash = 'refused:{}:abc' WHERE path = 'b.jpg';
+             UPDATE files SET meta_hash = 'refused:0.0.1:abc' WHERE path = 'c.jpg';",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .unwrap();
+    let config = dir.path().with_extension("scope.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 2\n[download]\ndirectory = {:?}\n[filters]\nalbums = [\"Trip\"]\n\
+             skip_created_before = \"2024-01-01\"\n[metadata]\nsidecar = [\"rating\"]\n",
+            dir.path().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let mut cmd = clean_cmd();
+    cmd.env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["--config", config.to_str().unwrap(), "status"]);
+    let out = stdout(&mut cmd);
+    for expected in [
+        "  Scope: partial: named albums, date range\n",
+        "Metadata:\n  Owed:             1 (retried on its own",
+        "  Refused:          1 (needs you",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+
+    let mut cmd = clean_cmd();
+    cmd.env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir.path())
+        .args([
+            "--config",
+            dir.path().join("absent.toml").to_str().unwrap(),
+            "status",
+        ]);
+    let out = stdout(&mut cmd);
+    assert!(
+        out.contains("  Scope: unknown (no config file, so the selection is not known)"),
+        "{out}"
+    );
+    assert!(!out.contains("Metadata:"), "{out}");
+}
+
+/// A Shared Library the state recorded but the config no longer selects is
+/// out of scope, and photos moved to it count against the libraries the
+/// config selects now, as sync counts them.
+#[test]
+fn status_scope_follows_the_libraries_the_config_selects_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    let shared = "SharedSync-A1B2C3D4-0000-0000-0000-000000000000";
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO zones (zone, position, listed) VALUES
+                 ('PrimarySync', 'p1', 1), ('{shared}', 's1', 1);
+             INSERT INTO assets (zone, name, body, deleted, hidden, sparse, link_zone, link_name)
+                 VALUES ('PrimarySync', 'STAND', '{{}}', 0, 0, 1, '{shared}', 'S1');"
+        ))
+        .unwrap();
+    let status = |libraries: &str| {
+        let config = dir.path().with_extension(format!("{libraries}.toml"));
+        std::fs::write(
+            &config,
+            format!(
+                "config_version = 1\n[download]\ndirectory = {:?}\n[filters]\nlibraries = [\"{libraries}\"]\n",
+                dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let mut cmd = clean_cmd();
+        cmd.env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", dir.path())
+            .args(["--config", config.to_str().unwrap(), "status"]);
+        stdout(&mut cmd)
+    };
+    let out = status("primary");
+    assert!(
+        out.contains(
+            "  Scope: partial: a library is not selected, a Shared Library that is not \
+             selected holds 1 photo\n"
+        ),
+        "{out}"
+    );
+    let out = status("all");
+    assert!(out.contains("  Scope: whole library\n"), "{out}");
+}
+
+/// A locally modified copy is the user's: whether it differs, is missing or
+/// cannot be read, `kei verify` reports it on its own line and still passes.
+#[test]
+fn verify_never_fails_on_locally_modified_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    std::fs::write(dir.path().join("edited.jpg"), b"mine").unwrap();
+    add_file(
+        &state,
+        "edited.jpg",
+        "modified",
+        Some(&sha256_hex(b"kei!")),
+        None,
+    );
+    add_file(
+        &state,
+        "gone.jpg",
+        "modified",
+        Some(&sha256_hex(b"gone")),
+        None,
+    );
+    std::fs::create_dir(dir.path().join("folder.jpg")).unwrap();
+    add_file(
+        &state,
+        "folder.jpg",
+        "modified",
+        Some(&sha256_hex(b"dir!")),
+        None,
+    );
+
+    let out = stdout(&mut kei(dir.path(), &["verify", "--checksums"]));
+    assert!(
+        out.contains(
+            "Locally modified:               3 (1 differ from the recorded SHA-256, 0 match it \
+             again, 1 missing, 1 unreadable; kept as you changed them)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("Unreadable:                     0"), "{out}");
+    assert!(
+        !out.contains("UNREADABLE:") && !out.contains("MISSING:"),
+        "{out}"
+    );
+    let out = stdout(&mut kei(dir.path(), &["verify"]));
+    assert!(
+        out.contains("Locally modified:               3 (1 missing, 1 unreadable;"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -310,8 +473,117 @@ fn manifest_exports_every_copy() {
     let json: serde_json::Value =
         serde_json::from_str(&stdout(&mut kei(dir.path(), &["manifest"]))).unwrap();
     assert_eq!(json[0]["local_path"], "Trip, 2024/a.jpg");
-    assert_eq!(json[0]["status"], "done");
+    assert_eq!(json[0]["status"], "saved");
     assert_eq!(json[0]["selected"], true);
     let csv = stdout(&mut kei(dir.path(), &["manifest", "--format", "csv"]));
     assert!(csv.contains("\"Trip, 2024/a.jpg\""), "{csv}");
+}
+
+/// Startup does not create the download folder of a backup whose saved
+/// copies are recorded there, so a missing mount stays visible, and a
+/// one-time sync stops before signing in. Once
+/// `kei reconcile` owes the copies again, startup creates it as for a new
+/// backup. The debug-only report seam stops each sync before signing in.
+#[cfg(debug_assertions)]
+#[test]
+fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let photos = dir.path().join("photos");
+    std::fs::create_dir_all(&data).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 1\n[download]\ndirectory = {}\n[report]\njson = {}\n",
+            crate::common::toml_string(photos.to_str().unwrap()),
+            crate::common::toml_string(dir.path().join("report.json").to_str().unwrap()),
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = clean_cmd();
+        cmd.env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", &data)
+            .env("KEI_UNSTABLE_FAKE_SYNC_REPORT_FOR_TESTS", "1")
+            .args(args)
+            .args(["--config", config.to_str().unwrap()]);
+        cmd
+    };
+    drop(create_state_db(&data, USER));
+    std::fs::create_dir(&photos).unwrap();
+    run(&["status"]).assert().success();
+    std::fs::remove_dir(&photos).unwrap();
+    let state = data.join(format!("{}.sync.db", sanitize_username(USER)));
+    add_file(
+        &state,
+        "2024/a.jpg",
+        "done",
+        Some(&sha256_hex(b"aaaa")),
+        None,
+    );
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO kv (key, value) VALUES ('download_directory', ?1)",
+            [photos.to_str().unwrap()],
+        )
+        .unwrap();
+
+    // A one-time sync stops before signing in, with exit status 1.
+    let output = run(&["sync"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is missing, so it looks unmounted: kei has 1 saved copies recorded there"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Offline fake sync report"),
+        "it stops before the sign-in step: {stderr}"
+    );
+    assert!(!photos.exists(), "startup must not create the folder");
+
+    // An empty mount point stops it the same way.
+    std::fs::create_dir(&photos).unwrap();
+    let output = run(&["sync"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is empty, so it looks unmounted"),
+        "{stderr}"
+    );
+    assert!(std::fs::read_dir(&photos).unwrap().next().is_none());
+
+    // A folder an importer emptied but left its year folder in carries on.
+    std::fs::create_dir(photos.join("2024")).unwrap();
+    run(&["sync"]).assert().success();
+    std::fs::remove_dir(photos.join("2024")).unwrap();
+    std::fs::remove_dir(&photos).unwrap();
+
+    // State startup cannot read as this account's is no proof of a new
+    // backup: the folder is left for the cycle to check.
+    let conn = rusqlite::Connection::open(&state).unwrap();
+    conn.execute(
+        "UPDATE kv SET value = 'someone-else' WHERE key = 'account_key'",
+        [],
+    )
+    .unwrap();
+    let key = sanitize_username(USER);
+    run(&["sync"]).assert().success();
+    assert!(
+        !photos.exists(),
+        "unreadable state does not create the folder"
+    );
+    conn.execute("UPDATE kv SET value = ?1 WHERE key = 'account_key'", [key])
+        .unwrap();
+    drop(conn);
+
+    run(&["reconcile"]).assert().success();
+    assert_eq!(file_state(&state, "2024/a.jpg").0, "pending");
+    run(&["sync"]).assert().success();
+    assert!(
+        photos.is_dir(),
+        "with nothing saved there, startup creates it"
+    );
 }

@@ -13,7 +13,7 @@
   <a href="https://ghcr.io/rhoopr/kei"><img src="https://img.shields.io/badge/ghcr.io-kei-blue?logo=docker" alt="Docker"></a>
   <a href="https://ghcr.io/rhoopr/kei"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgithub.com%2Fipitio%2Fbackage%2Fraw%2Findex%2Frhoopr%2Fkei%2Fkei.json&query=%24.downloads&logo=docker&label=pulls" alt="Pulls"></a></p>
 
-kei is a command-line tool that backs up iCloud Photos to folders you control. Use it on your computer, server or NAS for a one-time backup or regular automatic syncs.
+kei is a command-line tool that backs up iCloud Photos to folders you control. Use it on your computer, a server or in a container on a NAS for a one-time backup or regular automatic syncs. Keep the backup and kei's data directory on a disk of the machine running kei; [storage support](docs/storage.md) covers network shares, external drives and what kei guarantees on each.
 
 It supports large libraries, Shared Libraries, albums, Live Photos, RAW files and edited versions. It can resume interrupted downloads and check existing files before downloading them again.
 
@@ -24,7 +24,7 @@ It supports large libraries, Shared Libraries, albums, Live Photos, RAW files an
 
 ## Before you install
 
-- Use macOS, Linux or Windows, or run kei in Docker on a supported computer or NAS. Choose a folder kei can write to, with room for your photos, videos, accompanying files and temporary downloads. For a new backup, start in an empty folder.
+- Use macOS, Linux or Windows, or run kei in Docker on a supported computer or NAS. Choose a folder on a [supported filesystem](docs/storage.md) that kei can write to, with room for your photos, videos, accompanying files and temporary downloads. For a new backup, start in an empty folder.
 - Have your Apple Account password and a trusted Apple device ready for the
   six-digit 2FA code. SMS-only 2FA, app-specific passwords, and accounts with
   registered FIDO/WebAuthn security keys are not supported.
@@ -83,11 +83,12 @@ The range limits capture dates, not file count. Album copies, Live Photo videos 
 
 1. Read the sync summary and warnings. Failed or unfinished work still needs attention, even if some files downloaded successfully.
 2. Open the destination in your file manager. Look for the recent photos you expected in the album and date folders, and open a photo and video if you selected both. Live Photos normally include a still image and a MOV video.
-3. Run `kei status` to check recorded progress. It does not inspect the files or determine whether your selection covers all of iCloud. Run `kei verify --checksums` to compare saved files with their recorded local checksums. A present file without a baseline has not been checksum-verified. A difference may be an intentional edit.
+3. Run `kei status` to check recorded progress. It does not inspect the files. Its `Scope:` line says whether your selection covers the whole library or only part of it, and why. Run `kei verify --checksums` to compare saved files with the SHA-256 kei recorded when it saved them; this does not compare with iCloud. A present file without a baseline has not been checksum-verified. A difference may be an intentional edit.
+4. In scripts, check the [exit code](docs/backup-maintenance.md#exit-codes): 0 means the cycle ran and is healthy, even with copies still owed, and 5 means some copies failed or a library could not be read. `backup` in the [JSON report](docs/backup-maintenance.md#report-and-notifications) says whether the backup is complete.
 
 Photos are saved in the folder set by `[download].directory`. On a fresh install, kei uses `$XDG_CONFIG_HOME/kei` if `XDG_CONFIG_HOME` is an absolute path. Otherwise it uses `~/.config/kei`. If only the legacy `~/.config/kei` directory exists, kei keeps using it. If both directories exist and point to different locations, automatic discovery stops and lists both. Inspect them before moving anything.
 
-`--config` overrides `KEI_CONFIG`; both select the config file only. For saved logins and backup state, `KEI_DATA_DIR` overrides the config's `data_dir`. Without either, kei uses `cookies/` under the discovered kei directory. To run with two separate roots present, select both a config and a state directory explicitly. Keep the state as well as your photos and videos. If you manage custom paths, uninstall without `--purge` and review those files before removing them.
+`--config` overrides `KEI_CONFIG`; both select the config file only. For saved logins and backup state, `KEI_DATA_DIR` overrides the config's `data_dir`. Without either, kei uses `cookies/` under the discovered kei directory. To run with two separate roots present, select both a config and a state directory explicitly. Keep the state as well as your photos and videos. If you manage custom paths, review those files before removing any of them.
 
 For example, to inspect the legacy config if you used its default state location:
 
@@ -128,7 +129,7 @@ For a daily unattended run, add this table to your existing config:
 interval = 86400
 ```
 
-`kei service run` keeps running in your terminal; `kei install` sets up a background service on your computer. Follow [Service mode](https://github.com/rhoopr/kei/wiki/Service) and [Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for startup, saved login details and what to do when Apple asks you to sign in again. Docker users should finish the [container guide](docs/docker-first-backup.md#run-unattended).
+`kei service run` keeps syncing on that schedule until it is stopped. To run it in the background, start it from systemd, launchd or Task Scheduler; [Background sync](docs/background-sync.md) has examples, and steps to remove a service that `kei install` set up before v0.30. Follow [Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for saved login details and what to do when Apple asks you to sign in again. Docker users should finish the [container guide](docs/docker-first-backup.md#run-unattended).
 
 <a id="get-help-or-maintain-a-backup"></a>
 
@@ -147,7 +148,7 @@ v0.30 replaces the sync engine. The first sync carries over the copies your prev
 - Downloads several files at once, resumes interrupted transfers, and checks downloaded data before marking a file complete.
 - Saves ordinary photo and video files without needing an Apple Photos library, arranged by album and date as you choose.
 - Supports Shared Libraries, Live Photos, current edits and available RAW/JPEG renditions.
-- Runs once or on a schedule, in Docker or as a background service on Linux, macOS or Windows.
+- Runs once or on a schedule, in Docker or under systemd, launchd or Task Scheduler on Linux, macOS or Windows.
 - Provides progress reports, troubleshooting tools, file lists, backup checks, repair commands and import of existing files.
 
 Kei automatically saves photo information in its own database. `[metadata].embed` and `[metadata].sidecar` list the fields written into media files and `.xmp` sidecars. Setup lists the standard embedded fields; empty lists and runs without a config write nothing. Existing `config_version = 1` files keep their metadata switches. See [Metadata output](docs/metadata.md) for supported formats, update permissions and timestamp repair.
@@ -162,7 +163,7 @@ Kei automatically saves photo information in its own database. `[metadata].embed
 - [Choose which rendition gets the original filename](docs/edited-primary.md)
 - [Configuration](https://github.com/rhoopr/kei/wiki/Configuration)
 - [Docker](https://github.com/rhoopr/kei/wiki/Docker)
-- [Service mode](https://github.com/rhoopr/kei/wiki/Service)
+- [Background sync](docs/background-sync.md)
 - [Commands](https://github.com/rhoopr/kei/wiki/Home#commands)
 - [Credentials](https://github.com/rhoopr/kei/wiki/Credentials)
 - [Status](https://github.com/rhoopr/kei/wiki/Status)

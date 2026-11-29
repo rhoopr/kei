@@ -135,7 +135,7 @@ pub(crate) async fn run_import_existing(
         refresh_metadata: false,
     };
     let client = shared_session.read().await.download_client().clone();
-    let (report, granted) = import_cycle(
+    let (report, granted) = match import_cycle(
         &state,
         &libraries,
         &core,
@@ -143,7 +143,23 @@ pub(crate) async fn run_import_existing(
         &shutdown_token,
         args.force_empty,
     )
-    .await?;
+    .await
+    {
+        Ok(result) => result,
+        Err(failure) => {
+            // Close the state, and remove a preview's scratch copy, first.
+            // The failure is what to report, whatever the cleanup does.
+            if let Err(error) = state.close().await {
+                tracing::warn!(error = %format!("{error:#}"), "Could not close the sync state");
+            }
+            if let Some(scratch) = &scratch
+                && let Err(error) = remove_scratch(scratch).await
+            {
+                tracing::warn!(error = %format!("{error:#}"), "Could not remove the preview copy of the sync state");
+            }
+            return Err(failure);
+        }
+    };
 
     let files = state.list_files(&[]).await?;
     let count = |state: &str| {
@@ -189,7 +205,8 @@ pub(crate) async fn run_import_existing(
 }
 
 /// One import-existing cycle over `libraries`: adopt files at their planned
-/// paths, refuse an incomplete listing or an empty library, then, unless
+/// paths, refuse a stopped cycle, an incomplete listing or an empty library,
+/// then, unless
 /// `core` transfers nothing (a preview), hand kei the selected files an
 /// earlier sync found in place on its own (#1048). Files adopted now are
 /// kei's already.
@@ -205,6 +222,9 @@ pub(crate) async fn import_cycle(
     crate::sync_core::state::Granted,
 )> {
     let report = crate::sync_core::run_cycle(state, libraries, core, client, cancel).await?;
+    if let Some(problem) = &report.stopped {
+        anyhow::bail!("{problem}");
+    }
     if let Some(zone) = report
         .zones
         .iter()

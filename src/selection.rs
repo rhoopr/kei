@@ -106,6 +106,33 @@ impl LibrarySelector {
     pub fn is_empty(&self) -> bool {
         !self.primary && !self.shared_all && self.named.is_empty()
     }
+
+    /// Whether this selects the library `zone`: a sentinel or a name
+    /// includes it and no `!` entry excludes it. The one owner of that rule,
+    /// for sync's library resolution and for the backup scope.
+    pub(crate) fn selects_zone(&self, zone: &str) -> bool {
+        let truncated = crate::download::paths::truncate_library_zone(zone);
+        let is_primary = zone == crate::icloud::photos::PRIMARY_ZONE_NAME;
+        let is_shared = crate::icloud::photos::is_shared_zone(zone);
+        let included = (self.primary && is_primary)
+            || (self.shared_all && is_shared)
+            || self
+                .named
+                .iter()
+                .any(|entry| library_entry_matches_zone(entry, zone, truncated));
+        let excluded = self.excluded.iter().any(|entry| {
+            (entry.eq_ignore_ascii_case("primary") && is_primary)
+                || (entry.eq_ignore_ascii_case("shared") && is_shared)
+                || library_entry_matches_zone(entry, zone, truncated)
+        });
+        included && !excluded
+    }
+}
+
+/// A library selector entry matches a zone by its full name or the
+/// truncated form `{library}` renders into paths, case-insensitive.
+pub(crate) fn library_entry_matches_zone(entry: &str, zone: &str, truncated: &str) -> bool {
+    entry.eq_ignore_ascii_case(zone) || entry.eq_ignore_ascii_case(truncated)
 }
 
 /// Bundle of every per-category selector plus the unfiled-pass toggle.

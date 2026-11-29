@@ -184,7 +184,7 @@ impl FileState {
         }
     }
 
-    fn parse(value: &str) -> anyhow::Result<Self> {
+    pub(crate) fn parse(value: &str) -> anyhow::Result<Self> {
         Ok(match value {
             "pending" => Self::Pending,
             "adopt" => Self::Adopt,
@@ -496,6 +496,15 @@ pub(crate) struct Completeness {
     pub(crate) needs_you: u64,
     /// Bytes iCloud reports for the copies in each count above, in order.
     pub(crate) bytes: [u64; 5],
+}
+
+/// Metadata writes still due on saved copies, from durable state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct MetadataBacklog {
+    /// Retried by the next metadata pass.
+    pub(crate) owed: u64,
+    /// The writer refused the file's layout; needs the user.
+    pub(crate) refused: u64,
 }
 
 #[derive(Clone)]
@@ -2053,6 +2062,41 @@ impl State {
         .await
     }
 
+    /// Saved, wanted copies whose metadata the pass still owes: `owed` are
+    /// retried by the next pass; `refused` hold a refusal from this kei
+    /// version, which is retried only when the file, its values, the
+    /// settings or kei change. `refusal_prefix` is the marker's start,
+    /// `refused:<version>:`. Only copies the pass visits count: those in
+    /// `zones` (the selected libraries) with a catalog record, as
+    /// [`Self::metadata_work`] selects them.
+    pub(crate) async fn metadata_backlog(
+        &self,
+        refusal_prefix: &str,
+        zones: Vec<String>,
+    ) -> anyhow::Result<MetadataBacklog> {
+        let prefix = refusal_prefix.to_owned();
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT COUNT(*) - COUNT(refused), COUNT(refused) FROM (
+                     SELECT CASE WHEN substr(f.meta_hash, 1, length(?1)) = ?1 THEN 1 END AS refused
+                     FROM files f
+                     JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+                     WHERE f.zone = ?2 AND f.meta_dirty = 1
+                       AND f.state = 'done' AND f.wanted = 1
+                 )",
+            )?;
+            let mut out = MetadataBacklog::default();
+            for zone in zones {
+                let (owed, refused): (i64, i64) =
+                    stmt.query_row(params![prefix, zone], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                out.owed += u64::try_from(owed)?;
+                out.refused += u64::try_from(refused)?;
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     pub(crate) async fn start_run(&self, now: i64) -> anyhow::Result<i64> {
         self.with(move |conn| {
             conn.execute(
@@ -2298,6 +2342,12 @@ impl State {
             Ok(u64::try_from(count)?)
         })
         .await
+    }
+
+    /// How many saved, wanted copies are recorded, and up to `limit` of
+    /// their paths spread evenly through the table.
+    pub(crate) async fn saved_copy_sample(&self, limit: u64) -> anyhow::Result<(u64, Vec<String>)> {
+        self.with(move |conn| saved_copy_sample(conn, limit)).await
     }
 
     /// Forget every zone's position so the next sync lists each again.
@@ -2725,6 +2775,38 @@ fn owner_only(path: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn owner_only(_path: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// See [`State::saved_copy_sample`]. Reads only, so a read-only connection
+/// can use it.
+pub(crate) fn saved_copy_sample(
+    conn: &Connection,
+    limit: u64,
+) -> anyhow::Result<(u64, Vec<String>)> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'",
+        [],
+        |row| row.get(0),
+    )?;
+    let count = u64::try_from(count)?;
+    if count == 0 || limit == 0 {
+        return Ok((count, Vec::new()));
+    }
+    // Every step-th row in id order, from the first: old and new copies alike.
+    let step = count.div_ceil(limit);
+    let mut stmt = conn.prepare(
+        "SELECT path FROM (
+             SELECT path, ROW_NUMBER() OVER (ORDER BY id) - 1 AS n
+             FROM files WHERE wanted = 1 AND state = 'done'
+         ) WHERE n % ?1 = 0 LIMIT ?2",
+    )?;
+    let paths = stmt
+        .query_map(
+            params![i64::try_from(step)?, i64::try_from(limit)?],
+            |row| row.get(0),
+        )?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok((count, paths))
 }
 
 fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {

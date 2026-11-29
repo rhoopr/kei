@@ -26,13 +26,15 @@ mod test_support;
 )]
 pub(crate) use input::{
     TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata, TomlNotifications, TomlPhotos,
-    TomlReport, TomlServer, TomlUi, TomlWatch, load_toml_config,
+    TomlReport, TomlServer, TomlUi, TomlWatch,
 };
 pub(crate) use metadata::MetadataSwitches;
 pub use metadata::{MetadataField, MetadataFields};
+#[cfg(test)]
+pub(crate) use paths::kei_data_dir;
 pub(crate) use paths::{
-    GlobalArgs, bootstrap_config, expand_tilde, kei_data_dir, resolve_data_dir,
-    resolve_password_command, resolve_password_file, validate_download_dir,
+    GlobalArgs, bootstrap_config, expand_tilde, resolve_data_dir, resolve_password_command,
+    resolve_password_file, validate_download_dir,
 };
 pub(crate) use persistence::persist_first_run_config;
 #[expect(
@@ -44,6 +46,8 @@ pub(crate) use resolve::{
     resolve_auth, resolve_library_selector, resolve_media_selection, resolve_metadata,
     resolve_notify_systemd, resolve_path_derivation_fields, unfiled_default,
 };
+#[cfg(test)]
+pub(crate) use runtime::ScopeReason;
 #[expect(
     unused_imports,
     reason = "preserve existing config facade paths and visibility"
@@ -53,4 +57,6 @@ pub use runtime::{
     NotificationConfig, PhotoConfig, ReportConfig, RuntimeConfig, ServerConfig, UiConfig,
     WatchConfig,
 };
-pub(crate) use runtime::{MediaExclusion, MediaKind, MediaSelection, parse_created_date_filter};
+pub(crate) use runtime::{
+    MediaExclusion, MediaKind, MediaSelection, Scope, parse_created_date_filter,
+};

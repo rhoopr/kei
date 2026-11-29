@@ -234,6 +234,117 @@ fn function_name(line: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+fn fenced_blocks<'a>(text: &'a str, language: &str) -> Vec<&'a str> {
+    let fence = format!("```{language}\n");
+    text.split(&fence)
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect()
+}
+
+#[test]
+fn background_sync_guide_examples_run_kei_service_run() {
+    let guide = repo_file("docs/background-sync.md");
+    let units = fenced_blocks(&guide, "ini");
+    assert_eq!(units.len(), 2, "user and system systemd units");
+    for unit in units {
+        let exec = unit
+            .lines()
+            .find_map(|line| line.strip_prefix("ExecStart="))
+            .unwrap();
+        assert!(exec.contains(" service run --config "), "{exec}");
+        assert!(!exec.contains("Cellar"), "{exec}");
+        for line in [
+            "Type=notify",
+            "Environment=MALLOC_ARENA_MAX=2",
+            "Restart=on-failure",
+            "RestartSec=10s",
+            "WatchdogSec=120",
+            "NotifyAccess=main",
+            "After=network-online.target",
+            "Wants=network-online.target",
+        ] {
+            assert!(unit.lines().any(|l| l == line), "missing {line}:\n{unit}");
+        }
+    }
+
+    let plists = fenced_blocks(&guide, "xml");
+    assert_eq!(plists.len(), 1);
+    let plist: plist::Dictionary = plist::from_bytes(plists[0].as_bytes()).unwrap();
+    assert_eq!(
+        plist.get("Label").and_then(plist::Value::as_string),
+        Some("com.rhoopr.kei")
+    );
+    let args: Vec<&str> = plist
+        .get("ProgramArguments")
+        .and_then(plist::Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|value| value.as_string().unwrap())
+        .collect();
+    assert_eq!(args.len(), 5, "{args:?}");
+    assert!(
+        args[0].starts_with('/') && !args[0].contains("Cellar"),
+        "{args:?}"
+    );
+    assert_eq!(&args[1..4], ["service", "run", "--config"]);
+    assert!(args[4].starts_with('/'), "{args:?}");
+    assert_eq!(
+        plist.get("RunAtLoad").and_then(plist::Value::as_boolean),
+        Some(true)
+    );
+    assert!(plist.get("KeepAlive").is_some());
+
+    // Removal steps for every backend `kei install` used to register.
+    for step in [
+        "systemctl --user disable --now kei",
+        "rm ~/.config/systemd/user/kei.service",
+        "sudo rm /etc/systemd/system/kei.service",
+        "X-Kei-Previous-Linger=disabled",
+        "launchctl bootout \"gui/$(id -u)/com.rhoopr.kei\"",
+        "rm ~/Library/LaunchAgents/com.rhoopr.kei.plist",
+        "sc.exe delete com.rhoopr.kei",
+        "kei password clear",
+        "Register-ScheduledTask",
+        "-ExecutionTimeLimit ([TimeSpan]::Zero)",
+        "-RepetitionInterval (New-TimeSpan -Minutes 5)",
+        "-MultipleInstances IgnoreNew",
+    ] {
+        assert!(
+            guide.contains(step),
+            "background-sync guide must keep {step}"
+        );
+    }
+    // Task Scheduler's restart settings are reported not to fire when the
+    // program exits with an error, so the guide must not rely on them.
+    assert!(!guide.contains("-RestartCount"));
+    assert!(!guide.contains("-RestartInterval"));
+
+    let upgrade = repo_file("docs/upgrade.md");
+    assert!(upgrade.contains("sc.exe delete com.rhoopr.kei"));
+    assert!(upgrade.contains("1053"));
+    assert!(upgrade.contains("background-sync.md"));
+}
+
+#[test]
+fn docker_entrypoint_hands_removed_service_commands_to_kei() {
+    // Debian ships /usr/bin/install; without this, `docker run kei install`
+    // would run coreutils instead of printing kei's removal guidance.
+    let entrypoint = repo_file("docker/entrypoint.sh");
+    let commands = entrypoint
+        .lines()
+        .find(|line| line.trim_start().starts_with("sync | login |"))
+        .unwrap();
+    for command in ["install", "uninstall", "service"] {
+        assert!(
+            commands
+                .split('|')
+                .any(|c| c.trim().trim_end_matches(')') == command),
+            "{commands}"
+        );
+    }
+}
+
 #[test]
 fn docker_packaging_defaults_to_service_run() {
     let dockerfile = repo_file("Dockerfile");
@@ -428,7 +539,6 @@ fn full_test_release_artifacts_follow_cargo_target_dir() {
         "scripts/full-test/run_release_archive_smoke.sh",
         "scripts/full-test/run_live_smokes.sh",
         "tests/shell/lib.sh",
-        "justfile",
     ] {
         assert!(
             repo_file(consumer).contains("cargo_target_dir.sh"),
@@ -459,6 +569,7 @@ fn full_test_source_package_uses_fresh_archive_and_preserves_shared_cache() {
     for script in [
         "scripts/fixtures/check-package.sh",
         "scripts/full-test/cargo_target_dir.sh",
+        "scripts/require-tests.sh",
     ] {
         write_executable(&root.join(script), &repo_file(script));
     }
@@ -496,6 +607,9 @@ else
     printf '%s\n' "$*" >> "$CALL_LOG"
     [[ "$(cat fresh-package)" == 'fresh bytes' ]]
     [[ "$CARGO_TARGET_DIR" == "$EXPECTED_TARGET/fixture-package" ]]
+    if [[ "$1" == test ]]; then
+        echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+    fi
 fi
 "#,
     );
@@ -530,9 +644,9 @@ fi
                 "package --target-dir <fresh> --allow-dirty --no-verify --offline",
                 "clean --offline --release --package kei",
                 "test --offline --release --all-features --test media_fixtures",
-                "test --offline --release --all-features --lib bundled_ -- --test-threads=1",
+                "test --offline --release --all-features --lib -- download::heif download::metadata --test-threads=1",
                 "test --offline --release --no-default-features --test media_fixtures",
-                "test --offline --release --no-default-features --lib bundled_ -- --test-threads=1",
+                "test --offline --release --no-default-features --lib -- download::heif download::metadata --test-threads=1",
             ]
         );
         assert_eq!(std::fs::read_to_string(&sibling).unwrap(), "retain sibling");
@@ -594,6 +708,20 @@ fn full_test_reports_include_newer_phase_metadata() {
     let render = repo_file("scripts/full-test/render_summary.py");
     let diff = repo_file("scripts/full-test/diff_runs.sh");
 
+    // The service phases left with `kei install` in v0.30.0.
+    for removed in [
+        "\"service\"",
+        "\"host_service\"",
+        "\"service_smoke\"",
+        "\"real_service_lifecycle\"",
+    ] {
+        assert!(
+            !render.contains(removed),
+            "render_summary.py maps {removed}"
+        );
+        assert!(!diff.contains(removed), "diff_runs.sh maps {removed}");
+    }
+
     for phase in [
         "static_checks",
         "offline_core",
@@ -603,8 +731,6 @@ fn full_test_reports_include_newer_phase_metadata() {
         "docker_full",
         "live_provider",
         "live_import_rehearsal",
-        "service",
-        "host_service",
     ] {
         assert!(
             render.contains(phase),
@@ -760,6 +886,25 @@ fn safety_contract_checker_rejects_missing_links() {
     }
 }
 
+#[test]
+fn scripted_test_filters_go_through_the_zero_match_guard() {
+    let justfile = repo_file("justfile");
+    assert!(
+        justfile.contains("scripts/require-tests.sh cargo test \"$mode\""),
+        "`just test PATTERN` must reject a pattern that runs no test"
+    );
+    let package = repo_file("scripts/fixtures/check-package.sh");
+    for line in package.lines().filter(|line| line.contains("cargo test")) {
+        assert!(
+            line.trim_start()
+                .starts_with("\"$require_tests\" cargo test"),
+            "package check runs a filtered test without the guard: {line}"
+        );
+    }
+    let scenarios = repo_file("scripts/test-scenarios/lib.sh");
+    assert!(scenarios.contains("require-tests.sh\" \"$cargo_bin\" test"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn scenario_runner_rejects_filters_that_match_no_tests() {
@@ -769,13 +914,13 @@ fn scenario_runner_rejects_filters_that_match_no_tests() {
         &cargo_stub,
         r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ " $* " == *" list_failure "* ]]; then exit 23; fi
-if [[ " $* " == *" --list "* ]]; then
-  if [[ " $* " == *" known_filter "* || " $* " == *" run_failure "* ]]; then
-    echo "module::known_filter: test"
-  fi
-elif [[ " $* " == *" run_failure "* ]]; then
-  exit 23
+if [[ " $* " == *" run_failure "* ]]; then exit 23; fi
+if [[ " $* " == *" known_filter "* ]]; then
+  echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.01s"
+elif [[ " $* " == *" ignored_only "* ]]; then
+  echo "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 4 filtered out; finished in 0.01s"
+else
+  echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s"
 fi
 "#,
     );
@@ -803,15 +948,19 @@ fi
     );
 
     assert_eq!(run_filter("").status.code(), Some(2));
-    assert_eq!(run_filter("list_failure").status.code(), Some(1));
     assert_eq!(run_filter("run_failure").status.code(), Some(23));
+    assert_eq!(
+        run_filter("ignored_only").status.code(),
+        Some(2),
+        "a filter that selects only ignored tests runs nothing"
+    );
 
     let missing = run_filter("missing_filter");
     assert_eq!(missing.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&missing.stderr);
     assert!(
-        stderr.contains("no tests matched target=lib filter=missing_filter"),
-        "zero-match failure should identify the target and filter: {stderr}"
+        stderr.contains("require-tests: no tests ran for:") && stderr.contains("missing_filter"),
+        "zero-match failure should identify the command and filter: {stderr}"
     );
 
     let list = Command::new("bash")
@@ -829,13 +978,13 @@ fi
 fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
     let temp = tempfile::tempdir().expect("report fixture tempdir");
     let grouped_phases = serde_json::json!({
-        "service": {"status": "pass", "wall_s": 1.0},
+        "live_import_rehearsal": {"status": "pass", "wall_s": 1.0},
         "scenarios": {"status": "pass", "wall_s": 2.0, "tests": 3},
         "offline_core": {"status": "pass", "wall_s": 3.0, "tests": 4},
         "static_checks": {"status": "pass", "wall_s": 4.0}
     });
     let legacy_phases = serde_json::json!({
-        "service_smoke": {"status": "pass", "wall_s": 1.0},
+        "docker_build": {"status": "pass", "wall_s": 1.0},
         "offline_all": {"status": "pass", "wall_s": 2.0, "tests": 5},
         "nodefault": {"status": "pass", "wall_s": 3.0},
         "gate": {"status": "pass", "wall_s": 4.0}
@@ -862,7 +1011,12 @@ fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
     assert!(grouped_render.status.success());
     assert_text_order(
         &command_text(&grouped_render),
-        &["static_checks", "offline_core", "scenarios", "service"],
+        &[
+            "static_checks",
+            "offline_core",
+            "scenarios",
+            "live_import_rehearsal",
+        ],
     );
 
     let legacy_render = Command::new("python3")
@@ -874,7 +1028,7 @@ fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
     assert!(legacy_render.status.success());
     assert_text_order(
         &command_text(&legacy_render),
-        &["gate", "nodefault", "offline_all", "service_smoke"],
+        &["gate", "nodefault", "offline_all", "docker_build"],
     );
 
     let diff = repo_path("scripts/full-test/diff_runs.sh");
@@ -882,12 +1036,17 @@ fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
         (
             "grouped",
             grouped_phases,
-            vec!["static_checks", "offline_core", "scenarios", "service"],
+            vec![
+                "static_checks",
+                "offline_core",
+                "scenarios",
+                "live_import_rehearsal",
+            ],
         ),
         (
             "legacy",
             legacy_phases,
-            vec!["gate", "nodefault", "offline_all", "service_smoke"],
+            vec!["gate", "nodefault", "offline_all", "docker_build"],
         ),
     ] {
         let runs = temp.path().join(name);
@@ -1828,17 +1987,6 @@ fn release_attests_archives_and_published_container_digests() {
 }
 
 #[test]
-fn service_smoke_is_required_in_heavy_qualification() {
-    let service_smoke = repo_file(".github/workflows/service-smoke.yml");
-    let qualification = repo_file(".github/workflows/qualification.yml");
-    assert!(service_smoke.contains("  workflow_call:"));
-    assert!(!service_smoke.contains("  pull_request:"));
-    assert!(qualification.contains("uses: ./.github/workflows/service-smoke.yml"));
-    assert!(qualification.contains("needs: [quality, artifacts, service, fuzz, optimized]"));
-    assert!(qualification.contains("gate.py quality artifacts service fuzz optimized"));
-}
-
-#[test]
 fn contributor_docs_match_current_gate() {
     let contributing = repo_file("CONTRIBUTING.md");
     assert!(contributing.contains("just gate"));
@@ -2638,6 +2786,10 @@ fn full_test_offline_dispatch_preserves_features_and_checks_scenario_filters() {
     std::fs::create_dir_all(&scripts).unwrap();
     std::fs::create_dir(&bin).unwrap();
     std::fs::write(root.join("justfile"), repo_file("justfile")).unwrap();
+    write_executable(
+        &root.join("scripts/require-tests.sh"),
+        &repo_file("scripts/require-tests.sh"),
+    );
     let mut catalog = String::new();
     for entry in std::fs::read_dir(repo_path("scripts/test-scenarios")).unwrap() {
         let entry = entry.unwrap();
@@ -2666,6 +2818,10 @@ fi
 if [[ "$call" == *--list ]]; then
     [[ "${EMPTY_CATALOG:-0}" != 1 ]] || exit 0
     cat "$CATALOG"
+elif [[ "$call" == *removed_test* ]]; then
+    echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s"
+else
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
 fi
 "#,
     );
@@ -2745,12 +2901,13 @@ fi
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!calls.is_empty());
-    assert_eq!(calls.len() % 2, 0);
-    for pair in calls.chunks_exact(2) {
-        assert_eq!(pair[0], format!("{}\t--\t--list", pair[1]));
-        assert!(!pair[1].contains("--features"));
+    for call in &calls {
+        // Each scenario filter is one guarded run; require-tests.sh rejects
+        // a filter that runs nothing, so no separate listing call is needed.
+        assert!(!call.ends_with("--list"), "unexpected listing: {call}");
+        assert!(!call.contains("--features"));
     }
-    let first_run = &calls[1];
+    let first_run = &calls[0];
     let (output, failed_calls) = run(&["test", "scenarios"], first_run, false);
     assert!(!output.status.success());
     assert_eq!(failed_calls.last(), Some(first_run));
@@ -2765,6 +2922,16 @@ fi
     let (output, _) = run(&["test", "offline"], "", false);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("filter=removed_test"));
+    let (output, _) = run(&["test", "scenarios"], "", false);
+    assert!(
+        !output.status.success(),
+        "a run that selects nothing must fail"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("require-tests: no tests ran for:") && stderr.contains("removed_test"),
+        "{stderr}"
+    );
     std::fs::write(&scenario, original).unwrap();
     for body in ["#!/bin/bash\nexit 23\n", "#!/bin/bash\nexit 0\n"] {
         write_executable(&scripts.join("list.sh"), body);
@@ -2886,7 +3053,6 @@ fn full_test_phase_fixture() -> String {
         "docker_full",
         "live_provider",
         "live_import_rehearsal",
-        "service",
     ]
     .iter()
     .map(|phase| {
@@ -2913,7 +3079,6 @@ fn full_test_dispatch_reaches_required_phases_and_stops_on_failure() {
         "begin_run.sh",
         "time_phase.sh",
         "finalize_run.sh",
-        "record_skip.sh",
         "render_summary.py",
     ] {
         write_executable(
@@ -2935,9 +3100,7 @@ if [[ "${0##*/}" == just || "${0##*/}" == run_* ]]; then
     [[ "$KEI_DOCKER_IMAGE" == 'fixture image:dev' ]]
 fi
 "#;
-    for name in ["just", "systemd-analyze"] {
-        write_executable(&bin.join(name), recorder);
-    }
+    write_executable(&bin.join("just"), recorder);
     for name in [
         "check_userland.sh",
         "check_prereqs.sh",
@@ -2978,7 +3141,6 @@ fi
             .env_remove("KEI_TEST_SCRATCH_DIR")
             .env("KEI_DOCKER_IMAGE", "fixture image:dev")
             .env("KEI_FULL_TEST_CROSS_ZONE_ALBUM", "fixture")
-            .env("KEI_FULL_TEST_REAL_SERVICE", "1")
             .env("KEI_FULLTEST_VERBOSE", if cancel { "0" } else { "1" })
             .output()
             .unwrap();
@@ -3002,8 +3164,6 @@ fi
         "run_live_smokes.sh",
         "run_live_import_rehearsal.sh",
         "run_cross_zone_album_hydration.sh",
-        "just\ttest\tservice",
-        "just\ttest\thost-service",
         "diff_runs.sh",
     ];
     let (output, calls) = run("", false);

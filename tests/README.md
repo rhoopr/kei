@@ -3,8 +3,8 @@
 ## Test workflow
 
 Local iteration uses focused tests. Every PR runs the Linux baseline; pushes to main run complete offline and platform tests. Run live
-provider and real host-service checks only when relevant and authorized.
-`KEI_FULL_TEST_REAL_SERVICE=1 just release-local` collects the local release
+provider checks only when relevant and authorized.
+`KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` collects the local release
 prerequisites without replaying hosted offline checks. `just full-test` remains
 available for an explicit complete local audit. See [CI qualification](../docs/ci.md).
 
@@ -57,7 +57,6 @@ tests/
 | `scripts/full-test/run_release_archive_smoke.sh` | no | `just full-test` |
 | `scripts/test-scenarios/*.sh` | no | `just test scenario NAME` or `just test scenarios` |
 | `scripts/full-test/run_release_regression_smoke.sh` | no | `just release-smoke` |
-| `.github/workflows/service-smoke.yml` | no | `just service-smoke` (linux/macOS) |
 
 `branch_static` belongs to the complete offline routes, including `just gate`,
 rather than `just test fast`. Run it directly or through a relevant scenario
@@ -83,14 +82,14 @@ full set with `just test scenarios`.
 | `fulltest-harness` | Full-test phase reachability and rejection of stale or empty scenario filters | `just` dispatch, full-test orchestration, or scenario-runner helpers |
 | `identity-deltas` | Change-feed observations, masters, memberships, Shared Library stand-ins and smart folders | CloudKit change parsing, membership, or planning inputs |
 | `path-family` | Collision suffixes, icloudpd layouts and adoption of existing files | Path rendering, collision handling, import matching, or on-disk adoption |
-| `pending-recovery` | Interrupted listings, rejected positions, the position-with-records rule, confirmed damage and publication receipts | Sync positions, owed copies, or replacement |
+| `pending-recovery` | Interrupted listings, rejected positions, the position-with-records rule, confirmed damage, publication receipts, the unmounted download folder stop and durable new folders | Sync positions, owed copies, replacement, or download folder checks |
 | `service-health` | Health and metrics facts exposed by unattended operation | Health checks, metrics, cycle reporting, or service monitoring |
 | `state-upgrade` | Upgrade from a previous release's state, ownership refusal and cleanup | The upgrade, account binding, or state access |
 | `url-refresh` | Fresh URLs from lookups and one refresh of an expired URL | Downloads, lookups, or URL freshness |
 
 ## Sync core acceptance tests
 
-`cargo test --lib sync_core::` drives whole cycles of the sync engine. `src/sync_core/tests.rs` serves a fake zone change feed, record lookups and smart-folder queries through `PhotosSession`, and file bytes from a local HTTP server. Each run opens the real state file again, so restart behavior is part of every test. Tests check files on disk, state rows and quiet later cycles: a first full listing, a new photo that needs only its own work, resuming an interrupted listing, a rejected sync position, an expired URL, replacement only of untouched files, stable album paths, departed copies that stay, photos waiting for their master, adoption of existing files, Shared Library stand-ins, smart folders, date ranges, the upgrade from a previous release's state, confirmed damage, and files sync found in place or read-only copies that are kept until the user hands them over (#1048).
+`cargo test --lib sync_core::` drives whole cycles of the sync engine. `src/sync_core/tests.rs` serves a fake zone change feed, record lookups and smart-folder queries through `PhotosSession`, and file bytes from a local HTTP server. Each run opens the real state file again, so restart behavior is part of every test. Tests check files on disk, state rows and quiet later cycles: a first full listing, a new photo that needs only its own work, resuming an interrupted listing, a rejected sync position, an expired URL, replacement only of untouched files, stable album paths, departed copies that stay, photos waiting for their master, adoption of existing files, Shared Library stand-ins, smart folders, date ranges, the upgrade from a previous release's state, confirmed damage, and a download folder that is missing or emptied while saved copies are recorded there, and files sync found in place or read-only copies that are kept until the user hands them over (#1048).
 
 `metadata_pass` checks the opt-in metadata pass: embedded writes after download that later cycles leave alone until iCloud changes the photo, sidecars with album names, locally edited copies left untouched, and kei's own bytes recognised after a crash between publication and recording. `a_replacement_published_before_a_crash_is_not_downloaded_again` checks the same receipt for downloads.
 
@@ -138,12 +137,18 @@ Choose the route by purpose:
 |---------|---------|-------|
 | Focused iteration | `just test scenario NAME`, `just test fast`, or `just test PATTERN` | Relevant tests with default features; not a complete gate |
 | Optional local offline gate | `just gate` | Static checks, all-feature and no-default suites, and focused-filter catalog checks |
-| Optional combined local battery | `just full-test` | The offline gate's checks plus nightly tools, package, Docker, live provider, release-binary, and service phases |
+| Optional combined local battery | `just full-test` | The offline gate's checks plus nightly tools, package, Docker, live provider, and release-binary phases |
 
 `just test offline` runs the behavior and catalog portion of `just gate`.
 It clears inherited account, credential and config-path inputs in its child process so offline fixtures cannot consume the live account loaded by `just full-test`. The parent keeps those inputs for the later live phases.
 `just test` runs only the all-feature suite. Existing focused, packaging,
-Docker, service, and live commands remain available individually.
+Docker, and live commands remain available individually.
+
+`cargo test FILTER` passes when FILTER matches nothing, so scripted selections
+go through `scripts/require-tests.sh`, which fails with status 2 when a command
+ran no test (a match that is only ignored tests counts as none).
+`just test PATTERN`, `just test scenario NAME`, `just test scenarios` and the
+source-package check use it; `tests/branch_static.rs` keeps them wired in.
 
 ### Commands
 
@@ -161,12 +166,11 @@ just test state                 # shell: token + config-hash invariants
 just test docker                # shell: Docker container scenarios
 just test packaging             # release build + archive smoke
 just test docker-full           # Docker build, PUID, multiarch, CLI/default-command smokes
-just test service               # local service-smoke wrapper
 just test PATTERN               # passes through to cargo test PATTERN
 just static-checks              # fmt, clippy, docs, dependency policy, lint, contracts, typos
 just gate                       # static checks + offline behavior tests
 just release-smoke              # fast offline release regression smoke
-just release-local              # authorized local release provider/host prerequisites
+just release-local              # authorized local release provider prerequisites
 just full-test                  # optional combined battery with logs, live skips, metrics
 ```
 
@@ -214,11 +218,11 @@ wall-clock threshold and does not claim RSS or C++ toolkit allocation coverage.
 Streaming fingerprint checks and markers across the copy-buffer boundary, hole,
 and tail independently verify retained media ranges. A stale approved source
 must preserve the changed source and leave no temporary metadata file.
-`run_pending_heif_metadata_limit_retains_debt_then_recovers_across_reopens`
-checks that a sparse 9 MiB native Exif operation refusal cannot complete an empty metadata
-plan. Two reopened failures preserve retry debt, checksums, hashes and media;
-a changed source stays held until explicit download admission, then recovery
-and two quiet reopens preserve the accepted source and leave no temporary file.
+A metadata-limit refusal is classified by `classify_heif_metadata_limit` and
+its unit test. No sync-level test currently checks that such a refusal keeps
+the copy's metadata owed across reopens; the test that did was removed with
+the previous engine in #1141 ([#1048](https://github.com/rhoopr/kei/issues/1048)
+tracks a replacement).
 `heif_valid_avif_` derives independently encoded AV1 data and properties from the
 public libavif fixture, moves the coded item into `idat` with construction method
 1, and adds 1 MiB/16 MiB sparse `idat` or opaque storage. These valid large-`meta`
@@ -265,10 +269,8 @@ A first sync lists the whole library whatever the date bounds: about six minutes
 
 General live tests read the selectors in `tests/data/live-selection.toml`: albums `none`, unfiled enabled and the primary library. Rust `tests/common/live_selection.rs` and shell `tests/shell/lib.sh` add `[filters].skip_created_before` from `KEI_LIVE_SKIP_CREATED_BEFORE` to each generated config. Set optional `KEI_LIVE_SKIP_CREATED_AFTER` to an inclusive fixed upper capture date when the approved fixture is a closed interval. Missing upper dates retain lower-bound-only selection; empty, malformed or inverted dates fail before live authentication. Rust scenarios may narrow the configured interval but cannot widen it. Both bounds reach shell, cross-zone and release-binary sync configs. No named album, filename or media format is required. The listing step is also the preflight: a filename-only run against a copy of the listed state reports the eligible count and fails on an empty selection without downloading media. It uses isolated config/state paths and can reuse or refresh cached authentication.
 
-Exact content checks use the [bundled corpus](data/README.md). The
-[migration map](data/live-migration.md) names each deterministic replacement
-and the live responsibilities that remain. The separate cross-zone scenario
-still needs its explicit opt-in fixture.
+Exact content checks use the [bundled corpus](data/README.md). The separate
+cross-zone scenario still needs its explicit opt-in fixture.
 
 ## Portability
 
@@ -283,13 +285,12 @@ details are baked into test code.
 | `KEI_LIVE_SKIP_CREATED_BEFORE` | required for live sync fixtures | Explicit fixed `YYYY-MM-DD` lower capture-date bound, written as `[filters].skip_created_before`; no rolling or count fallback |
 | `KEI_LIVE_SKIP_CREATED_AFTER` | unset | Optional inclusive fixed `YYYY-MM-DD` upper capture-date bound, written as `[filters].skip_created_after`; must not precede the lower date |
 | `KEI_DOCKER_IMAGE` | `kei:latest` | Docker image under test |
-| `CARGO_TARGET_DIR` | `./target` | Cargo build directory. Full-test packaging, shell, live, service, and metrics phases use release artifacts from this directory. |
+| `CARGO_TARGET_DIR` | `./target` | Cargo build directory. Full-test packaging, shell, live, and metrics phases use release artifacts from this directory. |
 | `KEI_FULL_TEST_TMPDIR` | `/tmp/codex/kei/full-test/tmp` | Temporary directory for full-test child processes and shell-suite scratch data. |
 | `KEI_TEST_SCRATCH_DIR` | `/tmp/codex/kei/shell-tests-$USER` | Base dir for standalone shell-suite scratch; `just full-test` overrides this to `$KEI_FULL_TEST_TMPDIR/shell` or `/tmp/codex/kei/full-test/tmp/shell` |
 | `KEI_IMPORT_FIXTURE_DIR` | `/tmp/codex/kei/import-fixture` | Parent directory for isolated import fixture runs retained for failure inspection |
 | `KEI_FULL_TEST_CROSS_ZONE_ALBUM` | unset | Optional full-test album fixture for cross-zone hydration. The album must include at least one asset from a non-primary source zone. |
 | `KEI_FULL_TEST_CROSS_ZONE_MIN_FILES` | `1` | Minimum non-primary downloaded asset rows required when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set. |
-| `KEI_FULL_TEST_REAL_SERVICE` | unset | Set to `1` to let `just full-test` install, start, status-check, and uninstall a real Linux user systemd service |
 | `KEI_FULL_TEST_EXPECT_VERSION` | unset | Optional exact Cargo package version expected by the release-archive smoke |
 
 `just test live` uses the shared bounded selection. Cookie dir falls through
@@ -389,40 +390,23 @@ happens:
   release-binary check for accounts with a prepared cross-zone album fixture.
   It selects the named album with `libraries = ["all"]` and fails unless the
   sync records at least one saved copy from a non-primary source zone.
-- **`service-smoke` workflow** - per-platform CI smoke for `kei install`
-  / `kei uninstall`. Builds the release binary on
-  `ubuntu-latest`/`macos-latest`/`windows-latest`, runs `kei install
-  --dry-run` to print the platform artifact (systemd unit, launchd
-  plist, or Windows SCM preview) without writing files or invoking the
-  service manager, validates the artifact or no-op contract with
-  platform-native checks (`systemd-analyze verify`, `plutil -lint`, or
-  `Get-Service`), then runs `kei uninstall` against a clean host.
-  Catches renderer, dry-run, and default install regressions; doesn't
-  exercise the actual service-manager handoff.
 
 ## Service testing contract
 
-Automated coverage:
+kei no longer installs or queries services; supervisors own that (see
+[background sync](../docs/background-sync.md)). Automated coverage:
 
-- CLI parse/help for `kei install`, `kei uninstall`, and `kei service`.
-- Pure systemd, launchd, Windows SCM renderers and status formatters.
-- `kei install --dry-run` prints the service artifact and writes nothing.
-- Linux/macOS/Windows smoke validates dry-run output syntax and clean
-  uninstall behavior.
+- `tests/service_cli.rs`: `kei install`, `kei uninstall` and
+  `kei service status`, with any of their old flags, are refused with exit
+  status 2 and a pointer to the background-sync guide, before any config,
+  state or log file is created. `kei service run --help` keeps the runtime
+  sync flags, `kei status` prints no `Service:` line, and a
+  `[watch].pid_file` setting stops `kei service run` before it starts.
+- `src/cli.rs` unit tests: the same refusals through `parse_cli_with_sources`,
+  unrelated unknown subcommands keep clap's message, and
+  `kei service run --config` still parses.
 - Docker packaging defaults to `kei service run` so containers keep the
   24-hour watch fallback when `[watch].interval` is unset.
 
-Manual real-install coverage:
-
-- `systemctl enable --now` and systemd restart behavior.
-- `launchctl bootstrap` / `bootout` against a live GUI domain.
-- Windows SCM `CreateServiceW`, account password handoff, and service
-  control dispatcher startup.
-- Boot/reboot persistence and a real long-running sync against the
-  bounded primary-library selection.
-
-`just full-test` can run the Linux user-service lifecycle with
-`KEI_FULL_TEST_REAL_SERVICE=1`. It refuses to run if `kei.service` already
-exists, and it uninstalls the service before returning. The installer may
-temporarily enable user linger; uninstall restores the prior linger state when
-that state was recorded during install.
+The unit, plist and Task Scheduler examples in the guide are documentation.
+No test starts them under a real service manager.

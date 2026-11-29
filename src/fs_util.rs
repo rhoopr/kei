@@ -817,7 +817,11 @@ pub(crate) async fn log_remove_async(path: &Path) {
 pub(crate) fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let parent = path.parent().unwrap_or(Path::new("."));
+        // A bare relative name's parent is the current folder.
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let dir = std::fs::File::open(parent)?;
         dir.sync_all()
     }
@@ -857,6 +861,312 @@ pub(crate) async fn fsync_parent_dir_async_best_effort(path: &Path) {
             "parent-dir fsync task panicked; durability of rename not guaranteed"
         ),
     }
+}
+
+/// Create `path` and any missing parents below `root`, which must already
+/// exist: a missing `root`, such as an unmounted download folder, is an
+/// error and nothing is created. With `device`, `root` must also still be
+/// on that filesystem, so nothing is created in the empty mount point an
+/// unmounted drive leaves behind.
+///
+/// A folder this call creates always has its parent synced. A folder that
+/// already existed has its parent synced once per process, since another
+/// download may have created it a moment earlier without syncing yet, or
+/// an earlier sync may have failed. A failed sync is returned and tried
+/// again by the next call. The parent sync follows [`fsync_parent_dir`],
+/// so it is Unix-only.
+pub(crate) fn create_dir_below(
+    root: &Path,
+    path: &Path,
+    device: Option<u64>,
+) -> std::io::Result<()> {
+    if device.is_some() && device_id(root) != device {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "the folder {} is no longer on the same filesystem",
+                root.display()
+            ),
+        ));
+    }
+    create_dir_below_with(root, path, durable_folders(), &mut fsync_parent_dir)
+}
+
+/// Async wrapper around [`create_dir_below`] on the blocking pool.
+pub(crate) async fn create_dir_below_async(
+    root: &Path,
+    path: &Path,
+    device: Option<u64>,
+) -> std::io::Result<()> {
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || create_dir_below(&root, &path, device))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// [`create_dir_below`] from the nearest folder of `path` that exists. A
+/// relative `path` is taken from the current folder.
+pub(crate) async fn create_dir_all_durable_async(path: &Path) -> std::io::Result<()> {
+    let path = std::path::absolute(path)?;
+    tokio::task::spawn_blocking(move || create_dir_all_durable(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn create_dir_all_durable(path: &Path) -> std::io::Result<()> {
+    let root = path
+        .ancestors()
+        .find(|ancestor| ancestor.is_dir())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no part of {} exists", path.display()),
+            )
+        })?;
+    create_dir_below(root, path, None)
+}
+
+/// The id of the filesystem holding `path` (`st_dev`), on Unix. `None`
+/// where it cannot be read, and always on Windows.
+pub(crate) fn device_id(path: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(device) = test_devices()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(path)
+    {
+        return Some(*device);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|meta| meta.dev())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Test seam: report `device` as the filesystem of `path`, as if another
+/// filesystem were mounted there, or remove the override with `None`.
+#[cfg(test)]
+pub(crate) fn set_test_device(path: &Path, device: Option<u64>) {
+    let mut devices = test_devices()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match device {
+        Some(device) => devices.insert(path.to_path_buf(), device),
+        None => devices.remove(path),
+    };
+}
+
+#[cfg(test)]
+fn test_devices() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, u64>> {
+    static DEVICES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>> =
+        std::sync::OnceLock::new();
+    DEVICES.get_or_init(std::sync::Mutex::default)
+}
+
+/// Folders that existed and whose entry in their parent this process has
+/// synced.
+fn durable_folders() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
+    static FOLDERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    FOLDERS.get_or_init(std::sync::Mutex::default)
+}
+
+fn create_dir_below_with(
+    root: &Path,
+    path: &Path,
+    synced: &std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+    sync_parent: &mut impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if !root.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("the folder {} is missing", root.display()),
+        ));
+    }
+    let relative = path.strip_prefix(root).map_err(|_outside| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is outside {}", path.display(), root.display()),
+        )
+    })?;
+    let known = |folder: &Path| {
+        synced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(folder)
+    };
+    let mut folder = root.to_path_buf();
+    for part in relative.components() {
+        folder.push(part);
+        let created = match std::fs::create_dir(&folder) {
+            Ok(()) => true,
+            // It existed, or another download created it a moment ago.
+            Err(_) if folder.is_dir() => false,
+            Err(error) => return Err(error),
+        };
+        // A folder made here is always synced, even one the cache knows
+        // from before it was removed.
+        if created || !known(&folder) {
+            sync_parent(&folder)?;
+            synced
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(folder.clone());
+        }
+    }
+    Ok(())
+}
+
+/// The filesystem type of `path` when it is a network or FUSE filesystem,
+/// such as `nfs4`, `cifs` or `smbfs`. `None` for a local filesystem, or when
+/// the type cannot be read. Linux reads `/proc/self/mountinfo` and macOS
+/// `statfs`. Windows recognizes only a UNC path (`\\server\share`), not a
+/// mapped network drive.
+pub(crate) fn network_filesystem(path: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (fstype, _read_only) = linux_mount(path)?;
+        let network = matches!(filesystem_family(&fstype), "nfs" | "smb" | "fuse")
+            || matches!(
+                fstype.as_str(),
+                "9p" | "virtiofs"
+                    | "ceph"
+                    | "glusterfs"
+                    | "lustre"
+                    | "afs"
+                    | "ocfs2"
+                    | "gfs2"
+                    | "gpfs"
+                    | "beegfs"
+                    | "davfs"
+                    | "ncpfs"
+                    | "coda"
+                    | "smbfs"
+            );
+        network.then_some(fstype)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let fstype = macos_filesystem_type(path)?;
+        let network = matches!(
+            fstype.as_str(),
+            "nfs" | "smbfs" | "afpfs" | "webdav" | "ftp" | "cifs" | "9p" | "virtiofs"
+        ) || fstype.contains("fuse");
+        network.then_some(fstype)
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        match path.components().next() {
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) =>
+            {
+                Some("a network share (UNC path)".to_owned())
+            }
+            _ => None,
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// The type and read-only flag of the mount holding `path`, from
+/// `/proc/self/mountinfo`. The longest matching mount point wins, and a
+/// later line wins a tie, since a later mount covers an earlier one.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_mount(path: &Path) -> Option<(String, bool)> {
+    use std::io::Read;
+    const LIMIT: usize = 256 * 1024;
+    let mut text = String::new();
+    std::fs::File::open("/proc/self/mountinfo")
+        .ok()?
+        .take(LIMIT as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    // A cut-off table could name the wrong mount.
+    if text.len() > LIMIT {
+        return None;
+    }
+    linux_mount_in(&text, path)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_mount_in(mountinfo: &str, path: &Path) -> Option<(String, bool)> {
+    let mut found = None;
+    let mut longest = 0;
+    for line in mountinfo.lines() {
+        let Some((left, right)) = line.split_once(" - ") else {
+            continue;
+        };
+        let columns: Vec<_> = left.split_whitespace().collect();
+        let Some(mount) = columns.get(4) else {
+            continue;
+        };
+        let mount = mount
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\134", "\\");
+        if !path.starts_with(&mount) || mount.len() < longest {
+            continue;
+        }
+        longest = mount.len();
+        let fstype = right.split_whitespace().next().unwrap_or_default();
+        let read_only = columns
+            .get(5)
+            .is_some_and(|options| options.split(',').any(|option| option == "ro"));
+        found = Some((fstype.to_owned(), read_only));
+    }
+    found
+}
+
+/// A coarse family for a Linux filesystem type, as support exports report it.
+#[cfg(target_os = "linux")]
+pub(crate) fn filesystem_family(fstype: &str) -> &'static str {
+    match fstype {
+        "ext4" | "ext3" | "ext2" => "ext",
+        "btrfs" => "btrfs",
+        "xfs" => "xfs",
+        "zfs" => "zfs",
+        "nfs" | "nfs4" => "nfs",
+        "cifs" | "smb3" => "smb",
+        "fuse" | "fuseblk" => "fuse",
+        other if other.starts_with("fuse.") => "fuse",
+        "overlay" => "overlay",
+        "tmpfs" => "memory",
+        _ => "other",
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_filesystem_type(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: libc::statfs holds only integers and fixed-size char arrays,
+    // for which the all-zero bit pattern is valid.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c_path is a valid NUL-terminated C string that outlives the
+    // call, and stat is a valid, writable statfs that the call fills and
+    // does not retain.
+    if unsafe { libc::statfs(c_path.as_ptr(), &raw mut stat) } != 0 {
+        return None;
+    }
+    // The name ends at the first NUL, or at the array's end if it has none.
+    let name: Vec<u8> = stat
+        .f_fstypename
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| u8::from_ne_bytes(c.to_ne_bytes()))
+        .collect();
+    Some(String::from_utf8_lossy(&name).into_owned())
 }
 
 /// Install `src` at `dst` atomically.
@@ -947,6 +1257,195 @@ where
 mod tests {
     use super::*;
     use std::io;
+
+    fn recording(synced: &mut Vec<PathBuf>) -> impl FnMut(&Path) -> std::io::Result<()> + '_ {
+        |path| {
+            synced.push(path.to_path_buf());
+            fsync_parent_dir(path)
+        }
+    }
+
+    #[test]
+    fn new_folders_are_synced_into_their_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        std::fs::create_dir_all(photos.join("Trip")).unwrap();
+        let target = photos.join("Trip/2024/June");
+        let known = std::sync::Mutex::default();
+        let mut synced = Vec::new();
+        create_dir_below_with(&photos, &target, &known, &mut recording(&mut synced)).unwrap();
+        assert!(target.is_dir());
+        // Every folder below the root has its entry synced once, top down,
+        // including `Trip`, which existed but was not synced yet.
+        assert_eq!(
+            synced,
+            [
+                photos.join("Trip"),
+                photos.join("Trip/2024"),
+                target.clone()
+            ]
+        );
+
+        synced.clear();
+        create_dir_below_with(&photos, &target, &known, &mut recording(&mut synced)).unwrap();
+        assert!(
+            synced.is_empty(),
+            "folders already synced are not synced again"
+        );
+        create_dir_below(&photos, &photos.join("a/b"), None).unwrap();
+        assert!(photos.join("a/b").is_dir());
+    }
+
+    /// A folder another download just created, before that download synced
+    /// it, is synced by the next caller too.
+    #[test]
+    fn a_folder_created_by_another_download_is_synced_anyway() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("Trip")).unwrap();
+        let known = std::sync::Mutex::default();
+        let mut synced = Vec::new();
+        create_dir_below_with(
+            root.path(),
+            &root.path().join("Trip"),
+            &known,
+            &mut recording(&mut synced),
+        )
+        .unwrap();
+        assert_eq!(synced, [root.path().join("Trip")]);
+    }
+
+    #[test]
+    fn a_failed_folder_sync_is_returned_and_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("a/b");
+        let known = std::sync::Mutex::default();
+        let error = create_dir_below_with(root.path(), &target, &known, &mut |_path| {
+            Err(io::Error::other("sync failed"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "sync failed");
+        assert!(root.path().join("a").is_dir() && !target.exists());
+        // The next call syncs the folder whose sync failed.
+        let mut synced = Vec::new();
+        create_dir_below_with(root.path(), &target, &known, &mut recording(&mut synced)).unwrap();
+        assert_eq!(synced, [root.path().join("a"), target]);
+        // A file in the way is an error, as with create_dir_all.
+        std::fs::write(root.path().join("file"), b"x").unwrap();
+        assert!(create_dir_below(root.path(), &root.path().join("file/sub"), None).is_err());
+    }
+
+    #[test]
+    fn nothing_is_created_under_a_missing_root() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        let error = create_dir_below(&photos, &photos.join("Trip"), None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!photos.exists(), "the missing root is not created");
+    }
+
+    /// A folder removed and created again in a long watch run is synced
+    /// again, though the cache knows its path.
+    #[test]
+    fn a_folder_created_again_is_synced_again() {
+        let root = tempfile::tempdir().unwrap();
+        let trip = root.path().join("Trip");
+        let known = std::sync::Mutex::default();
+        let mut synced = Vec::new();
+        create_dir_below_with(root.path(), &trip, &known, &mut recording(&mut synced)).unwrap();
+        std::fs::remove_dir(&trip).unwrap();
+        create_dir_below_with(root.path(), &trip, &known, &mut recording(&mut synced)).unwrap();
+        assert_eq!(synced, [trip.clone(), trip]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_created_once_the_root_is_on_another_filesystem() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        let device = device_id(&photos);
+        create_dir_below(&photos, &photos.join("Trip"), device).unwrap();
+        // The drive is unmounted: the empty mount point is on another one.
+        set_test_device(&photos, Some(device.unwrap_or(0) + 1));
+        let error = create_dir_below(&photos, &photos.join("2024"), device).unwrap_err();
+        set_test_device(&photos, None);
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!photos.join("2024").exists());
+    }
+
+    #[test]
+    fn a_bare_relative_name_syncs_the_current_folder() {
+        fsync_parent_dir(Path::new("Cargo.toml")).unwrap();
+    }
+
+    /// `--directory photos` names a folder in the current folder.
+    #[tokio::test]
+    async fn a_bare_relative_new_folder_is_created_in_the_current_folder() {
+        let name = format!("kei-relative-folder-test-{}", std::process::id());
+        let created = create_dir_all_durable_async(Path::new(&name)).await;
+        let exists = Path::new(&name).is_dir();
+        let _ = std::fs::remove_dir(&name);
+        created.unwrap();
+        assert!(exists);
+    }
+
+    #[tokio::test]
+    async fn a_new_folder_is_created_from_its_nearest_existing_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("nas/photos");
+        create_dir_all_durable_async(&photos).await.unwrap();
+        assert!(photos.is_dir());
+        create_dir_all_durable_async(&photos).await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_longest_mount_names_a_paths_filesystem() {
+        let mountinfo = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+40 22 0:45 / /mnt/nas rw,relatime shared:2 - nfs4 server:/export rw
+41 22 0:46 / /mnt/smb ro,relatime shared:3 - cifs //server/share ro
+42 22 0:47 / /mnt/my\\040pool rw - fuse.mergerfs pool rw
+";
+        let find = |path: &str| linux_mount_in(mountinfo, Path::new(path));
+        assert_eq!(find("/home/me/.config/kei"), Some(("ext4".into(), false)));
+        assert_eq!(find("/mnt/nas/kei"), Some(("nfs4".into(), false)));
+        assert_eq!(find("/mnt/smb"), Some(("cifs".into(), true)));
+        assert_eq!(
+            find("/mnt/my pool/kei"),
+            Some(("fuse.mergerfs".into(), false))
+        );
+        assert_eq!(find("/mnt/nasty"), Some(("ext4".into(), false)));
+        for (fstype, family) in [
+            ("ext4", "ext"),
+            ("nfs4", "nfs"),
+            ("cifs", "smb"),
+            ("smb3", "smb"),
+            ("fuse.sshfs", "fuse"),
+            ("fuse.mergerfs", "fuse"),
+            ("fuseblk", "fuse"),
+            ("tmpfs", "memory"),
+            ("vfat", "other"),
+        ] {
+            assert_eq!(filesystem_family(fstype), family, "{fstype}");
+        }
+    }
+
+    #[test]
+    fn a_local_temp_folder_is_not_a_network_filesystem() {
+        // CI runners keep temp folders on local disks.
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        assert_eq!(network_filesystem(&canonical), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_unc_path_is_a_network_share() {
+        assert!(network_filesystem(Path::new(r"\\server\share\kei")).is_some());
+        assert!(network_filesystem(Path::new(r"\\?\UNC\server\share\kei")).is_some());
+        assert_eq!(network_filesystem(Path::new(r"C:\Users\me\kei")), None);
+    }
 
     #[test]
     fn confined_path_creates_missing_nested_parents() {

@@ -18,14 +18,14 @@ The Linux sidecar receipt regression uses a one-byte shared mapping of its priva
 | `src/lib.rs::available_disk_space` (Unix) | `std::mem::zeroed::<libc::statvfs>()` in `available_disk_space`. | Creates an output buffer for `statvfs`. The struct is integer fields on supported Unix targets, and the following syscall overwrites it on success. | Removable. `fs4` is already a direct dependency and exposes safe `fs4::available_space(path)`, which would remove both this initialization and the raw `statvfs` call below. |
 | `src/lib.rs::available_disk_space` (Unix) | `libc::statvfs(c_path.as_ptr(), &raw mut stat)` in `available_disk_space`. | Reads filesystem free-space data through a NUL-terminated path and a valid output pointer that outlives the call. | Removable with the same `fs4::available_space(path).ok()` rewrite as `src/lib.rs::available_disk_space` (Unix). |
 | `src/lib.rs::available_disk_space` (Windows) | `GetDiskFreeSpaceExW(...)` in `available_disk_space`. | Reads filesystem free-space data through a NUL-terminated UTF-16 path and a valid output pointer. The API permits null pointers for the unused totals. | Removable with the same `fs4::available_space(path).ok()` rewrite. |
-| `src/lib.rs::pid_is_alive` | `libc::kill(pid, 0)` in `pid_is_alive`. | Uses POSIX signal `0` as a process-existence probe. It does not deliver a signal; `EPERM` is treated as alive. | No safe `std` equivalent. A direct `rustix` process dependency can replace it with `test_kill_process`, preserving the `PERM` means alive case. The existing unsafe block is small and well-contained. |
 | `src/lib.rs::main_inner` | `std::env::remove_var("ICLOUD_PASSWORD")` in `main_inner`. | Scrubs the password environment variable before the Tokio runtime creates worker threads. This is the narrow window where process environment mutation is safe under Rust's current rules. | Hard to remove while preserving the scrub. Safe `std` has no thread-safe process-env mutation API. Options are to stop scrubbing, move all work into a child process launched with a cleaned environment, or keep a tiny documented unsafe wrapper at startup. |
 | `src/download/file/platform.rs::renameat2_blocking` | `libc::syscall(SYS_renameat2, ...)` with `RENAME_NOREPLACE` or `RENAME_EXCHANGE`. | Promotes a verified `.part` file without overwrite, or atomically exchanges it with an explicitly authorized truncated file or a preservation-backed owned primary slot. The paths are owned `CString`s and no Rust references are retained by the kernel. | No safe `std` equivalent for either Linux rename mode. A direct `rustix` fs dependency can replace this with `renameat_with` and matching flags. Do not rewrite either path as an existence check followed by `rename`; that would reintroduce a race. |
 | `src/download/file/platform.rs::rename_exchange_blocking` (macOS) | `libc::renamex_np(..., RENAME_SWAP)` in `rename_exchange_blocking`. | Atomically exchanges a verified `.part` file with the exact file approved by truncated-repair planning or the preservation-backed layout owner. Both paths are owned `CString`s and remain valid for the call. | No safe `std` equivalent for an atomic path exchange. A direct safe wrapper could move the FFI out of kei. A sequence of ordinary renames would add a crash window. |
 | `src/fs_util.rs::move_file_no_replace_blocking` (Windows) | Windows `MoveFileExW(..., MOVEFILE_WRITE_THROUGH)` in `move_file_no_replace_blocking`. | Promotes media staging files and private migration-backup directories without replacement or cross-volume copy fallback. The lossless UTF-16 paths are absolute, NUL-terminated and live for the call, with extended drive or UNC namespaces for ordinary paths. | Not cleanly removable with `std` while preserving native write-through behavior. This is the Windows publication contract, not a claim of POSIX directory-fsync equivalence or physical power-loss survival. |
+| `src/fs_util.rs::macos_filesystem_type` (macOS) | `std::mem::zeroed::<libc::statfs>()` in `macos_filesystem_type`. | Creates an output buffer for `statfs`. The struct holds integers and fixed-size `c_char` arrays, for which all zeros is valid, and the following call overwrites it on success. | No safe `std` equivalent for the filesystem type name. A direct `rustix` fs dependency could replace both calls with `rustix::fs::statfs`, which returns the struct safely; `nix::sys::statfs` is another option. Dropping it would only drop the startup warning for a data directory on a network filesystem. |
+| `src/fs_util.rs::macos_filesystem_type` (macOS) | `libc::statfs(c_path.as_ptr(), &raw mut stat)` in `macos_filesystem_type`. | Reads the mount's `f_fstypename` through a NUL-terminated path and a valid output pointer that outlives the call. The name is read only up to its first NUL and never past the array. | Removable with the same `rustix::fs::statfs` rewrite. |
 | `src/download/file/platform.rs::replace_file_with_backup_blocking` (Windows) | Windows `ReplaceFileW(..., REPLACEFILE_WRITE_THROUGH)` in `replace_file_with_backup_blocking`. | Atomically replaces an explicitly authorized truncated file and moves its old bytes to a distinct backup path for post-exchange verification or restoration. Every lossless UTF-16 path is absolute, NUL-terminated and valid for the call, with extended drive or UNC namespaces for ordinary paths. | No safe `std` equivalent provides atomic replacement with a backup. A safe Windows wrapper could move the FFI out of kei, but ordinary remove and rename calls would weaken crash and race safety. |
 | `src/download/metadata.rs::exif_datetime_to_iso` | `String::as_bytes_mut()` in `exif_datetime_to_iso`. | Mutates three delimiter bytes in an owned `String`. The length and delimiter checks prove the byte positions exist, and the replacement bytes are ASCII, so UTF-8 stays valid. | Removable. Build a `Vec<u8>` from `s.as_bytes()`, mutate the vector with safe indexing after the same length checks, and convert with `String::from_utf8`. A formatting-based rewrite would also work. |
-| `src/service/env.rs::effective_uid` | `libc::geteuid()` in `effective_uid`. | Centralizes effective-UID lookup for Unix service backends. `geteuid` is stateless and has no pointer or aliasing preconditions. | Removable by adding a direct safe wrapper dependency, for example `rustix::process::geteuid` or `nix::unistd::geteuid`. This is a good cleanup target because tests duplicate this same unsafe call. |
 
 ## Reconciliation leaf checks
 
@@ -81,32 +81,6 @@ The easiest local removals are:
 - The replacement recovery test launcher installs a seccomp filter in its
   child process before exec. The filter lives through `prctl`, rejects only
   flagged `renameat2` calls, and leaves the parent process unchanged.
-
-
-## Disposable Linux late-I/O qualification fixture
-
-`tests/fixtures/late_io_fixture.c` interposes `write`, `fdatasync` and `fsync`
-only inside an exclusive disposable test child. It is compiled locally and
-passed through that child's `LD_PRELOAD`; production executables do not load it.
-`pthread_once` resolves matching libc forwarding signatures before concurrent
-calls. `fstat` and bounded `/proc/self/fd` reads restrict injected failures to
-regular `.part` files beneath the immutable child-owned root, or the existing
-`.kei-reconcile-*.kei-tmp` copy files for the reconciliation file-sync case.
-Directory cases restrict failures to child-owned paths; strict reconciliation
-matches the recorded target parent only after target bytes exist, and strict
-replacement matches the sidecar parent only after a synced journal commit marker.
-Successful prefix writes precede injected write errors. Atomically renamed audit
-markers contain only operation, errno and byte progress. A monotonic ten-second
-child-local rendezvous holds EIO writes until transport shutdown/cancellation;
-polling waits do not claim physical storage timing or durability. The existing
-Rust test-only terminal selector forces the journal fallback without constructing
-a sync error; the preload fixture supplies the actual syscall error.
-
-The fixture never changes a running host service or fault setting. Its parent
-runs one child per case and checks the actual syscall marker plus filesystem
-and reopened SQLite outcomes. Environment variables are supplied to the child
-without mutating the multithreaded parent's environment. No production Rust
-unsafe block or stronger power-loss/storage promise is introduced.
 
 ## Test-only allocation high-water regression
 

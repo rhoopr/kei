@@ -93,7 +93,33 @@ A failed download stays owed. It is retried on each of the next three cycles, th
 
 While iCloud reports that a library is still indexing, it is listed and downloaded anyway, but queried smart folders such as Screenshots wait and the library is listed once more from the start after indexing stops. Until that listing finishes, the cycle is reported incomplete. A library whose indexing state iCloud reports as failed or missing is logged with a warning and otherwise synced normally.
 
+`kei status` says which unfinished copies kei retries on its own (owed and failed) and which need you (locally modified). With a metadata output enabled, it also lists metadata writes still owed, which the next sync retries, and writes the writer refused for a file's layout, which kei tries again only after the file, its iCloud values, the settings or kei change. Metadata never makes the backup incomplete. Under the backup record, `Scope:` says whether the selection covers the whole library or only part of it, and why: named albums, album exclusions, `unfiled = false`, selected smart folders, `exclude` entries, a date range, the personal library or a library kei synced before no longer being selected, or a Shared Library that is not selected with the number of photos moved to it. kei learns of a Shared Library it never synced only from photos moved into it, so an exclusion that matches no library kei knows changes nothing. Owed metadata counts only copies in the selected libraries that the metadata pass visits. Without a config file, `kei status` cannot see the selection and says the scope is unknown.
+
+`kei verify` checks saved, carried-over and locally modified copies. `--checksums` compares each file with the SHA-256 kei recorded when it saved the file, not with iCloud. Locally modified copies are counted on their own line and never fail the check; copies the selection no longer wants are labelled and their files kept.
+
 When reporting a problem, include `kei --version`, the Docker image ID if you use one, `kei status`, health output and the warnings from one cycle. Redact account details and local paths. Do not upload the state database, session files or raw provider responses.
+
+## Check a run's result
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The cycle ran and is healthy. Owed copies may remain; `backup` in the report says whether the backup is complete. A requested stop in watch mode or `kei service run` also exits 0. |
+| 1 | kei could not run the cycle: a config, state or startup problem, a download folder that [looks unmounted or emptied](storage.md#an-unmounted-or-emptied-download-folder), or a name in `[filters].albums` that matches no album. |
+| 2 | The command line was not valid. |
+| 3 | Authentication failed or needs a two-factor code. |
+| 4 | Apple refused the account in a way that needs you, such as a locked account. |
+| 5 | The cycle ran, but some copies failed or a library could not be read. Saved progress is kept and the next run continues from it. |
+| 130, 143, 129 | A one-shot run was stopped by SIGINT, SIGTERM or SIGHUP (128 plus the signal number). A second signal forces an exit with 130. |
+
+### Report and notifications
+
+With `[report].json` set, each cycle writes the report (schema version 6). `status` is the cycle's outcome: `success`, `partial_failure` or `interrupted`. `backup` is `complete` or `incomplete`. It is complete when the cycle ran to the end, every library finished its listing and is not waiting on iCloud's index, and no copy is owed or failed. `backup_reasons` lists what is left, each with a count: `owed` and `failed` count copies, `listing_unfinished` and `indexing` count libraries, and `interrupted` is 1. `scope` is `whole_library` or `partial`, and `scope_reasons` names each reason, from `named_albums`, `album_exclusions`, `unfiled_off`, `smart_folders`, `excludes`, `date_range`, `library_not_selected` and `unselected_shared_library` (with `photos`). With a metadata output enabled, `metadata` holds `owed` and `refused` counts. `needs_you` counts [copies kept until you act](#copies-that-need-you), as `not_written_by_kei` and `read_only`. The `Backup status` line in the sync log carries the same `backup`, reasons and scope.
+
+The notification script receives `KEI_EVENT`, `KEI_MESSAGE` and `KEI_ICLOUD_USERNAME`. After a cycle it also receives `KEI_ASSETS_SEEN`, `KEI_DOWNLOADED`, `KEI_FAILED`, `KEI_BYTES_DOWNLOADED`, `KEI_EXIF_FAILURES`, `KEI_ELAPSED_SECS`, `KEI_INTERRUPTED`, `KEI_BACKUP` (`complete` or `incomplete`) and `KEI_BACKUP_REASONS` (such as `owed=3,failed=1`, empty when complete), and `KEI_REPORT_JSON` when `[report].json` is set.
+
+Prometheus metrics in watch mode count copies in `kei_db_assets_total` and `kei_db_assets_size_bytes` with `status` set to `saved`, `owed`, `failed`, `locally_modified` or `needs_you` (copies kept from a new version until you act).
 
 ## Retired maintenance
 
@@ -103,5 +129,5 @@ The v0.30 sync engine does not keep the earlier engine's provider inbox, checkpo
 - `kei doctor --missing-reference-inventory` refuses.
 - `[download].legacy_preservation_allow_hardlinks` is refused. Remove it from your config.
 - `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule instead.
-- The `unattributed_legacy_assets` and `unattributed_legacy_pending` fields stay in health and report output for compatibility and are always zero. `asset_delta_hydration_incomplete` holds and sparse-identity retry schedules no longer exist; a photo whose details iCloud has not sent yet stays owed until it does.
+- The `unattributed_legacy_assets` and `unattributed_legacy_pending` fields are no longer written to health output. `asset_delta_hydration_incomplete` holds and sparse-identity retry schedules no longer exist; a photo whose details iCloud has not sent yet stays owed until it does.
 - `--retry-failed` is rejected; ordinary sync retries unfinished work.
