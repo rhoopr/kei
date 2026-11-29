@@ -215,7 +215,13 @@ async fn publish(
             .list_files(&[super::state::FileState::Failed])
             .await
             .unwrap_or_default();
-        let needs_you = state.held_copies().await.unwrap_or_default();
+        let needs_you = match state.held_copies().await {
+            Ok(held) => Some(held),
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "Could not count the copies that need you for the report");
+                None
+            }
+        };
         write_report(config, path, &stats, status, &failed, needs_you).await;
     }
     run.notifier.notify(
@@ -295,7 +301,7 @@ async fn write_report(
     stats: &crate::sync_stats::SyncStats,
     status: &str,
     failed: &[super::state::ListedFile],
-    needs_you: super::state::HeldCopies,
+    needs_you: Option<super::state::HeldCopies>,
 ) {
     let shown = failed.len().min(crate::report::FAILED_ASSETS_CAP);
     let document = crate::report::SyncReport {
@@ -342,7 +348,15 @@ pub(crate) async fn maybe_write_offline_fake_report(config: &Config) -> anyhow::
         elapsed_secs: 0.125,
         ..crate::sync_stats::SyncStats::default()
     };
-    write_report(config, path, &stats, "success", &[], Default::default()).await;
+    write_report(
+        config,
+        path,
+        &stats,
+        "success",
+        &[],
+        Some(Default::default()),
+    )
+    .await;
     crate::support::complete(&stats, "success");
     anyhow::ensure!(
         path.is_file(),
@@ -437,6 +451,7 @@ fn log_report(report: &CycleReport) {
             adopted = zone.drain.adopted,
             failed = zone.drain.failed,
             locally_modified = zone.drain.modified,
+            needs_you = zone.drain.held,
             "Library synced"
         );
         if zone.plan.undated > 0 {
@@ -461,6 +476,7 @@ fn log_report(report: &CycleReport) {
                 written = m.written,
                 unchanged = m.unchanged,
                 locally_modified = m.modified,
+                needs_you = m.held,
                 failed = m.failed,
                 "Metadata updated"
             );
@@ -498,6 +514,7 @@ fn log_report(report: &CycleReport) {
         owed = c.pending,
         failed = c.failed,
         locally_modified = c.modified,
+        needs_you = c.needs_you,
         complete = report.complete(),
         "Backup status"
     );

@@ -70,6 +70,9 @@ pub(crate) enum FetchError {
     Expired,
     #[error("interrupted")]
     Interrupted,
+    /// The copy to replace became read-only while it downloaded; it is kept.
+    #[error("the copy is read-only")]
+    ReadOnly,
     #[error(transparent)]
     Failed(anyhow::Error),
 }
@@ -141,6 +144,13 @@ pub(crate) async fn fetch(
         .map_err(FetchError::Failed)?;
     let sha256 = hex(&fingerprint.sha256);
     if request.replace.is_some() {
+        // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+        // Checked again just before the replacement: the copy may have
+        // become read-only since its batch was prepared.
+        if read_only(request.path).await.map_err(FetchError::Failed)? == Some(true) {
+            downloaded.discard().await;
+            return Err(FetchError::ReadOnly);
+        }
         before_replace(&sha256).await.map_err(FetchError::Failed)?;
     }
     // Installed and identical-existing bytes both leave exactly the verified

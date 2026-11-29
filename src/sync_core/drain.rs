@@ -52,7 +52,7 @@ pub(crate) async fn drain_zone(
     cancel: &CancellationToken,
 ) -> anyhow::Result<DrainStats> {
     let zone = library.zone_name().to_owned();
-    release_writable(state, &zone, &config.directory).await?;
+    release_holds(state, &zone, &config.directory).await?;
     let mut stats = Tally::start(&zone, state.owed(&zone).await?);
     let ctx = Ctx {
         state,
@@ -147,6 +147,10 @@ pub(crate) async fn drain_zone(
                         }
                     }
                     Ok(Err(FetchError::Interrupted)) => {}
+                    Ok(Err(FetchError::ReadOnly)) => {
+                        stats.held += 1;
+                        stats.tick();
+                    }
                     Ok(Err(FetchError::Failed(_))) => {
                         stats.fail(&row);
                         stats.tick();
@@ -187,17 +191,21 @@ pub(crate) async fn drain_zone(
     Ok(stats.stats)
 }
 
-/// Owe again the copies kept for being read-only whose file is writable
-/// now, or gone. Each is still replaced only while it holds the bytes kei
-/// recorded.
-async fn release_writable(state: &State, zone: &str, directory: &Path) -> anyhow::Result<()> {
-    for (id, path) in state.held(zone, Hold::ReadOnly).await? {
-        match core_io::read_only(&directory.join(&path)).await {
-            Ok(Some(true)) => {}
-            Ok(_) => state.release_hold(id).await?,
+/// Owe again the kept copies whose reason went away: a read-only file that
+/// is writable now, or any kept file that is gone, so kei saves it again.
+/// Each is still replaced only while it holds the bytes kei recorded.
+async fn release_holds(state: &State, zone: &str, directory: &Path) -> anyhow::Result<()> {
+    for (id, path, hold) in state.held(zone).await? {
+        let release = match core_io::read_only(&directory.join(&path)).await {
+            Ok(None) => true,
+            Ok(Some(read_only)) => hold == Hold::ReadOnly && !read_only,
             Err(error) => {
-                tracing::debug!(path = %path, error = %format!("{error:#}"), "Could not check whether a read-only copy is writable now");
+                tracing::debug!(path = %path, error = %format!("{error:#}"), "Could not check a copy kept as it was");
+                false
             }
+        };
+        if release {
+            state.release_hold(id).await?;
         }
     }
     Ok(())
@@ -384,6 +392,7 @@ impl Tally {
             adopted = s.adopted,
             failed = s.failed,
             locally_modified = s.modified,
+            needs_you = s.held,
             bytes = s.bytes,
             remaining = self.owed.saturating_sub(settled),
             "{message}"
@@ -635,6 +644,10 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
         Ok(fetched) => {
             state.mark_done(row.id, &fetched.sha256).await?;
             Ok(fetched.bytes)
+        }
+        Err(FetchError::ReadOnly) => {
+            state.hold(row.id, Hold::ReadOnly).await?;
+            Err(FetchError::ReadOnly)
         }
         Err(FetchError::Failed(error)) => {
             tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Download failed; it will be retried");
