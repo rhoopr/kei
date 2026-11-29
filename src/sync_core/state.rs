@@ -86,7 +86,11 @@ CREATE TABLE IF NOT EXISTS smart_members (
 /// while the rendition that fills it changes, so `slot` is part of its key.
 /// `may_replace` says whether kei may replace or rewrite the copy in place;
 /// a file sync found already in place may not until the user says so.
-/// `held` says why kei last kept the copy as it was instead. `path_key` is
+/// `held` says why kei last kept the copy as it was instead. The state says
+/// what was held back: a `modified` row with `held` set was kept from an
+/// iCloud update (a new version, or an edit taking over its plain
+/// filename), which leaves the backup incomplete; a `done` row with
+/// `held` set only had its embedded metadata left out. `path_key` is
 /// the path's [`paths::path_key`], which new paths are compared by; two
 /// rows may share one, since paths already chosen never move.
 const FILES_TABLE: &str = "
@@ -492,7 +496,11 @@ pub(crate) struct Completeness {
     pub(crate) pending: u64,
     pub(crate) failed: u64,
     pub(crate) modified: u64,
-    /// Copies kept from a new version for a [`Hold`]; they need the user.
+    /// Copies kept from an iCloud update (a new version, or an edit taking
+    /// over the plain filename) for a [`Hold`] (`state = 'modified'`
+    /// with `held` set); they need the user and leave the backup
+    /// incomplete. A saved copy held only from a metadata rewrite stays
+    /// `done` and is not counted here.
     pub(crate) needs_you: u64,
     /// Bytes iCloud reports for the copies in each count above, in order.
     pub(crate) bytes: [u64; 5],

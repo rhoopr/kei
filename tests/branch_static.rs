@@ -3704,3 +3704,57 @@ fn docker_visible_commands() -> Vec<String> {
     assert!(commands.iter().any(|name| name == "migrate-state"));
     commands
 }
+
+/// docs/sync-core.md "Budget" caps the sync core, tests included, at a line
+/// count. Every `.rs` file git tracks under `src/sync_core/` counts, as
+/// `wc -l` counts lines. Raising the budget means editing that section, with the reasons.
+#[test]
+fn sync_core_stays_within_its_line_budget() {
+    let doc = repo_file("docs/sync-core.md");
+    let section = doc
+        .split_once("\n## Budget\n")
+        .map(|(_, rest)| rest.split_once("\n## ").map_or(rest, |(budget, _)| budget))
+        .unwrap_or_else(|| panic!("docs/sync-core.md has no Budget section"));
+    assert!(
+        section.contains("every `.rs` file under `src/sync_core/`"),
+        "docs/sync-core.md Budget no longer names the files it counts:\n{section}"
+    );
+    let budget: usize = section
+        .split_once("stays under ")
+        .and_then(|(_, rest)| rest.split_once(" lines"))
+        .map(|(number, _)| number.replace(',', ""))
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("docs/sync-core.md Budget states no line budget:\n{section}"));
+
+    // Only tracked files count, so an untracked local file cannot fail it.
+    let output = std::process::Command::new("git")
+        .args(["ls-files", "-z", "--", "src/sync_core"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap_or_else(|e| panic!("run git ls-files: {e}"));
+    assert!(output.status.success(), "git ls-files src/sync_core failed");
+    let files: Vec<PathBuf> = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .filter(|name| name.ends_with(".rs"))
+        .map(repo_path)
+        .collect();
+    assert!(!files.is_empty(), "no tracked sync core sources found");
+    let lines: usize = files
+        .iter()
+        .map(|path| {
+            std::fs::read(path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count()
+        })
+        .sum();
+    assert!(
+        lines < budget,
+        "src/sync_core/ has {lines} lines, over the {budget}-line budget in docs/sync-core.md \
+         (Budget). Shrink the change, or raise the budget there and say which decision needs \
+         the lines."
+    );
+}

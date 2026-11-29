@@ -228,8 +228,22 @@ fn backup_line(
             remain_verb(completeness.pending)
         ));
     }
+    if completeness.needs_you > 0 {
+        reasons.push(format!(
+            "{} kept until you act while iCloud has a newer version or edit of {}",
+            count_phrase(completeness.needs_you, "copy is", "copies are"),
+            if completeness.needs_you == 1 {
+                "it"
+            } else {
+                "them"
+            }
+        ));
+    }
     if reasons.is_empty() {
-        backup_record("last sync completed and no owed or failed copies are recorded")
+        backup_record(
+            "last sync completed and no copy is recorded as owed, failed or kept from an iCloud \
+             update",
+        )
     } else {
         backup_record(&reasons.join("; "))
     }
