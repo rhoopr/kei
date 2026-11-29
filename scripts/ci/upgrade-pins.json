@@ -22,7 +22,7 @@
       "version": "kei 0.30.0-beta.4",
       "state": "sync",
       "schema": 4,
-      "schema_file": null,
+      "schema_file": "tests/data/released-v0300-beta4-sync-schema.sql",
       "config_version": 1,
       "verified_label": "Checksum verified:",
       "changed_label": "DIFFERENT:"
