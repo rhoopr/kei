@@ -1585,20 +1585,48 @@ impl State {
         .await
     }
 
-    /// Copies carried over from the previous state, recorded under a zone
-    /// outside `zones`, that no planned copy has taken over.
-    pub(crate) async fn imported_outside(&self, zones: Vec<String>) -> anyhow::Result<u64> {
+    /// Carried-over copies that no planned copy took over, recorded under a
+    /// zone outside `zones`, whose photo is not in those zones' catalog:
+    /// `(path, size)`. A copy of a photo the selected libraries hold is left
+    /// out even when it is untaken, since the recorded zone is not reliable
+    /// (schemas without a library column recorded every copy under the
+    /// primary one).
+    pub(crate) async fn untaken_outside(
+        &self,
+        zones: Vec<String>,
+    ) -> anyhow::Result<Vec<(String, u64)>> {
         self.with(move |conn| {
-            let mut stmt = conn.prepare("SELECT zone, COUNT(*) FROM imported GROUP BY zone")?;
+            let mut stmt =
+                conn.prepare("SELECT path, zone, master, size FROM imported ORDER BY path")?;
             let rows = stmt
                 .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut outside = 0u64;
-            for (zone, count) in rows {
-                if !zones.contains(&zone) {
-                    outside += u64::try_from(count)?;
+            let mut known = conn.prepare(
+                "SELECT 1 FROM assets WHERE zone = ?1 AND name = ?2
+                 UNION ALL SELECT 1 FROM assets WHERE zone = ?1 AND master = ?2
+                 LIMIT 1",
+            )?;
+            let mut outside = Vec::new();
+            for (path, zone, master, size) in rows {
+                if zones.contains(&zone) {
+                    continue;
+                }
+                let mut in_catalog = false;
+                for selected in &zones {
+                    if known.exists(params![selected, master])? {
+                        in_catalog = true;
+                        break;
+                    }
+                }
+                if !in_catalog {
+                    outside.push((path, u64::try_from(size)?));
                 }
             }
             Ok(outside)

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The first sync after an upgrade warned when copies the previous state recorded were in a library `[filters].libraries` did not select, with their count. Earlier releases saved selected albums and smart folders from every library, so those copies stopped syncing while the cycle still reported complete. The count waited until every selected library had been listed and planned, so a copy a selected library took over was not counted. The files stayed on disk, and selecting the library took them over without downloading them again ([#1074](https://github.com/rhoopr/kei/issues/1074)).
+- The first sync after an upgrade warned, with their count, when copies the previous state recorded were not in the libraries `[filters].libraries` selected. Earlier releases saved selected albums and smart folders from every library, so those copies stopped syncing while the cycle still reported complete. Copies of photos in a selected library, copies whose file was gone or had changed size, and every copy until each selected library had been listed were not counted. The files stayed on disk and were listed as leftovers. Adding the library later adopted the files still at their planned paths and downloaded the others again ([#1074](https://github.com/rhoopr/kei/issues/1074)).
 
 ### Changed
 

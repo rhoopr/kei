@@ -479,11 +479,13 @@ fn log_report(report: &CycleReport) {
     if report.unselected_imported > 0 {
         tracing::warn!(
             copies = report.unselected_imported,
-            "Some copies the previous release saved are in a library that is not selected, so \
-             they are no longer synced. Earlier releases saved selected albums and smart folders \
-             from every library; this release uses only the libraries in [filters] libraries. \
-             The files stay on disk. To keep syncing them, select that library, for example \
-             libraries = [\"all\"]; `kei list libraries` shows the libraries."
+            "Some copies the previous release saved are not in the selected libraries, so they \
+             are no longer synced. Earlier releases saved selected albums and smart folders from \
+             every library; this release uses only the libraries in [filters] libraries. Some \
+             may also be gone from iCloud. The files stay on disk and are listed as leftovers \
+             once the previous state is removed. To keep syncing a library, add it, for example \
+             libraries = [\"all\"]; files still at the path kei plans for them are adopted, \
+             and the others are downloaded again. `kei list libraries` shows the libraries."
         );
     }
     let c = report.completeness;

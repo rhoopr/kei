@@ -115,10 +115,11 @@ pub(crate) struct CycleReport {
     /// Photos moved to a Shared Library that is not selected. They are
     /// not saved; selecting that library saves them.
     pub(crate) unselected_shared: u64,
-    /// Copies carried over from the previous state that were recorded under
-    /// a library that is not selected, counted once every selected library
-    /// was planned. Nothing takes them over, so they stop syncing; their
-    /// files stay on disk.
+    /// Copies carried over from the previous state that nothing took over,
+    /// recorded under a library that is not selected, whose photo the
+    /// selected libraries do not hold and whose file is still on disk.
+    /// Counted once every selected library has been listed. They stop
+    /// syncing; the upgrade's cleanup lists them as leftovers.
     pub(crate) unselected_imported: u64,
     /// Folders that more than one live album shares. An earlier beta fixed
     /// same-named albums to one folder; kei reports it and moves nothing.
@@ -284,9 +285,9 @@ pub(crate) async fn run_cycle(
     for library in libraries {
         all_listed &= state.listed(library.zone_name()).await?;
     }
-    // Whether every selected zone was planned this cycle, so a carried-over
-    // copy that is still untaken belongs to no selected library.
-    let mut planned_everywhere = all_listed && !cancel.is_cancelled();
+    // Until every selected zone is listed, a carried-over copy may belong to
+    // a photo not observed yet.
+    let count_unselected = all_listed && !cancel.is_cancelled();
     if all_listed && !cancel.is_cancelled() {
         // Every album is known now, so a named album that matches none is a
         // mistake in the selection, not one still to arrive.
@@ -327,7 +328,6 @@ pub(crate) async fn run_cycle(
                     zone,
                     "New photos wait until iCloud's smart folders such as Screenshots can be read"
                 );
-                planned_everywhere = false;
                 continue;
             }
             let view = match library_view(state, library, indexed).await {
@@ -338,7 +338,6 @@ pub(crate) async fn run_cycle(
                     planned_every_zone = false;
                     report.session_expired = true;
                     tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while reading the library view");
-                    planned_everywhere = false;
                     continue;
                 }
             };
@@ -409,8 +408,17 @@ pub(crate) async fn run_cycle(
         .iter()
         .map(|library| library.zone_name().to_owned())
         .collect();
-    if planned_everywhere {
-        report.unselected_imported = state.imported_outside(selected.clone()).await?;
+    if count_unselected {
+        for (path, size) in state.untaken_outside(selected.clone()).await? {
+            // Only a file still there, as the upgrade recorded it, is worth
+            // reporting; the cleanup lists the same files as leftovers.
+            if matches!(
+                tokio::fs::symlink_metadata(config.directory.join(&path)).await,
+                Ok(meta) if meta.is_file() && meta.len() == size
+            ) {
+                report.unselected_imported += 1;
+            }
+        }
     }
     report.unselected_shared = state.uncovered_stand_ins(selected).await?;
     let downloaded = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
