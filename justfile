@@ -324,7 +324,7 @@ test MODE="" *ARGS="":
             cargo +nightly udeps --all-targets
             ;;
         *)
-            cargo test "$mode"
+            scripts/require-tests.sh cargo test "$mode"
             ;;
     esac
 
