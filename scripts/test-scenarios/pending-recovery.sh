@@ -10,3 +10,5 @@ run_scenario_test lib sync_core::state::tests::contract_position_commits_with_ob
 run_scenario_test lib sync_core::tests::confirmed_damage_is_replaced_by_the_next_sync_only_while_unchanged
 run_scenario_test lib sync_core::tests::a_replacement_published_before_a_crash_is_not_downloaded_again
 run_scenario_test lib sync_core::tests::metadata_pass::kei_bytes_published_before_a_crash_are_not_taken_for_an_edit
+run_scenario_test lib sync_core::tests::contract_download_folder_must_hold_saved_copies
+run_scenario_test lib fs_util::tests::new_folders_are_synced_into_their_parents

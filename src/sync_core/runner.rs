@@ -81,6 +81,12 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             &mut health,
         )
         .await;
+        if config.watch.interval.is_none()
+            && !report.interrupted
+            && let Some(error) = cycle_failure(&report)
+        {
+            return Err(error);
+        }
         if report.session_expired && !run.shutdown.is_cancelled() {
             if let Some(metrics) = run.metrics {
                 metrics.record_session_expiration();
@@ -162,8 +168,8 @@ async fn publish(
 ) {
     let config = run.config;
     let interrupted = report.interrupted;
-    let error = report.zones.iter().find_map(|zone| zone.error.clone());
-    let ok = !interrupted && error.is_none() && report.completeness.failed == 0;
+    let status = cycle_status(report, interrupted);
+    let ok = status == "success";
     let assets_seen = match state.asset_count().await {
         Ok(count) => count,
         Err(error) => {
@@ -215,13 +221,6 @@ async fn publish(
         metrics.update(&stats, health).await;
         metrics.update_db_stats(&report.completeness, assets_seen);
     }
-    let status = if interrupted {
-        "interrupted"
-    } else if ok {
-        "success"
-    } else {
-        "partial_failure"
-    };
     let backup = report.backup();
     if let Some(path) = &config.report.json {
         let failed = state
@@ -357,6 +356,10 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     state.close().await?;
     super::upgrade::remove_sqlite_files(&scratch).await?;
     let report = result?;
+    // A dry run of a cycle that would stop fails as the sync would.
+    if let Some(problem) = &report.stopped {
+        anyhow::bail!("{problem}");
+    }
     let owed: Vec<_> = owed?.into_iter().filter(|file| file.wanted).collect();
     if config.runtime.only_print_filenames {
         for file in &owed {
@@ -512,6 +515,30 @@ fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
     }
 }
 
+/// The cycle's `status` in the JSON report and support history.
+pub(super) fn cycle_status(report: &CycleReport, interrupted: bool) -> &'static str {
+    if interrupted {
+        "interrupted"
+    } else if report.stopped.is_some()
+        || report.zones.iter().any(|zone| zone.error.is_some())
+        || report.completeness.failed > 0
+    {
+        "partial_failure"
+    } else {
+        "success"
+    }
+}
+
+/// A cycle kei could not run, such as one stopped because the download
+/// folder looks unmounted, fails a one-time sync with exit status 1, ahead
+/// of [`exit_problem`]: no library was read, so the run is not partial.
+pub(super) fn cycle_failure(report: &CycleReport) -> Option<anyhow::Error> {
+    report
+        .stopped
+        .as_ref()
+        .map(|problem| anyhow::anyhow!("{problem}"))
+}
+
 /// Why a one-shot sync exits unsuccessfully, if it does: a library that
 /// could not be read or written comes first, since it says more than a
 /// download count.
@@ -533,6 +560,13 @@ fn exit_problem(report: &CycleReport) -> Option<String> {
 
 fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
     for zone in &report.zones {
+        // A cycle stopped before reading this library did not sync it.
+        if report.stopped.is_some()
+            && zone.pages == 0
+            && zone.drain == super::drain::DrainStats::default()
+        {
+            continue;
+        }
         tracing::info!(
             zone = %zone.zone,
             pages = zone.pages,

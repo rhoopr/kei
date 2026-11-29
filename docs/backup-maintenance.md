@@ -106,7 +106,7 @@ When reporting a problem, include `kei --version`, the Docker image ID if you us
 | Code | Meaning |
 | --- | --- |
 | 0 | The cycle ran and is healthy. Owed copies may remain; `backup` in the report says whether the backup is complete. A requested stop in watch mode or `kei service run` also exits 0. |
-| 1 | kei could not run the cycle: a config, state or startup problem, or a name in `[filters].albums` that matches no album. |
+| 1 | kei could not run the cycle: a config, state or startup problem, a download folder that [looks unmounted or emptied](storage.md#an-unmounted-or-emptied-download-folder), or a name in `[filters].albums` that matches no album. |
 | 2 | The command line was not valid. |
 | 3 | Authentication failed or needs a two-factor code. |
 | 4 | Apple refused the account in a way that needs you, such as a locked account. |
