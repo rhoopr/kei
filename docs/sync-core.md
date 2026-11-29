@@ -61,7 +61,7 @@ A file sync adopts on its own matched only by name and size, since iCloud's chec
 
 A read-only copy (no owner write bit, or the Windows read-only attribute) is never replaced or rewritten in place, whoever wrote it.
 
-When kei would replace such a copy with a new version, the copy keeps its bytes and leaves the work queue as a locally modified copy does: nothing is downloaded for it, then or on later cycles, and it is not a failure. When kei would embed metadata into it, the media is left alone, the sidecar is written, and the pass does not try again until the values change. Either way the reason is recorded, and `kei status` and the JSON report count the copy as "not written by kei; needs you" or "read-only; needs you". Each cycle checks the kept copies: one whose file is gone is owed again and downloaded to its path, and one kept for being read-only is owed again once it is writable. Read-only is checked again just before a new version is published; a download that finds the copy read-only then is discarded. `kei verify`, `kei reconcile` and a change of download folder treat kept copies as saved. Metrics report copies kept from a new version under the `needs_you` status. A copy handed over is still replaced only while it holds the bytes kei recorded.
+When kei would replace such a copy with a new version, the copy keeps its bytes and leaves the work queue as a locally modified copy does: nothing is downloaded for it, then or on later cycles, and it is not a failure. When kei would embed metadata into it, the media is left alone, the sidecar is written, and the pass does not try again until the values change. Either way the reason is recorded, and `kei status` and the JSON report count the copy as "not written by kei; needs you" or "read-only; needs you". Each cycle checks the kept copies: one whose file is gone is owed again and downloaded to its path, and one kept for being read-only is owed again once it is writable. Read-only is checked again just before a new version is published; a download that finds the copy read-only then is discarded. `kei verify`, `kei reconcile` and a change of download folder treat kept copies as saved. Metrics report copies kept from a new version under the `needs_you` status. A copy kept from an iCloud update (a newer version, or an edit that would take over its plain filename with `edited_as_primary`) also leaves the backup incomplete, with the reason `needs_you` in `runs.outcome`, the JSON report, notifications and the `kei status` backup record, until the user acts and a sync saves that version or edit; it does not change the exit code. Its row is `modified` with `held` set. A copy held only from an embedded metadata write stays `done` and leaves the backup complete, as metadata never affects completeness. A copy handed over is still replaced only while it holds the bytes kei recorded.
 
 A hardlinked copy is replaced like any other copy. The replacement puts a new file at the path, so other links to the old file keep the old bytes.
 
@@ -129,7 +129,21 @@ Because the new state lives in a fresh file, no `VACUUM` of the old database is 
 
 ## Budget
 
-The sync core (state, cycle, plan, download driver) stays under 15,000 lines including its tests. One sync path, nine tables.
+The sync core (state, cycle, plan, download driver) stays under 18,500 lines including its tests. That is every `.rs` file under `src/sync_core/`, as tracked by git (`git ls-files src/sync_core`, so an untracked local file does not count), counted as `wc -l` counts them, blank lines and comments included: the state (`state.rs`), the cycle (`mod.rs`, `runner.rs`), the plan (`plan.rs`), the download driver (`drain.rs`), the modules beside them (`access.rs`, `indexing.rs`, `metadata.rs`, `upgrade.rs`, `support.rs`, `progress.rs`) and the acceptance tests (`tests.rs`, `tests/`). The shared code the core calls in `src/download/` (including `core_io.rs`) and `src/icloud/` is not counted. `sync_core_stays_within_its_line_budget` in `tests/branch_static.rs` fails when the count reaches the budget. One sync path, nine tables.
+
+The first budget was 15,000 lines. The core was 14,458 lines before #1181. These #1048 changes added the rest, as net lines in each change's diff to `src/sync_core/`:
+
+| Change | Lines |
+|---|---|
+| One vocabulary for backup completeness, scope and exit codes (#1181) | +400 |
+| Stopping when the download folder looks unmounted (#1183) | +858 |
+| Keeping files sync found in place and read-only copies (#1184) | +1,113 |
+| Storage fault tests (#1185) | +190 |
+| Path keys for names that differ only by case or Unicode form (#1187) | +672 |
+| Named user guarantees and their tests (#1188) | +363 |
+| A copy kept from an iCloud update leaves the backup incomplete | +121 |
+
+That made 18,175 lines on 2026-11-29. The budget is that plus about 2%.
 
 ## Delivery
 

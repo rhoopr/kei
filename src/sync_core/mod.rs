@@ -236,7 +236,11 @@ impl CycleReport {
 
     /// The backup is complete when the cycle ran to the end, every zone
     /// finished its listing without an error and is not waiting on iCloud's
-    /// index, and no wanted copy is owed or failed.
+    /// index, and no wanted copy is owed, failed or kept from an iCloud
+    /// update (a newer version, or an edit that would take over its plain
+    /// filename with `edited_as_primary`) until the user acts. A copy whose metadata rewrite was held
+    /// does not count: metadata never affects completeness. A held copy is
+    /// not a failure either, so the exit status ignores it.
     pub(crate) fn backup(&self) -> Backup {
         let count = |test: fn(&ZoneReport) -> bool| {
             u64::try_from(self.zones.iter().filter(|zone| test(zone)).count()).unwrap_or(u64::MAX)
@@ -250,6 +254,7 @@ impl CycleReport {
             ("indexing", count(|zone| zone.indexing)),
             ("owed", self.completeness.pending),
             ("failed", self.completeness.failed),
+            ("needs_you", self.completeness.needs_you),
         ]
         .into_iter()
         .filter(|(_, count)| *count > 0)
