@@ -250,15 +250,50 @@ fn reset_sync_token_forgets_positions_and_keeps_copies() {
     assert_eq!(file_state(&state, "a.jpg").0, "done");
 }
 
+/// #1168: the reset removes the previous state and starts the current one
+/// over, keeping the saved copies for the next sync to take over.
 #[test]
-fn reset_state_deletes_previous_and_current_state() {
+fn reset_state_starts_over_and_keeps_saved_copies() {
     let dir = tempfile::tempdir().unwrap();
     let state = core_state(dir.path());
+    add_file(&state, "a.jpg", "done", Some(&sha256_hex(b"aaaa")), None);
+    std::fs::write(dir.path().join("a.jpg"), b"aaaa").unwrap();
+    // Recorded but no longer on disk: nothing to take over.
+    add_file(&state, "gone.jpg", "done", Some(&sha256_hex(b"gone")), None);
+    add_file(&state, "owed.jpg", "pending", None, None);
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'p9', 1);",
+        )
+        .unwrap();
     let legacy = dir.path().join(format!("{}.db", sanitize_username(USER)));
     assert!(legacy.exists() && state.exists());
     let out = stdout(&mut kei(dir.path(), &["reset", "state", "--yes"]));
-    assert!(out.contains("State database deleted."), "{out}");
-    assert!(!legacy.exists() && !state.exists());
+    assert!(
+        out.contains("State database reset. 1 saved file is kept"),
+        "{out}"
+    );
+    assert!(!legacy.exists() && state.exists());
+    let conn = rusqlite::Connection::open(&state).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM files"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM zones"), 0);
+    let carried: Vec<String> = conn
+        .prepare("SELECT path FROM imported ORDER BY path")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        carried,
+        ["a.jpg"],
+        "only a copy with recorded bytes still on disk is carried over"
+    );
+    drop(conn);
+    // The reset state belongs to the same account.
+    kei(dir.path(), &["status"]).assert().success();
 }
 
 #[test]

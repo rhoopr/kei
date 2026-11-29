@@ -5017,3 +5017,559 @@ async fn a_deleted_photo_stops_being_wanted_while_its_album_name_is_unknown() {
     );
     assert_eq!(snapshot(&h.photos()), before);
 }
+
+/// The harness's state files, as `kei reset state` finds them.
+fn harness_location(h: &Harness) -> access::Location {
+    access::Location {
+        legacy: h.root.path().join("state.db"),
+        current: h.root.path().join("state.sync.db"),
+    }
+}
+
+/// Bind the harness's state to `owner`, as a signed-in sync does.
+async fn bind_harness(h: &Harness, owner: &crate::state::db::account::AccountOwner) {
+    let state = h.state().await;
+    access::bind(&state, owner.key(), owner.provider_key())
+        .await
+        .unwrap();
+    state.close().await.unwrap();
+}
+
+/// #1168: after `kei reset state`, a copy an earlier sync saved under a
+/// collision suffix is taken over by its photo once the plain name is free,
+/// instead of being downloaded again.
+#[tokio::test]
+async fn a_reset_takes_over_a_copy_saved_under_a_collision_suffix() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    assert!(h.run().await.complete());
+    let second = jpeg("a second photo with the same name");
+    let record = h.master("M2", "IMG_0001.JPG", &second).await;
+    h.push(record);
+    h.push(asset("A2", "M2"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let suffixed = format!("2023/IMG_0001-{}.JPG", second.len());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [suffixed.as_str(), "2023/IMG_0001.JPG"]
+    );
+
+    // The photo under the plain name goes away, in iCloud and on disk.
+    h.push(json!({"recordName": "A1", "deleted": true}));
+    std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
+    let reset = upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        reset.carried, 1,
+        "the removed plain-name copy is not carried"
+    );
+    assert_eq!(reset.leftovers, 0);
+    let before = snapshot(&h.photos());
+    h.take_positions();
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(
+        h.take_positions().first(),
+        Some(&None),
+        "the reset forgot the saved position, so the zone is listed from the start"
+    );
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    assert_eq!(
+        snapshot(&h.photos()),
+        before,
+        "no file was added or changed"
+    );
+    let state = h.state().await;
+    let row = state.file_at(&suffixed).await.unwrap().unwrap();
+    assert_eq!(row.state, state::FileState::Done);
+    assert_eq!(row.sha256.as_deref(), Some(sha256_hex(&second).as_str()));
+    assert!(state.file_at("2023/IMG_0001.JPG").await.unwrap().is_none());
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    assert!(!finished.removed_previous);
+    assert_eq!(finished.leftovers, 0, "the plain-name file is gone");
+    assert!(
+        upgrade::finish(&state, &h.photos())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(state);
+
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// #1168: `kei reset state` separates albums beta.4 put in one folder. The
+/// album with more copies there keeps it, the other is downloaded into its
+/// own folder, and its copies in the shared folder are listed as leftovers.
+#[tokio::test]
+async fn a_reset_splits_a_shared_album_folder_and_lists_what_moved_as_leftovers() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    h.push(album("AL1", "Trip"));
+    h.push(album("AL2", "Trip"));
+    for index in [1, 3] {
+        let name = format!("IMG_000{index}.JPG");
+        let record = h.master(&format!("M{index}"), &name, &jpeg(&name)).await;
+        h.push(record);
+        h.push(asset(&format!("A{index}"), &format!("M{index}")));
+        h.push(member(&format!("A{index}"), "AL1"));
+    }
+    assert!(h.run().await.complete());
+    // The state as beta.4 left it: the second album fixed to the same folder.
+    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+    db.execute(
+        "UPDATE albums SET folder = '[\"Trip\"]' WHERE name = 'AL2'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let record = h.master("M2", "IMG_0002.JPG", &jpeg("IMG_0002.JPG")).await;
+    h.push(record);
+    h.push(asset("A2", "M2"));
+    h.push(member("A2", "AL2"));
+    let report = h.run().await;
+    assert_eq!(report.shared_album_folders, 1);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "Trip/IMG_0001.JPG",
+            "Trip/IMG_0002.JPG",
+            "Trip/IMG_0003.JPG"
+        ]
+    );
+
+    let reset = upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 3);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(report.completeness.done, 3);
+    assert_eq!(report.shared_album_folders, 0);
+    assert_eq!(
+        album_folders(&h).await,
+        [
+            ("AL1".into(), folder("Trip")),
+            ("AL2".into(), folder("Trip (1)")),
+        ]
+    );
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "Trip (1)/IMG_0002.JPG",
+            "Trip/IMG_0001.JPG",
+            "Trip/IMG_0002.JPG",
+            "Trip/IMG_0003.JPG"
+        ]
+    );
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 1);
+    let leftovers = upgrade::leftovers_on_disk(&state, Some(&h.photos()))
+        .await
+        .unwrap();
+    assert_eq!(
+        leftovers,
+        [state::Leftover {
+            path: "Trip/IMG_0002.JPG".into(),
+            size: u64::try_from(jpeg("IMG_0002.JPG").len()).unwrap(),
+        }]
+    );
+    drop(state);
+
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.shared_album_folders, 0);
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// #1168: a reset keeps the account binding, the recorded download folder
+/// and the leftover list, and forgets everything iCloud reported.
+#[tokio::test]
+async fn a_reset_keeps_the_account_the_folder_and_the_leftover_list() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let state = h.state().await;
+    let saved = state.saved_copies().await.unwrap().len();
+    assert!(saved > 0);
+    let leftover = state::LeftoverRecord {
+        path: "2022/IMG_0009.JPG".into(),
+        zone: "PrimarySync".into(),
+        rendition: "original".into(),
+        size: 9,
+        sha256: None,
+    };
+    // A leftover a copy has claimed since is that copy's file.
+    let claimed = state::LeftoverRecord {
+        path: state.saved_copies().await.unwrap()[0].path.clone(),
+        ..leftover.clone()
+    };
+    state
+        .insert_leftovers(vec![leftover.clone(), claimed])
+        .await
+        .unwrap();
+    let directory = recorded_directory(&state).await.unwrap();
+    assert!(directory.is_some());
+    state.close().await.unwrap();
+
+    let location = harness_location(&h);
+    let reset = upgrade::reset(&location, &owner, None).await.unwrap();
+    assert_eq!(reset.carried, u64::try_from(saved).unwrap());
+    assert_eq!(reset.leftovers, 1);
+    assert!(!h.root.path().join("state.sync.db.resetting").exists());
+
+    let state = h.state().await;
+    access::check(&state, &owner).await.unwrap();
+    assert!(
+        access::check(&state, &account("other@example.invalid"))
+            .await
+            .is_err()
+    );
+    assert_eq!(recorded_directory(&state).await.unwrap(), directory);
+    assert_eq!(state.leftover_records().await.unwrap(), [leftover]);
+    assert!(state.zones().await.unwrap().is_empty());
+    assert!(state.albums().await.unwrap().is_empty());
+    assert!(state.list_files(&[]).await.unwrap().is_empty());
+    assert_eq!(state.list_imported().await.unwrap().len(), saved);
+}
+
+/// #1168: a reset refuses state that belongs to another account and leaves
+/// it as it was.
+#[tokio::test]
+async fn a_reset_refuses_another_accounts_state() {
+    let h = Harness::new().await;
+    bind_harness(&h, &account("mine@example.invalid")).await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let before = h.state().await.list_files(&[]).await.unwrap();
+    assert!(!before.is_empty());
+    assert!(
+        upgrade::reset(
+            &harness_location(&h),
+            &account("other@example.invalid"),
+            None
+        )
+        .await
+        .is_err()
+    );
+    let state = h.state().await;
+    assert_eq!(state.list_files(&[]).await.unwrap(), before);
+    assert!(!state.zones().await.unwrap().is_empty());
+    assert!(!h.root.path().join("state.sync.db.resetting").exists());
+}
+
+/// #1168: when only a previous release's state exists, a reset reads its
+/// copies against the download folder. Without one it changes nothing,
+/// rather than lose the list of saved files.
+#[tokio::test]
+async fn a_reset_of_a_previous_releases_state_keeps_its_copies_when_it_can_read_them() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    let photos = h.photos();
+    let bytes = jpeg("one");
+    let record = h.master("M1", "IMG_0001.JPG", &bytes).await;
+    let checksum = checksum_of(&record);
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    write_files(&h, &[("2023/IMG_0001-old.JPG", bytes.clone())]);
+    let location = harness_location(&h);
+    legacy_copies(
+        &location.legacy,
+        &owner,
+        &[(
+            "PrimarySync",
+            "A1",
+            photos.join("2023/IMG_0001-old.JPG"),
+            bytes.clone(),
+            checksum.clone(),
+        )],
+    );
+
+    let reset = upgrade::reset(&location, &owner, Some(&photos))
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 1);
+    assert!(!location.legacy.exists());
+    let before = snapshot(&photos);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(snapshot(&photos), before);
+
+    // Without a download folder the old copies cannot be read.
+    std::fs::remove_file(&location.current).unwrap();
+    legacy_copies(
+        &location.legacy,
+        &owner,
+        &[(
+            "PrimarySync",
+            "A1",
+            photos.join("2023/IMG_0001-old.JPG"),
+            bytes,
+            checksum,
+        )],
+    );
+    let legacy_before = std::fs::read(&location.legacy).unwrap();
+    let error = upgrade::reset(&location, &owner, None).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("[download].directory"),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&location.legacy).unwrap(), legacy_before);
+    assert!(!location.current.exists());
+}
+
+/// Run `sql` against the harness's state file, as an earlier sync left it.
+fn edit_state(h: &Harness, sql: &str, params: impl rusqlite::Params) {
+    rusqlite::Connection::open(h.root.path().join("state.sync.db"))
+        .unwrap()
+        .execute(sql, params)
+        .unwrap();
+}
+
+/// `(meta_fields, meta_hash)` of the copy at `path`.
+fn metadata_record(h: &Harness, path: &str) -> (Option<String>, Option<String>) {
+    rusqlite::Connection::open(h.root.path().join("state.sync.db"))
+        .unwrap()
+        .query_row(
+            "SELECT meta_fields, meta_hash FROM files WHERE path = ?1",
+            [path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+}
+
+/// A one-photo library, saved once, with its state bound to `owner`.
+async fn saved_photo(h: &Harness, owner: &crate::state::db::account::AccountOwner) {
+    bind_harness(h, owner).await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    assert!(h.run().await.complete());
+}
+
+/// #1168 review: an embedded metadata write changes a copy's size. Through
+/// a reset the copy is still its photo's, with the bytes and fields kei
+/// recorded, instead of being downloaded again under a suffixed name.
+#[tokio::test]
+async fn a_reset_takes_over_a_copy_kei_wrote_metadata_into() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    let written = [jpeg("one"), b"-with-metadata".to_vec()].concat();
+    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), &written).unwrap();
+    edit_state(
+        &h,
+        "UPDATE files SET sha256 = ?1, meta_fields = ?2, meta_hash = 'payload'",
+        rusqlite::params![sha256_hex(&written), r#"{"title":"Trip"}"#],
+    );
+
+    let reset = upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 1);
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(
+        snapshot(&h.photos()),
+        before,
+        "no file was added or changed"
+    );
+    let row = h
+        .state()
+        .await
+        .file_at("2023/IMG_0001.JPG")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, state::FileState::Done);
+    assert_eq!(row.sha256, Some(sha256_hex(&written)));
+    assert_eq!(
+        metadata_record(&h, "2023/IMG_0001.JPG"),
+        (
+            Some(r#"{"title":"Trip"}"#.to_owned()),
+            Some("payload".to_owned())
+        )
+    );
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// #1168 review: kei published a metadata write and stopped before
+/// recording it. The reset records those bytes as kei's, as the metadata
+/// pass would, so the copy is not later taken for a local edit.
+#[tokio::test]
+async fn a_reset_records_a_write_kei_published_but_did_not_record() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    let written = [jpeg("one"), b"-with-metadata".to_vec()].concat();
+    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), &written).unwrap();
+    edit_state(
+        &h,
+        "UPDATE files SET pending_sha = ?1, pending_fields = ?2",
+        rusqlite::params![sha256_hex(&written), r#"{"title":"Trip"}"#],
+    );
+
+    upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(snapshot(&h.photos()), before);
+    let row = h
+        .state()
+        .await
+        .file_at("2023/IMG_0001.JPG")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, state::FileState::Done);
+    assert_eq!(row.sha256, Some(sha256_hex(&written)));
+    assert_eq!(row.pending_sha, None);
+    assert_eq!(
+        metadata_record(&h, "2023/IMG_0001.JPG").0.as_deref(),
+        Some(r#"{"title":"Trip"}"#)
+    );
+}
+
+/// #1168 review: a copy still owed a new iCloud version comes back owed
+/// through a reset. The new version replaces it in place, since the file
+/// still holds the bytes kei recorded, rather than landing beside it.
+#[tokio::test]
+async fn a_reset_keeps_a_copy_owed_a_new_version_owed() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one, edited")).await;
+    h.push(record);
+    fn adopt_only(config: &mut CoreConfig) {
+        config.transfer = Transfer::AdoptOnly;
+    }
+    *h.tweak.lock().unwrap() = Some(adopt_only);
+    h.run().await;
+    *h.tweak.lock().unwrap() = None;
+    let row = h
+        .state()
+        .await
+        .file_at("2023/IMG_0001.JPG")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, state::FileState::Pending);
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one"))));
+
+    let reset = upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 1);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one, edited"));
+    let state = h.state().await;
+    let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+    assert_eq!(row.state, state::FileState::Done);
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one, edited"))));
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// #1168 review: a locally modified copy stays its photo's copy through a
+/// reset and is kept as it is, marked locally modified again, with no
+/// second copy beside it.
+#[tokio::test]
+async fn a_reset_keeps_a_locally_modified_copy_and_its_edits() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    let edited = b"edited by hand, another size".to_vec();
+    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), &edited).unwrap();
+    edit_state(&h, "UPDATE files SET state = 'modified'", []);
+
+    upgrade::reset(&harness_location(&h), &owner, None)
+        .await
+        .unwrap();
+    let report = h.run().await;
+    assert_eq!(report.completeness.modified, 1, "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), edited);
+    let row = h
+        .state()
+        .await
+        .file_at("2023/IMG_0001.JPG")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, state::FileState::Modified);
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one"))));
+    let before = snapshot(&h.photos());
+    h.run().await;
+    assert_eq!(snapshot(&h.photos()), before);
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+}
+
+/// #1168 review: a reset during an upgrade removes the previous release's
+/// state file, and its schema backups wait for the first cycle that lists
+/// every zone, as after an upgrade.
+#[tokio::test]
+async fn a_reset_during_an_upgrade_leaves_the_backups_for_the_first_full_listing() {
+    let h = Harness::new().await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    upgrade_from(&h, &[]).await;
+    let location = harness_location(&h);
+    let bundle = h.root.path().join(".kei-schema-backup-reset");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("state.db"), b"snapshot").unwrap();
+    std::fs::write(
+        bundle.join("manifest.json"),
+        json!({"database_path_display": std::path::absolute(&location.legacy).unwrap().display().to_string()})
+            .to_string(),
+    )
+    .unwrap();
+
+    upgrade::reset(&location, &account("upgrade@example.invalid"), None)
+        .await
+        .unwrap();
+    assert!(!location.legacy.exists());
+    assert!(bundle.exists(), "backups wait for a full listing");
+    assert!(h.run().await.complete());
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    assert!(finished.removed_previous);
+    assert!(!bundle.exists());
+}

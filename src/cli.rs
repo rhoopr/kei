@@ -431,7 +431,7 @@ pub enum PasswordAction {
 /// Reset subcommands.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum ResetCommand {
-    /// Delete the state database and start fresh
+    /// Start the state database over, keeping the list of saved files
     State {
         /// Skip confirmation prompt (required when stdin is not a terminal)
         #[arg(long, short = 'y')]

@@ -876,8 +876,8 @@ impl Albums {
     /// no two live albums share one. An album takes its name's folder unless
     /// another album holds it; albums with the same name share out that
     /// folder and its ` (N)` variants, and a variant that is another
-    /// unfixed album's own name is left for that album. After an upgrade
-    /// each album takes the variant most of its carried-over copies are in,
+    /// unfixed album's own name is left for that album. After an upgrade or
+    /// a reset each album takes the variant most of its carried-over copies are in,
     /// found where `template` puts album folders; the rest take the lowest
     /// free variant in record-name order.
     async fn assign_folders(&mut self, state: &State, template: &str) -> anyhow::Result<()> {
