@@ -142,9 +142,10 @@ pub(super) async fn publish_part_no_replace(
         .or_else(|link_err| destination_exists_or(link_err, final_path))
 }
 
-/// `renamex_np` with `RENAME_EXCL` works where hard links do not, such as
-/// exFAT and FAT. The hard-link route is kept for a filesystem that refuses
-/// the flag; `EEXIST` still means the destination exists.
+/// `renamex_np` with `RENAME_EXCL` publishes in one step. A filesystem that
+/// refuses the flag falls back to the hard link; exFAT and FAT refuse both,
+/// so startup stops before syncing there. `EEXIST` still means the
+/// destination exists.
 #[cfg(target_os = "macos")]
 pub(super) async fn publish_part_no_replace(
     part_path: &Path,
@@ -174,7 +175,7 @@ pub(super) async fn publish_part_no_replace(
 fn is_renamex_unsupported(e: &std::io::Error) -> bool {
     matches!(
         e.raw_os_error(),
-        Some(libc::ENOTSUP | libc::EINVAL | libc::ENOSYS)
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)
     )
 }
 

@@ -1,7 +1,5 @@
 //! Command startup and the top-level sync/watch cycle.
 
-use anyhow::Context;
-
 use crate::notifications::Notifier;
 use crate::password::{ExposeSecret, SecretString};
 use crate::sync_loop::watch::{
@@ -11,8 +9,7 @@ use crate::sync_loop::watch::{
 use crate::sync_loop::{SyncArgs, service_mode_default_interval};
 use crate::systemd::SystemdNotifier;
 use crate::{
-    available_disk_space, check_min_disk_space, config, credential, download,
-    make_password_provider, password, retry, shutdown, state,
+    config, credential, download, make_password_provider, password, retry, shutdown, state,
 };
 
 /// Run the sync command: authenticate, enumerate photos, download, and
@@ -186,14 +183,20 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     // A folder on a filesystem with neither hard links nor a no-replace
     // rename, such as exFAT on macOS, would fail every copy. Stop as for an
     // unmounted folder: before signing in, creating the folder or writing
-    // state. Watch mode warns and each cycle stops the same way.
+    // state. The test creates nothing that stays, so it also runs while the
+    // state cannot be read yet. Watch mode warns, and each cycle tests again
+    // and stops the same way until the test passes.
     // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
-    let unpublishable =
-        if !config.runtime.dry_run && at_start == crate::sync_core::FolderAtStart::Ready {
-            download::file::unpublishable_folder(&config.download.directory).await
-        } else {
-            None
-        };
+    let unpublishable = if config.runtime.dry_run
+        || matches!(at_start, crate::sync_core::FolderAtStart::Unmounted(_))
+    {
+        None
+    } else {
+        match download::file::folder_publication(&config.download.directory).await {
+            Some(download::file::FolderPublication::Unsupported(problem)) => Some(problem),
+            _ => None,
+        }
+    };
     if let Some(problem) = &unpublishable {
         if !is_watch_mode {
             anyhow::bail!(problem.clone());
@@ -201,39 +204,14 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         tracing::warn!("{problem}");
     }
 
-    // Validate download directory is writable before spending time on authentication.
+    // Validate download directory is writable before spending time on
+    // authentication. After a failed publication test, the first cycle
+    // whose test passes runs this instead.
     if !config.runtime.dry_run
         && at_start == crate::sync_core::FolderAtStart::Ready
         && unpublishable.is_none()
     {
-        crate::fs_util::create_dir_all_durable_async(&config.download.directory)
-            .await
-            .with_context(|| {
-                format!(
-                    "Could not create download directory {}",
-                    config.download.directory.display()
-                )
-            })?;
-        let probe = config.download.directory.join(".kei_probe");
-        tokio::fs::write(&probe, b"").await.with_context(|| {
-            format!(
-                "Cannot write to download directory {}",
-                config.download.directory.display()
-            )
-        })?;
-        if let Err(e) = tokio::fs::remove_file(&probe).await {
-            tracing::trace!(
-                probe = %probe.display(),
-                error = %e,
-                "Could not clean up writability-probe file; harmless leakage"
-            );
-        }
-
-        // Abort if available disk space is too low. See `check_min_disk_space`
-        // for the pure inner check.
-        if let Some(avail) = available_disk_space(&config.download.directory) {
-            check_min_disk_space(avail, &config.download.directory)?;
-        }
+        crate::check_download_folder(&config.download.directory).await?;
     }
 
     #[cfg(debug_assertions)]

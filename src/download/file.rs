@@ -33,7 +33,7 @@ pub(super) use fingerprint::fingerprint_regular_file;
 pub(crate) use publication::refuse_publication_for_tests;
 #[cfg(test)]
 pub(super) use publication::rename_part_to_final;
-pub(crate) use publication::unpublishable_folder;
+pub(crate) use publication::{FolderPublication, folder_publication};
 #[cfg_attr(
     not(feature = "xmp"),
     allow(

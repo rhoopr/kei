@@ -24,6 +24,7 @@ use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use crate::download::file::FolderPublication;
 use crate::download::filter::PathDerivationConfig;
 use crate::icloud::photos::PhotoLibrary;
 use crate::icloud::photos::feed::FeedError;
@@ -279,40 +280,27 @@ pub(crate) async fn run_cycle(
     // be read: health, the report and a one-time sync's exit status treat
     // it as a cycle kei could not run. No library is listed, so none is
     // caught up. The next cycle checks again.
+    let mut tested = false;
     let problem = match unmounted_folder(state, &config.directory).await? {
         // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
         // Every download would fail on a folder kei cannot publish into
         // without risking an overwrite, so the cycle stops the same way.
+        // The test runs on the first cycle, after one that did not pass,
+        // and when the folder's filesystem changed.
         None if config.transfer == Transfer::All => {
-            crate::download::file::unpublishable_folder(&config.directory).await
+            match crate::download::file::folder_publication(&config.directory).await {
+                Some(FolderPublication::Unsupported(problem)) => Some(problem),
+                Some(FolderPublication::Publishable) => {
+                    tested = true;
+                    None
+                }
+                Some(FolderPublication::Untested) | None => None,
+            }
         }
         problem => problem,
     };
     if let Some(problem) = problem {
-        tracing::warn!("{problem}");
-        let completeness = state.completeness().await?;
-        state
-            .finish_run(
-                run,
-                now(),
-                "failed",
-                0,
-                completeness.failed,
-                completeness.pending,
-            )
-            .await?;
-        return Ok(CycleReport {
-            zones: libraries
-                .iter()
-                .map(|library| ZoneReport {
-                    zone: library.zone_name().to_owned(),
-                    ..ZoneReport::default()
-                })
-                .collect(),
-            completeness,
-            stopped: Some(problem),
-            ..CycleReport::default()
-        });
+        return stop_cycle(state, run, libraries, problem).await;
     }
     follow_directory_change(state, &config.directory).await?;
     // The check passed, so a missing folder belongs to a new backup, or to
@@ -324,6 +312,11 @@ pub(crate) async fn run_cycle(
             .unwrap_or(false)
     {
         crate::fs_util::create_dir_all_durable_async(&config.directory).await?;
+    }
+    // A test that passed here may follow one that failed at startup, which
+    // then skipped its writability and free-space checks: run them now.
+    if tested && let Err(error) = crate::check_download_folder(&config.directory).await {
+        return stop_cycle(state, run, libraries, format!("{error:#}")).await;
     }
     // Downloads create folders only while the download folder stays on
     // this filesystem.
@@ -642,6 +635,40 @@ pub(crate) async fn run_cycle(
         state.set_kv(DEVICE_KEY, &device.to_string()).await?;
     }
     Ok(report)
+}
+
+/// Finish `run` as failed and report the cycle as stopped for `problem`,
+/// before any library is listed.
+async fn stop_cycle(
+    state: &State,
+    run: i64,
+    libraries: &[PhotoLibrary],
+    problem: String,
+) -> anyhow::Result<CycleReport> {
+    tracing::warn!("{problem}");
+    let completeness = state.completeness().await?;
+    state
+        .finish_run(
+            run,
+            now(),
+            "failed",
+            0,
+            completeness.failed,
+            completeness.pending,
+        )
+        .await?;
+    Ok(CycleReport {
+        zones: libraries
+            .iter()
+            .map(|library| ZoneReport {
+                zone: library.zone_name().to_owned(),
+                ..ZoneReport::default()
+            })
+            .collect(),
+        completeness,
+        stopped: Some(problem),
+        ..CycleReport::default()
+    })
 }
 
 /// Saved, wanted copies whose file is missing from `directory`, as relative
