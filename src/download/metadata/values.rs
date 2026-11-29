@@ -40,6 +40,13 @@ pub(crate) struct SourceGpsMetadata {
 /// fields are skipped.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct MetadataWrite {
+    /// Sidecar fields the configuration does not list: an existing value
+    /// stays as it is and keeps its ownership, neither written nor cleared.
+    #[cfg_attr(
+        not(feature = "xmp"),
+        expect(dead_code, reason = "sidecars need the xmp feature")
+    )]
+    pub(crate) untouched: crate::config::MetadataFields,
     pub(crate) prior_embedded: crate::state::types::EmbeddedMetadataFields,
     /// Expected prior values, never an unconditional delete request.
     pub(crate) clear_embedded: crate::state::types::EmbeddedMetadataFields,

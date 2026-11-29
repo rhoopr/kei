@@ -204,7 +204,7 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `--skip-live-photos` | `[filters].exclude = ["live-photo-stills", "live-photo-videos"]` | Both components are excluded independently of ordinary photos and videos. |
 | `--recent 100` | `kei import-existing --recent 100` | Import-only sampling. Sync count limits are retired. |
 | `--recent 30d` | Fixed sync date bounds | Choose explicit `skip_created_before` and `skip_created_after` dates. Rolling windows are retired. |
-| `--set-exif-datetime` | `[metadata].set_exif_datetime = true` | kei also has EXIF rating, GPS, and description settings. |
+| `--set-exif-datetime` | `[metadata].embed = ["capture-date"]` | kei can also embed rating, location, description and other fields. |
 | `--keep-unicode-in-filenames` | `[photos].keep_unicode_in_filenames = true` | Set this before import. |
 | `--live-photo-mov-filename-policy` | `[photos].live_photo_mov_filename_policy` | `suffix` or `original`. |
 | `--file-match-policy` | `[photos].file_match_policy` | `name-size-dedup-with-suffix` or `name-id7`. |
@@ -229,9 +229,9 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `--password-provider` | Use `--password-file`, `--password-command`, or `kei password set`. |
 | `--mfa-provider` | Use kei login with your password and trusted-device verification code; Python MFA providers are not reused. |
 
-`[metadata].xmp_sidecar` is implemented in kei, along with
-`[metadata].embed_xmp`. They write iCloud metadata that Python didn't handle
-the same way.
+kei also writes `.xmp` sidecars (`[metadata].sidecar`) and embedded XMP
+fields such as title and keywords. They write iCloud metadata that Python
+didn't handle the same way.
 
 ## Useful kei-only options
 
@@ -250,8 +250,8 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `[filters].smart_folders` | Sync Favorites, Screenshots, Hidden, Recently Deleted, and other Apple smart folders across visible libraries when explicitly set. |
 | `[filters].unfiled = false` | Skip photos and videos that are in no selected album. |
 | `[download].bandwidth_limit` | Limit total download speed, for example `10M` or `1.5Mi`. |
-| `[metadata].set_exif_rating`, `.set_exif_gps`, `.set_exif_description` | Write more iCloud metadata into downloaded media. |
-| `[metadata].embed_xmp`, `[metadata].xmp_sidecar` | Embed XMP or write `.xmp` sidecars. |
+| `[metadata].embed` | Fields written into downloaded media, such as rating, location and description. |
+| `[metadata].sidecar` | Fields written into `.xmp` sidecars. |
 | Removed `[download.retry]` | Remove this section. A failed download is retried 3 times in a row, then again on later syncs. |
 | Removed `[download].temp_suffix` | Remove this setting. Partial downloads always end in `.kei-tmp`; exclude `*.kei-tmp` in tools that watch the download folder. |
 | `[report].json` | Save the latest sync report as a JSON file. |

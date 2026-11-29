@@ -64,10 +64,10 @@ fn capture_timestamp_repair_requires_embedded_datetime_output() {
     let repair = download::CaptureTimestampRepair::ReplaceWithCaptureLocal;
     let err =
         validate_capture_timestamp_repair(repair, &config::MetadataConfig::default()).unwrap_err();
-    assert!(err.to_string().contains("set_exif_datetime"), "{err}");
+    assert!(err.to_string().contains("capture-date"), "{err}");
 
     let metadata = config::MetadataConfig {
-        set_exif_datetime: true,
+        embed: config::MetadataFields::CAPTURE_DATE,
         ..config::MetadataConfig::default()
     };
     assert_eq!(

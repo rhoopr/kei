@@ -1,75 +1,39 @@
-//! Opt-in flags and embedded metadata write planning.
+//! Embedded metadata write planning.
 
 use crate::download::filter::MetadataPayload;
 pub(crate) use crate::download::metadata::CaptureTimestampRepair;
 use crate::state::types::embedded_absence;
 use chrono::{DateTime, FixedOffset};
 
-bitflags::bitflags! {
-    /// Per-tag write toggles. `any_embed()` drives the `.part`-and-modify-before-rename
-    /// flow; individual flags gate which fields get embedded into the media file.
-    ///
-    /// `EMBED_XMP` enables the XMP-only fields that have no native EXIF equivalent
-    /// (title and keywords). Album names and people require separate opt-ins.
-    /// `XMP_SIDECAR` is orthogonal - it writes a `.xmp` file next to the photo
-    /// without touching the photo bytes.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub(crate) struct MetadataFlags: u16 {
-        const DATETIME    = 1 << 0;
-        const RATING      = 1 << 1;
-        const GPS         = 1 << 2;
-        const DESCRIPTION = 1 << 3;
-        const EMBED_XMP   = 1 << 4;
-        const XMP_SIDECAR = 1 << 5;
-        const INCLUDE_ALBUMS = 1 << 6;
-        const INCLUDE_PEOPLE = 1 << 7;
-        const ORIENTATION = 1 << 8;
+/// Which fields one output writes. The same type as the config's lists.
+pub(crate) use crate::config::MetadataFields as MetadataFlags;
+
+/// Standard-field policy; version 1 bundled provider fields and groupings.
+pub(crate) const POLICY_REVISION: u8 = 4;
+
+/// The fingerprint bits the nine v1 switches produced, kept for output that
+/// a set of switches describes so upgrading does not re-check every copy.
+pub(super) fn legacy_flag_bits(metadata: crate::config::MetadataConfig) -> Option<u16> {
+    if !metadata.has_switch_form() {
+        return None;
     }
-}
-
-impl MetadataFlags {
-    /// Standard-field policy; version 1 bundled provider fields and groupings.
-    pub(crate) const POLICY_REVISION: u8 = 4;
-
-    /// Set of flags that drive the `.part`-and-modify-before-rename flow.
-    /// Sidecar writes happen after the rename so `XMP_SIDECAR` is excluded.
-    /// Enrichment choices alone do not authorize a write.
-    const EMBED_MASK: Self = Self::all().difference(
-        Self::XMP_SIDECAR
-            .union(Self::INCLUDE_ALBUMS)
-            .union(Self::INCLUDE_PEOPLE),
-    );
-
-    /// Whether any flag needs the downloaded bytes to stay as a `.part` file
-    /// for in-place metadata editing before the atomic rename.
-    pub(crate) fn any_embed(self) -> bool {
-        self.intersects(Self::EMBED_MASK)
-    }
-
-    pub(crate) fn has_any_write(self) -> bool {
-        self.any_embed() || self.contains(Self::XMP_SIDECAR)
-    }
-}
-
-impl From<&crate::config::MetadataConfig> for MetadataFlags {
-    fn from(metadata: &crate::config::MetadataConfig) -> Self {
-        let mut flags = Self::empty();
-        flags.set(Self::DATETIME, metadata.set_exif_datetime);
-        flags.set(Self::ORIENTATION, metadata.set_exif_orientation);
-        flags.set(Self::RATING, metadata.set_exif_rating);
-        flags.set(Self::GPS, metadata.set_exif_gps);
-        flags.set(Self::DESCRIPTION, metadata.set_exif_description);
-        #[cfg(feature = "xmp")]
-        {
-            flags.set(Self::EMBED_XMP, metadata.embed_xmp);
-            flags.set(Self::XMP_SIDECAR, metadata.xmp_sidecar);
-            if metadata.embed_xmp || metadata.xmp_sidecar {
-                flags.set(Self::INCLUDE_ALBUMS, metadata.include_albums);
-                flags.set(Self::INCLUDE_PEOPLE, metadata.include_people);
-            }
-        }
-        flags
-    }
+    let switches = metadata.switches();
+    let bits = [
+        (switches.set_exif_datetime, 1 << 0),
+        (switches.set_exif_rating, 1 << 1),
+        (switches.set_exif_gps, 1 << 2),
+        (switches.set_exif_description, 1 << 3),
+        (switches.embed_xmp, 1 << 4),
+        (switches.xmp_sidecar, 1 << 5),
+        (switches.include_albums, 1 << 6),
+        (switches.include_people, 1 << 7),
+        (switches.set_exif_orientation, 1 << 8),
+    ];
+    Some(
+        bits.into_iter()
+            .filter(|(on, _)| *on)
+            .fold(0, |all, (_, bit)| all | bit),
+    )
 }
 
 pub(super) fn gps_from_payload(
@@ -131,7 +95,9 @@ pub(super) fn plan_metadata_write_with_repair(
 ) -> crate::download::metadata::MetadataWrite {
     let mut write = crate::download::metadata::MetadataWrite::default();
     write.prior_embedded.clone_from(&payload.prior_embedded);
-    if flags.contains(MetadataFlags::GPS) && payload.observed_absent & embedded_absence::GPS != 0 {
+    if flags.contains(MetadataFlags::LOCATION)
+        && payload.observed_absent & embedded_absence::GPS != 0
+    {
         write
             .clear_embedded
             .gps
@@ -165,36 +131,38 @@ pub(super) fn plan_metadata_write_with_repair(
             .native_description
             .clone_from(&payload.prior_embedded.native_description);
     }
-    if flags.contains(MetadataFlags::EMBED_XMP) {
-        if payload.observed_absent & embedded_absence::TITLE != 0 {
-            write
-                .clear_embedded
-                .title
-                .clone_from(&payload.prior_embedded.title);
-        }
-        if payload.observed_absent & embedded_absence::KEYWORDS != 0 && payload.keywords.is_empty()
-        {
-            write
-                .clear_embedded
-                .keywords
-                .clone_from(&payload.prior_embedded.keywords);
-        }
-        if flags.contains(MetadataFlags::INCLUDE_PEOPLE)
-            && payload.observed_absent & embedded_absence::PEOPLE != 0
-            && payload.people.is_empty()
-        {
-            write
-                .clear_embedded
-                .people
-                .clone_from(&payload.prior_embedded.people);
-        }
+    if flags.contains(MetadataFlags::TITLE)
+        && payload.observed_absent & embedded_absence::TITLE != 0
+    {
+        write
+            .clear_embedded
+            .title
+            .clone_from(&payload.prior_embedded.title);
+    }
+    if flags.intersects(MetadataFlags::KEYWORDS | MetadataFlags::ALBUMS)
+        && payload.observed_absent & embedded_absence::KEYWORDS != 0
+        && payload.keywords.is_empty()
+    {
+        write
+            .clear_embedded
+            .keywords
+            .clone_from(&payload.prior_embedded.keywords);
+    }
+    if flags.contains(MetadataFlags::PEOPLE)
+        && payload.observed_absent & embedded_absence::PEOPLE != 0
+        && payload.people.is_empty()
+    {
+        write
+            .clear_embedded
+            .people
+            .clone_from(&payload.prior_embedded.people);
     }
     if flags.contains(MetadataFlags::ORIENTATION) && probe.orientation_missing {
         write.orientation = payload.original_orientation;
     }
 
     // An undated photo gets no capture date: kei never writes a made-up one.
-    if flags.contains(MetadataFlags::DATETIME)
+    if flags.contains(MetadataFlags::CAPTURE_DATE)
         && let Some(created_local) = created_local
     {
         let offset_time_original = offset_time_original(payload);
@@ -230,7 +198,7 @@ pub(super) fn plan_metadata_write_with_repair(
     if flags.contains(MetadataFlags::RATING) {
         write.rating = payload.rating;
     }
-    if flags.contains(MetadataFlags::GPS) && !probe.has_gps {
+    if flags.contains(MetadataFlags::LOCATION) && !probe.has_gps {
         write.gps = gps_from_payload(payload);
     }
     if flags.contains(MetadataFlags::DESCRIPTION)
@@ -244,16 +212,22 @@ pub(super) fn plan_metadata_write_with_repair(
             .cloned();
     }
     #[cfg(feature = "xmp")]
-    if flags.contains(MetadataFlags::EMBED_XMP) {
-        if payload.observed_absent & embedded_absence::TITLE == 0 {
+    {
+        if flags.contains(MetadataFlags::TITLE)
+            && payload.observed_absent & embedded_absence::TITLE == 0
+        {
             write.title = payload
                 .title
                 .as_ref()
                 .filter(|value| !value.is_empty())
                 .cloned();
         }
-        write.keywords.clone_from(&payload.keywords);
-        if flags.contains(MetadataFlags::INCLUDE_PEOPLE) {
+        // The payload holds only the keywords this output lists: the photo's
+        // own, album names, or both.
+        if flags.intersects(MetadataFlags::KEYWORDS | MetadataFlags::ALBUMS) {
+            write.keywords.clone_from(&payload.keywords);
+        }
+        if flags.contains(MetadataFlags::PEOPLE) {
             write.people.clone_from(&payload.people);
         }
     }

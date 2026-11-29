@@ -9,6 +9,39 @@ use super::templates::{DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy};
 use std::path::Path;
 
+/// `[metadata]` as `config_version` writes it: the v1 switches, all of them
+/// explicit, or the v2 lists, both of them explicit.
+fn metadata_toml(config_version: u32, metadata: super::MetadataConfig) -> TomlMetadata {
+    if config_version >= 2 {
+        return TomlMetadata {
+            embed: Some(metadata.embed.to_list()),
+            sidecar: Some(metadata.sidecar.to_list()),
+            ..TomlMetadata::default()
+        };
+    }
+    let switches = metadata.switches();
+    #[cfg_attr(
+        not(feature = "xmp"),
+        expect(unused_mut, reason = "xmp switches only exist with the feature")
+    )]
+    let mut toml = TomlMetadata {
+        set_exif_datetime: Some(switches.set_exif_datetime),
+        set_exif_orientation: Some(switches.set_exif_orientation),
+        set_exif_rating: Some(switches.set_exif_rating),
+        set_exif_gps: Some(switches.set_exif_gps),
+        set_exif_description: Some(switches.set_exif_description),
+        ..TomlMetadata::default()
+    };
+    #[cfg(feature = "xmp")]
+    {
+        toml.embed_xmp = Some(switches.embed_xmp);
+        toml.xmp_sidecar = Some(switches.xmp_sidecar);
+        toml.include_albums = Some(switches.include_albums);
+        toml.include_people = Some(switches.include_people);
+    }
+    toml
+}
+
 impl Config {
     /// Convert the resolved config back to a [`TomlConfig`] for serialization.
     ///
@@ -16,7 +49,7 @@ impl Config {
     /// never included. Per-run flags (`dry_run`, CLI date bounds, etc.) are omitted.
     pub(crate) fn to_toml(&self) -> TomlConfig {
         TomlConfig {
-            config_version: Some(1),
+            config_version: Some(self.runtime.config_version),
             data_dir: None,  // Keep automatic discovery unless explicitly configured.
             log_level: None, // only written if user explicitly set it
             auth: Some(TomlAuth {
@@ -132,21 +165,7 @@ impl Config {
                     None
                 },
             }),
-            metadata: Some(TomlMetadata {
-                set_exif_datetime: Some(self.metadata.set_exif_datetime),
-                set_exif_orientation: Some(self.metadata.set_exif_orientation),
-                set_exif_rating: Some(self.metadata.set_exif_rating),
-                set_exif_gps: Some(self.metadata.set_exif_gps),
-                set_exif_description: Some(self.metadata.set_exif_description),
-                #[cfg(feature = "xmp")]
-                embed_xmp: Some(self.metadata.embed_xmp),
-                #[cfg(feature = "xmp")]
-                xmp_sidecar: Some(self.metadata.xmp_sidecar),
-                #[cfg(feature = "xmp")]
-                include_albums: Some(self.metadata.include_albums),
-                #[cfg(feature = "xmp")]
-                include_people: Some(self.metadata.include_people),
-            }),
+            metadata: Some(metadata_toml(self.runtime.config_version, self.metadata)),
             watch: if self.watch.interval.is_some()
                 || self.watch.notify_systemd
                 || self.watch.pid_file.is_some()
@@ -251,7 +270,7 @@ pub(crate) fn persist_first_run_config(
     let data_dir = data_dir_cli.map(String::from);
 
     let minimal = TomlConfig {
-        config_version: Some(1),
+        config_version: full.config_version,
         data_dir,
         log_level: None,
         auth: full.auth.map(|a| TomlAuth {
@@ -346,16 +365,16 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                reopened.metadata.set_exif_datetime,
-                resolved.metadata.set_exif_datetime
+                reopened.metadata.switches().set_exif_datetime,
+                resolved.metadata.switches().set_exif_datetime
             );
-            assert!(!reopened.metadata.set_exif_rating);
+            assert!(!reopened.metadata.switches().set_exif_rating);
             #[cfg(feature = "xmp")]
             {
-                assert!(!reopened.metadata.embed_xmp);
-                assert!(!reopened.metadata.xmp_sidecar);
-                assert!(!reopened.metadata.include_albums);
-                assert!(!reopened.metadata.include_people);
+                assert!(!reopened.metadata.switches().embed_xmp);
+                assert!(!reopened.metadata.switches().xmp_sidecar);
+                assert!(!reopened.metadata.switches().include_albums);
+                assert!(!reopened.metadata.switches().include_people);
             }
         }
     }
@@ -779,14 +798,33 @@ mod tests {
             assert_eq!(metadata.include_people, Some(false));
         }
     }
+    #[test]
+    fn first_run_config_keeps_the_version_its_metadata_is_written_for() {
+        let (_td, path) = persist_test_dir("version_2");
+        let mut config = build_config_for_persist("test@example.com", Some("/photos"), None);
+        config.runtime.config_version = 2;
+        config.metadata.embed = crate::config::MetadataFields::RATING;
+        persist_first_run_config(&path, &config, None).unwrap();
+        let parsed: TomlConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.config_version, Some(2));
+        let reopened = Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            Some(&parsed),
+        )
+        .unwrap();
+        assert_eq!(reopened.metadata, config.metadata);
+    }
     #[cfg(feature = "xmp")]
     #[test]
     fn first_run_and_config_show_projection_preserve_independent_metadata_choices() {
         let (_td, path) = persist_test_dir("metadata_choices");
         let mut config = build_config_for_persist("test@example.com", Some("/photos"), None);
-        config.metadata.embed_xmp = true;
-        config.metadata.set_exif_description = true;
-        config.metadata.include_people = true;
+        config.metadata.embed |= crate::config::MetadataFields::TITLE
+            | crate::config::MetadataFields::KEYWORDS
+            | crate::config::MetadataFields::DESCRIPTION
+            | crate::config::MetadataFields::PEOPLE;
         persist_first_run_config(&path, &config, None).unwrap();
         for input in [
             std::fs::read_to_string(path).unwrap(),
@@ -800,11 +838,11 @@ mod tests {
                 Some(&parsed),
             )
             .unwrap();
-            assert!(reopened.metadata.embed_xmp);
-            assert!(reopened.metadata.set_exif_description);
-            assert!(reopened.metadata.include_people);
-            assert!(!reopened.metadata.include_albums);
-            assert!(!reopened.metadata.set_exif_datetime);
+            assert!(reopened.metadata.switches().embed_xmp);
+            assert!(reopened.metadata.switches().set_exif_description);
+            assert!(reopened.metadata.switches().include_people);
+            assert!(!reopened.metadata.switches().include_albums);
+            assert!(!reopened.metadata.switches().set_exif_datetime);
         }
     }
     #[test]

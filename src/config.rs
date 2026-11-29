@@ -6,6 +6,7 @@
 //! and `persistence` writes the supported TOML projection.
 
 mod input;
+mod metadata;
 mod paths;
 mod persistence;
 mod resolve;
@@ -27,6 +28,8 @@ pub(crate) use input::{
     TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata, TomlNotifications, TomlPhotos,
     TomlReport, TomlServer, TomlUi, TomlWatch, load_toml_config,
 };
+pub(crate) use metadata::MetadataSwitches;
+pub use metadata::{MetadataField, MetadataFields};
 pub(crate) use paths::{
     GlobalArgs, bootstrap_config, expand_tilde, kei_data_dir, resolve_data_dir,
     resolve_password_command, resolve_password_file, validate_download_dir,
@@ -38,8 +41,8 @@ pub(crate) use persistence::persist_first_run_config;
 )]
 pub(crate) use resolve::{
     PathDerivationCliArgs, PathDerivationFields, SyncConfigOverrides, resolve_account,
-    resolve_auth, resolve_library_selector, resolve_media_selection, resolve_notify_systemd,
-    resolve_path_derivation_fields, unfiled_default,
+    resolve_auth, resolve_library_selector, resolve_media_selection, resolve_metadata,
+    resolve_notify_systemd, resolve_path_derivation_fields, unfiled_default,
 };
 #[expect(
     unused_imports,

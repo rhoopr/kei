@@ -243,7 +243,7 @@ fn refusal_marker(payload_hash: &str) -> String {
 }
 
 fn settings_writes_sidecar(settings: &Settings) -> bool {
-    settings.flags.contains(writers::MetadataFlags::XMP_SIDECAR)
+    settings.writes_sidecar()
 }
 
 async fn state_fields(state: &State, id: i64) -> anyhow::Result<Option<String>> {

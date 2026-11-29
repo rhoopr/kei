@@ -1,22 +1,36 @@
 # Metadata output
 
-kei captures provider metadata in SQLite. Setup explicitly enables supported embedded capture date/timezone, missing original orientation, location, description/caption, favourite/rating, title and source keywords. Album names, people and sidecars remain disabled. Review the generated settings before syncing.
-
-Existing `config_version = 1` files keep omitted metadata settings disabled. Runs without a config also keep writers disabled. Saving or showing a resolved config preserves explicit false values. The rendition migration does not opt an existing installation into metadata output.
-
-An enabled setting authorizes initial output and later updates to its managed fields. Ordinary date and GPS output still preserve existing values under their probe checks. Replacing an existing capture timestamp requires the separate repair option. See [example.config.toml](../example.config.toml) for individual settings.
+kei captures provider metadata in SQLite. Two lists in `[metadata]` choose what it writes: `embed` names the fields written into the media file, and `sidecar` names the fields written into an `.xmp` sidecar next to it. A missing or empty list turns that output off. Runs without a config write nothing. Setup writes `config_version = 2` with the standard embedded fields listed and sidecars off. Review the generated settings before syncing.
 
 ```toml
+config_version = 2
+
 [metadata]
-xmp_sidecar = true
+embed = ["rating"]
+sidecar = ["capture-date", "rating", "title", "keywords"]
 ```
+
+Fields: `capture-date`, `orientation` (embedded only), `rating`, `location`, `description`, `title`, `keywords`, `albums` and `people`. Each output writes only what its list names, so location reaches a sidecar only when `sidecar` lists `location`. See the [field reference](#field-reference).
+
+Listing a field authorizes initial output and later updates to it in kei-managed files. Ordinary date and GPS output still preserve existing values under their probe checks. Replacing an existing capture timestamp requires the separate repair option. Adding a field writes it to saved copies on the next sync. Removing a field stops new writes of it in that output; values kei already wrote stay in the media files and sidecars, the same for both outputs. Delete or edit those files yourself if a value must go. The one exception is `keywords` and `albums`, which share one XMP property (`dc:subject`). While either is listed, kei writes that property with only what is listed, so removing one of the two drops the values kei wrote for it. Remove both to leave the property as it is.
 
 Sidecars leave media bytes unchanged. Embedded writes change local bytes and
 record their resulting checksums. Back up originals before enabling them.
 
-`embed_xmp` writes standard title and source keywords; rating, GPS and description have independent settings. It no longer bundles album names, people, hidden/archived state, media subtype or burst identifiers. Set `include_albums = true` or `include_people = true` to add those optional groupings to enabled embedded XMP or sidecars. Provider-internal fields are excluded from new output.
+`orientation` fills absent orientation only on JPEG/TIFF originals qualified by the provider's original-resource checksum and a verified download's unchanged bytes. Existing orientation, edited renditions, asset-level resource overrides and ambiguous evidence are preserved. Native-only builds conservatively skip files containing XMP because they cannot prove the packet has no orientation. Native-only builds support `capture-date`, `orientation`, `rating`, `location` and `description` in `embed`, not sidecars or the XMP-only fields. Provider-internal fields are excluded from new output.
 
-`set_exif_orientation = true` fills absent orientation only on JPEG/TIFF originals qualified by the provider's original-resource checksum and a verified download's unchanged bytes. Existing orientation, edited renditions, asset-level resource overrides and ambiguous evidence are preserved. Native-only builds conservatively skip files containing XMP because they cannot prove the packet has no orientation. Setup writes this independent option as true; existing omissions and no-config runs keep it false. Native-only builds also support the existing JPEG/TIFF date, location, description and rating fields, not XMP title/keywords or optional groupings.
+### `config_version = 1` files
+
+Existing `config_version = 1` files keep the nine switches they were written with, and write what they wrote before; omitted switches stay off. The switches translate to the lists like this:
+
+| `config_version = 1` switch | Same output with `config_version = 2` |
+| --- | --- |
+| `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description` | `capture-date`, `orientation`, `rating`, `location`, `description` in `embed` |
+| `embed_xmp` | `title` and `keywords` in `embed` |
+| `xmp_sidecar` | `sidecar = ["capture-date", "rating", "location", "description", "title", "keywords"]`: a v1 sidecar carries every field iCloud supplies, location included, whatever the `set_exif_*` switches say |
+| `include_albums`, `include_people` | `albums`, `people` in `sidecar` when `xmp_sidecar` is on, and in `embed` when `embed_xmp` is on |
+
+To move a file to the lists, set `config_version = 2` and replace the switches. A `config_version = 2` file that still has a switch is refused with the exact `embed` and `sidecar` lines that write the same output; with those lines, no saved copy is checked again. Drop `location` from `sidecar` if sidecars should not carry GPS. `config show` writes a file back with the `config_version` it was read with.
 
 ## Capture, output, and repair
 
@@ -63,23 +77,22 @@ requires the explicit capture-repair command and its evidence checks.
 
 ### Field reference
 
-What each setting writes into the media file (embedded) and into the sidecar.
-Embedded fields need their own setting. A sidecar carries every field below
-that iCloud supplies; album names still need `include_albums`.
+What each field writes into the media file (embedded) and into the sidecar.
+Each output writes the fields its own list names.
 
-| iCloud value | Setting for embedded output | XMP property | Embedded rule |
+| Field | iCloud value | XMP property | Embedded rule |
 | --- | --- | --- | --- |
-| Capture date and time zone offset | `set_exif_datetime` | `exif:DateTimeOriginal`, `xmp:CreateDate`, `xmp:ModifyDate`, `photoshop:DateCreated`, `exifEX:OffsetTimeOriginal` | Only when the file has no capture date, unless capture repair is requested. Never for a photo iCloud sent without a capture date: kei does not make one up. In movies, `xmp:CreateDate` and `xmp:ModifyDate` keep the movie header's own times |
-| Favorite | `set_exif_rating` | `xmp:Rating` | Favorite is rating 5; unfavoriting clears only a rating kei wrote |
-| Location | `set_exif_gps` | `exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude` | Only when the file has no GPS |
-| Caption | `set_exif_description` | `dc:description` | Falls back to the title when there is no caption |
-| Title | `embed_xmp` | `dc:title` | |
-| Keywords | `embed_xmp` | `dc:subject` | |
-| Album names | `include_albums` with `embed_xmp` or `xmp_sidecar` | `dc:subject` | Added to keywords |
-| People | `include_people` with `embed_xmp` or `xmp_sidecar` | `iptcExt:PersonInImage` | Currently always empty: iCloud's person names are not in the change feed |
-| Orientation | `set_exif_orientation` | `tiff:Orientation` | JPEG/TIFF originals only, when absent |
+| `capture-date` | Capture date and time zone offset | `exif:DateTimeOriginal`, `xmp:CreateDate`, `xmp:ModifyDate`, `photoshop:DateCreated`, `exifEX:OffsetTimeOriginal` | Only when the file has no capture date, unless capture repair is requested. Never for a photo iCloud sent without a capture date: kei does not make one up. In movies, `xmp:CreateDate` and `xmp:ModifyDate` keep the movie header's own times |
+| `rating` | Favorite | `xmp:Rating` | Favorite is rating 5; unfavoriting clears only a rating kei wrote |
+| `location` | Location | `exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude` | Only when the file has no GPS |
+| `description` | Caption | `dc:description` | Falls back to the title when there is no caption |
+| `title` | Title | `dc:title` | |
+| `keywords` | Keywords | `dc:subject` | |
+| `albums` | Album names | `dc:subject` | Added to the keywords, or written alone when `keywords` is not listed |
+| `people` | People | `iptcExt:PersonInImage` | Currently always empty: iCloud's person names are not in the change feed |
+| `orientation` | Orientation | `tiff:Orientation` | JPEG/TIFF originals only, when absent; not a sidecar field |
 
-Sidecars also carry GPS time, speed and, with matching evidence, horizontal
+With `location`, sidecars also carry GPS time, speed and, with matching evidence, horizontal
 accuracy read from the media's own EXIF (see [GPS accuracy
 provenance](#gps-accuracy-provenance)). A sidecar is named after the full media
 filename: `IMG_0001.HEIC.xmp`.
@@ -104,7 +117,7 @@ original (see [metadata write boundaries](architecture/metadata.md#movie-prepara
 QuickTime text items such as `©nam` and Apple's `mdta` metadata are left as they
 are.
 
-`metadata.set_exif_datetime` includes supported HEIF XMP datetime output with
+`capture-date` in `embed` includes supported HEIF XMP datetime output with
 `xmp`; it is not limited to JPEG/TIFF. The default Cargo feature enables the
 capability, not automatic mutation. Unsupported formats can still have sidecars.
 

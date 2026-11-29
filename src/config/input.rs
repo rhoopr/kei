@@ -78,6 +78,11 @@ pub(crate) struct TomlDownload {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TomlMetadata {
+    /// `config_version = 2`: fields written into media files.
+    pub embed: Option<Vec<super::MetadataField>>,
+    /// `config_version = 2`: fields written into `.xmp` sidecars.
+    pub sidecar: Option<Vec<super::MetadataField>>,
+    // `config_version = 1` switches, translated by `MetadataConfig::from_switches`.
     pub set_exif_datetime: Option<bool>,
     pub set_exif_orientation: Option<bool>,
     pub set_exif_rating: Option<bool>,
@@ -91,6 +96,52 @@ pub(crate) struct TomlMetadata {
     pub include_albums: Option<bool>,
     #[cfg(feature = "xmp")]
     pub include_people: Option<bool>,
+}
+
+impl TomlMetadata {
+    /// Whether any `config_version = 1` switch is written.
+    pub(crate) fn has_switches(&self) -> bool {
+        let switches = [
+            self.set_exif_datetime,
+            self.set_exif_orientation,
+            self.set_exif_rating,
+            self.set_exif_gps,
+            self.set_exif_description,
+            #[cfg(feature = "xmp")]
+            self.embed_xmp,
+            #[cfg(feature = "xmp")]
+            self.xmp_sidecar,
+            #[cfg(feature = "xmp")]
+            self.include_albums,
+            #[cfg(feature = "xmp")]
+            self.include_people,
+        ];
+        switches.iter().any(Option::is_some)
+    }
+
+    /// The written switches, `false` when omitted.
+    pub(crate) fn switches(&self) -> super::MetadataSwitches {
+        #[cfg_attr(
+            not(feature = "xmp"),
+            expect(unused_mut, reason = "xmp switches only exist with the feature")
+        )]
+        let mut switches = super::MetadataSwitches {
+            set_exif_datetime: self.set_exif_datetime.unwrap_or(false),
+            set_exif_orientation: self.set_exif_orientation.unwrap_or(false),
+            set_exif_rating: self.set_exif_rating.unwrap_or(false),
+            set_exif_gps: self.set_exif_gps.unwrap_or(false),
+            set_exif_description: self.set_exif_description.unwrap_or(false),
+            ..super::MetadataSwitches::default()
+        };
+        #[cfg(feature = "xmp")]
+        {
+            switches.embed_xmp = self.embed_xmp.unwrap_or(false);
+            switches.xmp_sidecar = self.xmp_sidecar.unwrap_or(false);
+            switches.include_albums = self.include_albums.unwrap_or(false);
+            switches.include_people = self.include_people.unwrap_or(false);
+        }
+        switches
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -215,8 +266,14 @@ pub(crate) fn load_toml_config_with_source(
                 }
                 anyhow::anyhow!(message)
             })?;
+            if let Some(version) = config.config_version.filter(|version| *version > 2) {
+                anyhow::bail!(
+                    "config_version = {version} in {} is not supported by this kei; use 1 or 2. Configuration was not changed.",
+                    path.display()
+                );
+            }
             anyhow::ensure!(
-                config.config_version == Some(1),
+                matches!(config.config_version, Some(1 | 2)),
                 "Configuration migration required: selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), remove retired rendition restrictions, then set config_version = 1 at the top of {}. Configuration was not changed.",
                 path.display()
             );
@@ -289,15 +346,8 @@ mod tests {
             "photos.live_photo_mov_filename_policy",
             "photos.file_match_policy",
             "photos.keep_unicode_in_filenames",
-            "metadata.set_exif_datetime",
-            "metadata.set_exif_orientation",
-            "metadata.set_exif_rating",
-            "metadata.set_exif_gps",
-            "metadata.set_exif_description",
-            "metadata.embed_xmp",
-            "metadata.xmp_sidecar",
-            "metadata.include_albums",
-            "metadata.include_people",
+            "metadata.embed",
+            "metadata.sidecar",
             "watch.interval",
             "watch.notify_systemd",
             "watch.pid_file",
@@ -320,25 +370,7 @@ mod tests {
     #[test]
     fn example_config_toml_parses() {
         let raw = include_str!("../../example.config.toml");
-        #[cfg(feature = "xmp")]
-        let body = raw.to_string();
-        #[cfg(not(feature = "xmp"))]
-        let body = raw
-            .lines()
-            .filter(|line| {
-                let trimmed = line.trim_start();
-                ![
-                    "embed_xmp",
-                    "xmp_sidecar",
-                    "include_albums",
-                    "include_people",
-                ]
-                .iter()
-                .any(|key| trimmed.starts_with(key))
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let config: TomlConfig = toml::from_str(&body).unwrap();
+        let config: TomlConfig = toml::from_str(raw).unwrap();
 
         for (section, present) in [
             ("auth", config.auth.is_some()),
@@ -776,7 +808,6 @@ mod tests {
             "",
             "[photos]",
             "config_version=0",
-            "config_version=2",
             "[download]\ndirectory='/photos'",
             "[photos]\nedited=false\nalternative=false",
         ] {
@@ -786,6 +817,15 @@ mod tests {
             assert!(error.contains("full-resolution"), "{error}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+        // A version from a newer kei is named, not treated as a migration.
+        std::fs::write(&path, "config_version=3").unwrap();
+        let error = load_toml_config(&path, false).unwrap_err().to_string();
+        assert!(
+            error.contains("config_version = 3") && error.contains("use 1 or 2"),
+            "{error}"
+        );
+        assert!(!error.contains("full-resolution"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "config_version=3");
         std::fs::write(
             &path,
             "config_version=1\n[filters]\nexclude=['live-photo-videos']",

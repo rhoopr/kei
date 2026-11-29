@@ -301,31 +301,13 @@ pub struct UiConfig {
     pub friendly_request: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MetadataConfig {
-    pub set_exif_datetime: bool,
-    /// Fill absent orientation only for checksum-qualified, untransformed originals.
-    pub set_exif_orientation: bool,
-    pub set_exif_rating: bool,
-    pub set_exif_gps: bool,
-    pub set_exif_description: bool,
-    /// Embed standard title and keyword fields on supported formats.
-    #[cfg(feature = "xmp")]
-    pub embed_xmp: bool,
-    /// Write a `.xmp` sidecar file next to each downloaded media file.
-    #[cfg(feature = "xmp")]
-    pub xmp_sidecar: bool,
-    /// Include album names in embedded or sidecar keywords.
-    #[cfg(feature = "xmp")]
-    pub include_albums: bool,
-    /// Include named people in embedded or sidecar metadata.
-    #[cfg(feature = "xmp")]
-    pub include_people: bool,
-}
+pub use super::metadata::MetadataConfig;
 
 #[derive(Debug)]
 pub struct RuntimeConfig {
     pub(crate) config_path: Option<PathBuf>,
+    /// The file's `config_version`; `config show` writes the same one back.
+    pub(crate) config_version: u32,
     pub dry_run: bool,
     pub only_print_filenames: bool,
     pub refresh_metadata: bool,

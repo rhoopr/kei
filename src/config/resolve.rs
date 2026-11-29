@@ -1,6 +1,7 @@
 //! Configuration precedence and runtime policy assembly.
 
 use super::input::{TomlConfig, TomlFilters};
+use super::metadata::{MetadataField, MetadataFields};
 use super::paths::{
     GlobalArgs, expand_tilde, resolve_data_dir, resolve_password_command, resolve_password_file,
     validate_download_dir,
@@ -41,14 +42,6 @@ pub(crate) struct SyncConfigOverrides {
     pub folder_structure: Option<String>,
     pub folder_structure_albums: Option<String>,
     pub folder_structure_smart_folders: Option<String>,
-    pub set_exif_datetime: Option<bool>,
-    pub set_exif_rating: Option<bool>,
-    pub set_exif_gps: Option<bool>,
-    pub set_exif_description: Option<bool>,
-    #[cfg(feature = "xmp")]
-    pub embed_xmp: Option<bool>,
-    #[cfg(feature = "xmp")]
-    pub xmp_sidecar: Option<bool>,
     pub watch_with_interval: Option<u64>,
     pub keep_unicode_in_filenames: Option<bool>,
     pub live_photo_mov_filename_policy: Option<LivePhotoMovFilenamePolicy>,
@@ -304,6 +297,53 @@ pub(crate) fn resolve_notify_systemd(
     cli.or(toml).unwrap_or(notify_socket_present)
 }
 
+/// The metadata outputs a config asks for.
+///
+/// `config_version = 2` names fields in `[metadata].embed` and `sidecar`.
+/// `config_version = 1` keeps its nine switches, translated to the output
+/// they write. Each version refuses the other's keys, the v1 switches with
+/// the lists that replace them.
+pub(crate) fn resolve_metadata(
+    config_version: u32,
+    toml_metadata: Option<&super::input::TomlMetadata>,
+) -> anyhow::Result<MetadataConfig> {
+    let has_lists = toml_metadata.is_some_and(|m| m.embed.is_some() || m.sidecar.is_some());
+    let has_switches = toml_metadata.is_some_and(super::input::TomlMetadata::has_switches);
+    let switches = toml_metadata
+        .map(super::input::TomlMetadata::switches)
+        .unwrap_or_default();
+    let metadata = match config_version {
+        1 => {
+            anyhow::ensure!(
+                !has_lists,
+                "[metadata].embed and [metadata].sidecar need config_version = 2. Set config_version = 2 at the top of the file, or use the config_version = 1 switches. Configuration was not changed."
+            );
+            MetadataConfig::from_switches(switches)
+        }
+        2 => {
+            anyhow::ensure!(
+                !has_switches,
+                "The [metadata] switches set_exif_*, embed_xmp, xmp_sidecar, include_albums and include_people are config_version = 1 settings. With config_version = 2, replace them in [metadata] with these lines, which write the same output:\n\n{}\n\nRemove \"location\" from sidecar if sidecars should not carry GPS. Configuration was not changed.",
+                MetadataConfig::from_switches(switches).as_toml_lines()
+            );
+            let list = |list: Option<&Vec<MetadataField>>| {
+                list.map_or_else(MetadataFields::empty, |fields| {
+                    MetadataFields::from_list(fields)
+                })
+            };
+            MetadataConfig {
+                embed: list(toml_metadata.and_then(|m| m.embed.as_ref())),
+                sidecar: list(toml_metadata.and_then(|m| m.sidecar.as_ref())),
+            }
+        }
+        other => anyhow::bail!(
+            "config_version = {other} is not supported by this kei; use 1 or 2. Configuration was not changed."
+        ),
+    };
+    metadata.validate()?;
+    Ok(metadata)
+}
+
 pub(crate) fn resolve_account(globals: &GlobalArgs, toml: Option<&TomlConfig>) -> (String, Domain) {
     let toml_auth = toml.and_then(|t| t.auth.as_ref());
 
@@ -548,29 +588,8 @@ impl Config {
             force_resolution,
             keep_unicode_in_filenames,
         } = resolve_path_derivation_fields(path_derivation_args, toml)?;
-        let set_exif_datetime = resolve_flag(
-            overrides.set_exif_datetime,
-            toml_metadata.and_then(|m| m.set_exif_datetime),
-        );
-        let set_exif_rating = resolve_flag(
-            overrides.set_exif_rating,
-            toml_metadata.and_then(|m| m.set_exif_rating),
-        );
-        let set_exif_gps = resolve_flag(
-            overrides.set_exif_gps,
-            toml_metadata.and_then(|m| m.set_exif_gps),
-        );
-        let set_exif_description = resolve_flag(
-            overrides.set_exif_description,
-            toml_metadata.and_then(|m| m.set_exif_description),
-        );
-        #[cfg(feature = "xmp")]
-        let embed_xmp = resolve_flag(overrides.embed_xmp, toml_metadata.and_then(|m| m.embed_xmp));
-        #[cfg(feature = "xmp")]
-        let xmp_sidecar = resolve_flag(
-            overrides.xmp_sidecar,
-            toml_metadata.and_then(|m| m.xmp_sidecar),
-        );
+        let config_version = toml.and_then(|t| t.config_version).unwrap_or(1);
+        let metadata = resolve_metadata(config_version, toml_metadata)?;
         let no_progress_bar =
             sync.no_progress_bar || !toml_ui.and_then(|u| u.progress_bar).unwrap_or(true);
 
@@ -761,29 +780,10 @@ impl Config {
                 personality_mode,
                 friendly_request,
             },
-            metadata: MetadataConfig {
-                set_exif_datetime,
-                set_exif_orientation: toml_metadata
-                    .and_then(|m| m.set_exif_orientation)
-                    .unwrap_or(false),
-                set_exif_rating,
-                set_exif_gps,
-                set_exif_description,
-                #[cfg(feature = "xmp")]
-                embed_xmp,
-                #[cfg(feature = "xmp")]
-                xmp_sidecar,
-                #[cfg(feature = "xmp")]
-                include_albums: toml_metadata
-                    .and_then(|m| m.include_albums)
-                    .unwrap_or(false),
-                #[cfg(feature = "xmp")]
-                include_people: toml_metadata
-                    .and_then(|m| m.include_people)
-                    .unwrap_or(false),
-            },
+            metadata,
             runtime: RuntimeConfig {
                 config_path: globals.config_source.recovery_path().map(PathBuf::from),
+                config_version,
                 dry_run: sync.dry_run,
                 only_print_filenames: sync.only_print_filenames,
                 refresh_metadata: sync.refresh_metadata,
@@ -1399,7 +1399,7 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.metadata.set_exif_datetime);
+        assert!(cfg.metadata.switches().set_exif_datetime);
         assert!(cfg.filters.skip_videos);
     }
     #[cfg(feature = "xmp")]
@@ -1418,25 +1418,8 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.metadata.embed_xmp);
-        assert!(cfg.metadata.xmp_sidecar);
-    }
-    #[cfg(feature = "xmp")]
-    #[test]
-    fn test_cli_embed_xmp_overrides_toml() {
-        let toml_str = r#"
-            [metadata]
-            embed_xmp = true
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.embed_xmp = Some(false);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(
-            !cfg.metadata.embed_xmp,
-            "--embed-xmp=false must override TOML embed_xmp = true"
-        );
+        assert!(cfg.metadata.switches().embed_xmp);
+        assert!(cfg.metadata.switches().xmp_sidecar);
     }
     #[cfg(feature = "xmp")]
     #[test]
@@ -1448,8 +1431,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(!cfg.metadata.embed_xmp);
-        assert!(!cfg.metadata.xmp_sidecar);
+        assert!(!cfg.metadata.switches().embed_xmp);
+        assert!(!cfg.metadata.switches().xmp_sidecar);
     }
     #[test]
     fn test_build_cli_flag_overrides_toml_false() {
@@ -1947,7 +1930,7 @@ mod tests {
         // Download
         assert_eq!(cfg.download.folder_structure, "%Y/%m/%d");
         assert_eq!(cfg.download.threads_num, 10);
-        assert!(!cfg.metadata.set_exif_datetime);
+        assert!(!cfg.metadata.switches().set_exif_datetime);
         assert!(!cfg.download.no_progress_bar);
         // Filters
         assert_eq!(
@@ -2301,7 +2284,7 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(cfg.metadata.set_exif_datetime);
+        assert!(cfg.metadata.switches().set_exif_datetime);
         assert!(cfg.download.no_progress_bar);
         assert!(cfg.filters.skip_videos);
         assert!(!cfg.filters.skip_photos);
@@ -2310,6 +2293,137 @@ mod tests {
         assert!(cfg.photos.keep_unicode_in_filenames);
         assert!(cfg.watch.notify_systemd);
     }
+    fn build_metadata(text: &str) -> anyhow::Result<Config> {
+        let input: TomlConfig = toml::from_str(text)?;
+        Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            Some(&input),
+        )
+    }
+
+    #[cfg(feature = "xmp")]
+    #[test]
+    fn version_2_lists_choose_each_output() {
+        use crate::config::MetadataFields as F;
+        let config = build_metadata(
+            "config_version = 2\n[metadata]\nembed = [\"rating\"]\nsidecar = [\"capture-date\", \"rating\", \"location\", \"albums\"]\n",
+        )
+        .unwrap();
+        assert_eq!(config.metadata.embed, F::RATING);
+        assert_eq!(
+            config.metadata.sidecar,
+            F::CAPTURE_DATE | F::RATING | F::LOCATION | F::ALBUMS
+        );
+        let none = build_metadata("config_version = 2\n").unwrap();
+        assert!(!none.metadata.writes_anything());
+        let empty =
+            build_metadata("config_version = 2\n[metadata]\nembed = []\nsidecar = []\n").unwrap();
+        assert!(!empty.metadata.writes_anything());
+    }
+
+    #[cfg(feature = "xmp")]
+    #[test]
+    fn version_2_refuses_switches_with_the_lines_that_replace_them() {
+        let error = build_metadata(
+            "config_version = 2\n[metadata]\nset_exif_rating = true\nxmp_sidecar = true\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("config_version = 1 settings"), "{error}");
+        assert!(error.contains("embed = [\"rating\"]"), "{error}");
+        assert!(
+            error.contains(
+                "sidecar = [\"capture-date\", \"rating\", \"location\", \"description\", \"title\", \"keywords\"]"
+            ),
+            "{error}"
+        );
+        assert!(error.contains("Configuration was not changed."), "{error}");
+        // The suggested lines resolve to what the switches wrote.
+        let switches = build_metadata("[metadata]\nset_exif_rating = true\nxmp_sidecar = true\n")
+            .unwrap()
+            .metadata;
+        let lines = build_metadata(&format!(
+            "config_version = 2\n[metadata]\n{}\n",
+            switches.as_toml_lines()
+        ))
+        .unwrap()
+        .metadata;
+        assert_eq!(lines, switches);
+    }
+
+    #[test]
+    fn version_1_refuses_lists_and_unknown_versions_are_refused() {
+        let error = build_metadata("config_version = 1\n[metadata]\nembed = [\"rating\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("need config_version = 2"), "{error}");
+        let error = build_metadata("config_version = 3\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("config_version = 3"), "{error}");
+        let error = build_metadata("config_version = 2\n[metadata]\nsidecar = [\"orientation\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("orientation"), "{error}");
+        assert!(
+            toml::from_str::<TomlConfig>("[metadata]\nembed = [\"gps\"]\n").is_err(),
+            "field names are checked when the file is read"
+        );
+    }
+
+    #[cfg(not(feature = "xmp"))]
+    #[test]
+    fn native_builds_refuse_xmp_fields() {
+        for text in [
+            "config_version = 2\n[metadata]\nsidecar = [\"rating\"]\n",
+            "config_version = 2\n[metadata]\nembed = [\"title\"]\n",
+        ] {
+            let error = build_metadata(text).unwrap_err().to_string();
+            assert!(error.contains("XMP support"), "{error}");
+        }
+        let native = build_metadata(
+            "config_version = 2\n[metadata]\nembed = [\"capture-date\", \"orientation\", \"rating\", \"location\", \"description\"]\n",
+        )
+        .unwrap();
+        assert!(native.metadata.writes_anything());
+    }
+
+    #[test]
+    fn config_show_writes_the_same_version_back() {
+        for text in [
+            "config_version = 1\n[metadata]\nset_exif_rating = true\n",
+            "config_version = 2\n[metadata]\nembed = [\"rating\", \"location\"]\n",
+        ] {
+            let config = build_metadata(text).unwrap();
+            let saved = toml::to_string(&config.to_toml()).unwrap();
+            let parsed: TomlConfig = toml::from_str(&saved).unwrap();
+            assert_eq!(parsed.config_version, config.to_toml().config_version);
+            let metadata = parsed.metadata.as_ref().unwrap();
+            if parsed.config_version == Some(2) {
+                assert!(!metadata.has_switches(), "{saved}");
+                assert!(
+                    metadata.embed.is_some() && metadata.sidecar.is_some(),
+                    "{saved}"
+                );
+            } else {
+                assert!(
+                    metadata.embed.is_none() && metadata.sidecar.is_none(),
+                    "{saved}"
+                );
+            }
+            let reopened = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                Some(&parsed),
+            )
+            .unwrap();
+            assert_eq!(reopened.metadata, config.metadata, "{saved}");
+        }
+    }
+
     #[test]
     fn orientation_is_an_independent_explicit_opt_in() {
         for (text, expected) in [
@@ -2329,7 +2443,7 @@ mod tests {
                 Some(&input),
             )
             .unwrap();
-            assert_eq!(config.metadata.set_exif_orientation, expected);
+            assert_eq!(config.metadata.switches().set_exif_orientation, expected);
         }
         let config = Config::build(
             &default_globals(),
@@ -2338,14 +2452,13 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(!config.metadata.set_exif_orientation);
+        assert!(!config.metadata.switches().set_exif_orientation);
     }
     #[test]
     fn test_build_all_boolean_flags_cli_overrides() {
         // Programmatic skip overrides still feed the same media owner type
         // for tests and internal call sites.
         let mut sync = default_sync();
-        sync.config_overrides.set_exif_datetime = Some(true);
         sync.no_progress_bar = true;
         sync.config_overrides.skip_videos = Some(true);
         sync.config_overrides.keep_unicode_in_filenames = Some(true);
@@ -2354,7 +2467,6 @@ mod tests {
             toml::from_str("[filters]\nexclude=['live-photo-stills','live-photo-videos']").unwrap();
         let cfg =
             Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(cfg.metadata.set_exif_datetime);
         assert!(cfg.download.no_progress_bar);
         assert!(cfg.filters.skip_videos);
         assert!(!cfg.filters.skip_photos);
@@ -2582,7 +2694,7 @@ mod tests {
         assert_eq!(cfg.download.directory, PathBuf::from("/full/photos"));
         assert_eq!(cfg.download.folder_structure, "%Y");
         assert_eq!(cfg.download.threads_num, 2);
-        assert!(cfg.metadata.set_exif_datetime);
+        assert!(cfg.metadata.switches().set_exif_datetime);
         assert!(cfg.download.no_progress_bar);
         assert_eq!(
             cfg.filters.selection.libraries.to_raw(),

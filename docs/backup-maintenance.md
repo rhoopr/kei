@@ -41,7 +41,7 @@ The refresh runs once even when the configuration sets a watch interval. It reje
 
 ### Replace capture timestamps
 
-Enable `metadata.set_exif_datetime = true` in the repair configuration, then authorize replacement explicitly:
+List `"capture-date"` in `[metadata].embed` in the repair configuration (`metadata.set_exif_datetime = true` in a `config_version = 1` file), then authorize replacement explicitly:
 
 ```sh
 kei sync --config /path/to/repair.toml --refresh-metadata --repair-capture-timestamps

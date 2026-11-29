@@ -1,6 +1,6 @@
 # Metadata write boundaries
 
-Metadata writing is opt-in. Without an enabled writer in `[metadata]`, no pass runs and no file is touched. Album names and people refine a writer; they do not enable one. Capture-timestamp replacement needs `--refresh-metadata --repair-capture-timestamps` and `set_exif_datetime`.
+Metadata writing is opt-in. Without an enabled writer in `[metadata]`, no pass runs and no file is touched. With `config_version = 2`, `[metadata].embed` and `[metadata].sidecar` name each output's fields, and an empty list writes nothing. A `config_version = 1` file's switches translate to the same lists (`src/config/metadata.rs`); there, album names and people refine a writer and do not enable one. Each output writes and updates only its listed fields. A field leaving a list stops new writes of it; values already in media files and sidecars stay, and a sidecar's unlisted fields are neither written nor cleared. `keywords` and `albums` share `dc:subject`, which kei writes whole: while either is listed, the property holds only the listed values. Capture-timestamp replacement needs `--refresh-metadata --repair-capture-timestamps` and `capture-date` in `embed`.
 
 ## The pass
 

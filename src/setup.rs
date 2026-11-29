@@ -12,7 +12,7 @@ use dialoguer::{Confirm, Input, MultiSelect, Password, Select};
 use indicatif::ProgressBar;
 use secrecy::ExposeSecret;
 
-use crate::config::MediaExclusion;
+use crate::config::{MediaExclusion, MetadataFields};
 use crate::credential::{CredentialBackend, CredentialStore};
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy, LogLevel};
 
@@ -85,15 +85,10 @@ struct SetupAnswers {
     /// `[photos].edited_as_primary`: give edited renditions the ordinary
     /// filename and archive originals under `_original`.
     edited_as_primary: bool,
-    set_exif_datetime: bool,
-    set_exif_orientation: bool,
-    set_exif_rating: bool,
-    set_exif_gps: bool,
-    set_exif_description: bool,
-    #[cfg(feature = "xmp")]
-    embed_xmp: bool,
-    #[cfg(feature = "xmp")]
-    xmp_sidecar: bool,
+    /// `[metadata].embed`: fields written into media files.
+    metadata_embed: MetadataFields,
+    /// `[metadata].sidecar`: fields written into `.xmp` sidecars.
+    metadata_sidecar: MetadataFields,
     file_match_policy: Option<FileMatchPolicy>,
     /// Top-level `data_dir` in the emitted TOML.
     data_dir: Option<String>,
@@ -131,15 +126,8 @@ impl Default for SetupAnswers {
             bandwidth_limit: None,
             keep_unicode_in_filenames: false,
             edited_as_primary: false,
-            set_exif_datetime: true,
-            set_exif_orientation: true,
-            set_exif_rating: true,
-            set_exif_gps: true,
-            set_exif_description: true,
-            #[cfg(feature = "xmp")]
-            embed_xmp: true,
-            #[cfg(feature = "xmp")]
-            xmp_sidecar: false,
+            metadata_embed: standard_embedded_fields(),
+            metadata_sidecar: MetadataFields::empty(),
             file_match_policy: None,
             data_dir: None,
             log_level: None,
@@ -887,6 +875,19 @@ fn ask_what_to_download(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Setup's embedded fields when every question keeps its default: all
+/// standard fields, without album names or people.
+fn standard_embedded_fields() -> MetadataFields {
+    let fields = MetadataFields::CAPTURE_DATE
+        | MetadataFields::ORIENTATION
+        | MetadataFields::RATING
+        | MetadataFields::LOCATION
+        | MetadataFields::DESCRIPTION;
+    #[cfg(feature = "xmp")]
+    let fields = fields | MetadataFields::TITLE | MetadataFields::KEYWORDS;
+    fields
+}
+
 // ── Step 4: Media types ────────────────────────────────────────────
 
 fn ask_media_types(answers: &mut SetupAnswers) -> anyhow::Result<()> {
@@ -1165,39 +1166,69 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .default(false)
         .interact()?;
 
-    answers.set_exif_datetime = Confirm::new()
-        .with_prompt("Write EXIF date tag if missing from photo?")
-        .default(true)
-        .interact()?;
-
-    answers.set_exif_orientation = Confirm::new()
-        .with_prompt("Fill missing orientation on proven untransformed JPEG/TIFF originals?")
-        .default(true)
-        .interact()?;
-    answers.set_exif_rating = Confirm::new()
-        .with_prompt("Write favourite/rating metadata?")
-        .default(true)
-        .interact()?;
-    answers.set_exif_gps = Confirm::new()
-        .with_prompt("Write location metadata if missing?")
-        .default(true)
-        .interact()?;
-    answers.set_exif_description = Confirm::new()
-        .with_prompt("Write description/caption metadata?")
-        .default(true)
-        .interact()?;
-
-    #[cfg(feature = "xmp")]
-    {
-        answers.embed_xmp = Confirm::new()
-            .with_prompt("Embed standard XMP title and keywords into supported files?")
+    let mut embed = MetadataFields::empty();
+    for (field, prompt) in [
+        (
+            MetadataFields::CAPTURE_DATE,
+            "Write the capture date into photos that lack one?",
+        ),
+        (
+            MetadataFields::ORIENTATION,
+            "Fill missing orientation on proven untransformed JPEG/TIFF originals?",
+        ),
+        (
+            MetadataFields::RATING,
+            "Write favourite/rating metadata into photos?",
+        ),
+        (
+            MetadataFields::LOCATION,
+            "Write location into photos that lack one?",
+        ),
+        (
+            MetadataFields::DESCRIPTION,
+            "Write description/caption metadata into photos?",
+        ),
+    ] {
+        if Confirm::new()
+            .with_prompt(prompt)
             .default(true)
-            .interact()?;
+            .interact()?
+        {
+            embed |= field;
+        }
+    }
+    #[cfg(feature = "xmp")]
+    if Confirm::new()
+        .with_prompt("Embed standard XMP title and keywords into supported files?")
+        .default(true)
+        .interact()?
+    {
+        embed |= MetadataFields::TITLE | MetadataFields::KEYWORDS;
+    }
+    answers.metadata_embed = embed;
 
-        answers.xmp_sidecar = Confirm::new()
-            .with_prompt("Write a sidecar `.xmp` file alongside each photo?")
-            .default(false)
-            .interact()?;
+    answers.metadata_sidecar = MetadataFields::empty();
+    #[cfg(feature = "xmp")]
+    if Confirm::new()
+        .with_prompt("Write a sidecar `.xmp` file alongside each photo?")
+        .default(false)
+        .interact()?
+    {
+        let mut sidecar = MetadataFields::CAPTURE_DATE
+            | MetadataFields::RATING
+            | MetadataFields::DESCRIPTION
+            | MetadataFields::TITLE
+            | MetadataFields::KEYWORDS;
+        // Location in sidecars is its own choice; it defaults to the
+        // embedded answer.
+        if Confirm::new()
+            .with_prompt("Include location (GPS) in sidecars?")
+            .default(embed.contains(MetadataFields::LOCATION))
+            .interact()?
+        {
+            sidecar |= MetadataFields::LOCATION;
+        }
+        answers.metadata_sidecar = sidecar;
     }
 
     // Dedup
@@ -1264,7 +1295,7 @@ fn generate_toml(answers: &SetupAnswers) -> String {
             None => writeln!(out, "# log_level = \"warn\"")?,
         };
 
-        writeln!(out, "config_version = 1")?;
+        writeln!(out, "config_version = 2")?;
 
         // [auth]
         writeln!(out)?;
@@ -1360,28 +1391,22 @@ fn generate_toml(answers: &SetupAnswers) -> String {
         writeln!(out, "[metadata]")?;
         writeln!(
             out,
-            "# Enabled fields authorize updates to kei-managed files on later syncs."
+            "# A listed field authorizes updates to it in kei-managed files on later syncs."
         )?;
-        writeln!(out, "set_exif_datetime = {}", answers.set_exif_datetime)?;
         writeln!(
             out,
-            "set_exif_orientation = {}",
-            answers.set_exif_orientation
+            "# Removing a field stops new writes; values already written stay. Keywords and"
         )?;
-        writeln!(out, "set_exif_rating = {}", answers.set_exif_rating)?;
-        writeln!(out, "set_exif_gps = {}", answers.set_exif_gps)?;
         writeln!(
             out,
-            "set_exif_description = {}",
-            answers.set_exif_description
+            "# albums share one list, rewritten with whichever of the two is still listed."
         )?;
-        #[cfg(feature = "xmp")]
-        {
-            writeln!(out, "embed_xmp = {}", answers.embed_xmp)?;
-            writeln!(out, "xmp_sidecar = {}", answers.xmp_sidecar)?;
-            writeln!(out, "include_albums = false")?;
-            writeln!(out, "include_people = false")?;
-        }
+        writeln!(out, "embed = {}", answers.metadata_embed.to_toml_array())?;
+        writeln!(
+            out,
+            "sidecar = {}",
+            answers.metadata_sidecar.to_toml_array()
+        )?;
 
         // [filters]
         writeln!(out)?;
@@ -1545,45 +1570,40 @@ fn file_match_str(policy: FileMatchPolicy) -> &'static str {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn setup_standard_metadata_defaults_are_explicit_and_opt_outs_stay_false() {
-        for enabled in [true, false] {
+    fn setup_standard_metadata_defaults_are_explicit_and_opt_outs_stay_empty() {
+        use crate::config::MetadataFields;
+        for embed in [super::standard_embedded_fields(), MetadataFields::empty()] {
             let answers = super::SetupAnswers {
-                set_exif_datetime: enabled,
-                set_exif_orientation: enabled,
-                set_exif_rating: enabled,
-                set_exif_gps: enabled,
-                set_exif_description: enabled,
-                #[cfg(feature = "xmp")]
-                embed_xmp: enabled,
+                metadata_embed: embed,
                 ..super::SetupAnswers::default()
             };
             let parsed: crate::config::TomlConfig =
                 toml::from_str(&super::generate_toml(&answers)).unwrap();
-            assert_eq!(parsed.config_version, Some(1));
+            assert_eq!(parsed.config_version, Some(2));
             let metadata = parsed.metadata.unwrap();
-            assert_eq!(metadata.set_exif_datetime, Some(enabled));
-            assert_eq!(metadata.set_exif_orientation, Some(enabled));
-            assert_eq!(metadata.set_exif_rating, Some(enabled));
-            assert_eq!(metadata.set_exif_gps, Some(enabled));
-            assert_eq!(metadata.set_exif_description, Some(enabled));
-            #[cfg(feature = "xmp")]
-            {
-                assert_eq!(metadata.embed_xmp, Some(enabled));
-                assert_eq!(metadata.xmp_sidecar, Some(false));
-                assert_eq!(metadata.include_albums, Some(false));
-                assert_eq!(metadata.include_people, Some(false));
-            }
+            assert_eq!(metadata.embed, Some(embed.to_list()));
+            assert_eq!(metadata.sidecar, Some(Vec::new()));
+            assert!(!metadata.has_switches());
         }
         let defaults = super::SetupAnswers::default();
-        assert!(defaults.set_exif_orientation);
+        let standard = MetadataFields::CAPTURE_DATE
+            | MetadataFields::ORIENTATION
+            | MetadataFields::RATING
+            | MetadataFields::LOCATION
+            | MetadataFields::DESCRIPTION;
+        assert!(defaults.metadata_embed.contains(standard));
         assert!(
-            defaults.set_exif_datetime
-                && defaults.set_exif_rating
-                && defaults.set_exif_gps
-                && defaults.set_exif_description
+            !defaults
+                .metadata_embed
+                .intersects(MetadataFields::ALBUMS | MetadataFields::PEOPLE)
         );
         #[cfg(feature = "xmp")]
-        assert!(defaults.embed_xmp);
+        assert!(
+            defaults
+                .metadata_embed
+                .contains(MetadataFields::TITLE | MetadataFields::KEYWORDS)
+        );
+        assert!(defaults.metadata_sidecar.is_empty());
     }
 
     use super::*;
@@ -1698,7 +1718,6 @@ mod tests {
         let answers = SetupAnswers {
             username: "user@example.com".to_string(),
             password: secrecy::SecretString::from("secret"),
-            set_exif_orientation: true,
             directory: "~/Photos/iCloud".to_string(),
             ..Default::default()
         };
@@ -1715,7 +1734,7 @@ mod tests {
         // Password should NOT be in the TOML
         assert!(!toml.contains("secret"));
         // Defaults should be commented out
-        assert!(toml.contains("config_version = 1"));
+        assert!(toml.contains("config_version = 2"));
         assert!(toml.contains("exclude = []"));
         assert!(toml.contains("# threads = 10"));
         assert!(toml.contains("# log_level = \"warn\""));
@@ -2013,7 +2032,6 @@ mod tests {
     #[test]
     fn test_generate_toml_full() {
         let answers = SetupAnswers {
-            set_exif_orientation: true,
             username: "user@example.com".to_string(),
             password: secrecy::SecretString::from("secret"),
             domain: Some(Domain::Cn),
@@ -2038,14 +2056,8 @@ mod tests {
             bandwidth_limit: Some("10MB".to_string()),
             keep_unicode_in_filenames: true,
             edited_as_primary: true,
-            set_exif_datetime: true,
-            #[cfg(feature = "xmp")]
-            embed_xmp: true,
-            set_exif_rating: true,
-            set_exif_gps: true,
-            set_exif_description: true,
-            #[cfg(feature = "xmp")]
-            xmp_sidecar: false,
+            metadata_embed: standard_embedded_fields(),
+            metadata_sidecar: crate::config::MetadataFields::empty(),
             file_match_policy: Some(FileMatchPolicy::NameId7),
             data_dir: Some("~/.kei".to_string()),
             log_level: Some(LogLevel::Debug),
@@ -2063,7 +2075,7 @@ mod tests {
         assert!(toml_str.contains("unfiled = false"));
         assert!(!toml_str.contains("filename_exclude"));
         assert!(toml_str.contains("exclude = [\"videos\"]"));
-        assert!(toml_str.contains("config_version = 1"));
+        assert!(toml_str.contains("config_version = 2"));
         assert!(!toml_str.contains("recent ="));
         assert!(toml_str.contains("interval = 1800"));
         assert!(toml_str.contains("notify_systemd = true"));
@@ -2072,12 +2084,11 @@ mod tests {
         assert!(toml_str.contains("bandwidth_limit = \"10MB\""));
         assert!(toml_str.contains("file_match_policy = \"name-id7\""));
         assert!(toml_str.contains("log_level = \"debug\""));
-        assert!(toml_str.contains("set_exif_datetime = true"));
+        assert!(toml_str.contains("embed = [\"capture-date\", \"orientation\""));
+        assert!(toml_str.contains("\nsidecar = []"));
+        assert!(!toml_str.contains("set_exif_"));
         #[cfg(feature = "xmp")]
-        {
-            assert!(toml_str.contains("embed_xmp = true"));
-            assert!(toml_str.contains("\nxmp_sidecar = false"));
-        }
+        assert!(toml_str.contains("\"title\", \"keywords\"]"));
         assert!(toml_str.contains("keep_unicode_in_filenames = true"));
         assert!(toml_str.contains("edited_as_primary = true"));
         assert!(toml_str.contains("data_dir = \"~/.kei\""));
@@ -2093,7 +2104,6 @@ mod tests {
         let answers = SetupAnswers {
             username: "test@icloud.com".to_string(),
             password: secrecy::SecretString::from("pw"),
-            set_exif_orientation: true,
             domain: Some(Domain::Cn),
             secret_source: SetupSecretSource::CredentialStore,
             directory: "/data/photos".to_string(),
@@ -2120,14 +2130,9 @@ mod tests {
             bandwidth_limit: Some("1Mi".to_string()),
             keep_unicode_in_filenames: true,
             edited_as_primary: true,
-            set_exif_datetime: true,
-            #[cfg(feature = "xmp")]
-            embed_xmp: true,
-            set_exif_rating: true,
-            set_exif_gps: true,
-            set_exif_description: true,
-            #[cfg(feature = "xmp")]
-            xmp_sidecar: true,
+            metadata_embed: standard_embedded_fields(),
+            metadata_sidecar: crate::config::MetadataFields::RATING
+                | crate::config::MetadataFields::LOCATION,
             file_match_policy: Some(FileMatchPolicy::NameId7),
             data_dir: Some("/var/lib/kei".to_string()),
             log_level: Some(LogLevel::Error),
@@ -2149,12 +2154,14 @@ mod tests {
         assert_eq!(dl.threads, Some(2));
         assert_eq!(dl.bandwidth_limit.as_deref(), Some("1Mi"));
         let metadata = parsed.metadata.unwrap();
-        assert_eq!(metadata.set_exif_datetime, Some(true));
-        #[cfg(feature = "xmp")]
-        {
-            assert_eq!(metadata.embed_xmp, Some(true));
-            assert_eq!(metadata.xmp_sidecar, Some(true));
-        }
+        assert_eq!(metadata.embed, Some(standard_embedded_fields().to_list()));
+        assert_eq!(
+            metadata.sidecar,
+            Some(vec![
+                crate::config::MetadataField::Rating,
+                crate::config::MetadataField::Location
+            ])
+        );
         assert!(!toml_str.contains("retry"), "{toml_str}");
         assert!(!toml_str.contains("temp_suffix"), "{toml_str}");
 
@@ -2242,11 +2249,8 @@ mod tests {
                 ],
                 live_photo_mov_filename_policy: Some(LivePhotoMovFilenamePolicy::Original),
                 bandwidth_limit: Some("10MB".to_string()),
-                set_exif_datetime: true,
-                #[cfg(feature = "xmp")]
-                embed_xmp: true,
-                #[cfg(feature = "xmp")]
-                xmp_sidecar: true,
+                metadata_embed: crate::config::MetadataFields::CAPTURE_DATE,
+                metadata_sidecar: crate::config::MetadataFields::RATING,
                 file_match_policy: Some(FileMatchPolicy::NameId7),
                 data_dir: Some("/var/lib/kei".to_string()),
                 log_level: Some(LogLevel::Error),
@@ -2429,7 +2433,7 @@ mod tests {
             let toml_str = generate_toml(&answers);
             let parsed: TomlConfig = toml::from_str(&toml_str).expect("must parse");
             assert_eq!(parsed.filters.unwrap().exclude, Some(vec![component]));
-            assert_eq!(parsed.config_version, Some(1));
+            assert_eq!(parsed.config_version, Some(2));
         }
     }
 

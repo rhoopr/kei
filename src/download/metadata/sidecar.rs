@@ -692,6 +692,7 @@ mod tests {
 
         let first = MetadataWrite {
             datetime: Some("2024:06:15 10:00:00".into()),
+            untouched: Default::default(),
             prior_embedded: Default::default(),
             clear_embedded: Default::default(),
             orientation: None,

@@ -150,7 +150,7 @@ v0.30 replaces the sync engine. The first sync carries over the copies your prev
 - Runs once or on a schedule, in Docker or as a background service on Linux, macOS or Windows.
 - Provides progress reports, troubleshooting tools, file lists, backup checks, repair commands and import of existing files.
 
-Kei automatically saves photo information in its own database. Setup enables standard embedded metadata through explicit saved settings. Existing omitted settings and runs without a config keep metadata output disabled. Sidecars, album names and people remain optional. See [Metadata output](docs/metadata.md) for supported formats, update permissions and timestamp repair.
+Kei automatically saves photo information in its own database. `[metadata].embed` and `[metadata].sidecar` list the fields written into media files and `.xmp` sidecars. Setup lists the standard embedded fields; empty lists and runs without a config write nothing. Existing `config_version = 1` files keep their metadata switches. See [Metadata output](docs/metadata.md) for supported formats, update permissions and timestamp repair.
 
 ## Docs
 
