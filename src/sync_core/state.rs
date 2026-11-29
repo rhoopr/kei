@@ -382,6 +382,107 @@ fn imported_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ImportedCopy> 
     })
 }
 
+/// Read access to the catalog during [`State::read_catalog`].
+pub(crate) struct Catalog<'c> {
+    conn: &'c Connection,
+}
+
+impl Catalog<'_> {
+    /// Photos deleted in iCloud, or purged since, with when iCloud says
+    /// each was deleted, if it says. Shared Library stand-ins are left out.
+    pub(crate) fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
+        deletions(self.conn)
+    }
+
+    /// Every file row, ordered by path, handed to `visit` one at a time. An
+    /// error from `visit` stops the scan and is returned.
+    pub(crate) fn each_file(
+        &self,
+        visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        each_file(self.conn, visit)
+    }
+
+    /// Every carried-over copy no row has taken over, ordered by path,
+    /// handed to `visit` one at a time. An error from `visit` stops the scan
+    /// and is returned.
+    pub(crate) fn each_imported(
+        &self,
+        mut visit: impl FnMut(ImportedCopy) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {IMPORTED_COLUMNS} FROM imported ORDER BY path"
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            visit(imported_from_row(row)?)?;
+        }
+        Ok(())
+    }
+}
+
+/// Every file row, ordered by path (the `path` unique index, so no sort),
+/// handed to `visit` one at a time.
+fn each_file(
+    conn: &Connection,
+    mut visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT path, zone, asset, rendition, album, size, sha256, state, wanted, last_error,
+             held IS NOT NULL
+         FROM files ORDER BY path",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        visit(ListedFile {
+            path: row.get(0)?,
+            zone: row.get(1)?,
+            asset: row.get(2)?,
+            rendition: row.get(3)?,
+            album: row.get(4)?,
+            size: u64::try_from(row.get::<_, i64>(5)?)?,
+            sha256: row.get(6)?,
+            state: FileState::parse(&row.get::<_, String>(7)?)?.as_str(),
+            wanted: row.get::<_, i64>(8)? != 0,
+            last_error: row.get(9)?,
+            held: row.get(10)?,
+        })?;
+    }
+    Ok(())
+}
+
+fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
+    // A master is named only when no photo still in iCloud uses it.
+    let mut stmt = conn.prepare(
+        "SELECT a.zone, a.name,
+                CASE WHEN COALESCE(m.purged, 0) = 1 OR NOT EXISTS (
+                    SELECT 1 FROM assets o
+                    WHERE o.zone = a.zone AND o.master = a.master AND o.sparse = 0
+                      AND o.deleted = 0 AND o.purged = 0)
+                THEN a.master END,
+                json_extract(a.body, '$.fields.dateExpunged.value')
+         FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+         WHERE a.sparse = 0
+           AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(Deletion {
+                zone: row.get(0)?,
+                name: row.get(1)?,
+                master: row.get(2)?,
+                // A value of another type is no date.
+                deleted_at: row
+                    .get::<_, Option<f64>>(3)
+                    .ok()
+                    .flatten()
+                    .and_then(crate::icloud::photos::asset::f64_to_millis_datetime),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 /// A row of the leftover list as stored, carried as is into the new state
 /// by `kei reset state`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2224,88 +2325,38 @@ impl State {
     pub(crate) async fn list_files(&self, states: &[FileState]) -> anyhow::Result<Vec<ListedFile>> {
         let states: Vec<&'static str> = states.iter().map(|state| state.as_str()).collect();
         self.with(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT path, zone, asset, rendition, album, size, sha256, state, wanted, last_error,
-                     held IS NOT NULL
-                 FROM files ORDER BY path",
-            )?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                        row.get::<_, String>(7)?,
-                        row.get::<_, i64>(8)? != 0,
-                        row.get::<_, Option<String>>(9)?,
-                        row.get::<_, bool>(10)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
             let mut out = Vec::new();
-            for (path, zone, asset, rendition, album, size, sha256, state, wanted, last_error, held) in
-                rows
-            {
-                let state = FileState::parse(&state)?.as_str();
-                if !states.is_empty() && !states.contains(&state) {
-                    continue;
+            each_file(conn, |file| {
+                if states.is_empty() || states.contains(&file.state) {
+                    out.push(file);
                 }
-                out.push(ListedFile {
-                    path,
-                    zone,
-                    asset,
-                    rendition,
-                    album,
-                    size: u64::try_from(size)?,
-                    sha256,
-                    state,
-                    wanted,
-                    last_error,
-                    held,
-                });
-            }
+                Ok(())
+            })?;
             Ok(out)
         })
         .await
     }
 
-    /// Photos deleted in iCloud, or purged since, with when iCloud says
-    /// each was deleted, if it says. Shared Library stand-ins are left out.
+    /// As [`Catalog::deletions`].
+    #[cfg(test)]
     pub(crate) async fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
-        self.with(|conn| {
-            // A master is named only when no photo still in iCloud uses it.
-            let mut stmt = conn.prepare(
-                "SELECT a.zone, a.name,
-                        CASE WHEN COALESCE(m.purged, 0) = 1 OR NOT EXISTS (
-                            SELECT 1 FROM assets o
-                            WHERE o.zone = a.zone AND o.master = a.master AND o.sparse = 0
-                              AND o.deleted = 0 AND o.purged = 0)
-                        THEN a.master END,
-                        json_extract(a.body, '$.fields.dateExpunged.value')
-                 FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                 WHERE a.sparse = 0
-                   AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
-            )?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok(Deletion {
-                        zone: row.get(0)?,
-                        name: row.get(1)?,
-                        master: row.get(2)?,
-                        // A value of another type is no date.
-                        deleted_at: row
-                            .get::<_, Option<f64>>(3)
-                            .ok()
-                            .flatten()
-                            .and_then(crate::icloud::photos::asset::f64_to_millis_datetime),
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+        self.with(|conn| deletions(conn)).await
+    }
+
+    /// Runs `read` on the state's blocking thread with read access to the
+    /// catalog, for an export that hands rows on as it reads them instead of
+    /// collecting them. Every read sees one snapshot, so a sync committing
+    /// meanwhile cannot move a copy between two scans. The state is held
+    /// until `read` returns; nothing is written.
+    pub(crate) async fn read_catalog<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Catalog<'_>) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        self.with(move |conn| {
+            let snapshot = conn.transaction()?;
+            let out = read(&Catalog { conn: &snapshot });
+            snapshot.rollback()?;
+            out
         })
         .await
     }
@@ -2313,14 +2364,13 @@ impl State {
     /// Copies carried over from the previous engine that no row has taken
     /// over yet.
     pub(crate) async fn list_imported(&self) -> anyhow::Result<Vec<ImportedCopy>> {
-        self.with(|conn| {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {IMPORTED_COLUMNS} FROM imported ORDER BY path"
-            ))?;
-            let rows = stmt
-                .query_map([], imported_from_row)?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+        self.read_catalog(|catalog| {
+            let mut out = Vec::new();
+            catalog.each_imported(|copy| {
+                out.push(copy);
+                Ok(())
+            })?;
+            Ok(out)
         })
         .await
     }

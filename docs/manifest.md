@@ -69,6 +69,13 @@ Manifest output describes what kei recorded. It is not proof of backup
 completeness; run `kei verify --checksums` to check the files. See
 [maintenance](backup-maintenance.md).
 
+kei writes each row as it reads it from the state database, so memory use stays
+the same however large the catalog is. If the output can't be written, for
+example because the reading program exited (`kei manifest | head`) or the disk
+is full, kei stops, prints `Could not write the manifest output` with the
+reason, and exits with status 1. The output is then incomplete: JSON is not a
+whole array and CSV is missing rows.
+
 Fields may be `null` when kei doesn't have that value. The schema may grow in
 later releases, so consumers should ignore fields they don't recognize.
 

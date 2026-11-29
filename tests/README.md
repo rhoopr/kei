@@ -250,6 +250,20 @@ The earlier sparse HEIC containers validate metadata and ISO-BMFF preservation,
 not codec playback or authenticated account behavior. The tests run in the ordinary XMP
 library suite and need no credentials or stored media fixtures.
 
+## Manifest export allocation ceiling
+
+`cargo test --lib commands::manifest` exports generated states of 2,000 and
+20,000 copy rows, with carried-over copies and deleted photos, through the
+production `write_manifest` path in both formats. The test-only allocator from
+the HEIF section measures net live Rust heap growth on the exporting thread:
+each export stays below 32 KiB, and the larger state may add at most 4 KiB.
+SQLite's page cache is C allocation and is not counted. The same suite checks
+that JSON written row by row has the bytes the whole list pretty-printed at
+once had, and that the first failed write ends the export with an error.
+`manifest_stops_with_an_error_when_its_reader_goes_away` in the behavioral
+target closes the real binary's stdout mid-export and expects exit status 1
+without a panic.
+
 ## Fuzzing
 
 Coverage-guided fuzz harnesses live under `fuzz/`, not `tests/`. They're
