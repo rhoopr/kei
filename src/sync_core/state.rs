@@ -2015,10 +2015,9 @@ impl State {
         .await
     }
 
-    /// How many saved, wanted copies are recorded, and up to `limit` of
-    /// their paths spread evenly through the table.
-    pub(crate) async fn saved_copy_sample(&self, limit: u64) -> anyhow::Result<(u64, Vec<String>)> {
-        self.with(move |conn| saved_copy_sample(conn, limit)).await
+    /// How many saved, wanted copies are recorded.
+    pub(crate) async fn saved_copy_count(&self) -> anyhow::Result<u64> {
+        self.with(|conn| saved_copy_count(conn)).await
     }
 
     /// Forget every zone's position so the next sync lists each again.
@@ -2418,36 +2417,15 @@ fn owner_only(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// See [`State::saved_copy_sample`]. Reads only, so a read-only connection
+/// See [`State::saved_copy_count`]. Reads only, so a read-only connection
 /// can use it.
-pub(crate) fn saved_copy_sample(
-    conn: &Connection,
-    limit: u64,
-) -> anyhow::Result<(u64, Vec<String>)> {
+pub(crate) fn saved_copy_count(conn: &Connection) -> anyhow::Result<u64> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'",
         [],
         |row| row.get(0),
     )?;
-    let count = u64::try_from(count)?;
-    if count == 0 || limit == 0 {
-        return Ok((count, Vec::new()));
-    }
-    // Every step-th row in id order, from the first: old and new copies alike.
-    let step = count.div_ceil(limit);
-    let mut stmt = conn.prepare(
-        "SELECT path FROM (
-             SELECT path, ROW_NUMBER() OVER (ORDER BY id) - 1 AS n
-             FROM files WHERE wanted = 1 AND state = 'done'
-         ) WHERE n % ?1 = 0 LIMIT ?2",
-    )?;
-    let paths = stmt
-        .query_map(
-            params![i64::try_from(step)?, i64::try_from(limit)?],
-            |row| row.get(0),
-        )?
-        .collect::<Result<Vec<String>, _>>()?;
-    Ok((count, paths))
+    Ok(u64::try_from(count)?)
 }
 
 fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {

@@ -57,7 +57,7 @@ Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal
 - Failed downloads are retried on each of the next three cycles, then after an hour, doubling to at most once a day. Failed downloads alone do not make `/healthz` unhealthy while other downloads succeed.
 - Metadata writing is a separate pass after downloads. It is off unless `[metadata].embed` or `[metadata].sidecar` lists a field (or a `config_version = 1` switch enables a writer), and it never holds back the sync position.
 - Changing the download folder downloads again the copies that are missing from the new folder. Changing the folder layout or naming applies to copies planned after the change; existing copies keep their paths.
-- When the download folder is missing, or holds none of a sample of its saved copies, the sync stops without writing anything, as for an unmounted drive or share. If you emptied the folder on purpose, run `kei reconcile` first. Keep the data directory on a local disk; see [storage support](storage.md).
+- When the download folder is missing, or has nothing in it at all, the sync stops without writing anything, as for an unmounted drive or share. If you emptied the folder on purpose, run `kei reconcile` first. Keep the data directory on a local disk; see [storage support](storage.md).
 - `import-existing --strict` and the `[import]` section are refused. Plain `import-existing` adopts files at their planned paths with the expected size.
 - Watch mode no longer runs a periodic reconcile, and `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule if you want that check.
 - Long steps log progress at most every 30 seconds.

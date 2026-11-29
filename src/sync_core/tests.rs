@@ -320,10 +320,20 @@ impl Harness {
 
     async fn run_with(&self, cancel: &CancellationToken) -> CycleReport {
         let state = self.state().await;
+        let config = self.config();
+        // As sync's startup does: create the download folder unless it
+        // looks unmounted.
+        if super::unmounted_folder(&state, &config.directory)
+            .await
+            .unwrap()
+            .is_none()
+        {
+            std::fs::create_dir_all(&config.directory).unwrap();
+        }
         run_cycle(
             &state,
             &self.libraries(),
-            &self.config(),
+            &config,
             &reqwest::Client::new(),
             cancel,
         )
@@ -6226,7 +6236,7 @@ async fn a_reset_during_an_upgrade_leaves_the_backups_for_the_first_full_listing
     assert!(!bundle.exists());
 }
 
-/// Twenty photos, planned in name order, so the sample has rows to spread across.
+/// Twenty photos, planned in name order.
 async fn twenty_photos(h: &Harness) {
     for index in 1..=20 {
         let file = format!("IMG_{index:04}.JPG");
@@ -6371,8 +6381,8 @@ async fn contract_download_folder_must_hold_saved_copies_an_empty_mount_point_st
 
     let report = h.run().await;
     let error = report.stopped.clone().unwrap();
-    assert!(error.contains("looks unmounted or empty"), "{error}");
-    assert!(error.contains("none of the 2 it checked"), "{error}");
+    assert!(error.contains("is empty, so it looks unmounted"), "{error}");
+    assert!(error.contains("2 saved copies"), "{error}");
     assert_cycle_failed(&report, &error);
     assert!(entries(&h.photos()).is_empty(), "nothing is written there");
     assert_eq!(media_requests(&h).await, media);
@@ -6429,35 +6439,96 @@ async fn contract_download_folder_must_hold_saved_copies_is_skipped_when_the_fol
 }
 
 #[tokio::test]
-async fn contract_download_folder_must_hold_saved_copies_one_sampled_copy_is_enough() {
+async fn contract_download_folder_must_hold_saved_copies_lets_copies_deleted_on_purpose_sync_on() {
     let h = Harness::new().await;
     twenty_photos(&h).await;
     assert!(h.run().await.complete());
-    let state = h.state().await;
-    let (saved, sample) = state.saved_copy_sample(8).await.unwrap();
-    state.close().await.unwrap();
-    assert_eq!(saved, 20);
-    // Spread across the table: the first copy and one of the last few.
-    assert_eq!(sample.len(), 7, "{sample:?}");
-    assert_eq!(sample[0], "2023/IMG_0001.JPG");
-    assert_eq!(sample.last().unwrap(), "2023/IMG_0019.JPG");
-    // Every copy is deleted on purpose except one that the sample checks.
-    let keep = sample.last().unwrap().clone();
-    for file in sorted_files(&h.photos()) {
-        if file != keep {
-            std::fs::remove_file(h.photos().join(&file)).unwrap();
+    // Every copy but one is deleted on purpose.
+    let files = sorted_files(&h.photos());
+    let keep = files[10].clone();
+    for file in &files {
+        if *file != keep {
+            std::fs::remove_file(h.photos().join(file)).unwrap();
         }
     }
 
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
-    assert_eq!(report.zones[0].error, None);
+    assert_eq!(report.stopped, None);
     // A normal sync does not check saved copies; `kei reconcile` does.
     assert_eq!(report.zones[0].drain, drain::DrainStats::default());
     assert_eq!(sorted_files(&h.photos()), std::slice::from_ref(&keep));
     let quiet = h.run().await;
     assert!(quiet.complete());
     assert_eq!(sorted_files(&h.photos()), [keep]);
+}
+
+/// An importer such as Immich or PhotoPrism that moves photos out of the
+/// download folder leaves its year and album folders behind. That folder is
+/// not empty, so syncing carries on, as it did before the check.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_lets_an_importer_empty_the_folders() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    for file in sorted_files(&h.photos()) {
+        std::fs::remove_file(h.photos().join(file)).unwrap();
+    }
+    assert_eq!(entries(&h.photos()), ["2023", "Trip"]);
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.stopped, None);
+    assert_eq!(report.zones[0].drain.downloaded, 1, "only the new photo");
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0003.JPG"]);
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0003.JPG"]);
+}
+
+/// The folder goes away while downloads run: kei does not create it again
+/// on the local disk, stops the cycle, and finishes once it is back.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_cycle_is_not_recreated()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    for index in 3..=12 {
+        let file = format!("IMG_{index:04}.JPG");
+        let record = h
+            .master_delayed(
+                &format!("M{index:02}"),
+                &file,
+                &jpeg(&file),
+                std::time::Duration::from_millis(800),
+            )
+            .await;
+        h.push(record);
+        h.push(asset(&format!("A{index:02}"), &format!("M{index:02}")));
+    }
+    let away = h.root.path().join("unmounted");
+    let unmount = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::fs::rename(h.photos(), &away).unwrap();
+    };
+    let (report, ()) = tokio::join!(h.run(), unmount);
+    let problem = report.stopped.clone().expect("the cycle stops");
+    assert!(problem.contains("is missing"), "{problem}");
+    assert!(!h.photos().exists(), "the folder is not created again");
+
+    std::fs::rename(&away, h.photos()).unwrap();
+    // Copies that failed mid-write are retried on the next cycle.
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()).len(), 12);
+    let quiet = h.run().await;
+    assert!(quiet.complete());
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
 }
 
 #[tokio::test]

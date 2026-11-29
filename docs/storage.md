@@ -11,13 +11,13 @@ This page says which filesystems kei supports for each, and what kei does to pro
 
 | Tier | What it covers |
 |------|----------------|
-| Supported | The download folder and the data directory on a local filesystem of the machine running kei: ext4, xfs, btrfs, ZFS, APFS or NTFS. This includes Docker bind mounts of such folders, and kei running in a container on a NAS with its folders on the NAS's own volumes. |
-| Unverified | The download folder on an NFS, SMB/CIFS or FUSE mount (sshfs, rclone, mergerfs and similar). The download folder on an exFAT or FAT drive. These may work; nobody has tested them, and the notes below say where they can differ. |
-| Unsupported | The data directory on a network filesystem (NFS, SMB/CIFS) or a FUSE mount. Two kei processes writing to the same download folder. |
+| Supported | The download folder and the data directory on a local filesystem of the machine running kei: ext4, xfs, btrfs, ZFS, APFS or NTFS. This includes Docker bind mounts of such folders on a Linux host, and kei running in a container on a NAS with its folders on the NAS's own volumes. |
+| Unverified | The download folder on an NFS, SMB/CIFS or FUSE mount (sshfs, rclone, mergerfs and similar), or on another network or cluster filesystem. The download folder on an exFAT or FAT drive. Folders shared from a macOS or Windows host into Docker Desktop, which reach the container through a file-sharing layer such as virtiofs, FUSE or 9p. These may work; nobody has tested them, and the notes below say where they can differ. |
+| Unsupported | The data directory on a network filesystem (NFS, SMB/CIFS and others), a FUSE mount, or a Docker Desktop host share. Two kei processes writing to the same download folder. |
 
 "Local" is about how the folder is mounted on the machine running kei, not where the disks are. A NAS volume is local to a container running on that NAS. The same volume mounted over NFS or SMB on another computer is a network filesystem there, and so is a Docker bind mount of such a mount.
 
-At startup kei warns, and keeps running, when the data directory is on NFS, SMB/CIFS or FUSE. On Linux it reads the mount type from `/proc/self/mountinfo`. On macOS it reads `statfs` and warns for `nfs`, `smbfs`, `afpfs`, `webdav`, `ftp` and any FUSE type. On Windows it warns only for a UNC path such as `\\server\share`; it does not detect a mapped network drive.
+At startup kei warns, and keeps running, when the data directory is on a network, FUSE or VM file-sharing filesystem. On Linux, including inside a container, it reads the mount type from `/proc/self/mountinfo` and warns for NFS, SMB/CIFS, any FUSE type, `9p`, `virtiofs`, `ceph`, `glusterfs`, `lustre`, `afs`, `ocfs2`, `gfs2`, `gpfs`, `beegfs`, `davfs`, `ncpfs` and `coda`. A Docker Desktop host share is one of these inside the container, so it gets the warning. On macOS it reads `statfs` and warns for `nfs`, `smbfs`, `afpfs`, `webdav`, `ftp`, `cifs`, `9p`, `virtiofs` and any FUSE type. On Windows it warns only for a UNC path such as `\\server\share`; it does not detect a mapped network drive.
 
 ## What kei guarantees, by tier
 
@@ -89,7 +89,7 @@ kei does not check read-only flags or link counts on saved copies. Replacing a c
 
 ### Permissions and a full disk
 
-Before signing in, kei creates the download folder if needed, writes and removes a `.kei_probe` file in it, and refuses to start with less than 1 GiB free. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
+Before signing in, kei creates the download folder if needed, syncing each new folder into its parent, writes and removes a `.kei_probe` file in it, and refuses to start with less than 1 GiB free. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
 
 | Tier | What holds |
 |------|------------|
@@ -109,7 +109,7 @@ kei never deletes files. It replaces a copy only while it still has the bytes ke
 
 ### An unmounted or emptied download folder
 
-Before each cycle reads iCloud or touches the download folder, kei checks it when the state records saved copies there and the folder setting has not changed. If the folder is missing, or none of a sample of up to 8 saved copies spread across the backup exists, kei stops the cycle without creating or writing anything. The cycle counts against `/healthz` and `health.json`, `report.json` records it as a failure, and a one-time sync exits with status 1. In watch mode the next cycle checks again and continues once the folder is back. At startup kei also does not create such a folder, probe it or check its free space.
+Before each cycle reads iCloud or touches the download folder, kei checks it when the state records saved copies there and the folder setting has not changed. If the folder is missing, or exists with nothing in it at all, kei stops the cycle without creating or writing anything. An unmounted mount point and an empty Docker bind mount look like that. A folder with anything left in it, such as the year or album folders an importer leaves behind after moving the photos out, is not stopped: syncing carries on and downloads only new photos, as before. If the folder goes away while downloads run, kei does not create it again: the copies stay owed and the cycle stops the same way. The cycle counts against `/healthz` and `health.json`, and `report.json` records it as a failure. A one-time sync, or a dry run, exits with status 1; a one-time sync stops before signing in when startup already finds the folder this way. In watch mode the next cycle checks again and continues once the folder is back. At startup kei also does not create such a folder, probe it or check its free space.
 
 kei records the folder in a backup's first cycle and checks it from the next cycle on, so the first sync after upgrading from an earlier release is not checked.
 
@@ -117,7 +117,7 @@ The message names the folder. Check that the drive or share is mounted. If you m
 
 | Tier | What holds |
 |------|------------|
-| Supported | An external drive or bind mount that is not attached is caught before kei writes to the empty mount point or creates the folder on another disk. |
+| Supported | An external drive or bind mount that is not attached is caught before kei writes to the empty mount point or creates the folder on another disk. A folder emptied of files but not of folders is not caught. |
 | Unverified | A network mount that hangs makes the check, like every other file access, wait for the mount. |
 | Unsupported | Not applicable. |
 

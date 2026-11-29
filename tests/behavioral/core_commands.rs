@@ -317,7 +317,8 @@ fn manifest_exports_every_copy() {
 }
 
 /// Startup does not create the download folder of a backup whose saved
-/// copies are recorded there, so a missing mount stays visible. Once
+/// copies are recorded there, so a missing mount stays visible, and a
+/// one-time sync stops before signing in. Once
 /// `kei reconcile` owes the copies again, startup creates it as for a new
 /// backup. The debug-only report seam stops each sync before signing in.
 #[cfg(debug_assertions)]
@@ -366,14 +367,36 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         )
         .unwrap();
 
+    // A one-time sync stops before signing in, with exit status 1.
     let output = run(&["sync"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("is missing: kei has 1 saved copies recorded there"),
+        stderr.contains("is missing, so it looks unmounted: kei has 1 saved copies recorded there"),
         "{stderr}"
     );
+    assert!(
+        !stderr.contains("Offline fake sync report"),
+        "it stops before the sign-in step: {stderr}"
+    );
     assert!(!photos.exists(), "startup must not create the folder");
+
+    // An empty mount point stops it the same way.
+    std::fs::create_dir(&photos).unwrap();
+    let output = run(&["sync"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is empty, so it looks unmounted"),
+        "{stderr}"
+    );
+    assert!(std::fs::read_dir(&photos).unwrap().next().is_none());
+
+    // A folder an importer emptied but left its year folder in carries on.
+    std::fs::create_dir(photos.join("2024")).unwrap();
+    run(&["sync"]).assert().success();
+    std::fs::remove_dir(photos.join("2024")).unwrap();
+    std::fs::remove_dir(&photos).unwrap();
 
     run(&["reconcile"]).assert().success();
     assert_eq!(file_state(&state, "2024/a.jpg").0, "pending");

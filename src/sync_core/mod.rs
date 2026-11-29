@@ -456,6 +456,18 @@ pub(crate) async fn run_cycle(
                 zone_report
                     .error
                     .get_or_insert_with(|| format!("{error:#}"));
+                // The download folder went away during the drain: stop
+                // the cycle as the check before it would have.
+                if !tokio::fs::try_exists(&config.directory)
+                    .await
+                    .unwrap_or(false)
+                {
+                    report.stopped = unmounted_folder(state, &config.directory).await?;
+                    if let Some(problem) = &report.stopped {
+                        tracing::warn!("{problem}");
+                    }
+                    break;
+                }
             }
         }
     }
@@ -464,6 +476,7 @@ pub(crate) async fn run_cycle(
     if let Some(settings) = &config.metadata
         && config.transfer == Transfer::All
         && !cancel.is_cancelled()
+        && report.stopped.is_none()
     {
         metadata::prepare(state, settings, config.refresh_metadata).await?;
         for (library, zone_report) in libraries.iter().zip(report.zones.iter_mut()) {
@@ -550,13 +563,13 @@ pub(crate) async fn missing_saved_copies(
     Ok(missing)
 }
 
-/// Saved copies checked against the download folder before each cycle.
-const FOLDER_SAMPLE: u64 = 8;
-
 /// Why the download folder looks unmounted or emptied, if it does: the
 /// state records saved copies in the configured folder, and the folder is
-/// missing or holds none of a sample of them. Skipped when the folder
-/// setting changed, which [`follow_directory_change`] handles.
+/// missing or has no entries at all, as an unmounted mount point or an
+/// empty bind mount has. A folder that still has anything in it, such as
+/// the year folders an importer that moves photos out leaves behind, is
+/// not stopped. Skipped when the folder setting changed, which
+/// [`follow_directory_change`] handles.
 pub(crate) async fn unmounted_folder(
     state: &State,
     directory: &Path,
@@ -565,9 +578,9 @@ pub(crate) async fn unmounted_folder(
     if !same_directory(recorded.as_deref(), directory) {
         return Ok(None);
     }
-    let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
+    let saved = state.saved_copy_count().await?;
     let directory = directory.to_path_buf();
-    Ok(tokio::task::spawn_blocking(move || folder_problem(&directory, saved, &sample)).await?)
+    Ok(tokio::task::spawn_blocking(move || folder_problem(&directory, saved)).await?)
 }
 
 /// [`unmounted_folder`], read before sync signs in and opens the state, so
@@ -593,8 +606,8 @@ pub(crate) async fn unmounted_folder_before_start(
         if !same_directory(recorded.as_deref(), &directory) {
             return Ok(None);
         }
-        let (saved, sample) = state::saved_copy_sample(&conn, FOLDER_SAMPLE)?;
-        Ok(folder_problem(&directory, saved, &sample))
+        let saved = state::saved_copy_count(&conn)?;
+        Ok(folder_problem(&directory, saved))
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(problem)) => problem,
@@ -610,7 +623,7 @@ fn same_directory(recorded: Option<&str>, directory: &Path) -> bool {
     recorded == Some(directory.to_string_lossy().as_ref())
 }
 
-fn folder_problem(directory: &Path, saved: u64, sample: &[String]) -> Option<String> {
+fn folder_problem(directory: &Path, saved: u64) -> Option<String> {
     if saved == 0 {
         return None;
     }
@@ -618,24 +631,20 @@ fn folder_problem(directory: &Path, saved: u64, sample: &[String]) -> Option<Str
                   set [download].directory to its new location. If you deleted it, run \
                   `kei reconcile` so the next sync downloads the missing copies again. Nothing \
                   was downloaded.";
-    if matches!(std::fs::metadata(directory), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Some(format!(
-            "The download folder {} is missing: kei has {saved} saved copies recorded there. {advice}",
-            directory.display()
-        ));
-    }
-    if sample
-        .iter()
-        .any(|path| std::fs::symlink_metadata(directory.join(path)).is_ok())
-    {
-        return None;
-    }
+    let state = match std::fs::read_dir(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
+        Err(error) => format!("could not be read ({error})"),
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return None;
+            }
+            "is empty".to_owned()
+        }
+    };
     Some(format!(
-        "The download folder {} looks unmounted or empty: kei has {saved} saved copies recorded \
-         there but found none of the {} it checked. {advice}",
-        directory.display(),
-        sample.len()
+        "The download folder {} {state}, so it looks unmounted: kei has {saved} saved copies \
+         recorded there. {advice}",
+        directory.display()
     ))
 }
 

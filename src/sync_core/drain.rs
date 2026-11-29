@@ -544,12 +544,27 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
         modified,
     } = job;
     let path = config.directory.join(&row.path);
+    // Folders are created only below the download folder, and synced into
+    // their parents, so a power loss cannot drop a folder whose file was
+    // synced and marked saved.
     let parent_ready = match path.parent() {
-        // New folders are synced into their parents, so a power loss
-        // cannot drop a folder whose file was synced and marked saved.
-        Some(parent) => crate::fs_util::create_dir_all_durable_async(parent).await,
+        Some(parent) => crate::fs_util::create_dir_below_async(&config.directory, parent).await,
         None => Ok(()),
     };
+    // The download folder went away mid-cycle, as an unmounted drive does.
+    // Recreating it would put copies on another disk. The copy stays owed
+    // and the drain stops.
+    if parent_ready.is_err()
+        && !tokio::fs::try_exists(&config.directory)
+            .await
+            .unwrap_or(false)
+    {
+        anyhow::bail!(
+            "The download folder {} is missing, so {} was not downloaded",
+            config.directory.display(),
+            row.path
+        );
+    }
     let result = match parent_ready {
         Err(error) => Err(FetchError::Failed(error.into())),
         Ok(()) => {

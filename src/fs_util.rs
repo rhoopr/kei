@@ -859,48 +859,94 @@ pub(crate) async fn fsync_parent_dir_async_best_effort(path: &Path) {
     }
 }
 
-/// Create `path` and any missing parents, syncing the parent of each folder
-/// created so the new folders survive a power loss along with the files
-/// later synced inside them. Folders that already exist are left alone.
-/// The parent sync follows [`fsync_parent_dir`], so it is Unix-only.
-pub(crate) fn create_dir_all_durable(path: &Path) -> std::io::Result<()> {
-    create_dir_all_with(path, &mut fsync_parent_dir)
+/// Create `path` and any missing parents below `root`, which must already
+/// exist: a missing `root`, such as an unmounted download folder, is an
+/// error and nothing is created. Each folder from `root` down to `path` has
+/// its parent synced once per process, whether this call created it or
+/// another download did a moment earlier, so the folders survive a power
+/// loss along with the files later synced inside them. A failed sync is
+/// returned and tried again by the next call. The parent sync follows
+/// [`fsync_parent_dir`], so it is Unix-only.
+pub(crate) fn create_dir_below(root: &Path, path: &Path) -> std::io::Result<()> {
+    create_dir_below_with(root, path, durable_folders(), &mut fsync_parent_dir)
 }
 
-/// Async wrapper around [`create_dir_all_durable`] on the blocking pool.
-pub(crate) async fn create_dir_all_durable_async(path: &Path) -> std::io::Result<()> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || create_dir_all_durable(&path))
+/// Async wrapper around [`create_dir_below`] on the blocking pool.
+pub(crate) async fn create_dir_below_async(root: &Path, path: &Path) -> std::io::Result<()> {
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || create_dir_below(&root, &path))
         .await
         .map_err(std::io::Error::other)?
 }
 
-fn create_dir_all_with(
+/// [`create_dir_below`] from the nearest folder of `path` that exists.
+pub(crate) async fn create_dir_all_durable_async(path: &Path) -> std::io::Result<()> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let root = path
+            .ancestors()
+            .find(|ancestor| ancestor.is_dir())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("no part of {} exists", path.display()),
+                )
+            })?;
+        create_dir_below(root, &path)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Folders whose entry in their parent this process has synced.
+fn durable_folders() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
+    static FOLDERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    FOLDERS.get_or_init(std::sync::Mutex::default)
+}
+
+fn create_dir_below_with(
+    root: &Path,
     path: &Path,
+    synced: &std::sync::Mutex<std::collections::HashSet<PathBuf>>,
     sync_parent: &mut impl FnMut(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    if path.as_os_str().is_empty() || path.is_dir() {
-        return Ok(());
+    if !root.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("the folder {} is missing", root.display()),
+        ));
     }
-    match std::fs::create_dir(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let Some(parent) = path.parent() else {
-                return Err(error);
-            };
-            create_dir_all_with(parent, sync_parent)?;
-            match std::fs::create_dir(path) {
-                Ok(()) => {}
-                // Another download created it a moment ago. Sync anyway:
-                // that one may not have synced the parent yet.
-                Err(_) if path.is_dir() => {}
-                Err(error) => return Err(error),
-            }
+    let relative = path.strip_prefix(root).map_err(|_outside| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is outside {}", path.display(), root.display()),
+        )
+    })?;
+    let is_synced = |folder: &Path| {
+        synced
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(folder)
+    };
+    let mut folder = root.to_path_buf();
+    for part in relative.components() {
+        folder.push(part);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => {}
+            // It existed, or another download created it a moment ago.
+            Err(_) if folder.is_dir() => {}
+            Err(error) => return Err(error),
         }
-        Err(_) if path.is_dir() => return Ok(()),
-        Err(error) => return Err(error),
+        if !is_synced(&folder) {
+            sync_parent(&folder)?;
+            synced
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(folder.clone());
+        }
     }
-    sync_parent(path)
+    Ok(())
 }
 
 /// The filesystem type of `path` when it is a network or FUSE filesystem,
@@ -912,14 +958,31 @@ pub(crate) fn network_filesystem(path: &Path) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         let (fstype, _read_only) = linux_mount(path)?;
-        matches!(filesystem_family(&fstype), "nfs" | "smb" | "fuse").then_some(fstype)
+        let network = matches!(filesystem_family(&fstype), "nfs" | "smb" | "fuse")
+            || matches!(
+                fstype.as_str(),
+                "9p" | "virtiofs"
+                    | "ceph"
+                    | "glusterfs"
+                    | "lustre"
+                    | "afs"
+                    | "ocfs2"
+                    | "gfs2"
+                    | "gpfs"
+                    | "beegfs"
+                    | "davfs"
+                    | "ncpfs"
+                    | "coda"
+                    | "smbfs"
+            );
+        network.then_some(fstype)
     }
     #[cfg(target_os = "macos")]
     {
         let fstype = macos_filesystem_type(path)?;
         let network = matches!(
             fstype.as_str(),
-            "nfs" | "smbfs" | "afpfs" | "webdav" | "ftp" | "cifs"
+            "nfs" | "smbfs" | "afpfs" | "webdav" | "ftp" | "cifs" | "9p" | "virtiofs"
         ) || fstype.contains("fuse");
         network.then_some(fstype)
     }
@@ -1121,44 +1184,98 @@ mod tests {
     use super::*;
     use std::io;
 
-    #[test]
-    fn new_folders_are_synced_into_their_parents() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("Trip")).unwrap();
-        let target = root.path().join("Trip/2024/June");
-        let mut synced = Vec::new();
-        create_dir_all_with(&target, &mut |path| {
+    fn recording(synced: &mut Vec<PathBuf>) -> impl FnMut(&Path) -> std::io::Result<()> + '_ {
+        |path| {
             synced.push(path.to_path_buf());
             fsync_parent_dir(path)
-        })
-        .unwrap();
-        assert!(target.is_dir());
-        // Each created folder's parent is synced, deepest last; the folder
-        // that already existed is not.
-        assert_eq!(synced, [root.path().join("Trip/2024"), target.clone()]);
-
-        synced.clear();
-        create_dir_all_with(&target, &mut |path| {
-            synced.push(path.to_path_buf());
-            Ok(())
-        })
-        .unwrap();
-        assert!(synced.is_empty(), "existing folders are left alone");
-        create_dir_all_durable(&root.path().join("a/b")).unwrap();
-        assert!(root.path().join("a/b").is_dir());
+        }
     }
 
     #[test]
-    fn a_failed_folder_sync_is_returned() {
+    fn new_folders_are_synced_into_their_parents() {
         let root = tempfile::tempdir().unwrap();
-        let error = create_dir_all_with(&root.path().join("a/b"), &mut |_path| {
+        let photos = root.path().join("photos");
+        std::fs::create_dir_all(photos.join("Trip")).unwrap();
+        let target = photos.join("Trip/2024/June");
+        let known = std::sync::Mutex::default();
+        let mut synced = Vec::new();
+        create_dir_below_with(&photos, &target, &known, &mut recording(&mut synced)).unwrap();
+        assert!(target.is_dir());
+        // Every folder below the root has its entry synced once, top down,
+        // including `Trip`, which existed but was not synced yet.
+        assert_eq!(
+            synced,
+            [
+                photos.join("Trip"),
+                photos.join("Trip/2024"),
+                target.clone()
+            ]
+        );
+
+        synced.clear();
+        create_dir_below_with(&photos, &target, &known, &mut recording(&mut synced)).unwrap();
+        assert!(
+            synced.is_empty(),
+            "folders already synced are not synced again"
+        );
+        create_dir_below(&photos, &photos.join("a/b")).unwrap();
+        assert!(photos.join("a/b").is_dir());
+    }
+
+    /// A folder another download just created, before that download synced
+    /// it, is synced by the next caller too.
+    #[test]
+    fn a_folder_created_by_another_download_is_synced_anyway() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("Trip")).unwrap();
+        let known = std::sync::Mutex::default();
+        let mut synced = Vec::new();
+        create_dir_below_with(
+            root.path(),
+            &root.path().join("Trip"),
+            &known,
+            &mut recording(&mut synced),
+        )
+        .unwrap();
+        assert_eq!(synced, [root.path().join("Trip")]);
+    }
+
+    #[test]
+    fn a_failed_folder_sync_is_returned_and_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("a/b");
+        let known = std::sync::Mutex::default();
+        let error = create_dir_below_with(root.path(), &target, &known, &mut |_path| {
             Err(io::Error::other("sync failed"))
         })
         .unwrap_err();
         assert_eq!(error.to_string(), "sync failed");
+        assert!(root.path().join("a").is_dir() && !target.exists());
+        // The next call syncs the folder whose sync failed.
+        let mut synced = Vec::new();
+        create_dir_below_with(root.path(), &target, &known, &mut recording(&mut synced)).unwrap();
+        assert_eq!(synced, [root.path().join("a"), target]);
         // A file in the way is an error, as with create_dir_all.
         std::fs::write(root.path().join("file"), b"x").unwrap();
-        assert!(create_dir_all_durable(&root.path().join("file/sub")).is_err());
+        assert!(create_dir_below(root.path(), &root.path().join("file/sub")).is_err());
+    }
+
+    #[test]
+    fn nothing_is_created_under_a_missing_root() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        let error = create_dir_below(&photos, &photos.join("Trip")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!photos.exists(), "the missing root is not created");
+    }
+
+    #[tokio::test]
+    async fn a_new_folder_is_created_from_its_nearest_existing_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("nas/photos");
+        create_dir_all_durable_async(&photos).await.unwrap();
+        assert!(photos.is_dir());
+        create_dir_all_durable_async(&photos).await.unwrap();
     }
 
     #[cfg(target_os = "linux")]

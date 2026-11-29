@@ -271,6 +271,10 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     state.close().await?;
     super::upgrade::remove_sqlite_files(&scratch).await?;
     let report = result?;
+    // A dry run of a cycle that would stop fails as the sync would.
+    if let Some(problem) = &report.stopped {
+        anyhow::bail!("{problem}");
+    }
     let owed: Vec<_> = owed?.into_iter().filter(|file| file.wanted).collect();
     if config.runtime.only_print_filenames {
         for file in &owed {
@@ -444,6 +448,13 @@ fn exit_problem(report: &CycleReport) -> Option<String> {
 
 fn log_report(report: &CycleReport) {
     for zone in &report.zones {
+        // A cycle stopped before reading this library did not sync it.
+        if report.stopped.is_some()
+            && zone.pages == 0
+            && zone.drain == super::drain::DrainStats::default()
+        {
+            continue;
+        }
         tracing::info!(
             zone = %zone.zone,
             pages = zone.pages,

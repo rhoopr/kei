@@ -182,12 +182,17 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         }
     };
     if let Some(problem) = &unmounted {
+        // A one-time sync would only stop in its cycle: stop before signing
+        // in, which may ask for a 2FA code. Watch mode waits for the folder.
+        if !is_watch_mode {
+            anyhow::bail!(problem.clone());
+        }
         tracing::warn!("{problem}");
     }
 
     // Validate download directory is writable before spending time on authentication.
     if !config.runtime.dry_run && unmounted.is_none() {
-        tokio::fs::create_dir_all(&config.download.directory)
+        crate::fs_util::create_dir_all_durable_async(&config.download.directory)
             .await
             .with_context(|| {
                 format!(

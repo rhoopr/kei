@@ -6,8 +6,9 @@ instead. These steps use Docker Compose on the Docker host and a fresh empty
 photo directory. NAS users can create the same mounts and settings in their
 container manager; see [Synology](https://github.com/rhoopr/kei/wiki/Synology).
 Bind-mount folders on the Docker host's own disks or volumes. A host folder that
-is itself an NFS or SMB mount is unverified for photos and unsupported for
-`/config`; see [storage support](storage.md).
+is itself an NFS or SMB mount, and a folder shared from a macOS or Windows host
+into Docker Desktop, is unverified for photos and unsupported for `/config`; see
+[storage support](storage.md).
 
 The `latest` image and config below describe released v0.26 builds. When testing the v0.30 development branch, use your locally built candidate image instead and add `config_version = 1` before the first config table. Do not add that marker to a v0.26 config: the released parser rejects it. Review the [rendition-policy migration](rendition-policy-migration.md) before using existing settings with the candidate.
 
