@@ -4294,6 +4294,110 @@ mod metadata_pass {
         );
     }
 
+    /// #942, #941: a catalog an earlier build wrote holds fields kei no
+    /// longer requests and lacks the importer fields. An unchanged cycle
+    /// fills nothing in; after `kei reset sync-token` the listing stores the
+    /// photo's record without the unread fields and with the importer, and
+    /// neither downloads nor rewrites the copy. The next cycle is quiet.
+    #[tokio::test]
+    async fn a_relisting_refreshes_stored_fields_without_a_rewrite() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        let unread = [
+            ("adjustmentType", json!({"value": "com.apple.photo"})),
+            ("resOriginalWidth", json!({"value": 4000})),
+            ("resOriginalFingerprint", json!({"value": "fingerprint"})),
+            ("duration", json!({"value": 2.5})),
+        ];
+        let mut record = favorite("A1", "M1", true);
+        record["fields"]["importedByDisplayNameEnc"] =
+            json!({"value": "WhatsApp", "type": "STRING"});
+        record["fields"]["importedByBundleIdentifierEnc"] =
+            json!({"value": "bmV0LndoYXRzYXBwLldoYXRzQXBw", "type": "ENCRYPTED_BYTES"});
+        for (key, value) in &unread {
+            record["fields"][*key] = value.clone();
+        }
+        h.push(record);
+        let relative = "2023/IMG_0001.JPG";
+        let db = || rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+        let body = || -> Value {
+            let text: String = db()
+                .query_row("SELECT body FROM assets WHERE name = 'A1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        let importer = || async {
+            let files = h.state().await.list_files(&[]).await.unwrap();
+            let file = files
+                .into_iter()
+                .find(|file| file.path == relative)
+                .unwrap();
+            (file.imported_by_name, file.imported_by_bundle_id)
+        };
+        let known = (
+            Some("WhatsApp".to_owned()),
+            Some("net.whatsapp.WhatsApp".to_owned()),
+        );
+
+        let first = h.run().await;
+        assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
+        assert_eq!(importer().await, known);
+        for (key, _) in &unread {
+            assert!(body()["fields"].get(*key).is_none(), "{key} was requested");
+        }
+        let bytes = h.file(relative).unwrap();
+
+        // The catalog as a build that requested the unread fields and not
+        // the importer left it.
+        let mut old = body();
+        let fields = old["fields"].as_object_mut().unwrap();
+        fields.remove("importedByDisplayNameEnc");
+        fields.remove("importedByBundleIdentifierEnc");
+        fields.extend(
+            unread
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone())),
+        );
+        db().execute(
+            "UPDATE assets SET body = ?1 WHERE name = 'A1'",
+            [old.to_string()],
+        )
+        .unwrap();
+        let unchanged = h.run().await;
+        assert!(unchanged.complete(), "{unchanged:?}");
+        assert_eq!(importer().await, (None, None));
+
+        // `kei reset sync-token`.
+        h.state().await.forget_positions().await.unwrap();
+        let relisted = h.run().await;
+        assert!(relisted.complete(), "{relisted:?}");
+        assert_eq!(relisted.zones[0].drain.downloaded, 0, "{relisted:?}");
+        assert_eq!(relisted.zones[0].metadata.written, 0, "{relisted:?}");
+        // Every photo is planned again, so its copy is checked once.
+        assert_eq!(relisted.zones[0].metadata.unchanged, 1, "{relisted:?}");
+        assert_eq!(importer().await, known);
+        for (key, _) in &unread {
+            assert!(
+                body()["fields"].get(*key).is_none(),
+                "{key} is still stored"
+            );
+        }
+        assert_eq!(h.file(relative).unwrap(), bytes);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&bytes)), FileState::Done)
+        );
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(h.file(relative).unwrap(), bytes);
+    }
+
     /// An undated photo gets no made-up capture date, embedded or in its
     /// sidecar; its other fields are still written, once.
     #[tokio::test]

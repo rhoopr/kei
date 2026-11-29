@@ -651,7 +651,7 @@ impl Session {
                         let now = chrono::Utc::now();
                         for entry in entries {
                             if is_cookie_expired(&entry.cookie, &now) {
-                                tracing::debug!(url = %entry.url, "Pruning expired cookie");
+                                tracing::debug!(host = %crate::redact::host(&entry.url), "Pruning expired cookie");
                                 continue;
                             }
                             if let Ok(url) = entry.url.parse::<url::Url>() {
@@ -927,8 +927,8 @@ impl Session {
                 .body(b.to_owned());
         }
 
-        tracing::debug!(url = %url, "POST");
-        let response = builder.send().await?;
+        tracing::debug!(endpoint = %crate::redact::endpoint(url), "POST");
+        let response = builder.send().await.map_err(reqwest::Error::without_url)?;
         self.extract_and_save(&response).await?;
         Ok(response)
     }
@@ -939,8 +939,8 @@ impl Session {
             builder = builder.headers(h);
         }
 
-        tracing::debug!(url = %url, "PUT");
-        let response = builder.send().await?;
+        tracing::debug!(endpoint = %crate::redact::endpoint(url), "PUT");
+        let response = builder.send().await.map_err(reqwest::Error::without_url)?;
         self.extract_and_save(&response).await?;
         Ok(response)
     }
@@ -951,8 +951,8 @@ impl Session {
             builder = builder.headers(h);
         }
 
-        tracing::debug!(url = %url, "GET");
-        let response = builder.send().await?;
+        tracing::debug!(endpoint = %crate::redact::endpoint(url), "GET");
+        let response = builder.send().await.map_err(reqwest::Error::without_url)?;
         self.extract_and_save(&response).await?;
         Ok(response)
     }

@@ -30,6 +30,10 @@ struct ManifestRow {
     is_deleted: bool,
     /// When iCloud says the photo was deleted, or `None` when it does not.
     deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The app that imported the photo, as iCloud names it.
+    imported_by_name: Option<String>,
+    /// That app's bundle identifier.
+    imported_by_bundle_id: Option<String>,
 }
 
 impl ManifestRow {
@@ -47,6 +51,8 @@ impl ManifestRow {
             selected: file.wanted,
             is_deleted: deleted.is_some(),
             deleted_at: deleted.flatten(),
+            imported_by_name: file.imported_by_name,
+            imported_by_bundle_id: file.imported_by_bundle_id,
         }
     }
 
@@ -66,6 +72,9 @@ impl ManifestRow {
             selected: true,
             is_deleted: deleted.is_some(),
             deleted_at: deleted.flatten(),
+            // Known once a sync takes the copy over.
+            imported_by_name: None,
+            imported_by_bundle_id: None,
         }
     }
 }
@@ -259,6 +268,8 @@ impl<W: Write> CsvTable<W> {
         "selected",
         "is_deleted",
         "deleted_at",
+        "imported_by_name",
+        "imported_by_bundle_id",
     ];
 
     fn new(mut out: W) -> std::io::Result<Self> {
@@ -290,6 +301,8 @@ impl<W: Write> RowWriter for CsvTable<W> {
                 &selected,
                 &is_deleted,
                 &deleted_at,
+                row.imported_by_name.as_deref().unwrap_or(""),
+                row.imported_by_bundle_id.as_deref().unwrap_or(""),
             ],
         )
     }
@@ -357,7 +370,135 @@ mod tests {
             selected: true,
             is_deleted: false,
             deleted_at: None,
+            imported_by_name: None,
+            imported_by_bundle_id: None,
         }
+    }
+
+    /// #941: a copy row names the app that imported its photo, from the
+    /// photo record or else its master, in either encoding iCloud uses. A
+    /// photo without the fields, a malformed value and a carried-over copy
+    /// give empty values.
+    #[tokio::test]
+    async fn rows_name_the_app_that_imported_the_photo() {
+        use base64::Engine;
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sync.db");
+        let state = crate::sync_core::State::open(&path).await.unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let on_asset = serde_json::json!({"fields": {
+            "importedByDisplayNameEnc": {"value": b64("WhatsApp"), "type": "ENCRYPTED_BYTES"},
+            "importedByBundleIdentifierEnc": {"value": "net.whatsapp.WhatsApp", "type": "STRING"},
+        }});
+        let on_master = serde_json::json!({"fields": {
+            "importedByDisplayNameEnc": {"value": "Camera, \"Pro\"", "type": "STRING"},
+            "importedByBundleIdentifierEnc": {"value": b64("com.apple.camera"), "type": "ENCRYPTED_BYTES"},
+        }});
+        let malformed = serde_json::json!({"fields": {
+            "importedByDisplayNameEnc": {"value": "!!not-base64!!", "type": "ENCRYPTED_BYTES"},
+            "importedByBundleIdentifierEnc": {"value": 7},
+        }});
+        for (name, master, body) in [
+            ("A1", "M1", on_asset.to_string()),
+            ("A2", "M2", "{}".to_owned()),
+            ("A3", "M3", "{}".to_owned()),
+            ("A4", "M4", malformed.to_string()),
+            (
+                "A5",
+                "M5",
+                r#"{"fields":{"importedByDisplayNameEnc":5,"importedByBundleIdentifierEnc":[1]}}"#
+                    .to_owned(),
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
+                 VALUES ('PrimarySync', ?1, ?2, ?3, 0, 0, 0, 0)",
+                rusqlite::params![name, master, body],
+            )
+            .unwrap();
+        }
+        for (name, body) in [("M1", on_master.to_string()), ("M2", on_master.to_string())] {
+            db.execute(
+                "INSERT INTO masters (zone, name, body) VALUES ('PrimarySync', ?1, ?2)",
+                [name, &body],
+            )
+            .unwrap();
+        }
+        for (asset, path) in [
+            ("A1", "2023/a1.jpg"),
+            ("A2", "2023/a2.jpg"),
+            ("A3", "2023/a3.jpg"),
+            ("A4", "2023/a4.jpg"),
+            ("A5", "2023/a5.jpg"),
+        ] {
+            db.execute(
+                "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
+                 VALUES ('PrimarySync', ?1, 'original', '', ?2, 3, 'c', 'done')",
+                [asset, path],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO imported (path, zone, master, rendition, size, checksum)
+             VALUES ('2023/old.jpg', 'PrimarySync', 'M1', 'original', 3, 'c')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&export(&state, cli::ManifestFormat::Json).await).unwrap();
+        let importers: Vec<(&str, Option<&str>, Option<&str>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["local_path"].as_str().unwrap(),
+                    row["imported_by_name"].as_str(),
+                    row["imported_by_bundle_id"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            importers,
+            [
+                (
+                    "2023/a1.jpg",
+                    Some("WhatsApp"),
+                    Some("net.whatsapp.WhatsApp")
+                ),
+                (
+                    "2023/a2.jpg",
+                    Some("Camera, \"Pro\""),
+                    Some("com.apple.camera")
+                ),
+                ("2023/a3.jpg", None, None),
+                ("2023/a4.jpg", None, None),
+                ("2023/a5.jpg", None, None),
+                ("2023/old.jpg", None, None),
+            ]
+        );
+        let csv = export(&state, cli::ManifestFormat::Csv).await;
+        let mut lines = csv.lines();
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .ends_with(",deleted_at,imported_by_name,imported_by_bundle_id")
+        );
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .ends_with(",,WhatsApp,net.whatsapp.WhatsApp")
+        );
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .ends_with(",,\"Camera, \"\"Pro\"\"\",com.apple.camera")
+        );
+        assert!(lines.next().unwrap().ends_with(",false,,,"));
     }
 
     /// A state with `files` copy rows, a tenth as many carried-over copies,
@@ -504,7 +645,7 @@ mod tests {
         let csv = export(&state, cli::ManifestFormat::Csv).await;
         assert_eq!(
             csv.lines().nth(1).unwrap(),
-            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20+00:00"
+            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20+00:00,,"
         );
     }
 
@@ -534,9 +675,9 @@ mod tests {
         csv.finish().unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at\n\
-             PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,\n\
-             PrimarySync,A1,original,\"line\r\nbreak/\"\"\"\"\",,3,,saved,true,false,\n"
+            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id\n\
+             PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,,,\n\
+             PrimarySync,A1,original,\"line\r\nbreak/\"\"\"\"\",,3,,saved,true,false,,,\n"
         );
     }
 

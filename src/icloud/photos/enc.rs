@@ -64,7 +64,17 @@ fn decoded_bytes(entry: &Value) -> Option<Cow<'_, [u8]>> {
 /// On the common `type: "STRING"` branch this avoids the
 /// `Vec<u8>` round-trip that `decoded_bytes()` performs.
 pub fn decode_string(fields: &Value, key: &str) -> Option<String> {
-    let entry = fields.get(key)?;
+    decode_string_entry(fields.get(key)?)
+}
+
+/// A stored field entry as SQLite's `json_extract` returns it (JSON text),
+/// decoded. A missing value, or one of another shape, is unknown, not an error.
+pub(crate) fn decode_stored_entry(text: Option<String>) -> Option<String> {
+    decode_string_entry(&serde_json::from_str(&text?).ok()?)
+}
+
+/// [`decode_string`] for one field's `{"value", "type"}` entry.
+pub(crate) fn decode_string_entry(entry: &Value) -> Option<String> {
     if entry.is_null() {
         return None;
     }

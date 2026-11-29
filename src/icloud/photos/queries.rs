@@ -5,117 +5,66 @@ use serde_json::{Value, json};
 
 use super::types::{AssetItemType, AssetVersionSize};
 
-/// `CloudKit` field names requested in every query — must include all fields
-/// needed for filename resolution, version URLs, checksums, and metadata.
-/// Matches the Python `DESIRED_KEYS` list for API compatibility.
+/// `CloudKit` field names requested in every query. Each one has a reader:
+/// filename resolution, rendition resources and types, sync and deletion
+/// state, grouping (merged duplicates, bursts, albums), or a metadata field
+/// kei writes. A field with no reader is not requested; the catalog stores
+/// only these fields (`feed::stored_body`). `addedDate` is kept for a
+/// planned date-added option. `importedByDisplayNameEnc` and
+/// `importedByBundleIdentifierEnc` name the app that imported the photo, for
+/// the `kei manifest` columns users sort photos into albums by (#941).
 pub(crate) const DESIRED_KEYS: &[&str] = &[
-    "resJPEGFullWidth",
-    "resJPEGFullHeight",
     "resJPEGFullFileType",
-    "resJPEGFullFingerprint",
     "resJPEGFullRes",
-    "resJPEGLargeWidth",
-    "resJPEGLargeHeight",
-    "resJPEGLargeFileType",
-    "resJPEGLargeFingerprint",
-    "resJPEGLargeRes",
-    "resJPEGMedWidth",
-    "resJPEGMedHeight",
     "resJPEGMedFileType",
-    "resJPEGMedFingerprint",
     "resJPEGMedRes",
-    "resJPEGThumbWidth",
-    "resJPEGThumbHeight",
     "resJPEGThumbFileType",
-    "resJPEGThumbFingerprint",
     "resJPEGThumbRes",
-    "resVidFullWidth",
-    "resVidFullHeight",
     "resVidFullFileType",
-    "resVidFullFingerprint",
     "resVidFullRes",
-    "resVidMedWidth",
-    "resVidMedHeight",
     "resVidMedFileType",
-    "resVidMedFingerprint",
     "resVidMedRes",
-    "resVidSmallWidth",
-    "resVidSmallHeight",
     "resVidSmallFileType",
-    "resVidSmallFingerprint",
     "resVidSmallRes",
-    "resSidecarWidth",
-    "resSidecarHeight",
-    "resSidecarFileType",
-    "resSidecarFingerprint",
-    "resSidecarRes",
     "itemType",
-    "dataClassType",
     "filenameEnc",
     "originalOrientation",
-    "resOriginalWidth",
-    "resOriginalHeight",
     "resOriginalFileType",
-    "resOriginalFingerprint",
     "resOriginalRes",
-    "resOriginalAltWidth",
-    "resOriginalAltHeight",
     "resOriginalAltFileType",
-    "resOriginalAltFingerprint",
     "resOriginalAltRes",
-    "resOriginalVidComplWidth",
-    "resOriginalVidComplHeight",
     "resOriginalVidComplFileType",
-    "resOriginalVidComplFingerprint",
     "resOriginalVidComplRes",
-    "resVidComplWidth",
-    "resVidComplHeight",
     "resVidComplFileType",
-    "resVidComplFingerprint",
     "resVidComplRes",
     "isDeleted",
-    "isExpunged",
     "dateExpunged",
     "remappedRef",
     "recordName",
     "recordType",
     "recordChangeTag",
     "masterRef",
-    "adjustmentRenderType",
     "assetDate",
     "addedDate",
     "isFavorite",
     "isHidden",
-    "orientation",
-    "duration",
+    "importedByDisplayNameEnc",
+    "importedByBundleIdentifierEnc",
     "assetSubtype",
     "assetSubtypeV2",
-    "assetHDRType",
     "burstFlags",
-    "burstFlagsExt",
     "burstId",
     "captionEnc",
     "locationEnc",
     "locationV2Enc",
     "locationLatitude",
     "locationLongitude",
-    "adjustmentType",
     "timeZoneOffset",
-    "vidComplDurValue",
-    "vidComplDurScale",
-    "vidComplDispValue",
-    "vidComplDispScale",
     "keywordsEnc",
     "extendedDescEnc",
-    "adjustedMediaMetaDataEnc",
-    "adjustmentSimpleDataEnc",
     "adjustmentTimestampEnc",
-    "vidComplVisibilityState",
-    "customRenderedValue",
     "containerId",
     "itemId",
-    "position",
-    "isKeyAsset",
 ];
 
 pub(crate) static DESIRED_KEYS_VALUES: LazyLock<Vec<Value>> = LazyLock::new(|| {
@@ -462,18 +411,43 @@ mod tests {
     }
 
     #[test]
-    fn rendition_metadata_fields_are_requested_for_every_mapping() {
+    fn rendition_fields_are_requested_for_every_mapping() {
         for (_, resource, file_type) in PHOTO_VERSION_LOOKUP.iter().chain(VIDEO_VERSION_LOOKUP) {
             assert!(DESIRED_KEYS.contains(resource), "{resource}");
             assert!(DESIRED_KEYS.contains(file_type), "{file_type}");
-            let prefix = resource.strip_suffix("Res").unwrap();
-            for suffix in ["Width", "Height"] {
-                let field = format!("{prefix}{suffix}");
-                assert!(DESIRED_KEYS.contains(&field.as_str()), "{field}");
-            }
         }
-        for field in ["duration", "vidComplDurValue", "vidComplDurScale"] {
-            assert!(DESIRED_KEYS.contains(&field), "{field}");
+    }
+
+    #[test]
+    fn fields_without_a_reader_are_not_requested() {
+        for field in DESIRED_KEYS {
+            for suffix in ["Width", "Height", "Fingerprint"] {
+                assert!(!field.ends_with(suffix), "{field}");
+            }
+            assert!(!field.starts_with("resJPEGLarge"), "{field}");
+            assert!(!field.starts_with("resSidecar"), "{field}");
+        }
+        for field in [
+            "dataClassType",
+            "burstFlagsExt",
+            "assetHDRType",
+            "adjustmentRenderType",
+            "adjustmentType",
+            "adjustmentSimpleDataEnc",
+            "adjustedMediaMetaDataEnc",
+            "vidComplDurValue",
+            "vidComplDurScale",
+            "vidComplDispValue",
+            "vidComplDispScale",
+            "vidComplVisibilityState",
+            "customRenderedValue",
+            "position",
+            "isKeyAsset",
+            "duration",
+            "isExpunged",
+            "orientation",
+        ] {
+            assert!(!DESIRED_KEYS.contains(&field), "{field}");
         }
     }
 
@@ -482,12 +456,10 @@ mod tests {
         // Fields essential for the download pipeline
         let critical = [
             "resOriginalRes",
-            "resOriginalFingerprint",
             "resOriginalFileType",
             "itemType",
             "filenameEnc",
             "assetDate",
-            "addedDate",
             "isDeleted",
         ];
         for field in critical {

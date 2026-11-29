@@ -8,7 +8,7 @@ use super::enc;
 use super::metadata;
 use super::queries::{PHOTO_VERSION_LOOKUP, VIDEO_VERSION_LOOKUP, item_type_from_str};
 use super::types::{AssetItemType, AssetVersion, AssetVersionSize, ChangeReason};
-use crate::state::{AssetMetadata, RenditionMetadata, VersionSizeKey};
+use crate::state::AssetMetadata;
 
 /// Type alias for the versions map.
 ///
@@ -145,7 +145,6 @@ pub struct PhotoAsset {
     // pipeline's metadata-hash comparisons) can share the same
     // allocation via refcount bumps. Immutable after construction.
     asset_metadata: Arc<AssetMetadata>,
-    rendition_facts: Arc<[(VersionSizeKey, RenditionMetadata)]>,
     versions: VersionsMap,
     // f64 primitives
     asset_date_ms: Option<f64>,
@@ -264,7 +263,7 @@ fn extract_versions_with(
             s
         } else {
             tracing::warn!(
-                asset = %record_name,
+                asset = %crate::redact::alias(record_name),
                 field = format_args!("{res_field}.size"),
                 "Missing size, skipping version"
             );
@@ -281,9 +280,9 @@ fn extract_versions_with(
                 Ok(()) => u.into(),
                 Err(reason) => {
                     tracing::warn!(
-                        asset = %record_name,
+                        asset = %crate::redact::alias(record_name),
                         field = format_args!("{res_field}.downloadURL"),
-                        url = u,
+                        host = %crate::redact::host(u),
                         reason,
                         "Rejected downloadURL, skipping version"
                     );
@@ -298,7 +297,7 @@ fn extract_versions_with(
             None if !require_url => Box::from(""),
             None => {
                 tracing::warn!(
-                    asset = %record_name,
+                    asset = %crate::redact::alias(record_name),
                     field = format_args!("{res_field}.downloadURL"),
                     "Missing downloadURL, skipping version"
                 );
@@ -315,7 +314,7 @@ fn extract_versions_with(
             Some(c) if !c.is_empty() => c.into(),
             Some(_) => {
                 tracing::warn!(
-                    asset = %record_name,
+                    asset = %crate::redact::alias(record_name),
                     field = format_args!("{res_field}.fileChecksum"),
                     "Empty fileChecksum, skipping version"
                 );
@@ -328,7 +327,7 @@ fn extract_versions_with(
             }
             None => {
                 tracing::warn!(
-                    asset = %record_name,
+                    asset = %crate::redact::alias(record_name),
                     field = format_args!("{res_field}.fileChecksum"),
                     "Missing fileChecksum, skipping version"
                 );
@@ -349,7 +348,7 @@ fn extract_versions_with(
             Some(s) if !s.is_empty() => Arc::<str>::from(s),
             _ => {
                 tracing::warn!(
-                    asset = %record_name,
+                    asset = %crate::redact::alias(record_name),
                     field = %type_field,
                     "Missing or empty asset type, skipping version"
                 );
@@ -426,21 +425,10 @@ fn is_test_loopback_host(host: &str) -> bool {
 }
 
 impl PhotoAsset {
-    /// Project the selected provider rendition. Unsupported keys retain
-    /// shared fields but have no known dimensions or duration.
+    /// Metadata extracted at construction time, shared by every rendition.
     #[must_use]
-    pub fn metadata_arc(&self, version: VersionSizeKey) -> Arc<AssetMetadata> {
-        let facts = self
-            .rendition_facts
-            .iter()
-            .find(|(key, _)| *key == version)
-            .map(|(_, facts)| facts);
-        let mut metadata = self.asset_metadata.as_ref().clone();
-        metadata.width = facts.and_then(|facts| facts.width);
-        metadata.height = facts.and_then(|facts| facts.height);
-        metadata.duration_secs = facts.and_then(|facts| facts.duration_secs);
-        metadata.refresh_hash();
-        Arc::new(metadata)
+    pub fn metadata_arc(&self) -> Arc<AssetMetadata> {
+        Arc::clone(&self.asset_metadata)
     }
 
     /// Construct from raw JSON values (used by tests).
@@ -460,8 +448,6 @@ impl PhotoAsset {
             true,
         );
         let asset_metadata = Arc::new(metadata::extract(&master_fields, &asset_fields));
-        let rendition_facts =
-            metadata::extract_renditions(item_type_val, &master_fields, &asset_fields);
         let asset_record_name: Arc<str> = asset_record["recordName"]
             .as_str()
             .unwrap_or(record_name.as_ref())
@@ -473,7 +459,6 @@ impl PhotoAsset {
             source_zone: None,
             filename,
             asset_metadata,
-            rendition_facts,
             item_type_val,
             asset_date_ms,
             versions,
@@ -524,8 +509,6 @@ impl PhotoAsset {
             require_url,
         );
         let asset_metadata = Arc::new(metadata::extract(&master.fields, &asset.fields));
-        let rendition_facts =
-            metadata::extract_renditions(item_type_val, &master.fields, &asset.fields);
         Self {
             record_name: Arc::from(master.record_name),
             asset_record_name: Arc::from(asset.record_name.as_str()),
@@ -533,7 +516,6 @@ impl PhotoAsset {
             source_zone,
             filename,
             asset_metadata,
-            rendition_facts,
             item_type_val,
             asset_date_ms,
             versions,
@@ -1338,6 +1320,38 @@ mod tests {
         assert!(
             asset.versions().is_empty(),
             "http URL should cause the version to be skipped"
+        );
+    }
+
+    /// A rejected download URL is logged by its host, and the photo by an
+    /// alias; neither the URL's path and query nor the record name appear.
+    #[test]
+    fn rejected_download_urls_are_logged_without_the_url_or_record_name() {
+        const CANARY: &str = "CANARY-41c0";
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
+        let asset = make_asset(
+            json!({"recordName": format!("M-{CANARY}"), "fields": {
+                "itemType": {"value": "public.jpeg"},
+                "resOriginalRes": {"value": {
+                    "size": 100,
+                    "downloadURL": format!("https://attacker.example.com/B/{CANARY}/x.jpg?o={CANARY}"),
+                    "fileChecksum": "ck_bad"
+                }},
+                "resOriginalFileType": {"value": "public.jpeg"}
+            }}),
+            json!({"fields": {}}),
+        );
+        assert!(asset.versions().is_empty());
+        let events = capture.events();
+        assert!(!format!("{events:?}").contains(CANARY), "{events:?}");
+        let rejected = events
+            .iter()
+            .find(|event| event.message() == Some("Rejected downloadURL, skipping version"))
+            .expect("rejection logged");
+        assert_eq!(rejected.field("host"), Some("https://attacker.example.com"));
+        assert_eq!(
+            rejected.field("asset"),
+            Some(crate::redact::alias(&format!("M-{CANARY}")).as_str())
         );
     }
 

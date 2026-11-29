@@ -212,7 +212,7 @@ sidecar = []
 # Option: report.json
 # Default value: unset
 # Valid values: filesystem path; ~ expands to your home directory
-# Description: Atomically writes the latest sync report JSON after each cycle.
+# Description: Atomically writes the latest sync report JSON after each cycle. The file is private: it names your Apple ID and download folder, and on Linux and macOS kei creates it readable by its owner only.
 # json = "/config/sync_report.json"
 
 [server]

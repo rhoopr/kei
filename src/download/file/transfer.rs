@@ -61,7 +61,9 @@ impl DownloadClient for Client {
         if let Some(offset) = resume_from {
             request = request.header("Range", format!("bytes={offset}-"));
         }
-        let response = request.send().await?;
+        // reqwest's error text includes the URL, whose path is a token for
+        // this file; the text reaches logs, the state file and the report.
+        let response = request.send().await.map_err(reqwest::Error::without_url)?;
         let status = response.status().as_u16();
         let content_length = response.content_length();
         let content_range = response
@@ -76,7 +78,7 @@ impl DownloadClient for Client {
             .map(std::string::ToString::to_string);
         let stream = response
             .bytes_stream()
-            .map(|r| r.map_err(|e| Box::new(e) as BoxError));
+            .map(|r| r.map_err(|e| Box::new(e.without_url()) as BoxError));
         Ok(DownloadResponse {
             status,
             content_length,
