@@ -675,12 +675,13 @@ resVidSmallFileType, resVidSmallRes, itemType, filenameEnc, originalOrientation,
 resOriginalFileType, resOriginalRes, resOriginalAltFileType, resOriginalAltRes,
 resOriginalVidComplFileType, resOriginalVidComplRes, resVidComplFileType, resVidComplRes, isDeleted,
 dateExpunged, remappedRef, recordName, recordType, recordChangeTag, masterRef, assetDate, addedDate,
-isFavorite, isHidden, assetSubtype, assetSubtypeV2, burstFlags, burstId, captionEnc, locationEnc,
-locationV2Enc, locationLatitude, locationLongitude, timeZoneOffset, keywordsEnc, extendedDescEnc,
-adjustmentTimestampEnc, containerId, itemId
+isFavorite, isHidden, importedByDisplayNameEnc, importedByBundleIdentifierEnc, assetSubtype,
+assetSubtypeV2, burstFlags, burstId, captionEnc, locationEnc, locationV2Enc, locationLatitude,
+locationLongitude, timeZoneOffset, keywordsEnc, extendedDescEnc, adjustmentTimestampEnc,
+containerId, itemId
 ```
 
-49 fields total. Each one has a reader in kei; a field nothing reads is not requested, and the catalog stores only these fields. The same `desiredKeys` array is sent for all queries regardless of record type. Fields that don't apply to a given record type are returned as null or absent. The change feed adds the sparse-share fields (`isSparsePrivateRecord`, `linkedShareRecordName`, `linkedShareZoneName`, `linkedShareZoneOwner`) and the album fields (`albumNameEnc`, `albumName`, `albumType`, `parentId`).
+51 fields total. Each one has a reader in kei; a field nothing reads is not requested, and the catalog stores only these fields. The same `desiredKeys` array is sent for all queries regardless of record type. Fields that don't apply to a given record type are returned as null or absent. The change feed adds the sparse-share fields (`isSparsePrivateRecord`, `linkedShareRecordName`, `linkedShareZoneName`, `linkedShareZoneOwner`) and the album fields (`albumNameEnc`, `albumName`, `albumType`, `parentId`).
 
 ## Deleted Records
 

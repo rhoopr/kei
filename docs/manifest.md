@@ -37,7 +37,9 @@ rendition of one photo in one album folder, or its unfiled copy.
     "status": "saved",
     "selected": true,
     "is_deleted": false,
-    "deleted_at": null
+    "deleted_at": null,
+    "imported_by_name": "WhatsApp",
+    "imported_by_bundle_id": "net.whatsapp.WhatsApp"
   }
 ]
 ```
@@ -64,6 +66,17 @@ rendition of one photo in one album folder, or its unfiled copy.
   saved of photos deleted before the upgrade.
 - `deleted_at` is when iCloud says the photo was deleted, in RFC 3339, or
   `null` when iCloud did not say.
+- `imported_by_name` and `imported_by_bundle_id` name the app that added the
+  photo to the library, as iCloud reports it (`importedByDisplayNameEnc` and
+  `importedByBundleIdentifierEnc`), for example `WhatsApp` and
+  `net.whatsapp.WhatsApp`. Scripts can use them to sort photos into albums by
+  source. They are `null` when iCloud reports no app, and for a carried-over
+  copy until a sync takes it over. Releases before these columns did not
+  request the fields, and iCloud sends a photo again only when it changes, so
+  photos saved before upgrading show `null` until then. To fill them in for
+  every photo at once, run `kei reset sync-token` and then a sync. That sync
+  lists each library from the start; it downloads and rewrites nothing, but
+  with metadata output on it reads every saved file once to check it.
 
 Manifest output describes what kei recorded. It is not proof of backup
 completeness; run `kei verify --checksums` to check the files. See
@@ -87,7 +100,7 @@ is an empty cell.
 Columns:
 
 ```text
-library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id
 ```
 
-An unknown `deleted_at` is an empty cell.
+An unknown `deleted_at`, `imported_by_name` or `imported_by_bundle_id` is an empty cell.

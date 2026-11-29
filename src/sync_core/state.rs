@@ -427,10 +427,18 @@ fn each_file(
     conn: &Connection,
     mut visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    // The importer fields are read from the photo record, then its master.
     let mut stmt = conn.prepare(
-        "SELECT path, zone, asset, rendition, album, size, sha256, state, wanted, last_error,
-             held IS NOT NULL
-         FROM files ORDER BY path",
+        "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
+             f.wanted, f.last_error, f.held IS NOT NULL,
+             COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
+                      json_extract(m.body, '$.fields.importedByDisplayNameEnc')),
+             COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
+                      json_extract(m.body, '$.fields.importedByBundleIdentifierEnc'))
+         FROM files f
+         LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+         LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+         ORDER BY f.path",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -446,9 +454,19 @@ fn each_file(
             wanted: row.get::<_, i64>(8)? != 0,
             last_error: row.get(9)?,
             held: row.get(10)?,
+            imported_by_name: stored_string(row.get_ref(11)?),
+            imported_by_bundle_id: stored_string(row.get_ref(12)?),
         })?;
     }
     Ok(())
+}
+
+/// A stored `fieldEnc` entry, as `json_extract` returns it, decoded. A value
+/// of another shape is unknown rather than an error.
+fn stored_string(value: rusqlite::types::ValueRef<'_>) -> Option<String> {
+    let text = value.as_str().ok()?;
+    let entry: serde_json::Value = serde_json::from_str(text).ok()?;
+    crate::icloud::photos::enc::decode_string_entry(&entry)
 }
 
 fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
@@ -2300,6 +2318,10 @@ pub(crate) struct ListedFile {
     pub(crate) last_error: Option<String>,
     /// Kept as it was for a [`Hold`].
     pub(crate) held: bool,
+    /// The app that imported the photo, from `importedByDisplayNameEnc`.
+    pub(crate) imported_by_name: Option<String>,
+    /// That app's bundle identifier, from `importedByBundleIdentifierEnc`.
+    pub(crate) imported_by_bundle_id: Option<String>,
 }
 
 /// The most recent cycle.

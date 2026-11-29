@@ -4391,6 +4391,80 @@ mod metadata_pass {
         assert_eq!(h.file(relative).unwrap(), bytes);
     }
 
+    async fn importer_of(h: &Harness, path: &str) -> (Option<String>, Option<String>) {
+        let files = h.state().await.list_files(&[]).await.unwrap();
+        let file = files.into_iter().find(|file| file.path == path).unwrap();
+        (file.imported_by_name, file.imported_by_bundle_id)
+    }
+
+    /// #941: a catalog an earlier build wrote has no importer fields, and
+    /// iCloud does not send an unchanged photo again, so they stay unknown
+    /// until `kei reset sync-token` lists the library again. That listing
+    /// stores them without downloading or rewriting anything, and the next
+    /// cycle is quiet.
+    #[tokio::test]
+    async fn reset_sync_token_fills_in_the_importer_of_older_photos() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        let mut record = favorite("A1", "M1", true);
+        record["fields"]["importedByDisplayNameEnc"] =
+            json!({"value": "WhatsApp", "type": "STRING"});
+        record["fields"]["importedByBundleIdentifierEnc"] =
+            json!({"value": "bmV0LndoYXRzYXBwLldoYXRzQXBw", "type": "ENCRYPTED_BYTES"});
+        h.push(record);
+        let relative = "2023/IMG_0001.JPG";
+        let importer = (
+            Some("WhatsApp".to_owned()),
+            Some("net.whatsapp.WhatsApp".to_owned()),
+        );
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
+        assert_eq!(importer_of(&h, relative).await, importer);
+        let bytes = h.file(relative).unwrap();
+
+        // The catalog as a build that did not request the fields left it.
+        let mut body = stored_asset_body(&h, "A1");
+        let fields = body["fields"].as_object_mut().unwrap();
+        fields.remove("importedByDisplayNameEnc");
+        fields.remove("importedByBundleIdentifierEnc");
+        let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+        db.execute(
+            "UPDATE assets SET body = ?1 WHERE name = 'A1'",
+            [body.to_string()],
+        )
+        .unwrap();
+        drop(db);
+
+        let unchanged = h.run().await;
+        assert!(unchanged.complete(), "{unchanged:?}");
+        assert_eq!(importer_of(&h, relative).await, (None, None));
+
+        // `kei reset sync-token`.
+        h.state().await.forget_positions().await.unwrap();
+        let relisted = h.run().await;
+        assert!(relisted.complete(), "{relisted:?}");
+        assert_eq!(relisted.zones[0].drain.downloaded, 0, "{relisted:?}");
+        assert_eq!(relisted.zones[0].metadata.written, 0, "{relisted:?}");
+        // Every photo is planned again, so its copy is checked once.
+        assert_eq!(relisted.zones[0].metadata.unchanged, 1, "{relisted:?}");
+        assert_eq!(importer_of(&h, relative).await, importer);
+        assert_eq!(h.file(relative).unwrap(), bytes);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&bytes)), FileState::Done)
+        );
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(importer_of(&h, relative).await, importer);
+        assert_eq!(h.file(relative).unwrap(), bytes);
+    }
+
     /// An undated photo gets no made-up capture date, embedded or in its
     /// sidecar; its other fields are still written, once.
     #[tokio::test]

@@ -10,7 +10,9 @@ use super::types::{AssetItemType, AssetVersionSize};
 /// state, grouping (merged duplicates, bursts, albums), or a metadata field
 /// kei writes. A field with no reader is not requested; the catalog stores
 /// only these fields (`feed::stored_body`). `addedDate` is kept for a
-/// planned date-added option.
+/// planned date-added option. `importedByDisplayNameEnc` and
+/// `importedByBundleIdentifierEnc` name the app that imported the photo, for
+/// the `kei manifest` columns users sort photos into albums by (#941).
 pub(crate) const DESIRED_KEYS: &[&str] = &[
     "resJPEGFullFileType",
     "resJPEGFullRes",
@@ -46,6 +48,8 @@ pub(crate) const DESIRED_KEYS: &[&str] = &[
     "addedDate",
     "isFavorite",
     "isHidden",
+    "importedByDisplayNameEnc",
+    "importedByBundleIdentifierEnc",
     "assetSubtype",
     "assetSubtypeV2",
     "burstFlags",

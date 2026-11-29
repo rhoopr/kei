@@ -64,7 +64,11 @@ fn decoded_bytes(entry: &Value) -> Option<Cow<'_, [u8]>> {
 /// On the common `type: "STRING"` branch this avoids the
 /// `Vec<u8>` round-trip that `decoded_bytes()` performs.
 pub fn decode_string(fields: &Value, key: &str) -> Option<String> {
-    let entry = fields.get(key)?;
+    decode_string_entry(fields.get(key)?)
+}
+
+/// [`decode_string`] for one field's `{"value", "type"}` entry.
+pub(crate) fn decode_string_entry(entry: &Value) -> Option<String> {
     if entry.is_null() {
         return None;
     }
