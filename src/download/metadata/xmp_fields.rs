@@ -232,12 +232,14 @@ pub(super) fn apply_to_owned_sidecar(
         .filter(|token| !token.is_empty())
         .collect();
 
+    // A previously owned value that this write neither sets nor leaves alone
+    // is cleared.
+    let keeps_previous = |field: ManagedXmpField| {
+        field.is_untouched(write) || (write.preserve_source_gps && field.is_source_gps())
+    };
     for field in MANAGED_XMP_FIELDS {
-        if previous_tokens.contains(&field.token())
-            && !field.is_present(write)
-            && !field.is_untouched(write)
-            && !(write.preserve_source_gps && field.is_source_gps())
-        {
+        let owned = previous_tokens.contains(&field.token());
+        if owned && !field.is_present(write) && !keeps_previous(field) {
             field.delete(meta)?;
         }
     }
@@ -262,9 +264,7 @@ pub(super) fn apply_to_owned_sidecar(
             .copied()
             .filter(|field| {
                 field.is_present(write)
-                    || (previous_tokens.contains(&field.token())
-                        && (field.is_untouched(write)
-                            || (write.preserve_source_gps && field.is_source_gps())))
+                    || (previous_tokens.contains(&field.token()) && keeps_previous(*field))
             })
             .map(|field| field.token().to_owned()),
     );
