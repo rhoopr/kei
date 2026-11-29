@@ -45,13 +45,19 @@ class PullRequestTests(unittest.TestCase):
                 "download::metadata_pass::tests::example", "icloud::photos::asset::example",
                 "download::paths::example", "commands::import::example", "selection::tests::example",
                 "fs_util::tests::example",
+                "contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy",
+                "contract_restart_resumes_owed_work_killed_after_publication_keeps_and_records_the_file",
+                "contract_metadata_completes_after_restart_killed_after_a_metadata_receipt",
+                "contract_metadata_completes_after_restart_killed_after_an_embedded_publish",
+                "contract_restart_resumes_owed_work_killed_between_listing_pages",
             ]
             success = "\n".join(f"test {name} ... ok" for name in names)
-            success += "\ntest result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+            success += "\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             skipped = "test fixture ... skipping sync_loop::tests: loopback bind is not permitted on this host: denied\n"
             for output, code, expected in [
                 (success, 0, True), (success, 1, False), (success.replace("commands::import::", "other::"), 0, False),
                 (success.replace("its_last_saved_page", "other"), 0, False),
+                (success.replace("between_listing_pages", "other"), 0, False),
                 (success.replace("0 ignored", "1 ignored"), 0, False),
                 (skipped + success, 0, False),
             ]:

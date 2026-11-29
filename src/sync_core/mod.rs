@@ -658,6 +658,7 @@ async fn observe(
             report.caught_up = true;
             return Ok(());
         }
+        crate::kill_point::reached("listing-page-committed");
         if progress.due() {
             // Each page is saved before this line, so a restart resumes here.
             tracing::info!(

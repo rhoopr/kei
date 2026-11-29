@@ -137,6 +137,10 @@ struct Planned {
 /// other photo, so nothing is left out on missing information.
 ///
 /// [`PhotoLibrary::library_view_members`]: crate::icloud::photos::PhotoLibrary::library_view_members
+// CONTRACT: REPEAT_CYCLE_IS_QUIET
+// Only assets marked by a change in iCloud or in the settings are planned.
+// A cycle with neither reads the feed from its saved position, plans
+// nothing, looks nothing up and downloads nothing.
 pub(crate) async fn plan_zone(
     state: &State,
     zone: &str,

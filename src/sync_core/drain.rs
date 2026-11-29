@@ -24,7 +24,7 @@ use super::state::{FileRow, FileState, State};
 
 /// Distinct assets per lookup: each needs its asset and master record.
 const ASSETS_PER_BATCH: usize = LOOKUP_BATCH / 2;
-const ROWS_PER_QUERY: usize = 200;
+pub(super) const ROWS_PER_QUERY: usize = 200;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DrainStats {
@@ -572,6 +572,7 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
     };
     Ok(match result {
         Ok(fetched) => {
+            crate::kill_point::reached("published-before-recorded");
             state.mark_done(row.id, &fetched.sha256).await?;
             Ok(fetched.bytes)
         }

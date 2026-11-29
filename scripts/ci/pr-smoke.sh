@@ -23,6 +23,15 @@ sentinels=(
     download::file::transfer::tests::attempt_download_happy_path_writes_and_renames
 )
 
+# The real kei binary killed at named points, then run again (tests/kill_recovery.rs).
+kill_tests=(
+    contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy
+    contract_restart_resumes_owed_work_killed_after_publication_keeps_and_records_the_file
+    contract_metadata_completes_after_restart_killed_after_a_metadata_receipt
+    contract_metadata_completes_after_restart_killed_after_an_embedded_publish
+    contract_restart_resumes_owed_work_killed_between_listing_pages
+)
+
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
@@ -51,5 +60,18 @@ if grep -Eq 'skipping .*loopback bind is not permitted' "$log"; then
     echo "PR smoke failed: a required test skipped because loopback bind is unavailable" >&2
     exit 1
 fi
+
+cargo test --locked --all-features --test kill_recovery -- _killed_ --test-threads=2 \
+    --format pretty --color never >"$log" 2>&1 || {
+    tail -200 "$log" >&2
+    exit 1
+}
+grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
+for name in "${kill_tests[@]}"; do
+    grep -Fxq "test $name ... ok" "$log" || {
+        echo "PR kill recovery: missing $name" >&2
+        exit 1
+    }
+done
 
 echo "PR smoke passed"

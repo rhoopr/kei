@@ -480,7 +480,7 @@ async fn library_with_album(h: &Harness) {
 }
 
 #[tokio::test]
-async fn full_listing_saves_unfiled_and_album_copies_then_stays_quiet() {
+async fn contract_repeat_cycle_is_quiet_after_a_full_listing_saves_unfiled_and_album_copies() {
     let h = Harness::new().await;
     library_with_album(&h).await;
 
@@ -687,6 +687,324 @@ async fn a_new_photo_needs_only_its_own_work() {
     lookups.sort();
     assert_eq!(lookups, ["A3", "M3"]);
     assert_eq!(h.file("2023/IMG_0003.JPG").unwrap(), jpeg("three"));
+}
+
+/// Requests the media server received under `prefix`, per path.
+async fn requests_under(h: &Harness, prefix: &str) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for request in h.server.received_requests().await.unwrap() {
+        let path = request.url.path();
+        if path.starts_with(prefix) {
+            *counts.entry(path.to_owned()).or_default() += 1;
+        }
+    }
+    counts
+}
+
+/// A master whose download URL always answers HTTP 500.
+fn broken_master(h: &Harness, name: &str, filename: &str) -> Value {
+    let checksum = base64::engine::general_purpose::STANDARD.encode(name.as_bytes());
+    json!({
+        "recordName": name, "recordType": "CPLMaster",
+        "fields": {
+            "filenameEnc": {"value": filename, "type": "STRING"},
+            "itemType": {"value": "public.jpeg"},
+            "resOriginalRes": {"value": {
+                "size": 10, "fileChecksum": checksum,
+                "downloadURL": format!("{}/broken/{name}", h.server.uri())
+            }},
+            "resOriginalFileType": {"value": "public.jpeg"}
+        }
+    })
+}
+
+/// `(state, attempts)` of every row whose path contains `needle`.
+fn row_states(h: &Harness, needle: &str) -> Vec<(i64, String, i64)> {
+    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+    let mut statement = db
+        .prepare("SELECT id, state, attempts FROM files WHERE instr(path, ?1) > 0 ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([needle], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Copies that keep failing never hold up other work: a backlog of failed
+/// copies larger than one page of the work queue, with retry times that
+/// have come, is tried in the same cycle as new photos and new versions of
+/// saved ones, whichever comes first in the queue. A queue that put failures
+/// first and stopped after a page would skip the replacements; one that put
+/// new work first and stopped after a page would skip failures.
+#[tokio::test]
+async fn contract_failed_copy_never_blocks_others_due_failures_and_new_work_share_a_cycle() {
+    const BROKEN: usize = 205;
+    let h = Harness::new().await;
+    Mock::given(wiremock::matchers::path_regex("^/broken/.*"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&h.server)
+        .await;
+    // Initial durable state: three saved photos, planned first, then more
+    // failing photos than one page of owed work holds.
+    for index in 1..=3 {
+        let master = h
+            .master(
+                &format!("M0G{index}"),
+                &format!("IMG_G{index}.JPG"),
+                &jpeg(&format!("g{index}")),
+            )
+            .await;
+        h.push(master);
+        h.push(asset(&format!("A0G{index}"), &format!("M0G{index}")));
+    }
+    for index in 0..BROKEN {
+        h.push(broken_master(
+            &h,
+            &format!("M1B{index:03}"),
+            &format!("IMG_B{index:03}.JPG"),
+        ));
+        h.push(asset(&format!("A1B{index:03}"), &format!("M1B{index:03}")));
+    }
+    let first = h.run().await;
+    assert_eq!(first.zones[0].drain.downloaded, 3, "{first:?}");
+    assert_eq!(first.zones[0].drain.failed, BROKEN as u64);
+    let saved = row_states(&h, "IMG_G");
+    let failing = row_states(&h, "IMG_B");
+    assert_eq!(failing.len(), BROKEN);
+    assert!(
+        saved.iter().map(|row| row.0).max() < failing.iter().map(|row| row.0).min(),
+        "the saved copies come before every failure in the queue"
+    );
+    assert!(failing.iter().all(|row| row.1 == "failed" && row.2 == 1));
+    // More owed copies than one page of the work queue holds.
+    const { assert!(BROKEN + 3 > super::drain::ROWS_PER_QUERY) };
+
+    // Mutation: new versions of the saved photos and new photos arrive while
+    // every failure is due again.
+    for index in 1..=3 {
+        let master = h
+            .master(
+                &format!("M0G{index}"),
+                &format!("IMG_G{index}.JPG"),
+                &jpeg(&format!("g{index} v2")),
+            )
+            .await;
+        h.push(master);
+    }
+    for index in 1..=3 {
+        let master = h
+            .master(
+                &format!("M2N{index}"),
+                &format!("IMG_N{index}.JPG"),
+                &jpeg(&format!("n{index}")),
+            )
+            .await;
+        h.push(master);
+        h.push(asset(&format!("A2N{index}"), &format!("M2N{index}")));
+    }
+    let second = h.run().await;
+    assert_eq!(second.zones[0].drain.downloaded, 6, "{second:?}");
+    assert_eq!(second.zones[0].drain.failed, BROKEN as u64);
+    for index in 1..=3 {
+        assert_eq!(
+            h.file(&format!("2023/IMG_G{index}.JPG")).unwrap(),
+            jpeg(&format!("g{index} v2"))
+        );
+        assert_eq!(
+            h.file(&format!("2023/IMG_N{index}.JPG")).unwrap(),
+            jpeg(&format!("n{index}"))
+        );
+    }
+    let tried = requests_under(&h, "/broken/").await;
+    assert_eq!(tried.len(), BROKEN);
+    assert!(
+        tried.values().all(|count| *count == 2),
+        "every due failure was tried again"
+    );
+    assert!(row_states(&h, "IMG_G").iter().all(|row| row.1 == "done"));
+    assert!(row_states(&h, "IMG_N").iter().all(|row| row.1 == "done"));
+    assert!(
+        row_states(&h, "IMG_B")
+            .iter()
+            .all(|row| row.1 == "failed" && row.2 == 2)
+    );
+
+    // Steady state: nothing new downloads, the failures are retried while
+    // they are still due each cycle, then wait out their backoff without
+    // holding up a photo that arrives meanwhile.
+    let saved_files = snapshot(&h.photos());
+    let third = h.run().await;
+    assert_eq!(third.zones[0].drain.downloaded, 0);
+    assert_eq!(snapshot(&h.photos()), saved_files);
+    h.run().await;
+    assert!(row_states(&h, "IMG_B").iter().all(|row| row.2 == 4));
+    let master = h.master("M3N4", "IMG_N4.JPG", &jpeg("n4")).await;
+    h.push(master);
+    h.push(asset("A3N4", "M3N4"));
+    let before = requests_under(&h, "/broken/").await;
+    let backoff = h.run().await;
+    assert_eq!(backoff.zones[0].drain.downloaded, 1);
+    assert_eq!(
+        backoff.zones[0].drain.failed, 0,
+        "failures wait out their backoff"
+    );
+    assert_eq!(requests_under(&h, "/broken/").await, before);
+    assert_eq!(h.file("2023/IMG_N4.JPG").unwrap(), jpeg("n4"));
+}
+
+/// Downloads stopped part way, as a stop request does, stay owed in the
+/// state file: the next cycle, on a reopened state file, saves exactly the
+/// copies still owed, and the one after downloads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_after_downloads_stop_part_way() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config: &mut CoreConfig| config.concurrency = 1);
+    for index in 1..=4 {
+        let master = h
+            .master_delayed(
+                &format!("M{index}"),
+                &format!("IMG_000{index}.JPG"),
+                &jpeg(&format!("photo {index}")),
+                std::time::Duration::from_millis(200),
+            )
+            .await;
+        h.push(master);
+        h.push(asset(&format!("A{index}"), &format!("M{index}")));
+    }
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let photos = h.photos();
+    let watcher = tokio::spawn(async move {
+        while sorted_files(&photos).iter().all(|f| !f.ends_with(".JPG")) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        stop.cancel();
+    });
+    let first = h.run_with(&cancel).await;
+    watcher.await.unwrap();
+    let saved_first = first.zones[0].drain.downloaded;
+    assert!((1..4).contains(&saved_first), "{first:?}");
+    assert_eq!(first.completeness.done, saved_first);
+    assert_eq!(first.completeness.pending, 4 - saved_first);
+
+    let second = h.run().await;
+    assert!(second.complete(), "{second:?}");
+    assert_eq!(second.zones[0].drain.downloaded, 4 - saved_first);
+    for index in 1..=4 {
+        assert_eq!(
+            h.file(&format!("2023/IMG_000{index}.JPG")).unwrap(),
+            jpeg(&format!("photo {index}"))
+        );
+    }
+    assert_eq!(
+        sorted_files(&h.photos()).len(),
+        4,
+        "no temporary file is left"
+    );
+    let completed = requests_under(&h, "/media/").await;
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(requests_under(&h, "/media/").await, completed);
+}
+
+/// The media corpus in `tests/data`, served as iCloud masters and saved
+/// through the real planning, download and publication path. Each saved
+/// copy holds the corpus bytes, matching the manifest's SHA-256 and the
+/// hash kei recorded; a reopened state file then makes an unchanged cycle
+/// download nothing.
+#[tokio::test]
+async fn the_media_corpus_is_saved_byte_for_byte_then_stays_quiet() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(data.join("media-manifest.json")).unwrap()).unwrap();
+    let expected: HashMap<String, String> = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| !file["path"].as_str().unwrap().starts_with("heif-rewrite/"))
+        .map(|file| {
+            let path = file["path"].as_str().unwrap();
+            let name = path.rsplit('/').next().unwrap().to_owned();
+            (name, file["sha256"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    assert_eq!(expected.len(), 13, "the corpus guide counts 13 media files");
+    let bytes = |name: &str| {
+        let path = manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .find(|path| path.rsplit('/').next() == Some(name))
+            .unwrap();
+        std::fs::read(data.join(path)).unwrap()
+    };
+    let item_type = |name: &str| match name.rsplit('.').next().unwrap() {
+        "heic" => "public.heic",
+        "avif" => "public.avif",
+        "png" => "public.png",
+        "dng" => "com.adobe.raw-image",
+        "mov" => "com.apple.quicktime-movie",
+        "mp4" => "public.mpeg-4",
+        _ => "public.jpeg",
+    };
+
+    let h = Harness::new().await;
+    let mut names: Vec<&String> = expected.keys().collect();
+    names.sort();
+    for (index, name) in names.into_iter().enumerate() {
+        if name == "apple-live.mov" {
+            continue;
+        }
+        let master_name = format!("M{index:02}");
+        let mut master = h.master(&master_name, name, &bytes(name)).await;
+        master["fields"]["itemType"] = json!({"value": item_type(name)});
+        master["fields"]["resOriginalFileType"] = json!({"value": item_type(name)});
+        if name == "apple-live.heic" {
+            // The Live Photo pair: its motion is the paired movie.
+            master["fields"]["resOriginalVidComplRes"] =
+                served_resource(&h, "live-motion", &bytes("apple-live.mov")).await;
+            master["fields"]["resOriginalVidComplFileType"] =
+                json!({"value": "com.apple.quicktime-movie"});
+        }
+        h.push(master);
+        h.push(asset(&format!("A{index:02}"), &master_name));
+    }
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].drain.downloaded, 13, "{first:?}");
+    let files = sorted_files(&h.photos());
+    assert_eq!(files.len(), 13, "{files:?}");
+    let mut seen: Vec<String> = Vec::new();
+    let state = h.state().await;
+    for file in &files {
+        let saved = h.file(file).unwrap();
+        let sha = sha256_hex(&saved);
+        let corpus = expected
+            .iter()
+            .find(|(_, manifest_sha)| **manifest_sha == sha)
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| panic!("{file} does not hold corpus bytes"));
+        seen.push(corpus);
+        let row = state.file_at(file).await.unwrap().unwrap();
+        assert_eq!(row.sha256.as_deref(), Some(sha.as_str()), "{file}");
+        assert_eq!(row.state, state::FileState::Done);
+    }
+    drop(state);
+    seen.sort();
+    let mut all: Vec<String> = expected.keys().cloned().collect();
+    all.sort();
+    assert_eq!(seen, all, "every corpus file is saved once");
+
+    let before = snapshot(&h.photos());
+    let media = requests_under(&h, "/media/").await;
+    let repeat = h.run().await;
+    assert!(repeat.complete(), "{repeat:?}");
+    assert_eq!(repeat.zones[0].drain.downloaded, 0);
+    assert_eq!(requests_under(&h, "/media/").await, media);
+    assert_eq!(snapshot(&h.photos()), before);
 }
 
 #[tokio::test]
@@ -1103,7 +1421,8 @@ fn contents(h: &Harness) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn an_interrupted_handover_of_the_plain_name_is_recorded_as_kei_s_own() {
+async fn a_handover_of_the_plain_name_published_before_a_simulated_crash_is_recorded_as_kei_s_own()
+{
     fn primary(config: &mut CoreConfig) {
         config.paths.edited_naming = crate::types::EditedNaming::Primary;
     }
@@ -3346,7 +3665,7 @@ fn record_as_beta3(state: &Path, legacy: &Path, directory: &Path) -> usize {
 }
 
 #[tokio::test]
-async fn an_upgrade_from_the_released_beta_takes_over_every_copy_it_recorded() {
+async fn contract_upgrade_keeps_saved_copies_the_released_beta_recorded() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     live_photo_named(&h, "M3", "A3", "IMG_0003.JPG").await;
@@ -4168,7 +4487,8 @@ mod metadata_pass {
     }
 
     #[tokio::test]
-    async fn kei_bytes_published_before_a_crash_are_not_taken_for_an_edit() {
+    async fn contract_metadata_completes_after_restart_kei_bytes_published_before_a_simulated_crash_are_kept()
+     {
         let h = Harness::new().await;
         let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
         h.push(m1);
@@ -4192,11 +4512,20 @@ mod metadata_pass {
         let (sha, state) = recorded(&h, "2023/IMG_0001.JPG").await;
         assert_eq!(state, FileState::Done);
         assert_eq!(sha, Some(sha256_hex(&h.file("2023/IMG_0001.JPG").unwrap())));
+        assert!(
+            super::metadata_record(&h, "2023/IMG_0001.JPG").1.is_some(),
+            "the interrupted metadata write was finished and recorded"
+        );
+        let saved = h.file("2023/IMG_0001.JPG").unwrap();
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default());
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), saved);
     }
 }
 
 #[tokio::test]
-async fn a_replacement_published_before_a_crash_is_not_downloaded_again() {
+async fn a_replacement_published_before_a_simulated_crash_is_not_downloaded_again() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;

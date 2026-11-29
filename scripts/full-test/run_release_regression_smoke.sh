@@ -25,7 +25,7 @@ run_lib_test() {
 }
 
 echo "--- a listed library reads only new changes ---"
-run_lib_test sync_core::tests::full_listing_saves_unfiled_and_album_copies_then_stays_quiet
+run_lib_test sync_core::tests::contract_repeat_cycle_is_quiet_after_a_full_listing_saves_unfiled_and_album_copies
 run_lib_test sync_core::tests::a_new_photo_needs_only_its_own_work
 
 echo "--- failed copies are retried with backoff ---"

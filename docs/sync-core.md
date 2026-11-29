@@ -132,6 +132,8 @@ The sync core (state, cycle, plan, download driver) stays under 15,000 lines inc
 
 Acceptance tests in `src/sync_core/tests.rs` drive whole cycles against a fake zone feed and a local HTTP server, reopen the state file between runs, and check files on disk, catalog rows and quiet later cycles.
 
+`tests/kill_recovery.rs` runs the real `kei sync` binary against a local fake iCloud and kills the process (SIGKILL on Unix, TerminateProcess on Windows) at named points: with a download's body partly written, after a copy is published but before it is recorded, after a metadata receipt is written, after an embedded rewrite is published but before it is recorded, and between two pages of a listing. Each case then runs sync normally and checks that no partial file is at a final path, recorded rows match the files on disk, the interrupted work finishes without replacing a file it should not, and an unchanged repeat run downloads nothing. A download's temporary file is taken up again and removed once the copy is saved. A metadata rewrite's temporary file from the killed run stays where it is: nothing sweeps it, and it is safe to delete while kei is not running. The points exist only in builds with the non-default `test-kill-points` feature (`src/kill_point.rs`), which also lets download URLs point at a local server. `--all-features` test runs include them; default and release builds compile them to nothing.
+
 ## Open items
 
 - **Live verification.** A run against a real library needs the owner's machine and credentials.
@@ -140,4 +142,3 @@ Acceptance tests in `src/sync_core/tests.rs` drive whole cycles against a fake z
 - **Sibling naming.** Earlier releases named extra assets of one master with the asset's ID under `name-id7`; the core names them by the master and resolves the collision with a suffix.
 - **Progress display.** The friendly progress bars and album dividers went with the old engine; the core logs a per-library summary.
 - **Strict import.** `import-existing --strict` and `[import].strict`, which checked a cloud prefix before adopting a same-name, same-size file, are removed. `--recent` is retired.
-- **Process-level kill test.** Restart is covered by reopening state between cycles; a test that kills the process mid-download is still to come.

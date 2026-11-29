@@ -1,0 +1,747 @@
+//! Process-kill recovery: the real `kei sync` binary against a local fake
+//! iCloud, stopped with SIGKILL (TerminateProcess on Windows) at named points,
+//! then run again normally.
+//!
+//! Built only with the `test-kill-points` feature, which adds the named points
+//! (`src/kill_point.rs`) and lets download URLs point at the local server.
+//! Authentication is a saved session and a fresh validation cache naming the
+//! local server as the CloudKit endpoint, so no login is attempted.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::print_stderr,
+    reason = "test fixtures use panics and controlled numeric conversions"
+)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+const USERNAME: &str = "kill-test@example.invalid";
+const ZONE: &str = "PrimarySync";
+/// 2023-11-14 UTC.
+const CAPTURED_MS: i64 = 1_700_000_000_000;
+
+struct Photo {
+    name: &'static str,
+    filename: &'static str,
+    item_type: &'static str,
+    bytes: Vec<u8>,
+}
+
+fn corpus(file: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/media")
+            .join(file),
+    )
+    .unwrap()
+}
+
+fn photo(name: &'static str, filename: &'static str, file: &str) -> Photo {
+    let item_type = match file.rsplit('.').next() {
+        Some("heic") => "public.heic",
+        Some("png") => "public.png",
+        _ => "public.jpeg",
+    };
+    Photo {
+        name,
+        filename,
+        item_type,
+        bytes: corpus(file),
+    }
+}
+
+/// What the fake has served, for assertions on repeat work.
+#[derive(Default)]
+struct Served {
+    media: BTreeMap<String, usize>,
+    lookups: usize,
+    positions: Vec<Option<String>>,
+    unexpected: Vec<String>,
+}
+
+/// One zone, one record pair (master and asset) per listing page.
+#[derive(Clone)]
+struct FakeICloud {
+    base: String,
+    photos: Arc<Vec<Photo>>,
+    served: Arc<Mutex<Served>>,
+}
+
+impl FakeICloud {
+    fn records(&self, photo: &Photo) -> [Value; 2] {
+        let zone = json!({"zoneName": ZONE, "ownerRecordName": "_defaultOwner"});
+        let checksum =
+            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&photo.bytes));
+        [
+            json!({"recordName": format!("{}-master", photo.name), "recordType": "CPLMaster", "zoneID": zone,
+            "fields": {
+                "filenameEnc": {"value": photo.filename, "type": "STRING"},
+                "itemType": {"value": photo.item_type},
+                "resOriginalRes": {"value": {
+                    "size": photo.bytes.len(), "fileChecksum": checksum,
+                    "downloadURL": format!("{}/media/{}", self.base, photo.name)
+                }},
+                "resOriginalFileType": {"value": photo.item_type}
+            }}),
+            json!({"recordName": photo.name, "recordType": "CPLAsset", "zoneID": zone,
+            "fields": {
+                "masterRef": {"value": {"recordName": format!("{}-master", photo.name), "zoneID": zone}, "type": "REFERENCE"},
+                "assetDate": {"value": CAPTURED_MS, "type": "TIMESTAMP"},
+                "addedDate": {"value": CAPTURED_MS, "type": "TIMESTAMP"},
+                "isFavorite": {"value": 1}
+            }}),
+        ]
+    }
+
+    fn cloudkit(&self, request: &Request) -> Value {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+        let path = request.url.path();
+        let kind = body.pointer("/query/recordType").and_then(Value::as_str);
+        let zone = json!({"zoneName": ZONE, "ownerRecordName": "_defaultOwner"});
+        let mut served = self.served.lock().unwrap();
+        if path.ends_with("/zones/list") {
+            let zones = if path.contains("/private/") {
+                vec![json!({"zoneID": zone})]
+            } else {
+                vec![]
+            };
+            json!({"zones": zones})
+        } else if path.ends_with("/changes/database") {
+            json!({"syncToken": "database-cursor", "moreComing": false, "zones": []})
+        } else if kind == Some("CheckIndexingState") {
+            json!({"records": [{"fields": {"state": {"value": "FINISHED"}}}]})
+        } else if path.ends_with("/changes/zone") {
+            let position = body
+                .pointer("/zones/0/syncToken")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            served.positions.push(position.clone());
+            let start = position
+                .as_deref()
+                .and_then(|token| token.strip_prefix("page-"))
+                .map_or(0, |n| n.parse::<usize>().unwrap());
+            let records = self
+                .photos
+                .get(start)
+                .map(|photo| self.records(photo).to_vec())
+                .unwrap_or_default();
+            let end = (start + 1).min(self.photos.len());
+            json!({"zones": [{"zoneID": zone, "records": records,
+                "syncToken": format!("page-{end}"), "moreComing": end < self.photos.len()}]})
+        } else if path.ends_with("/records/lookup") {
+            served.lookups += 1;
+            let names: Vec<&str> = body["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|record| record["recordName"].as_str())
+                .collect();
+            let records: Vec<Value> = names
+                .iter()
+                .map(|name| {
+                    self.photos
+                        .iter()
+                        .flat_map(|photo| self.records(photo))
+                        .find(|record| record["recordName"] == *name)
+                        .unwrap_or_else(|| {
+                            json!({"recordName": name, "zoneID": zone, "serverErrorCode": "NOT_FOUND"})
+                        })
+                })
+                .collect();
+            json!({"records": records})
+        } else if path.ends_with("/internal/records/query/batch") {
+            json!({"batch": [{"records": [{"fields": {"itemCount": {"value": self.photos.len()}}}]}]})
+        } else if path.ends_with("/records/query") {
+            json!({"records": []})
+        } else {
+            served.unexpected.push(path.to_owned());
+            json!({})
+        }
+    }
+}
+
+impl Respond for FakeICloud {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        if let Some(name) = request.url.path().strip_prefix("/media/") {
+            let mut served = self.served.lock().unwrap();
+            *served.media.entry(name.to_owned()).or_default() += 1;
+            return match self.photos.iter().find(|photo| photo.name == name) {
+                Some(photo) => ResponseTemplate::new(200).set_body_bytes(photo.bytes.clone()),
+                None => ResponseTemplate::new(404),
+            };
+        }
+        ResponseTemplate::new(200).set_body_json(self.cloudkit(request))
+    }
+}
+
+/// The account namespace kei uses for file names, for the com realm.
+fn namespace(username: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"configured-account-v1");
+    for value in ["com", username] {
+        hash.update(value.len().to_string().as_bytes());
+        hash.update(b":");
+        hash.update(value.as_bytes());
+    }
+    format!("account-v1-{:x}", hash.finalize())
+}
+
+struct Fixture {
+    /// Temporary files the killed run left, with their bytes then.
+    leftovers: Mutex<BTreeMap<String, Vec<u8>>>,
+    _root: tempfile::TempDir,
+    data: PathBuf,
+    photos_dir: PathBuf,
+    config: PathBuf,
+    marker: PathBuf,
+    fake: FakeICloud,
+    _server: MockServer,
+}
+
+impl Fixture {
+    async fn new(photos: Vec<Photo>, metadata: bool) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let photos_dir = root.path().join("photos");
+        std::fs::create_dir_all(&data).unwrap();
+        let server = MockServer::start().await;
+        let fake = FakeICloud {
+            base: server.uri(),
+            photos: Arc::new(photos),
+            served: Arc::default(),
+        };
+        Mock::given(method("POST"))
+            .respond_with(fake.clone())
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(fake.clone())
+            .mount(&server)
+            .await;
+        let namespace = namespace(USERNAME);
+        std::fs::write(
+            data.join(format!("{namespace}.session")),
+            br#"{"session_token":"synthetic-session"}"#,
+        )
+        .unwrap();
+        let password = root.path().join("empty-password");
+        std::fs::write(&password, "").unwrap();
+        let config = root.path().join("kei.toml");
+        let metadata = if metadata {
+            "[metadata]\nembed = [\"rating\"]\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            &config,
+            format!(
+                "config_version = 2\n[auth]\nusername = {}\npassword_file = {}\n\
+                 [download]\ndirectory = {}\nthreads = 1\n\
+                 [ui]\nfriendly = false\nprogress_bar = false\n{metadata}",
+                common::toml_string(USERNAME),
+                common::toml_string(password.to_str().unwrap()),
+                common::toml_string(photos_dir.to_str().unwrap()),
+            ),
+        )
+        .unwrap();
+        let fixture = Self {
+            leftovers: Mutex::default(),
+            marker: root.path().join("kill-point-reached"),
+            _root: root,
+            data,
+            photos_dir,
+            config,
+            fake,
+            _server: server,
+        };
+        fixture.refresh_validation();
+        fixture
+    }
+
+    /// A validation cache younger than kei's grace period, naming the local
+    /// server as the CloudKit endpoint, so kei skips Apple's sign-in.
+    fn refresh_validation(&self) {
+        std::fs::write(
+            self.data.join(format!("{}.cache", namespace(USERNAME))),
+            serde_json::to_vec(&json!({
+                "validated_at": chrono::Utc::now().timestamp(),
+                "account_data": {
+                    "dsInfo": {"dsid": "synthetic-kill-test-provider"},
+                    "webservices": {"ckdatabasews": {"url": self.fake.base}}
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kei"));
+        for (key, _) in std::env::vars_os() {
+            let key = key.to_string_lossy();
+            if key.starts_with("KEI_") || key.starts_with("ICLOUD_") || key == "RUST_LOG" {
+                command.env_remove(key.as_ref());
+            }
+        }
+        command
+            .env("KEI_DATA_DIR", &self.data)
+            .env("KEI_NO_AUTO_CONFIG", "1")
+            .args(["--config", self.config.to_str().unwrap(), "sync"])
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Run `kei sync` to the end and require success.
+    fn sync(&self) -> String {
+        self.refresh_validation();
+        let output = self.command().output().unwrap();
+        let text = format!(
+            "status={:?}\nstdout={}\nstderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        text
+    }
+
+    /// Run `kei sync` until it reaches `point`, then kill it.
+    fn kill_at(&self, point: &str) {
+        self.refresh_validation();
+        let mut child = self
+            .command()
+            .env("KEI_TEST_KILL_AT", point)
+            .env("KEI_TEST_KILL_MARKER", &self.marker)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.marker.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!(
+                    "kei exited with {status} before reaching {point}: {}",
+                    stderr(&mut child)
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "kei did not reach {point} in time"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // SIGKILL on Unix, TerminateProcess on Windows.
+        child.kill().unwrap();
+        let status = child.wait().unwrap();
+        assert!(!status.success(), "kei was killed at {point}");
+        std::fs::remove_file(&self.marker).unwrap();
+        *self.leftovers.lock().unwrap() = self
+            .files()
+            .into_iter()
+            .filter(|(path, _)| is_temporary(path))
+            .collect();
+    }
+
+    fn state(&self) -> Connection {
+        let path = self.data.join(format!("{}.sync.db", namespace(USERNAME)));
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+    }
+
+    /// Every copy row: path, state, recorded SHA-256 and pending receipt.
+    fn rows(&self) -> Vec<Row> {
+        let conn = self.state();
+        let mut statement = conn
+            .prepare(
+                "SELECT path, state, sha256, pending_sha, meta_hash FROM files
+                 WHERE wanted = 1 ORDER BY path",
+            )
+            .unwrap();
+        statement
+            .query_map([], |row| {
+                Ok(Row {
+                    path: row.get(0)?,
+                    state: row.get(1)?,
+                    sha256: row.get(2)?,
+                    pending_sha: row.get(3)?,
+                    meta_hash: row.get(4)?,
+                })
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn files(&self) -> BTreeMap<String, Vec<u8>> {
+        common::walkdir(&self.photos_dir)
+            .into_iter()
+            .map(|path| {
+                let relative = path
+                    .strip_prefix(&self.photos_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (relative, std::fs::read(&path).unwrap())
+            })
+            .collect()
+    }
+
+    fn media_requests(&self) -> usize {
+        self.fake.served.lock().unwrap().media.values().sum()
+    }
+
+    fn take_positions(&self) -> Vec<Option<String>> {
+        std::mem::take(&mut self.fake.served.lock().unwrap().positions)
+    }
+
+    /// After a normal run: every wanted row is saved, its file holds the bytes
+    /// the row records, no receipt is left and nothing else is in the download
+    /// folder. The one exception is a metadata rewrite's temporary file the
+    /// killed run left: kei never deletes or reuses it (no orphan sweep
+    /// matches it, and the next run writes its own), so it stays unchanged
+    /// for the user to remove. A download's temporary file is taken up again
+    /// and is gone once its copy is saved.
+    fn assert_settled(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut files = self.files();
+        for (path, bytes) in self.leftovers.lock().unwrap().iter() {
+            if path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .starts_with(".kei-metadata-")
+            {
+                assert_eq!(
+                    files.remove(path).as_ref(),
+                    Some(bytes),
+                    "{path} is left alone"
+                );
+            }
+        }
+        let rows = self.rows();
+        assert_eq!(rows.len(), self.fake.photos.len(), "{rows:?}");
+        for row in &rows {
+            assert_eq!(row.state, "done", "{row:?}");
+            assert_eq!(row.pending_sha, None, "{row:?}");
+            let bytes = files
+                .get(&row.path)
+                .unwrap_or_else(|| panic!("{} is recorded but missing", row.path));
+            assert_eq!(row.sha256.as_deref(), Some(sha256_hex(bytes).as_str()));
+        }
+        let recorded: Vec<&String> = rows.iter().map(|row| &row.path).collect();
+        let present: Vec<&String> = files.keys().collect();
+        assert_eq!(present, recorded, "only recorded copies are on disk");
+        assert!(
+            self.fake.served.lock().unwrap().unexpected.is_empty(),
+            "{:?}",
+            self.fake.served.lock().unwrap().unexpected
+        );
+        files
+    }
+
+    /// An unchanged repeat run downloads and looks up nothing and leaves every
+    /// file as it was.
+    fn assert_quiet_repeat(&self, settled: &BTreeMap<String, Vec<u8>>) {
+        let times = self.modified_times();
+        let media = self.media_requests();
+        let lookups = self.fake.served.lock().unwrap().lookups;
+        self.sync();
+        assert_eq!(
+            self.media_requests(),
+            media,
+            "a repeat run downloads nothing"
+        );
+        assert_eq!(
+            self.fake.served.lock().unwrap().lookups,
+            lookups,
+            "a repeat run looks nothing up"
+        );
+        assert_eq!(&self.assert_settled(), settled);
+        assert_eq!(self.modified_times(), times);
+    }
+
+    fn modified_times(&self) -> Vec<std::time::SystemTime> {
+        common::walkdir(&self.photos_dir)
+            .iter()
+            .map(|path| std::fs::metadata(path).unwrap().modified().unwrap())
+            .collect()
+    }
+
+    fn photo(&self, name: &str) -> &Photo {
+        self.fake
+            .photos
+            .iter()
+            .find(|photo| photo.name == name)
+            .unwrap()
+    }
+}
+
+#[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "fields are read through Debug in failure messages"
+)]
+struct Row {
+    path: String,
+    state: String,
+    sha256: Option<String>,
+    pending_sha: Option<String>,
+    meta_hash: Option<String>,
+}
+
+fn stderr(child: &mut Child) -> String {
+    use std::io::Read as _;
+    let mut text = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        pipe.read_to_string(&mut text).unwrap();
+    }
+    text
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn is_temporary(path: &str) -> bool {
+    path.ends_with(".kei-tmp")
+}
+
+/// Killed while the body was being written: nothing is at the final path,
+/// and the next run downloads the copy and leaves no temporary file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy() {
+    let fixture = Fixture::new(
+        vec![photo("still", "IMG_0001.HEIC", "icloud-still.heic")],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("download-body-partly-written");
+        let files = fixture.files();
+        assert_eq!(files.len(), 1, "{:?}", files.keys().collect::<Vec<_>>());
+        let (staging, partial) = files.iter().next().unwrap();
+        assert!(
+            is_temporary(staging),
+            "only the download's temporary file exists"
+        );
+        assert!(partial.len() < fixture.photo("still").bytes.len());
+        let rows = fixture.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].state.as_str(), &rows[0].sha256),
+            ("pending", &None)
+        );
+
+        fixture.sync();
+        assert_eq!(
+            fixture.media_requests(),
+            2,
+            "the interrupted copy is downloaded again"
+        );
+        let settled = fixture.assert_settled();
+        assert_eq!(
+            settled.values().collect::<Vec<_>>(),
+            [&fixture.photo("still").bytes]
+        );
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after the file was published but before its row was recorded: the
+/// next run records the copy without replacing the file it finds, and the
+/// copy that was still owed is saved too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_after_publication_keeps_and_records_the_file() {
+    let fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("published-before-recorded");
+        let files = fixture.files();
+        assert_eq!(files.len(), 1, "{:?}", files.keys().collect::<Vec<_>>());
+        let (published, bytes) = files.iter().next().unwrap();
+        assert!(!is_temporary(published));
+        assert_eq!(bytes, &fixture.photo("one").bytes);
+        let before = std::fs::metadata(fixture.photos_dir.join(published)).unwrap();
+        assert!(
+            fixture
+                .rows()
+                .iter()
+                .all(|row| row.state == "pending" && row.sha256.is_none()),
+            "{:?}",
+            fixture.rows()
+        );
+
+        fixture.sync();
+        let settled = fixture.assert_settled();
+        assert_eq!(settled.len(), 2);
+        assert_eq!(settled[published.as_str()], fixture.photo("one").bytes);
+        let after = std::fs::metadata(fixture.photos_dir.join(published)).unwrap();
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            assert_eq!(
+                after.ino(),
+                before.ino(),
+                "the published file was not replaced"
+            );
+        }
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after the metadata receipt was written, before the rewrite was
+/// published: the copy keeps kei's downloaded bytes, the next run writes the
+/// metadata once and records it, and nothing is taken for a local edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_metadata_completes_after_restart_killed_after_a_metadata_receipt() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("metadata-receipt-written");
+        let downloaded = fixture.photo("one").bytes.clone();
+        let rows = fixture.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "done");
+        assert_eq!(rows[0].sha256, Some(sha256_hex(&downloaded)));
+        assert!(rows[0].pending_sha.is_some(), "the receipt is recorded");
+        let media: Vec<Vec<u8>> = fixture
+            .files()
+            .into_iter()
+            .filter(|(path, _)| !is_temporary(path))
+            .map(|(_, bytes)| bytes)
+            .collect();
+        assert_eq!(
+            media,
+            std::slice::from_ref(&downloaded),
+            "the media is not rewritten yet"
+        );
+
+        let media_before = fixture.media_requests();
+        fixture.sync();
+        assert_eq!(
+            fixture.media_requests(),
+            media_before,
+            "nothing is downloaded again"
+        );
+        let settled = fixture.assert_settled();
+        let written = settled.values().next().unwrap();
+        assert_ne!(written, &downloaded, "the rating was embedded");
+        assert!(fixture.rows()[0].meta_hash.is_some());
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after an embedded rewrite was published, before it was recorded:
+/// the next run recognises kei's own bytes from the receipt, records them and
+/// does not mark the copy locally modified or write it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_metadata_completes_after_restart_killed_after_an_embedded_publish() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("embedded-published-before-recorded");
+        let downloaded = fixture.photo("one").bytes.clone();
+        let files = fixture.files();
+        assert_eq!(files.len(), 1, "{:?}", files.keys().collect::<Vec<_>>());
+        let (path, published) = files.into_iter().next().unwrap();
+        assert_ne!(published, downloaded, "the rewrite was published");
+        let rows = fixture.rows();
+        assert_eq!(rows[0].sha256, Some(sha256_hex(&downloaded)));
+        assert_eq!(rows[0].pending_sha, Some(sha256_hex(&published)));
+
+        let media_before = fixture.media_requests();
+        fixture.sync();
+        assert_eq!(
+            fixture.media_requests(),
+            media_before,
+            "nothing is downloaded again"
+        );
+        let settled = fixture.assert_settled();
+        // kei may write the same values into its own copy once more, since
+        // the copy still holds the bytes it recorded; the copy is never
+        // treated as a local edit.
+        assert_ne!(
+            settled[path.as_str()],
+            downloaded,
+            "the rating stays embedded"
+        );
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed between two pages of the first listing: the next run resumes from
+/// the saved page instead of listing from the start, and saves every copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_between_listing_pages() {
+    let fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+            photo("three", "IMG_0003.HEIC", "pattern.heic"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("listing-page-committed");
+        assert_eq!(fixture.take_positions(), [None]);
+        assert!(
+            fixture.files().is_empty(),
+            "downloads come after the listing"
+        );
+        let position: String = fixture
+            .state()
+            .query_row(
+                "SELECT position FROM zones WHERE zone = ?1",
+                [ZONE],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            position, "page-1",
+            "the first page was saved with its position"
+        );
+
+        fixture.sync();
+        assert_eq!(
+            fixture.take_positions(),
+            [Some("page-1".to_owned()), Some("page-2".to_owned())],
+            "the listing resumed from the saved page"
+        );
+        let settled = fixture.assert_settled();
+        assert_eq!(settled.len(), 3);
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}

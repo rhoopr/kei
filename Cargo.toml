@@ -23,6 +23,10 @@ xmp = ["dep:xmp_toolkit"]
 # Re-exports parser entry points for cargo-fuzz harnesses (`fuzz/`).
 # Off by default; production builds never see the `kei::__fuzz` module.
 __fuzz_internals = ["dep:mp4-atom"]
+# Test-only: named kill points read from `KEI_TEST_KILL_AT`, and plain-HTTP
+# loopback download URLs, for `tests/kill_recovery.rs`. Release builds never
+# enable it; `--all-features` test runs do.
+test-kill-points = []
 
 [package.metadata.cargo-udeps.ignore]
 # Used only by no-default-features builds (`#[cfg(not(feature = "xmp"))]`).
@@ -199,6 +203,11 @@ path = "tests/sync.rs"
 [[test]]
 name = "state_auth"
 path = "tests/state_auth.rs"
+
+[[test]]
+name = "kill_recovery"
+path = "tests/kill_recovery.rs"
+required-features = ["test-kill-points"]
 
 [lints.clippy]
 # Baseline lint group. Lower priority so individual lints below can override.
