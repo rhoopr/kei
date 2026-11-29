@@ -35,7 +35,9 @@ rendition of one photo in one album folder, or its unfiled copy.
     "size_bytes": 123456,
     "local_checksum": "local-file-sha256",
     "status": "done",
-    "selected": true
+    "selected": true,
+    "is_deleted": false,
+    "deleted_at": null
   }
 ]
 ```
@@ -53,6 +55,12 @@ rendition of one photo in one album folder, or its unfiled copy.
   its master record name.
 - `selected` is false for a copy the current selection no longer wants. Its
   file is kept.
+- `is_deleted` is true when the photo was deleted in iCloud. Sync never
+  deletes files, so the copy stays on disk and its row stays in the export,
+  usually with `selected` false. This includes copies the previous release
+  saved of photos deleted before the upgrade.
+- `deleted_at` is when iCloud says the photo was deleted, in RFC 3339, or
+  `null` when iCloud did not say.
 
 Manifest output describes what kei recorded. It is not proof of backup
 completeness; run `kei verify --checksums` to check the files. See
@@ -69,5 +77,7 @@ is an empty cell.
 Columns:
 
 ```text
-library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at
 ```
+
+An unknown `deleted_at` is an empty cell.
