@@ -45,6 +45,8 @@ After a cycle in which every library finished its listing without an error, kei 
 
 At the same time kei records the files the old state saved that no copy took over and that are still on disk, and logs how many there are. These leftovers are often duplicates, such as the date-folder copies above. kei no longer tracks them and never deletes them. `kei status` counts them, and `kei status --leftovers` lists each path and size, so you can check and remove them. `kei reset leftovers` dismisses the list; the files stay.
 
+Copies of photos deleted in iCloud are not leftovers. kei keeps them in its catalog, not selected, and `kei manifest` exports them with `is_deleted`. beta.4 listed them as leftovers; the first sync with a later release gives each one back to its deleted photo when the file is where that photo's copy would be, with the same size, and only one deleted photo matches. The rest stay leftovers.
+
 Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal` and `-shm` files, and start the previous binary. Roll back in place: the previous release recorded absolute paths, so it expects the photos where they were. After cleanup, roll back by restoring the backup from step 1 to the same locations.
 
 ## What changes in daily use

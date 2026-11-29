@@ -242,6 +242,9 @@ pub(crate) struct WantedFile {
     pub(crate) missing: bool,
     /// A copy recorded by the previous engine that this row takes over.
     pub(crate) imported: Option<ImportedCopy>,
+    /// A copy of a photo deleted in iCloud, kept on record: its new row is
+    /// created not wanted, so nothing is downloaded for it.
+    pub(crate) kept: bool,
 }
 
 /// A verified local copy carried over from the previous engine's state.
@@ -259,6 +262,16 @@ pub(crate) struct ImportedCopy {
     /// The previous state proved these are the bytes it downloaded, as
     /// opposed to bytes a metadata write may have changed since.
     pub(crate) source_sha: Option<String>,
+}
+
+/// A photo deleted in iCloud, for exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Deletion {
+    pub(crate) zone: String,
+    pub(crate) name: String,
+    pub(crate) master: Option<String>,
+    /// iCloud's `dateExpunged`, when the record carries one.
+    pub(crate) deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// A file the previous release saved that no copy took over after the
@@ -702,13 +715,40 @@ impl State {
         after: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<DirtyAsset>> {
+        self.assets_where(zone, after, limit, "a.dirty = 1").await
+    }
+
+    /// Photos deleted in iCloud, or purged since, after `after` in name
+    /// order. Shared Library stand-ins are left out.
+    pub(crate) async fn gone_assets(
+        &self,
+        zone: &str,
+        after: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<DirtyAsset>> {
+        self.assets_where(
+            zone,
+            after,
+            limit,
+            "a.sparse = 0 AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
+        )
+        .await
+    }
+
+    async fn assets_where(
+        &self,
+        zone: &str,
+        after: &str,
+        limit: usize,
+        filter: &'static str,
+    ) -> anyhow::Result<Vec<DirtyAsset>> {
         let (zone, after) = (zone.to_owned(), after.to_owned());
         self.with(move |conn| {
             let mut stmt = conn.prepare(&format!(
                 "SELECT a.name, a.body, m.body, a.deleted, a.hidden,
                         a.purged OR COALESCE(m.purged, 0), a.sparse, {FOLDABLE}
                  FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                 WHERE a.zone = ?1 AND a.dirty = 1 AND a.name > ?2 ORDER BY a.name LIMIT ?3"
+                 WHERE a.zone = ?1 AND {filter} AND a.name > ?2 ORDER BY a.name LIMIT ?3"
             ))?;
             // Several stand-ins for one shared photo, or several relation
             // records, can put the photo in the same album more than once.
@@ -770,6 +810,22 @@ impl State {
                 [zone],
                 |row| row.get::<_, bool>(0),
             )?)
+        })
+        .await
+    }
+
+    /// Mark every photo deleted in iCloud, or purged since, for planning, so
+    /// one planned before kei kept their carried-over copies keeps them.
+    pub(crate) async fn mark_gone_dirty(&self) -> anyhow::Result<u64> {
+        self.with(|conn| {
+            let marked = conn.execute(
+                "UPDATE assets AS a SET dirty = 1
+                 WHERE a.sparse = 0 AND (a.deleted = 1 OR a.purged = 1 OR EXISTS
+                     (SELECT 1 FROM masters m WHERE m.zone = a.zone AND m.name = a.master
+                      AND m.purged = 1))",
+                [],
+            )?;
+            Ok(u64::try_from(marked)?)
         })
         .await
     }
@@ -1195,6 +1251,111 @@ impl State {
         .await
     }
 
+    /// The leftovers of `zone` that no row has claimed, as path to recorded
+    /// rendition and size.
+    pub(crate) async fn leftovers_in(
+        &self,
+        zone: &str,
+    ) -> anyhow::Result<std::collections::HashMap<String, (String, u64)>> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, rendition, size FROM leftovers l
+                 WHERE zone = ?1 AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
+            )?;
+            let rows = stmt
+                .query_map([zone], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(path, rendition, size)| Ok((path, (rendition, u64::try_from(size)?))))
+                .collect()
+        })
+        .await
+    }
+
+    /// Give leftover files back to the photos deleted in iCloud they belong
+    /// to, as copies that are not wanted, and set `done_key`, in one
+    /// transaction. A link is skipped when its leftover changed or went, or
+    /// when its path or its copy already has a row. Returns the links made.
+    // Sync never deletes: only the leftover record of a linked file goes;
+    // the file stays where it is.
+    pub(crate) async fn link_leftovers(
+        &self,
+        zone: &str,
+        links: Vec<(String, WantedFile)>,
+        done_key: &str,
+    ) -> anyhow::Result<u64> {
+        let (zone, done_key) = (zone.to_owned(), done_key.to_owned());
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut linked = 0u64;
+            for (asset, file) in links {
+                let size = i64::try_from(file.size)?;
+                let recorded: Option<Option<String>> = tx
+                    .query_row(
+                        "SELECT sha256 FROM leftovers
+                         WHERE path = ?1 AND zone = ?2 AND rendition = ?3 AND size = ?4",
+                        params![file.path, zone, file.rendition, size],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(sha256) = recorded else {
+                    continue;
+                };
+                let claimed: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1
+                         OR (zone = ?2 AND asset = ?3 AND rendition = ?4 AND album = ?5 AND slot = ?6))",
+                    params![file.path, zone, asset, file.rendition, file.album, file.slot],
+                    |row| row.get(0),
+                )?;
+                if claimed {
+                    continue;
+                }
+                // The previous release recorded this hash for the file. Without
+                // one, the file is hashed if the copy is ever wanted again.
+                let sha256 =
+                    sha256.filter(|hash| crate::download::core_io::parse_sha256(hash).is_some());
+                let state = if sha256.is_some() {
+                    FileState::Done
+                } else {
+                    FileState::Adopt
+                };
+                tx.execute(
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, wanted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
+                    params![
+                        zone,
+                        asset,
+                        file.rendition,
+                        file.album,
+                        file.slot,
+                        file.path,
+                        size,
+                        file.checksum,
+                        state.as_str(),
+                        sha256
+                    ],
+                )?;
+                tx.execute("DELETE FROM leftovers WHERE path = ?1", [&file.path])?;
+                linked += 1;
+            }
+            tx.execute(
+                "INSERT INTO kv (key, value) VALUES (?1, '1')
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [&done_key],
+            )?;
+            tx.commit()?;
+            Ok(linked)
+        })
+        .await
+    }
+
     /// Forget the leftover list. The files stay on disk.
     pub(crate) async fn forget_leftovers(&self) -> anyhow::Result<u64> {
         self.with(|conn| Ok(u64::try_from(conn.execute("DELETE FROM leftovers", [])?)?))
@@ -1421,6 +1582,36 @@ impl State {
                 });
             }
             Ok(out)
+        })
+        .await
+    }
+
+    /// Photos deleted in iCloud, or purged since, with when iCloud says
+    /// each was deleted, if it says.
+    pub(crate) async fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT a.zone, a.name, a.master,
+                        json_extract(a.body, '$.fields.dateExpunged.value')
+                 FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+                 WHERE a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(Deletion {
+                        zone: row.get(0)?,
+                        name: row.get(1)?,
+                        master: row.get(2)?,
+                        // A value of another type is no date.
+                        deleted_at: row
+                            .get::<_, Option<f64>>(3)
+                            .ok()
+                            .flatten()
+                            .and_then(crate::icloud::photos::asset::f64_to_millis_datetime),
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
@@ -1828,8 +2019,8 @@ fn apply_one(
                     None => (FileState::Pending, None, None),
                 };
                 tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, sha256, source_sha, wanted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         zone,
                         asset,
@@ -1841,7 +2032,8 @@ fn apply_one(
                         file.checksum,
                         state.as_str(),
                         sha256,
-                        source_sha
+                        source_sha,
+                        i64::from(!file.kept)
                     ],
                 )?;
             }
@@ -2311,6 +2503,7 @@ mod tests {
             adopt: false,
             missing: false,
             imported: None,
+            kept: false,
         };
         state
             .apply_plan("Z", "A1", vec![wanted("c1", "a.jpg", None)])
@@ -2355,6 +2548,7 @@ mod tests {
             adopt: false,
             missing,
             imported: None,
+            kept: false,
         };
         state
             .apply_plan("Z", "A1", vec![wanted(None, false)])
@@ -2418,6 +2612,7 @@ mod tests {
             adopt: false,
             missing: false,
             imported: None,
+            kept: false,
         };
         state
             .apply_plan("Z", "A1", vec![wanted("c1", None)])

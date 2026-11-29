@@ -37,6 +37,9 @@ const PLAN_CONFIG_KEY: &str = "plan_config";
 /// Kv key set once every merged duplicate and burst frame planned before
 /// kei checked the library view has been marked for planning again.
 const LIBRARY_VIEW_KEY: &str = "library_view_rule";
+/// Kv key set once photos deleted in iCloud were marked for planning, so
+/// they keep the copies the previous release carried over (#1166).
+const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
 
@@ -197,6 +200,14 @@ pub(crate) async fn run_cycle(
             );
         }
         state.set_kv(LIBRARY_VIEW_KEY, "1").await?;
+    }
+    if state.get_kv(DELETED_COPIES_KEY).await?.is_none() {
+        // Only carried-over copies can be kept; without any there is
+        // nothing to plan again.
+        if state.has_imported().await? {
+            state.mark_gone_dirty().await?;
+        }
+        state.set_kv(DELETED_COPIES_KEY, "1").await?;
     }
 
     // Observe every zone before planning any: a photo in one zone can be
