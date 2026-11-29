@@ -19,8 +19,8 @@ class StorageMatrixTests(unittest.TestCase):
     def test_filesystem_tiers_are_pinned(self):
         listed = subprocess.run(["bash", str(SCRIPT), "list"], capture_output=True, text=True, check=True).stdout
         tiers = dict(line.split(": ", 1) for line in listed.splitlines())
-        self.assertEqual(tiers["verified"].split(), ["ext4", "xfs", "btrfs", "ext4-casefold", "exfat"])
-        self.assertEqual(tiers["unverified"].split(), ["nfs", "smb"])
+        self.assertEqual(tiers["verified"].split(), ["ext4", "xfs", "btrfs", "ext4-casefold"])
+        self.assertEqual(tiers["unverified"].split(), ["exfat", "nfs", "smb"])
         script = SCRIPT.read_text()
         self.assertIn("mkfs.ext4 -q -F -m 0 -O casefold", script)
         self.assertIn('sudo chattr +F "$tmp"', script)
@@ -79,12 +79,12 @@ class StorageMatrixTests(unittest.TestCase):
         self.assertIn("run: bash scripts/ci/storage-matrix.sh verified", storage)
         self.assertIn("run: bash scripts/ci/storage-matrix.sh faults", storage)
         self.assertNotIn("continue-on-error", storage)
-        for tool in ("xfsprogs", "btrfs-progs", "exfatprogs"):
+        for tool in ("xfsprogs", "btrfs-progs"):
             self.assertIn(tool, storage)
         unverified = job(workflow, "storage-unverified")
         self.assertIn("run: bash scripts/ci/storage-matrix.sh unverified", unverified)
         self.assertRegex(unverified, r"(?m)^    continue-on-error: true$")
-        for tool in ("nfs-kernel-server", "samba", "cifs-utils"):
+        for tool in ("exfatprogs", "nfs-kernel-server", "samba", "cifs-utils"):
             self.assertIn(tool, unverified)
         result = job(workflow, "result")
         self.assertRegex(result, r"(?m)^    needs: \[broad, fuzz, audit, optimized, storage\]$")

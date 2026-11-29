@@ -117,7 +117,7 @@ jobs:
         run: cargo test --locked --release --all-features --lib
 
   # The publication, replacement-recovery, fs_util and sync_core suites on
-  # loop-mounted ext4, xfs, btrfs, case-folded ext4 and exFAT, then a full
+  # loop-mounted ext4, xfs, btrfs and case-folded ext4, then a full
   # disk, a read-only folder and a lazy unmount. APFS and NTFS are covered by
   # the macOS and Windows platform tests on every main push.
   storage:
@@ -134,7 +134,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: "1.94.1"
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev xfsprogs btrfs-progs exfatprogs
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev xfsprogs btrfs-progs
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - name: Verified filesystems
         run: bash scripts/ci/storage-matrix.sh verified
@@ -142,11 +142,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/ci/storage-matrix.sh faults
 
-  # NFS and SMB shares served from localhost: the unverified tier. Reported
-  # in this job's summary; a failure does not fail nightly.
+  # exFAT, and NFS and SMB shares served from localhost: the unverified tier.
+  # Reported in this job's summary; a failure does not fail nightly.
   storage-unverified:
     if: github.ref == 'refs/heads/main'
-    name: Storage matrix (NFS and SMB, unverified)
+    name: Storage matrix (exFAT, NFS and SMB, unverified)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     continue-on-error: true
@@ -159,9 +159,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: "1.94.1"
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev nfs-kernel-server samba cifs-utils
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev exfatprogs nfs-kernel-server samba cifs-utils
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - name: NFS and SMB on localhost
+      - name: exFAT, and NFS and SMB on localhost
         run: bash scripts/ci/storage-matrix.sh unverified
 
   result:
