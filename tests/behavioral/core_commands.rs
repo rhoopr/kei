@@ -518,6 +518,58 @@ fn manifest_exports_every_copy() {
     assert!(csv.contains("\"Trip, 2024/a.jpg\""), "{csv}");
 }
 
+/// #748: a reader that goes away mid-export, as `kei manifest | head` does,
+/// ends the export with an error and exit status 1 instead of a panic, and
+/// kei stops writing.
+#[test]
+fn manifest_stops_with_an_error_when_its_reader_goes_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    let mut conn = rusqlite::Connection::open(&state).unwrap();
+    let tx = conn.transaction().unwrap();
+    // Far more than a pipe buffers, so kei is still writing when it closes.
+    for idx in 0..20_000 {
+        tx.execute(
+            "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
+             VALUES ('PrimarySync', ?1, 'original', '', ?1, 4, 'AQID', 'done')",
+            [format!("2024/IMG_{idx:08}.JPG")],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(conn);
+    for format in ["json", "csv"] {
+        let config = download_config_args(dir.path());
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kei"))
+            .env_remove("ICLOUD_PASSWORD")
+            .env_remove("KEI_CONFIG")
+            .env_remove("KEI_DOWNLOAD_DIR")
+            .env_remove("KEI_LOG_LEVEL")
+            .env_remove("KEI_NO_AUTO_CONFIG")
+            .env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", dir.path())
+            .args(&config)
+            .args(["manifest", "--format", format])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = [0_u8; 1];
+        std::io::Read::read_exact(&mut stdout, &mut first).unwrap();
+        drop(stdout);
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{format}: {stderr}");
+        assert!(
+            stderr.contains("Could not write the manifest output"),
+            "{format}: {stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{format}: {stderr}");
+    }
+}
+
 /// Startup does not create the download folder of a backup whose saved
 /// copies are recorded there, so a missing mount stays visible, and a
 /// one-time sync stops before signing in. Once

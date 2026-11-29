@@ -1,15 +1,13 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print an export to stdout"
-)]
+//! `kei manifest`: the local catalog as JSON or CSV, written as it is read.
+
+use std::collections::HashMap;
+use std::io::{BufWriter, Write};
 
 use serde::Serialize;
 
 use crate::cli;
 use crate::config;
-use std::collections::HashMap;
-
-use crate::sync_core::state::{Deletion, ListedFile};
+use crate::sync_core::state::{Catalog, Deletion, ImportedCopy, ListedFile};
 
 /// One local copy in the catalog.
 #[derive(Debug, Serialize)]
@@ -47,6 +45,25 @@ impl ManifestRow {
             local_checksum: file.sha256,
             status: status_word(file.state, file.held),
             selected: file.wanted,
+            is_deleted: deleted.is_some(),
+            deleted_at: deleted.flatten(),
+        }
+    }
+
+    /// A carried-over copy, whose photo the previous release recorded by
+    /// asset or master record name.
+    fn from_imported(copy: ImportedCopy, deletions: &Deletions) -> Self {
+        let deleted = deletions.of_identity(&copy.master);
+        Self {
+            library: copy.zone,
+            asset_id: copy.master,
+            version: copy.rendition,
+            local_path: copy.path,
+            album: String::new(),
+            size_bytes: copy.size,
+            local_checksum: copy.sha256,
+            status: "carried_over".to_owned(),
+            selected: true,
             is_deleted: deleted.is_some(),
             deleted_at: deleted.flatten(),
         }
@@ -121,47 +138,115 @@ pub(crate) async fn run_manifest(
             location.current.display()
         );
     };
-    let rows = manifest_rows(&state).await?;
-    match args.format {
+    let format = args.format;
+    // The stdout lock is taken on the thread that writes.
+    state
+        .read_catalog(move |catalog| {
+            write_manifest(catalog, format, BufWriter::new(std::io::stdout().lock()))
+        })
+        .await
+}
+
+/// Writes one row per copy row, then one per carried-over copy no row took
+/// over, each ordered by path, as they are read. Only the deletions are held
+/// in memory. The first failed write stops the export and is returned, so
+/// output that was cut short is never reported as complete.
+fn write_manifest(
+    catalog: &Catalog<'_>,
+    format: cli::ManifestFormat,
+    out: impl Write,
+) -> anyhow::Result<()> {
+    let deletions = Deletions::new(catalog.deletions()?);
+    match format {
         cli::ManifestFormat::Json => {
-            println!("{}", serde_json::to_string_pretty(&rows)?);
+            write_rows(catalog, &deletions, JsonArray::new(out).map_err(output)?)
         }
         cli::ManifestFormat::Csv => {
-            print!("{}", render_csv(&rows));
+            write_rows(catalog, &deletions, CsvTable::new(out).map_err(output)?)
         }
     }
-    Ok(())
 }
 
-/// One row per copy row, then one per carried-over copy no row took over.
-async fn manifest_rows(state: &crate::sync_core::State) -> anyhow::Result<Vec<ManifestRow>> {
-    let deletions = Deletions::new(state.deletions().await?);
-    let mut rows: Vec<ManifestRow> = state
-        .list_files(&[])
-        .await?
-        .into_iter()
-        .map(|file| ManifestRow::from_file(file, &deletions))
-        .collect();
-    rows.extend(state.list_imported().await?.into_iter().map(|copy| {
-        let deleted = deletions.of_identity(&copy.master);
-        ManifestRow {
-            library: copy.zone,
-            asset_id: copy.master,
-            version: copy.rendition,
-            local_path: copy.path,
-            album: String::new(),
-            size_bytes: copy.size,
-            local_checksum: copy.sha256,
-            status: "carried_over".to_owned(),
-            selected: true,
-            is_deleted: deleted.is_some(),
-            deleted_at: deleted.flatten(),
+fn write_rows(
+    catalog: &Catalog<'_>,
+    deletions: &Deletions,
+    mut rows: impl RowWriter,
+) -> anyhow::Result<()> {
+    catalog.each_file(|file| {
+        rows.row(&ManifestRow::from_file(file, deletions))
+            .map_err(output)
+    })?;
+    catalog.each_imported(|copy| {
+        rows.row(&ManifestRow::from_imported(copy, deletions))
+            .map_err(output)
+    })?;
+    rows.finish().map_err(output)
+}
+
+fn output(error: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(error).context("Could not write the manifest output")
+}
+
+/// A manifest format written one row at a time.
+trait RowWriter {
+    fn row(&mut self, row: &ManifestRow) -> std::io::Result<()>;
+    /// Ends the document and flushes it.
+    fn finish(self) -> std::io::Result<()>;
+}
+
+/// The bytes `serde_json::to_string_pretty` gives for the whole row list,
+/// and a newline, written one row at a time.
+struct JsonArray<W> {
+    out: W,
+    /// One row's pretty JSON, reused.
+    row: Vec<u8>,
+    empty: bool,
+}
+
+impl<W: Write> JsonArray<W> {
+    fn new(mut out: W) -> std::io::Result<Self> {
+        out.write_all(b"[")?;
+        Ok(Self {
+            out,
+            row: Vec::new(),
+            empty: true,
+        })
+    }
+}
+
+impl<W: Write> RowWriter for JsonArray<W> {
+    fn row(&mut self, row: &ManifestRow) -> std::io::Result<()> {
+        self.row.clear();
+        serde_json::to_writer_pretty(&mut self.row, row)?;
+        self.out
+            .write_all(if self.empty { b"\n" } else { b",\n" })?;
+        self.empty = false;
+        // An array item is its own pretty JSON indented one level. JSON
+        // strings escape newlines, so every newline here ends a line.
+        for (idx, line) in self.row.split(|&byte| byte == b'\n').enumerate() {
+            if idx > 0 {
+                self.out.write_all(b"\n")?;
+            }
+            self.out.write_all(b"  ")?;
+            self.out.write_all(line)?;
         }
-    }));
-    Ok(rows)
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
+        if !self.empty {
+            self.out.write_all(b"\n")?;
+        }
+        self.out.write_all(b"]\n")?;
+        self.out.flush()
+    }
 }
 
-fn render_csv(rows: &[ManifestRow]) -> String {
+struct CsvTable<W> {
+    out: W,
+}
+
+impl<W: Write> CsvTable<W> {
     const HEADER: &[&str] = &[
         "library",
         "asset_id",
@@ -175,9 +260,15 @@ fn render_csv(rows: &[ManifestRow]) -> String {
         "is_deleted",
         "deleted_at",
     ];
-    let mut out = String::new();
-    push_csv_record(&mut out, HEADER);
-    for row in rows {
+
+    fn new(mut out: W) -> std::io::Result<Self> {
+        write_csv_record(&mut out, Self::HEADER)?;
+        Ok(Self { out })
+    }
+}
+
+impl<W: Write> RowWriter for CsvTable<W> {
+    fn row(&mut self, row: &ManifestRow) -> std::io::Result<()> {
         let size = row.size_bytes.to_string();
         let selected = row.selected.to_string();
         let is_deleted = row.is_deleted.to_string();
@@ -185,8 +276,8 @@ fn render_csv(rows: &[ManifestRow]) -> String {
             .deleted_at
             .map(|date| date.to_rfc3339())
             .unwrap_or_default();
-        push_csv_record(
-            &mut out,
+        write_csv_record(
+            &mut self.out,
             &[
                 &row.library,
                 &row.asset_id,
@@ -200,43 +291,114 @@ fn render_csv(rows: &[ManifestRow]) -> String {
                 &is_deleted,
                 &deleted_at,
             ],
-        );
+        )
     }
-    out
+
+    fn finish(mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
 }
 
-fn push_csv_record(out: &mut String, fields: &[&str]) {
+fn write_csv_record(out: &mut impl Write, fields: &[&str]) -> std::io::Result<()> {
     for (idx, field) in fields.iter().enumerate() {
         if idx > 0 {
-            out.push(',');
+            out.write_all(b",")?;
         }
-        push_csv_field(out, field);
+        write_csv_field(out, field)?;
     }
-    out.push('\n');
+    out.write_all(b"\n")
 }
 
-fn push_csv_field(out: &mut String, field: &str) {
+fn write_csv_field(out: &mut impl Write, field: &str) -> std::io::Result<()> {
     let must_quote = field
         .bytes()
         .any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r'));
     if !must_quote {
-        out.push_str(field);
-        return;
+        return out.write_all(field.as_bytes());
     }
 
-    out.push('"');
-    for ch in field.chars() {
-        if ch == '"' {
-            out.push('"');
+    out.write_all(b"\"")?;
+    for (idx, part) in field.split('"').enumerate() {
+        if idx > 0 {
+            out.write_all(b"\"\"")?;
         }
-        out.push(ch);
+        out.write_all(part.as_bytes())?;
     }
-    out.push('"');
+    out.write_all(b"\"")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `kei manifest` writes for `state` in `format`.
+    async fn export(state: &crate::sync_core::State, format: cli::ManifestFormat) -> String {
+        let bytes = state
+            .read_catalog(move |catalog| {
+                let mut out = Vec::new();
+                write_manifest(catalog, format, &mut out)?;
+                Ok(out)
+            })
+            .await
+            .unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn sample_row(local_path: &str) -> ManifestRow {
+        ManifestRow {
+            library: "PrimarySync".into(),
+            asset_id: "A1".into(),
+            version: "original".into(),
+            local_path: local_path.into(),
+            album: String::new(),
+            size_bytes: 3,
+            local_checksum: None,
+            status: "saved".into(),
+            selected: true,
+            is_deleted: false,
+            deleted_at: None,
+        }
+    }
+
+    /// A state with `files` copy rows, a tenth as many carried-over copies,
+    /// and three photos deleted in iCloud.
+    async fn state_with_rows(files: usize) -> (tempfile::TempDir, crate::sync_core::State) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sync.db");
+        let state = crate::sync_core::State::open(&path).await.unwrap();
+        let mut db = rusqlite::Connection::open(&path).unwrap();
+        let tx = db.transaction().unwrap();
+        for idx in 0..3 {
+            tx.execute(
+                "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
+                 VALUES ('PrimarySync', ?1, ?2, '{}', 1, 0, 0, 0)",
+                [format!("ASSET-{idx:08}"), format!("MASTER-{idx:08}")],
+            )
+            .unwrap();
+        }
+        for idx in 0..files {
+            tx.execute(
+                "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state, sha256)
+                 VALUES ('PrimarySync', ?1, 'original', 'ALBUM-RECORD', ?2, 123456, 'c', 'done', ?3)",
+                [
+                    format!("ASSET-{idx:08}"),
+                    format!("2024/01/{:02}/IMG_{idx:08}, \"copy\".HEIC", idx % 28 + 1),
+                    format!("{idx:064x}"),
+                ],
+            )
+            .unwrap();
+        }
+        for idx in 0..files / 10 {
+            tx.execute(
+                "INSERT INTO imported (path, zone, master, rendition, size, checksum)
+                 VALUES (?1, 'PrimarySync', ?2, 'original', 3, 'c')",
+                [format!("old/IMG_{idx:08}.JPG"), format!("MASTER-{idx:08}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        (dir, state)
+    }
 
     /// #1166: copies of photos deleted in iCloud are exported with
     /// `is_deleted` and, when iCloud gave one, `deleted_at`, whether their
@@ -315,25 +477,22 @@ mod tests {
             "{deletions:?}"
         );
 
-        let rows = manifest_rows(&state).await.unwrap();
-        let deleted: Vec<(&str, bool, Option<String>)> = rows
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&export(&state, cli::ManifestFormat::Json).await).unwrap();
+        let deleted: Vec<(&str, bool, Option<&str>)> = rows
             .iter()
             .map(|row| {
                 (
-                    row.local_path.as_str(),
-                    row.is_deleted,
-                    row.deleted_at.map(|date| date.to_rfc3339()),
+                    row["local_path"].as_str().unwrap(),
+                    row["is_deleted"].as_bool().unwrap(),
+                    row["deleted_at"].as_str(),
                 )
             })
             .collect();
         assert_eq!(
             deleted,
             [
-                (
-                    "2023/a1.jpg",
-                    true,
-                    Some("2023-11-14T22:13:20+00:00".to_owned())
-                ),
+                ("2023/a1.jpg", true, Some("2023-11-14T22:13:20Z")),
                 ("2023/a2.jpg", false, None),
                 ("2023/a3.jpg", true, None),
                 ("2023/a4.jpg", true, None),
@@ -341,14 +500,8 @@ mod tests {
                 ("2023/a7.jpg", false, None),
             ]
         );
-        let json = serde_json::to_value(&rows[0]).unwrap();
-        assert_eq!(json["is_deleted"], serde_json::json!(true));
-        assert_eq!(
-            json["deleted_at"],
-            serde_json::json!("2023-11-14T22:13:20Z")
-        );
-        assert_eq!(json["selected"], serde_json::json!(false));
-        let csv = render_csv(&rows);
+        assert_eq!(rows[0]["selected"], serde_json::json!(false));
+        let csv = export(&state, cli::ManifestFormat::Csv).await;
         assert_eq!(
             csv.lines().nth(1).unwrap(),
             "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20+00:00"
@@ -374,28 +527,136 @@ mod tests {
 
     #[test]
     fn csv_quotes_fields_that_need_it() {
-        let rows = vec![ManifestRow {
-            library: "PrimarySync".into(),
-            asset_id: "A1".into(),
-            version: "original".into(),
-            local_path: "Trip, 2024/IMG \"1\".JPG".into(),
-            album: String::new(),
-            size_bytes: 3,
-            local_checksum: None,
-            status: "saved".into(),
-            selected: true,
-            is_deleted: false,
-            deleted_at: None,
-        }];
-        let csv = render_csv(&rows);
-        let mut lines = csv.lines();
+        let mut out = Vec::new();
+        let mut csv = CsvTable::new(&mut out).unwrap();
+        csv.row(&sample_row("Trip, 2024/IMG \"1\".JPG")).unwrap();
+        csv.row(&sample_row("line\r\nbreak/\"\"")).unwrap();
+        csv.finish().unwrap();
         assert_eq!(
-            lines.next().unwrap(),
-            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at"
+            String::from_utf8(out).unwrap(),
+            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at\n\
+             PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,\n\
+             PrimarySync,A1,original,\"line\r\nbreak/\"\"\"\"\",,3,,saved,true,false,\n"
         );
-        assert_eq!(
-            lines.next().unwrap(),
-            "PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,"
-        );
+    }
+
+    /// #748: JSON is written one row at a time with the bytes the whole list
+    /// pretty-printed at once had, so consumers see no change.
+    #[test]
+    fn json_rows_match_the_pretty_printed_list() {
+        let mut rows = [
+            sample_row("Trip, 2024/IMG \"1\".JPG"),
+            sample_row("line\nbreak \u{e9}\u{301} \u{1f4f7}\\x"),
+            sample_row("2024/b.jpg"),
+        ];
+        rows[1].local_checksum = Some("ab".repeat(32));
+        rows[2].is_deleted = true;
+        rows[2].deleted_at = chrono::DateTime::from_timestamp(1_700_000_000, 0);
+        for count in 0..=rows.len() {
+            let mut out = Vec::new();
+            let mut json = JsonArray::new(&mut out).unwrap();
+            for row in &rows[..count] {
+                json.row(row).unwrap();
+            }
+            json.finish().unwrap();
+            let whole = serde_json::to_string_pretty(&rows[..count]).unwrap() + "\n";
+            assert_eq!(String::from_utf8(out).unwrap(), whole, "{count} rows");
+        }
+    }
+
+    /// Accepts `limit` bytes, then fails every write as a closed pipe would.
+    struct ClosedAfter {
+        limit: usize,
+        accepted: usize,
+        failed_writes: usize,
+    }
+
+    impl Write for ClosedAfter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.accepted + buf.len() > self.limit {
+                self.failed_writes += 1;
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.accepted += buf.len();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// #748: the first failed write ends the export with an error that names
+    /// the output; nothing more of the document is built or written.
+    #[tokio::test]
+    async fn a_failed_write_stops_the_export() {
+        let (_dir, state) = state_with_rows(2_000).await;
+        for format in [cli::ManifestFormat::Json, cli::ManifestFormat::Csv] {
+            let (error, out) = state
+                .read_catalog(move |catalog| {
+                    let mut out = ClosedAfter {
+                        limit: 4096,
+                        accepted: 0,
+                        failed_writes: 0,
+                    };
+                    let error = write_manifest(catalog, format, &mut out).unwrap_err();
+                    Ok((error, out))
+                })
+                .await
+                .unwrap();
+            assert_eq!(error.to_string(), "Could not write the manifest output");
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind),
+                Some(std::io::ErrorKind::BrokenPipe),
+                "{format:?}: {error:#}"
+            );
+            assert_eq!(out.failed_writes, 1, "{format:?}");
+            assert!(out.accepted <= 4096, "{format:?}");
+        }
+    }
+
+    /// #748: exporting ten times the rows needs no more Rust heap. Only the
+    /// deletions, one row and the output buffer are held; SQLite's own page
+    /// cache is C allocation and bounded by its cache size.
+    #[tokio::test]
+    async fn export_heap_does_not_grow_with_the_catalog() {
+        use crate::test_helpers::allocation::measure_heap_high_water;
+        let mut peaks = Vec::new();
+        for files in [2_000, 20_000] {
+            let (_dir, state) = state_with_rows(files).await;
+            for format in [cli::ManifestFormat::Json, cli::ManifestFormat::Csv] {
+                let heap = state
+                    .read_catalog(move |catalog| {
+                        // Warm up SQLite and the statement paths first.
+                        write_manifest(catalog, format, std::io::sink())?;
+                        let (written, heap) = measure_heap_high_water(|| {
+                            write_manifest(catalog, format, BufWriter::new(std::io::sink()))
+                        });
+                        written?;
+                        Ok(heap)
+                    })
+                    .await
+                    .unwrap();
+                peaks.push((files, format, heap.peak_growth));
+            }
+        }
+        for (files, format, peak) in &peaks {
+            assert!(*peak < 32 * 1024, "{files} rows, {format:?}: {peak} bytes");
+        }
+        for format in [cli::ManifestFormat::Json, cli::ManifestFormat::Csv] {
+            let [small, large] = [2_000, 20_000].map(|files| {
+                peaks
+                    .iter()
+                    .find(|(n, f, _)| *n == files && *f == format)
+                    .unwrap()
+                    .2
+            });
+            assert!(
+                large <= small + 4096,
+                "{format:?}: {small} bytes for 2,000 rows, {large} for 20,000"
+            );
+        }
     }
 }
