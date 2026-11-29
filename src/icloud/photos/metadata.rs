@@ -1,51 +1,21 @@
 //! Extract metadata from iCloud CloudKit records.
 //!
 //! Maps iCloud-specific fields (e.g. `isFavorite`, `captionEnc`, `locationEnc`,
-//! `assetSubtype`) into the canonical `AssetMetadata` schema. Source-native
-//! fields that don't fit the canonical schema are preserved verbatim in
-//! `provider_data` so that invariant 4 (capture everything available) holds.
+//! `assetSubtype`) into the canonical `AssetMetadata` schema. `provider_data`
+//! holds only facts kei derives itself (explicit field absence and original
+//! orientation evidence), never raw provider fields.
 
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::state::types::embedded_absence;
-use crate::state::{AssetMetadata, RenditionMetadata, VersionSizeKey};
+use crate::state::{AssetMetadata, VersionSizeKey};
 
 use super::asset::f64_to_millis_datetime;
 use super::enc;
-use super::queries::{PHOTO_VERSION_LOOKUP, VIDEO_VERSION_LOOKUP};
-use super::types::{AssetItemType, AssetVersionSize};
 
 /// Source identifier stored on every iCloud-sourced asset record.
 pub const SOURCE: &str = "icloud";
-
-/// Fields whose raw values we preserve in `provider_data` for fidelity to the
-/// iCloud record even when they don't map cleanly into the canonical schema.
-const PROVIDER_DATA_FIELDS: &[&str] = &[
-    "remappedRef",
-    "recordChangeTag",
-    "dataClassType",
-    "burstFlags",
-    "burstFlagsExt",
-    "assetHDRType",
-    "adjustmentRenderType",
-    "adjustmentType",
-    "adjustmentSimpleDataEnc",
-    "adjustmentTimestampEnc",
-    "adjustedMediaMetaDataEnc",
-    "vidComplDurValue",
-    "vidComplDurScale",
-    "vidComplDispValue",
-    "vidComplDispScale",
-    "vidComplVisibilityState",
-    "customRenderedValue",
-    "containerId",
-    "itemId",
-    "position",
-    "isKeyAsset",
-    "assetSubtype",
-    "assetSubtypeV2",
-];
 
 /// Extract `AssetMetadata` from an iCloud CPLMaster + CPLAsset record pair.
 ///
@@ -66,8 +36,7 @@ pub fn extract(master_fields: &Value, asset_fields: &Value) -> AssetMetadata {
         meta.rating = Some(5);
     }
     meta.is_hidden = change_flag_is_set(asset_fields, "isHidden");
-    meta.is_deleted = change_flag_is_set(asset_fields, "isDeleted")
-        || bool_field(asset_fields, "isExpunged").unwrap_or(false);
+    meta.is_deleted = change_flag_is_set(asset_fields, "isDeleted");
     meta.deleted_at = f64_field(asset_fields, "dateExpunged").and_then(f64_to_millis_datetime);
 
     if let Some(loc) = enc::decode_location_with_fallback(asset_fields) {
@@ -76,20 +45,8 @@ pub fn extract(master_fields: &Value, asset_fields: &Value) -> AssetMetadata {
         meta.altitude = loc.altitude;
     }
 
-    meta.orientation = u64_field(asset_fields, "orientation")
-        .or_else(|| u64_field(master_fields, "originalOrientation"))
-        .and_then(|v| u8::try_from(v).ok());
-
-    meta.duration_secs = f64_field(asset_fields, "duration");
     meta.timezone_offset =
         i64_field(asset_fields, "timeZoneOffset").and_then(|v| i32::try_from(v).ok());
-
-    meta.width = u64_field(asset_fields, "resOriginalWidth")
-        .or_else(|| u64_field(master_fields, "resOriginalWidth"))
-        .and_then(|v| u32::try_from(v).ok());
-    meta.height = u64_field(asset_fields, "resOriginalHeight")
-        .or_else(|| u64_field(master_fields, "resOriginalHeight"))
-        .and_then(|v| u32::try_from(v).ok());
 
     meta.title = enc::decode_string(asset_fields, "captionEnc");
     meta.description = enc::decode_string(asset_fields, "extendedDescEnc");
@@ -106,76 +63,6 @@ pub fn extract(master_fields: &Value, asset_fields: &Value) -> AssetMetadata {
     meta.provider_data = collect_provider_data(master_fields, asset_fields);
     meta.refresh_hash();
     meta
-}
-
-/// Capture every mapped rendition, even when its resource URL is unavailable.
-pub(super) fn extract_renditions(
-    item_type: Option<AssetItemType>,
-    master_fields: &Value,
-    asset_fields: &Value,
-) -> Arc<[(VersionSizeKey, RenditionMetadata)]> {
-    let lookup = if item_type == Some(AssetItemType::Movie) {
-        VIDEO_VERSION_LOOKUP
-    } else {
-        PHOTO_VERSION_LOOKUP
-    };
-    lookup
-        .iter()
-        .map(|(key, resource, _)| {
-            let mut meta = RenditionMetadata::default();
-            let prefix = resource.strip_suffix("Res").unwrap_or(resource);
-            // Match resource selection's provenance, including malformed resources.
-            // With no resource advertised, historical snapshots still carry dimensions.
-            let fields = if asset_fields.get(resource).is_some() {
-                Some(asset_fields)
-            } else if master_fields.get(resource).is_some() {
-                Some(master_fields)
-            } else {
-                None
-            };
-            meta.checksum = fields
-                .and_then(|fields| fields.get(resource))
-                .and_then(|field| field.get("value"))
-                .and_then(|value| value.get("fileChecksum"))
-                .and_then(Value::as_str)
-                .filter(|checksum| !checksum.trim().is_empty())
-                .map(Arc::from);
-            let dimension = |suffix| {
-                let field = format!("{prefix}{suffix}");
-                fields
-                    .map_or_else(
-                        || {
-                            u64_field(asset_fields, &field)
-                                .or_else(|| u64_field(master_fields, &field))
-                        },
-                        |fields| u64_field(fields, &field),
-                    )
-                    .and_then(|v| u32::try_from(v).ok())
-                    .filter(|v| *v > 0)
-            };
-            meta.width = dimension("Width");
-            meta.height = dimension("Height");
-            if matches!(
-                key,
-                AssetVersionSize::LiveOriginal
-                    | AssetVersionSize::LiveMedium
-                    | AssetVersionSize::LiveThumb
-                    | AssetVersionSize::LiveAdjusted
-            ) {
-                meta.duration_secs = f64_field(asset_fields, "vidComplDurValue")
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .zip(
-                        f64_field(asset_fields, "vidComplDurScale")
-                            .filter(|v| v.is_finite() && *v > 0.0),
-                    )
-                    .map(|(value, scale)| value / scale)
-                    .filter(|v| v.is_finite());
-            } else {
-                meta.duration_secs = f64_field(asset_fields, "duration");
-            }
-            (VersionSizeKey::from(*key), meta)
-        })
-        .collect()
 }
 
 /// PHAssetMediaSubtype bit flags. Values match Apple's PhotoKit enum as
@@ -222,9 +109,14 @@ fn collect_provider_data(master_fields: &Value, asset_fields: &Value) -> Option<
             .is_some_and(|value| value.is_null() || value.as_str() == Some(""))
     };
     let mut absent = 0_u8;
-    if ["locationV2Enc", "locationEnc", "latitude", "longitude"]
-        .into_iter()
-        .all(empty)
+    if [
+        "locationV2Enc",
+        "locationEnc",
+        "locationLatitude",
+        "locationLongitude",
+    ]
+    .into_iter()
+    .all(empty)
     {
         absent |= embedded_absence::GPS;
     }
@@ -267,34 +159,11 @@ fn collect_provider_data(master_fields: &Value, asset_fields: &Value) -> Option<
             json!({"checksum":checksum, "orientation":orientation}),
         );
     }
-    for field in PROVIDER_DATA_FIELDS {
-        if let Some(value) = extract_raw_value(asset_fields, field)
-            .or_else(|| extract_raw_value(master_fields, field))
-        {
-            obj.insert((*field).to_string(), value);
-        }
-    }
     if obj.is_empty() {
         None
     } else {
         serde_json::to_string(&Value::Object(obj)).ok()
     }
-}
-
-fn extract_raw_value(fields: &Value, key: &str) -> Option<Value> {
-    let entry = fields.get(key)?;
-    if entry.is_null() {
-        return None;
-    }
-    entry.get("value").cloned().map(|v| {
-        // Keep value with type info when present, so consumers can tell a
-        // STRING/ENCRYPTED_BYTES pair apart.
-        if let Some(t) = entry.get("type") {
-            json!({"value": v, "type": t})
-        } else {
-            v
-        }
-    })
 }
 
 /// Return only orientation evidence bound to this exact untransformed original.
@@ -386,7 +255,7 @@ mod tests {
             &serde_json::json!({}),
             &serde_json::json!({
                 "isFavorite":{"value":0},"captionEnc":{"value":null},"extendedDescEnc":{"value":null},"keywordsEnc":{"value":null},
-                "locationV2Enc":{"value":null},"locationEnc":{"value":null},"latitude":{"value":null},"longitude":{"value":null}
+                "locationV2Enc":{"value":null},"locationEnc":{"value":null},"locationLatitude":{"value":null},"locationLongitude":{"value":null}
             }),
         );
         let reopened = serde_json::from_str(&serde_json::to_string(&cleared).unwrap()).unwrap();
@@ -447,12 +316,6 @@ mod tests {
         assert!(m.is_hidden);
         assert!(m.is_deleted);
         assert!(m.deleted_at.is_some());
-    }
-
-    #[test]
-    fn extract_is_expunged_sets_is_deleted() {
-        let m = extract(&json!({}), &json!({"isExpunged": {"value": 1}}));
-        assert!(m.is_deleted);
     }
 
     #[test]
@@ -522,30 +385,8 @@ mod tests {
     }
 
     #[test]
-    fn extract_orientation_and_dimensions() {
-        let m = extract(
-            &json!({}),
-            &json!({
-                "orientation": {"value": 6},
-                "resOriginalWidth": {"value": 4032},
-                "resOriginalHeight": {"value": 3024},
-            }),
-        );
-        assert_eq!(m.orientation, Some(6));
-        assert_eq!(m.width, Some(4032));
-        assert_eq!(m.height, Some(3024));
-    }
-
-    #[test]
-    fn extract_duration_and_timezone() {
-        let m = extract(
-            &json!({}),
-            &json!({
-                "duration": {"value": 12.5},
-                "timeZoneOffset": {"value": -28800},
-            }),
-        );
-        assert_eq!(m.duration_secs, Some(12.5));
+    fn extract_timezone() {
+        let m = extract(&json!({}), &json!({"timeZoneOffset": {"value": -28800}}));
         assert_eq!(m.timezone_offset, Some(-28800));
     }
 
@@ -587,20 +428,19 @@ mod tests {
     }
 
     #[test]
-    fn extract_provider_data_contains_unmapped_fields() {
+    fn extract_provider_data_never_copies_raw_provider_fields() {
         let m = extract(
-            &json!({}),
+            &json!({"originalOrientation": {"value": 6}}),
             &json!({
-                "recordChangeTag": {"value": "tag42"},
+                "remappedRef": {"value": {"recordName": "R1"}},
+                "burstFlags": {"value": 3},
+                "assetSubtype": {"value": 4},
+                "adjustmentSimpleDataEnc": {"value": "ZGF0YQ==", "type": "ENCRYPTED_BYTES"},
                 "containerId": {"value": "c1"},
-                "isKeyAsset": {"value": 1},
             }),
         );
-        let pd = m.provider_data.expect("provider_data should be populated");
-        let parsed: Value = serde_json::from_str(&pd).unwrap();
-        assert_eq!(parsed["recordChangeTag"], json!("tag42"));
-        assert_eq!(parsed["containerId"], json!("c1"));
-        assert_eq!(parsed["isKeyAsset"], json!(1));
+        assert_eq!(m.provider_data, None);
+        assert_eq!(m.media_subtype.as_deref(), Some("screenshot"));
     }
 
     #[test]

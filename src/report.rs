@@ -226,7 +226,7 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         let parent = path.parent().unwrap_or(Path::new("."));
         let temp_path = parent.join(format!(".kei-report-{}.tmp", std::process::id()));
 
-        std::fs::write(&temp_path, json.as_bytes())
+        write_private(&temp_path, json.as_bytes())
             .with_context(|| format!("Could not write report to {}", temp_path.display()))?;
         atomic_install(&temp_path, &path)
             .with_context(|| format!("Could not install report at {}", path.display()))?;
@@ -235,6 +235,33 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         Ok(())
     })
     .await?
+}
+
+/// Write `bytes` to a new file at `path` that only its owner can read.
+///
+/// The report names the Apple ID, the download folder and failed photo IDs,
+/// so on Unix the file is created with mode 0600 before any byte is written,
+/// whatever the umask. A temporary file left by an earlier crash is removed
+/// first, since an existing file would keep its own mode. The rename that
+/// installs it keeps the mode.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.flush()
 }
 
 fn edited_naming_is_default(value: &crate::types::EditedNaming) -> bool {
@@ -556,5 +583,35 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
         assert_eq!(parsed["version"], "6");
         assert_eq!(parsed["options"]["username"], "user@example.com");
+    }
+
+    /// The report holds the Apple ID, so it is readable by its owner only,
+    /// including when it replaces a readable report and when a crash left a
+    /// readable temporary file behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_report_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let stale = dir
+            .path()
+            .join(format!(".kei-report-{}.tmp", std::process::id()));
+        std::fs::write(&stale, "stale").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_report(&path, &report("success", SyncStats::default()))
+            .await
+            .expect("write_report");
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "report mode {mode:o}");
+        assert!(!stale.exists());
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["status"], "success");
     }
 }

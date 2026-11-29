@@ -245,7 +245,7 @@ async fn trigger_push_notification_inner(
     retry_config: &RetryConfig,
 ) -> Result<()> {
     let url = format!("{}/verify/trusteddevice/securitycode", endpoints.auth);
-    tracing::debug!(url = %url, "Requesting 2FA code via PUT");
+    tracing::debug!(endpoint = %crate::redact::endpoint(&url), "Requesting 2FA code via PUT");
 
     let (status, text) = retry_auth_request(
         session,

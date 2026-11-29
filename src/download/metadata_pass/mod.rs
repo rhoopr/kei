@@ -134,7 +134,7 @@ pub(crate) fn payload(
 ) -> anyhow::Result<Payload> {
     let version = VersionSizeKey::from_str(rendition)
         .ok_or_else(|| anyhow::anyhow!("Unknown rendition {rendition}"))?;
-    let metadata = asset.metadata_arc(version);
+    let metadata = asset.metadata_arc();
     let mut base = MetadataPayload::from_metadata(&metadata);
     if settings.embed.contains(MetadataFlags::ORIENTATION) {
         let checksum = asset

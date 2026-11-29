@@ -97,7 +97,7 @@ pub(crate) async fn init_photos_service(
     // the cache and force SRP (where stale routing headers are the likely
     // cause).
     tracing::warn!(
-        url = %ckdatabasews_url,
+        endpoint = %crate::redact::endpoint(&ckdatabasews_url),
         "Service returned 421 Misdirected Request, retrying with fresh connection pool"
     );
     {
@@ -123,7 +123,7 @@ pub(crate) async fn init_photos_service(
             // so watch-mode operators can correlate reauth cycles with
             // sustained CloudKit partition issues.
             tracing::warn!(
-                url = %ckdatabasews_url,
+                endpoint = %crate::redact::endpoint(&ckdatabasews_url),
                 attempt = 2,
                 error = %e,
                 "init_photos_service retry after pool reset failed; \

@@ -12,6 +12,7 @@ use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::download::paths;
+use crate::icloud::photos::enc::decode_stored_entry;
 use crate::icloud::photos::feed::Observation;
 
 pub(crate) const SCHEMA_VERSION: i64 = 7;
@@ -427,10 +428,18 @@ fn each_file(
     conn: &Connection,
     mut visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    // The importer fields come from the photo record, then its master.
     let mut stmt = conn.prepare(
-        "SELECT path, zone, asset, rendition, album, size, sha256, state, wanted, last_error,
-             held IS NOT NULL
-         FROM files ORDER BY path",
+        "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
+             f.wanted, f.last_error, f.held IS NOT NULL,
+             CAST(COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
+                      json_extract(m.body, '$.fields.importedByDisplayNameEnc')) AS TEXT),
+             CAST(COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
+                      json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT)
+         FROM files f
+         LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+         LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+         ORDER BY f.path",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -446,6 +455,8 @@ fn each_file(
             wanted: row.get::<_, i64>(8)? != 0,
             last_error: row.get(9)?,
             held: row.get(10)?,
+            imported_by_name: decode_stored_entry(row.get(11)?),
+            imported_by_bundle_id: decode_stored_entry(row.get(12)?),
         })?;
     }
     Ok(())
@@ -2300,6 +2311,10 @@ pub(crate) struct ListedFile {
     pub(crate) last_error: Option<String>,
     /// Kept as it was for a [`Hold`].
     pub(crate) held: bool,
+    /// The app that imported the photo, from `importedByDisplayNameEnc`.
+    pub(crate) imported_by_name: Option<String>,
+    /// That app's bundle identifier, from `importedByBundleIdentifierEnc`.
+    pub(crate) imported_by_bundle_id: Option<String>,
 }
 
 /// The most recent cycle.

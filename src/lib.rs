@@ -41,6 +41,7 @@ mod metrics;
 mod notifications;
 mod password;
 mod personality;
+mod redact;
 mod report;
 mod retry;
 mod selection;

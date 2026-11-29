@@ -893,8 +893,8 @@ pub async fn validate_session(session: &mut Session, domain: &str) -> Result<boo
                         && fresh != stored
                     {
                         tracing::info!(
-                            old_url = %stored,
-                            new_url = %fresh,
+                            old_endpoint = %crate::redact::endpoint(stored),
+                            new_endpoint = %crate::redact::endpoint(fresh),
                             "CloudKit partition changed, forcing full re-auth"
                         );
                         return Ok(false);
