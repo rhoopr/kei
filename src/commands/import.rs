@@ -135,44 +135,31 @@ pub(crate) async fn run_import_existing(
         refresh_metadata: false,
     };
     let client = shared_session.read().await.download_client().clone();
-    let report =
-        crate::sync_core::run_cycle(&state, &libraries, &core, &client, &shutdown_token).await?;
-    let failure = if let Some(problem) = &report.stopped {
-        Some(problem.clone())
-    } else {
-        report
-            .zones
-            .iter()
-            .find(|zone| zone.error.is_some() || !zone.caught_up)
-            .map(|zone| {
-                format!(
-                    "Could not list {} completely{}; nothing was adopted from the incomplete part. Run import-existing again.",
-                    zone.zone,
-                    zone.error
-                        .as_deref()
-                        .map(|error| format!(": {error}"))
-                        .unwrap_or_default()
-                )
-            })
+    let (report, granted) = match import_cycle(
+        &state,
+        &libraries,
+        &core,
+        &client,
+        &shutdown_token,
+        args.force_empty,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(failure) => {
+            // Close the state, and remove a preview's scratch copy, first.
+            // The failure is what to report, whatever the cleanup does.
+            if let Err(error) = state.close().await {
+                tracing::warn!(error = %format!("{error:#}"), "Could not close the sync state");
+            }
+            if let Some(scratch) = &scratch
+                && let Err(error) = remove_scratch(scratch).await
+            {
+                tracing::warn!(error = %format!("{error:#}"), "Could not remove the preview copy of the sync state");
+            }
+            return Err(failure);
+        }
     };
-    if let Some(failure) = failure {
-        // Close the state, and remove a preview's scratch copy, first. The
-        // failure is what to report, whatever the cleanup does.
-        if let Err(error) = state.close().await {
-            tracing::warn!(error = %format!("{error:#}"), "Could not close the sync state");
-        }
-        if let Some(scratch) = &scratch
-            && let Err(error) = remove_scratch(scratch).await
-        {
-            tracing::warn!(error = %format!("{error:#}"), "Could not remove the preview copy of the sync state");
-        }
-        anyhow::bail!(failure);
-    }
-    let listed = state.asset_count().await?;
-    anyhow::ensure!(
-        listed > 0 || args.force_empty,
-        "iCloud returned no photos for the selected libraries. If the library really is empty, rerun with --force-empty."
-    );
 
     let files = state.list_files(&[]).await?;
     let count = |state: &str| {
@@ -191,6 +178,14 @@ pub(crate) async fn run_import_existing(
     } else {
         let adopted: u64 = report.zones.iter().map(|zone| zone.drain.adopted).sum();
         println!("Adopted {adopted} existing local files.");
+        if granted.copies > 0 {
+            println!(
+                "  Found in place by an earlier sync: {} (kei now updates them like its own \
+                 copies while they hold the bytes it recorded; {} kept back until now are \
+                 updated by the next sync)",
+                granted.copies, granted.released
+            );
+        }
         println!(
             "  Already recorded:              {}",
             count("done").saturating_sub(usize::try_from(adopted).unwrap_or(usize::MAX))
@@ -207,6 +202,55 @@ pub(crate) async fn run_import_existing(
         }
     }
     Ok(())
+}
+
+/// One import-existing cycle over `libraries`: adopt files at their planned
+/// paths, refuse a stopped cycle, an incomplete listing or an empty library,
+/// then, unless
+/// `core` transfers nothing (a preview), hand kei the selected files an
+/// earlier sync found in place on its own (#1048). Files adopted now are
+/// kei's already.
+pub(crate) async fn import_cycle(
+    state: &crate::sync_core::State,
+    libraries: &[crate::icloud::photos::PhotoLibrary],
+    core: &crate::sync_core::CoreConfig,
+    client: &reqwest::Client,
+    cancel: &tokio_util::sync::CancellationToken,
+    force_empty: bool,
+) -> anyhow::Result<(
+    crate::sync_core::CycleReport,
+    crate::sync_core::state::Granted,
+)> {
+    let report = crate::sync_core::run_cycle(state, libraries, core, client, cancel).await?;
+    if let Some(problem) = &report.stopped {
+        anyhow::bail!("{problem}");
+    }
+    if let Some(zone) = report
+        .zones
+        .iter()
+        .find(|zone| zone.error.is_some() || !zone.caught_up)
+    {
+        anyhow::bail!(
+            "Could not list {} completely{}; nothing was adopted from the incomplete part. Run import-existing again.",
+            zone.zone,
+            zone.error
+                .as_deref()
+                .map(|error| format!(": {error}"))
+                .unwrap_or_default()
+        );
+    }
+    let listed = state.asset_count().await?;
+    anyhow::ensure!(
+        listed > 0 || force_empty,
+        "iCloud returned no photos for the selected libraries. If the library really is empty, rerun with --force-empty."
+    );
+    let granted = if core.transfer == crate::sync_core::Transfer::AdoptOnly {
+        let zones = report.zones.iter().map(|zone| zone.zone.clone()).collect();
+        state.grant_replacement(zones).await?
+    } else {
+        crate::sync_core::state::Granted::default()
+    };
+    Ok((report, granted))
 }
 
 /// Remove a preview's scratch state file and its SQLite companions.

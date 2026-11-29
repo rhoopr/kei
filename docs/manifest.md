@@ -50,7 +50,9 @@ rendition of one photo in one album folder, or its unfiled copy.
 - `status` uses the `kei status` words: `saved`, `owed` (still to be
   downloaded, or a file at the path waiting to be checked; retried on its
   own), `failed` (retried on its own), `locally_modified` (changed locally and
-  left alone; needs you) or `carried_over` (recorded by the previous release
+  left alone; needs you), `needs_you` (kept from a new version because sync
+  found the file in place or it is read-only; needs you) or `carried_over`
+  (recorded by the previous release
   and not yet taken over by a sync). A carried-over row's `asset_id` is the identity the
   previous release recorded: the photo's asset record name, or for older rows
   its master record name.

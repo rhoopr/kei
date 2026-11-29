@@ -55,7 +55,7 @@ Once the preview looks right, run the import:
 kei import-existing --config ~/.config/kei/config.toml
 ```
 
-Kei records recognized files as already downloaded. A later sync can reuse them when its checks and settings still agree. This does not prove that every file in iCloud is backed up or that an old file is undamaged.
+Kei records recognized files as already downloaded. A later sync can reuse them when its checks and settings still agree. Running the import also lets kei update those files later, with new versions from iCloud and embedded metadata, while they still hold the bytes it recorded. A file a plain `kei sync` finds in place is recorded too, but kei does not change it until you run the import. This does not prove that every file in iCloud is backed up or that an old file is undamaged.
 
 Import reads all selected libraries and albums before recording matches. If that listing fails or is interrupted, no files are recorded as imported. If it stops later while recording matches, some may already have been saved; repeating the import is supported. Large selections can use substantial memory.
 

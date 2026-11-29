@@ -227,11 +227,19 @@ async fn publish(
             .list_files(&[super::state::FileState::Failed])
             .await
             .unwrap_or_default();
+        let needs_you = match state.held_copies().await {
+            Ok(held) => Some(held),
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "Could not count the copies that need you for the report");
+                None
+            }
+        };
         let outcome = Outcome {
             status,
             backup: &backup,
             scope,
             metadata: metadata_backlog(config, state, &run.libraries).await,
+            needs_you,
         };
         write_report(config, path, &stats, &outcome, &failed).await;
     }
@@ -305,6 +313,7 @@ struct Outcome<'a> {
     backup: &'a super::Backup,
     scope: &'a crate::config::Scope,
     metadata: Option<super::state::MetadataBacklog>,
+    needs_you: Option<super::state::HeldCopies>,
 }
 
 /// Plan a cycle against a scratch copy of the state and report what a sync
@@ -393,6 +402,7 @@ async fn write_report(
             .map(crate::report::FailedAssetEntry::from_listed)
             .collect(),
         failed_assets_truncated: failed.len() - shown,
+        needs_you: outcome.needs_you,
     };
     if let Err(error) = crate::report::write_report(path, &document).await {
         tracing::warn!(error = %format!("{error:#}"), "Could not write the sync report");
@@ -428,6 +438,7 @@ pub(crate) async fn maybe_write_offline_fake_report(config: &Config) -> anyhow::
         backup: &super::Backup::default(),
         scope: &config.backup_scope(0, &[]),
         metadata: None,
+        needs_you: Some(Default::default()),
     };
     write_report(config, path, &stats, &outcome, &[]).await;
     crate::support::complete(&stats, "success");
@@ -569,6 +580,7 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
             adopted = zone.drain.adopted,
             failed = zone.drain.failed,
             locally_modified = zone.drain.modified,
+            needs_you = zone.drain.held,
             "Library synced"
         );
         if zone.plan.undated > 0 {
@@ -593,6 +605,7 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
                 written = m.written,
                 unchanged = m.unchanged,
                 locally_modified = m.modified,
+                needs_you = m.held,
                 failed = m.failed,
                 "Metadata updated"
             );
@@ -631,6 +644,7 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
         owed = c.pending,
         failed = c.failed,
         locally_modified = c.modified,
+        needs_you = c.needs_you,
         backup = backup.as_str(),
         reasons = %backup.reasons_line(),
         scope = %scope,

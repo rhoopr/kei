@@ -12,7 +12,7 @@ The plain filename belongs to whichever rendition is current. kei never moves or
 - **Edited again.** `IMG.HEIC` is replaced with the new edit. `IMG_original.HEIC` stays as it is.
 - **Reverted.** `IMG.HEIC` is replaced with the original. `IMG_original.HEIC` stays on disk, because sync never deletes; if the photo is edited again, kei uses it again instead of downloading the original a second time.
 
-`IMG.HEIC` is replaced only while it still holds the bytes kei recorded for it. If you changed the file locally, it is kept, reported as locally modified, and no longer follows edits. Earlier edits are not kept: an edit replaces the previous one, as in iCloud.
+`IMG.HEIC` is replaced only while it still holds the bytes kei recorded for it. If you changed the file locally, it is kept, reported as locally modified, and no longer follows edits. A file a sync found in place on its own, or a read-only file, is kept the same way until you [hand it over](backup-maintenance.md#copies-that-need-you). Earlier edits are not kept: an edit replaces the previous one, as in iCloud.
 
 A Live Photo's motion file follows the same rule as its still. With the suffix MOV policy, a complete adjusted pair uses `IMG.HEIC` and `IMG_HEVC.MOV`; original members use `IMG_original.HEIC` and `IMG_HEVC_original.MOV`. The original MOV policy uses `IMG.MOV` and `IMG_original.MOV`.
 

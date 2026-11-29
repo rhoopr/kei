@@ -343,6 +343,7 @@ impl MetricsHandle {
             ("owed", completeness.pending),
             ("failed", completeness.failed),
             ("locally_modified", completeness.modified),
+            ("needs_you", completeness.needs_you),
         ]
         .into_iter()
         .zip(completeness.bytes)
@@ -925,7 +926,8 @@ mod tests {
                 pending: 2,
                 failed: 3,
                 modified: 4,
-                bytes: [1024, 0, 0, 0],
+                needs_you: 5,
+                bytes: [1024, 0, 0, 0, 0],
             },
             1,
         );
@@ -936,6 +938,7 @@ mod tests {
             ("owed", 2),
             ("failed", 3),
             ("locally_modified", 4),
+            ("needs_you", 5),
         ] {
             let line = format!("kei_db_assets_total{{status=\"{status}\"}} {count}");
             assert!(output.contains(&line), "missing {line:?} in:\n{output}");
