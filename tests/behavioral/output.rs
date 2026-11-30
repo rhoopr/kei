@@ -65,7 +65,7 @@ friendly = false
 
     let body = std::fs::read_to_string(&report_path).expect("sync_report.json");
     let json: serde_json::Value = serde_json::from_str(&body).expect("valid report JSON");
-    assert_eq!(json["version"], "6", "schema version");
+    assert_eq!(json["version"], "7", "schema version");
     assert!(json["kei_version"].as_str().is_some_and(|v| !v.is_empty()));
     assert!(
         json["timestamp"]
@@ -83,7 +83,12 @@ friendly = false
         serde_json::json!([{"reason": "excludes"}])
     );
     assert!(json.get("metadata").is_none(), "{json}");
-    assert_eq!(json["options"]["username"], username);
+    // The Apple ID stays out of the report.
+    assert!(json["options"].get("username").is_none(), "{json}");
+    assert!(
+        !body.contains(username),
+        "report names the Apple ID: {body}"
+    );
     assert_eq!(
         json["options"]["download_dir"],
         download_dir.display().to_string()

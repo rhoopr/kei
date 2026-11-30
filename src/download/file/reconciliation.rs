@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::Context;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
-use crate::fs_util::{ConfinedParents, ConfinedPath, FileIdentity, file_identity};
+use crate::fs_util::{ConfinedPath, ConfinedRoot, FileIdentity, file_identity};
 
 /// What [`remove_recorded_temp_blocking`] found at a recorded path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,10 +30,55 @@ pub(crate) fn remove_recorded_temp_blocking(
     expected: ExistingFileFingerprint,
     expected_identity: Option<FileIdentity>,
 ) -> anyhow::Result<RecordedTemp> {
+    remove_checked(path, |actual| *actual == expected, expected_identity)
+}
+
+// CONTRACT: TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP
+// After a replacement of `path` was found finished on restart, the copy it
+// displaced to a staging path for `path` is removed only while it holds
+// `recorded`, the bytes the copy's row recorded before the replacement.
+// Each file is removed only if it is still the one whose bytes were just
+// checked; links, folders and files with other bytes stay. A file that
+// cannot be checked or removed is logged and stays, and the others are
+// still tried. Returns how many were removed.
+pub(crate) fn remove_displaced_copies_blocking(
+    path: &Path,
+    suffix: &str,
+    recorded: [u8; 32],
+) -> anyhow::Result<usize> {
+    let mut removed = 0;
+    for candidate in super::staging::displaced_candidates(path, suffix)? {
+        match remove_checked(&candidate, |actual| actual.sha256 == recorded, None) {
+            Ok(RecordedTemp::Removed) => {
+                tracing::info!(target: "kei::download::file",
+                    path = %candidate.display(),
+                    "Removed the old copy an interrupted replacement left");
+                removed += 1;
+            }
+            Ok(RecordedTemp::Missing | RecordedTemp::Kept(_)) => {}
+            Err(error) => {
+                tracing::warn!(target: "kei::download::file",
+                    path = %candidate.display(),
+                    error = %format!("{error:#}"),
+                    "Could not check a file an interrupted replacement may have left; it stays");
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// Remove the regular file at `path` while `accept` takes its bytes and,
+/// with `expected_identity`, it is that file. The file removed is always
+/// the one whose bytes were checked, where the filesystem gives an id.
+fn remove_checked(
+    path: &Path,
+    accept: impl FnOnce(&ExistingFileFingerprint) -> bool,
+    expected_identity: Option<FileIdentity>,
+) -> anyhow::Result<RecordedTemp> {
     let parent = path
         .parent()
         .context("A temporary file has no parent folder")?;
-    let confined = match ConfinedPath::open(parent, path, ConfinedParents::Existing) {
+    let confined = match ConfinedPath::open(parent, path, ConfinedRoot::Exact) {
         Ok(confined) => confined,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(RecordedTemp::Missing);
@@ -58,7 +103,7 @@ pub(crate) fn remove_recorded_temp_blocking(
         return Ok(RecordedTemp::Kept("it is a different file"));
     }
     let actual = fingerprint_open_file_snapshot_blocking(&mut file, path)?.fingerprint;
-    if actual != expected {
+    if !accept(&actual) {
         return Ok(RecordedTemp::Kept("its bytes changed"));
     }
     drop(file);
@@ -85,7 +130,7 @@ pub(crate) fn remove_recorded_temp_blocking(
 
 #[cfg(test)]
 mod tests {
-    use super::{RecordedTemp, remove_recorded_temp_blocking};
+    use super::{RecordedTemp, remove_displaced_copies_blocking, remove_recorded_temp_blocking};
     use crate::download::file::ExistingFileFingerprint;
     use crate::fs_util::file_identity;
     use sha2::{Digest, Sha256};
@@ -171,5 +216,72 @@ mod tests {
         );
         assert!(std::fs::symlink_metadata(&temp).is_ok());
         assert_eq!(std::fs::read(&target).unwrap(), b"prepared");
+    }
+
+    /// Only staging files of this copy that hold the recorded old bytes go:
+    /// not one with other bytes, not a link to the old bytes, and not the
+    /// copy itself.
+    #[test]
+    fn contract_temp_file_delete_requires_durable_ownership_removes_only_displaced_recorded_bytes()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("IMG_0001.JPG");
+        std::fs::write(&copy, b"new version").unwrap();
+        let staging = |checksum: &[u8]| {
+            crate::download::file::staging::staging_path(&copy, checksum, ".kei-part").unwrap()
+        };
+        let displaced = staging(b"v2");
+        let partial = staging(b"v3");
+        std::fs::write(&displaced, b"old version").unwrap();
+        std::fs::write(&partial, b"old vers").unwrap();
+        #[cfg(unix)]
+        let linked = {
+            let target = dir.path().join("elsewhere.jpg");
+            std::fs::write(&target, b"old version").unwrap();
+            let linked = staging(b"v4");
+            std::os::unix::fs::symlink(&target, &linked).unwrap();
+            linked
+        };
+        let recorded: [u8; 32] = Sha256::digest(b"old version").into();
+
+        assert_eq!(
+            remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
+            1
+        );
+        assert!(!displaced.exists());
+        assert_eq!(std::fs::read(&partial).unwrap(), b"old vers");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"new version");
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(&linked).is_ok());
+        assert_eq!(
+            remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
+            0
+        );
+    }
+
+    /// A copy at the top of a download folder that is itself a link: the
+    /// copy's own folder is the link, and its displaced copy still goes.
+    #[cfg(unix)]
+    #[test]
+    fn contract_temp_file_delete_requires_durable_ownership_works_in_a_linked_download_folder() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let photos = base.path().join("photos");
+        std::os::unix::fs::symlink(&real, &photos).unwrap();
+        crate::fs_util::trust_download_folder(&photos);
+        let copy = photos.join("IMG_0001.JPG");
+        std::fs::write(&copy, b"new version").unwrap();
+        let displaced =
+            crate::download::file::staging::staging_path(&copy, b"v2", ".kei-part").unwrap();
+        std::fs::write(&displaced, b"old version").unwrap();
+
+        let recorded: [u8; 32] = Sha256::digest(b"old version").into();
+        assert_eq!(
+            remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
+            1
+        );
+        assert!(!displaced.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"new version");
     }
 }

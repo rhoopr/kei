@@ -106,7 +106,7 @@ async fn windows_partial_replace_failure_restores_original_path() {
     for parent in [dir.path(), long_parent.as_path()] {
         let part = parent.join("photo.part");
         let final_path = parent.join("photo.jpg");
-        let backup_path = repair_backup_path(&part);
+        let backup_path = repair_backup_path(&part).unwrap();
         tokio::fs::write(&final_path, b"bad").await.unwrap();
         tokio::fs::write(&part, b"verified replacement")
             .await
@@ -182,4 +182,26 @@ fn windows_long_path_replacement_retains_backup_and_guarded_restore() {
     assert_eq!(std::fs::read(&final_path).unwrap(), b"owned previous bytes");
     assert_eq!(std::fs::read(&part).unwrap(), b"verified replacement");
     assert!(!backup.exists());
+}
+
+/// A backup an earlier run left is kept, and the next free name is used,
+/// so a leftover no longer blocks every later replacement of the file.
+#[cfg(windows)]
+#[test]
+fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
+    let dir = TempDir::new().unwrap();
+    let part = dir.path().join("photo.part");
+    let mut first = part.clone().into_os_string();
+    first.push(".repair-backup");
+    let first = std::path::PathBuf::from(first);
+    assert_eq!(repair_backup_path(&part).unwrap(), first);
+
+    std::fs::write(&first, b"left by an earlier run").unwrap();
+    let mut second = first.clone().into_os_string();
+    second.push("-1");
+    assert_eq!(
+        repair_backup_path(&part).unwrap(),
+        std::path::PathBuf::from(second)
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), b"left by an earlier run");
 }

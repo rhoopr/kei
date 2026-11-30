@@ -325,6 +325,7 @@ pub(crate) async fn run_cycle(
         return stop_cycle(state, run, libraries, problem).await;
     }
     follow_directory_change(state, &config.directory).await?;
+    crate::fs_util::trust_download_folder(&config.directory);
     // The check passed, so a missing folder belongs to a new backup, or to
     // one whose copies are all owed again: create it, as startup does when
     // it could not read the state.

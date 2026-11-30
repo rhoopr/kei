@@ -61,21 +61,5 @@ pub(super) fn validate_capture_timestamp_repair(
     Ok(repair)
 }
 
-/// Keep explicit truncated-file replacement out of long-running service mode.
-/// The operator must authorize each repair run from a foreground command.
-pub(super) fn repair_truncated_forces_one_shot(
-    repair_truncated: bool,
-    service_mode: bool,
-) -> anyhow::Result<bool> {
-    if !repair_truncated {
-        return Ok(false);
-    }
-    anyhow::ensure!(
-        !service_mode,
-        "--repair-truncated is a one-shot repair and is not supported under `kei service run`. Run `kei sync --repair-truncated` instead."
-    );
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests;

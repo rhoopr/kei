@@ -73,28 +73,20 @@ impl DownloadError {
         }
     }
 
-    /// Whether this error indicates the session has expired.
-    ///
-    /// HTTP 401 (Unauthorized) and 403 (Forbidden) typically indicate that
-    /// the iCloud session token has been invalidated server-side. The caller
-    /// should re-authenticate and retry.
-    pub const fn is_session_expired(&self) -> bool {
+    /// Whether the download server refused this URL: HTTP 401, 403, 404 or
+    /// 410. Download URLs are signed and expire, and an expired one gets any
+    /// of these. Retrying the same URL only burns attempts, so the sync asks
+    /// iCloud for a fresh URL once and then marks the copy failed. Only a
+    /// response status counts: an error while reading the body is not a
+    /// refusal.
+    pub const fn is_refused_url(&self) -> bool {
         matches!(
             self,
             Self::HttpStatus {
-                status: 401 | 403,
+                status: 401 | 403 | 404 | 410,
                 ..
             }
         )
-    }
-
-    /// Whether this error likely means the signed CDN URL expired.
-    ///
-    /// Apple returns HTTP 410 Gone when a previously-issued iCloud content URL
-    /// is no longer valid. Retrying the same URL only burns attempts; callers
-    /// should re-enumerate the asset to get a fresh URL and retry that task.
-    pub const fn is_expired_url(&self) -> bool {
-        matches!(self, Self::HttpStatus { status: 410, .. })
     }
 
     pub const fn is_interrupted(&self) -> bool {
@@ -165,14 +157,22 @@ mod tests {
     }
 
     #[test]
-    fn test_http_410_is_expired_url_not_same_url_retryable() {
-        let e = DownloadError::HttpStatus {
-            status: 410,
-            path: "x".into(),
-        };
-        assert!(e.is_expired_url());
-        assert!(!e.is_retryable());
-        assert!(!e.is_session_expired());
+    fn refused_url_statuses_are_not_retried_on_the_same_url() {
+        for status in [401, 403, 404, 410] {
+            let e = DownloadError::HttpStatus {
+                status,
+                path: "x".into(),
+            };
+            assert!(e.is_refused_url(), "{status}");
+            assert!(!e.is_retryable(), "{status}");
+        }
+        for status in [400, 416, 429, 500, 503] {
+            let e = DownloadError::HttpStatus {
+                status,
+                path: "x".into(),
+            };
+            assert!(!e.is_refused_url(), "{status}");
+        }
     }
 
     #[test]
@@ -241,7 +241,7 @@ mod tests {
 
         assert!(!e.is_retryable());
         assert!(e.is_interrupted());
-        assert!(!e.is_session_expired());
+        assert!(!e.is_refused_url());
         assert!(
             e.to_string().contains("512"),
             "display should include bytes written"
@@ -269,42 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn test_http_401_is_session_expired() {
-        let e = DownloadError::HttpStatus {
-            status: 401,
-            path: "x".into(),
-        };
-        assert!(e.is_session_expired());
-    }
-
-    #[test]
-    fn test_http_403_is_session_expired() {
-        let e = DownloadError::HttpStatus {
-            status: 403,
-            path: "x".into(),
-        };
-        assert!(e.is_session_expired());
-    }
-
-    #[test]
-    fn test_http_500_not_session_expired() {
-        let e = DownloadError::HttpStatus {
-            status: 500,
-            path: "x".into(),
-        };
-        assert!(!e.is_session_expired());
-    }
-
-    #[test]
-    fn test_http_404_not_session_expired() {
-        let e = DownloadError::HttpStatus {
-            status: 404,
-            path: "x".into(),
-        };
-        assert!(!e.is_session_expired());
-    }
-
-    #[test]
     fn test_content_length_mismatch_retryable() {
         let e = DownloadError::ContentLengthMismatch {
             path: "video.mov".into(),
@@ -312,13 +276,13 @@ mod tests {
             received: 1_060_000_000,
         };
         assert!(e.is_retryable());
-        assert!(!e.is_session_expired());
+        assert!(!e.is_refused_url());
     }
 
     #[test]
-    fn test_disk_not_session_expired() {
+    fn test_disk_not_a_refused_url() {
         let e = DownloadError::Disk(Box::new(std::io::Error::other("disk full")));
-        assert!(!e.is_session_expired());
+        assert!(!e.is_refused_url());
     }
 
     #[test]
@@ -384,9 +348,9 @@ mod tests {
     }
 
     #[test]
-    fn is_session_expired_http_variant_401_returns_false() {
+    fn body_error_with_401_status_is_not_a_refused_url() {
         // The Http variant (mid-stream error) is distinct from HttpStatus.
-        // Even with status 401, Http is always retryable and never session-expired.
+        // Even with status 401, Http is always retryable and never a refused URL.
         // Arrange
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -405,13 +369,13 @@ mod tests {
 
         // Act / Assert
         assert!(
-            !e.is_session_expired(),
-            "Http variant should never be treated as session expired"
+            !e.is_refused_url(),
+            "an error while reading the body is never a refused URL"
         );
     }
 
     #[test]
-    fn is_session_expired_http_variant_403_returns_false() {
+    fn body_error_with_403_status_is_not_a_refused_url() {
         // Arrange
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -430,8 +394,8 @@ mod tests {
 
         // Act / Assert
         assert!(
-            !e.is_session_expired(),
-            "Http variant should never be treated as session expired"
+            !e.is_refused_url(),
+            "an error while reading the body is never a refused URL"
         );
     }
 
@@ -456,16 +420,13 @@ mod tests {
     }
 
     #[test]
-    fn other_variant_not_retryable_and_not_session_expired() {
+    fn other_variant_not_retryable_and_not_a_refused_url() {
         // Arrange
         let e = DownloadError::Other(anyhow::anyhow!("unexpected parse failure"));
 
         // Act / Assert
         assert!(!e.is_retryable(), "Other variant should not be retryable");
-        assert!(
-            !e.is_session_expired(),
-            "Other variant should not be session expired"
-        );
+        assert!(!e.is_refused_url(), "Other variant is not a refused URL");
     }
 
     #[test]
@@ -475,7 +436,7 @@ mod tests {
             reason: "file contains HTML".into(),
         };
         assert!(e.is_retryable());
-        assert!(!e.is_session_expired());
+        assert!(!e.is_refused_url());
     }
 
     #[test]

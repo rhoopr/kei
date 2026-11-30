@@ -563,7 +563,16 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
                     Some(recorded)
                 }
                 Untouched::AlreadyReplaced => {
-                    // The replacement finished before kei last stopped.
+                    // The replacement finished before kei last stopped, maybe
+                    // before the copy it displaced was removed from its
+                    // staging path. That copy goes only while it holds the
+                    // bytes this row recorded. A failure leaves it, as a
+                    // failed removal after a replacement does.
+                    if let Err(error) =
+                        core_io::remove_displaced_copies(&path, &config.temp_suffix, recorded).await
+                    {
+                        tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not remove the old copy an interrupted replacement left");
+                    }
                     state.accept_pending(row.id).await?;
                     out.accepted += 1;
                     continue;
@@ -653,6 +662,7 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
                 Fetch {
                     client,
                     url: &url,
+                    root: &config.directory,
                     path: &path,
                     checksum: &row.checksum,
                     size: row.size,

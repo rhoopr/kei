@@ -80,6 +80,9 @@ pub(crate) enum FetchError {
 pub(crate) struct Fetch<'a> {
     pub(crate) client: &'a Client,
     pub(crate) url: &'a str,
+    /// The download folder `path` is below. No folder between them may be
+    /// a link.
+    pub(crate) root: &'a Path,
     pub(crate) path: &'a Path,
     pub(crate) checksum: &'a str,
     pub(crate) size: u64,
@@ -119,6 +122,7 @@ pub(crate) async fn fetch(
         request.retry,
         request.temp_suffix,
         DownloadOpts {
+            root: Some(request.root),
             skip_rename: true,
             expected_size: Some(request.size),
             publication,
@@ -134,7 +138,7 @@ pub(crate) async fn fetch(
     let mut downloaded = match result {
         Ok(downloaded) => downloaded,
         Err(DownloadError::Interrupted { .. }) => return Err(FetchError::Interrupted),
-        Err(error) if is_expired(&error) => return Err(FetchError::Expired),
+        Err(error) if error.is_refused_url() => return Err(FetchError::Expired),
         Err(error) => return Err(FetchError::Failed(error.into())),
     };
     let fingerprint = downloaded.fingerprint().await.map_err(FetchError::Failed)?;
@@ -190,6 +194,13 @@ pub(crate) async fn recover_replacement(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Test seam: the staging path a download of `checksum` (iCloud's base64
+/// checksum) to `path` uses.
+#[cfg(test)]
+pub(crate) fn staging_path_for_tests(path: &Path, checksum: &str, suffix: &str) -> PathBuf {
+    super::file::temp_download_path(path, checksum, suffix).unwrap()
+}
+
 pub(crate) use super::file::RecordedTemp;
 
 /// Remove the temporary file at `path` only while it is the file kei
@@ -212,6 +223,25 @@ pub(crate) async fn remove_recorded_temp(
             ExistingFileFingerprint { size, sha256 },
             identity,
         )
+    })
+    .await?
+}
+
+/// Remove the copies a finished replacement of `path` displaced to its
+/// staging paths and that kei did not get to remove before it stopped:
+/// only those holding `recorded` (lowercase hex SHA-256), the bytes the
+/// copy's row recorded before the replacement. Returns how many went.
+pub(crate) async fn remove_displaced_copies(
+    path: &Path,
+    temp_suffix: &str,
+    recorded: &str,
+) -> anyhow::Result<usize> {
+    let Some(recorded) = parse_sha256(recorded) else {
+        return Ok(0);
+    };
+    let (path, temp_suffix) = (path.to_path_buf(), temp_suffix.to_owned());
+    tokio::task::spawn_blocking(move || {
+        super::file::remove_displaced_copies_blocking(&path, &temp_suffix, recorded)
     })
     .await?
 }
@@ -266,19 +296,6 @@ pub(crate) fn hex(bytes: &[u8; 32]) -> String {
             let _ = write!(out, "{byte:02x}");
             out
         })
-}
-
-fn is_expired(error: &DownloadError) -> bool {
-    matches!(
-        error,
-        DownloadError::HttpStatus {
-            status: 401 | 403 | 404 | 410,
-            ..
-        } | DownloadError::Http {
-            status: 401 | 403 | 404 | 410,
-            ..
-        }
-    )
 }
 
 fn file_times(timestamp: i64) -> std::fs::FileTimes {
