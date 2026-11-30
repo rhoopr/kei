@@ -16,14 +16,14 @@ These steps apply to v0.30, which replaces the sync engine. If you are installin
 
 ### Coming from a v0.30 beta
 
-Every v0.30 beta wrote and required `config_version = 1`. v0.30.0 reads only `config_version = 2`, so it refuses a beta config before signing in, with `config_version = 1 ... is not supported by this kei; use 2`, and doesn't change the file. To move it:
+v0.30.0-beta.1 through beta.4 wrote and required `config_version = 1`. From beta.5, kei reads only `config_version = 2`, so it refuses a config from an earlier beta before signing in, with `config_version = 1 ... is not supported by this kei; use 2`, and doesn't change the file. To move it:
 
 1. Change `config_version = 1` to `config_version = 2` at the top of the file.
 2. If `[metadata]` still has the switches (`set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums`, `include_people`), run `kei config show --config /path/to/config.toml`. kei refuses the switches and prints the `embed` and `sidecar` lines that write the same output. Replace the switches with those lines. With them, no saved copy's metadata is checked or written again. [Configs from before v0.30](metadata.md#configs-from-before-v030) shows how each switch translates.
 3. Remove the settings listed in step 3 above. A config copied from the beta.4 `example.config.toml` has `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks` and an `[import]` section.
 4. Run `kei config show` again until it prints the config without an error.
 
-The rest of this guide applies too. Back up the config, data directory and media together first, because v0.30.0 changes the state file in ways the betas cannot read.
+The rest of this guide applies too. Back up the config, data directory and media together first, because beta.5 and later change the state file in ways earlier betas cannot read.
 
 ## What the first sync does
 
