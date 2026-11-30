@@ -140,9 +140,10 @@ pub(crate) fn runtime_configuration(config: &crate::config::Config) -> Value {
 
 fn configuration(toml: Option<&crate::config::TomlConfig>, explicit: bool) -> Value {
     let metadata = toml.and_then(|t| t.metadata.as_ref());
-    let config_version = toml.and_then(|t| t.config_version).unwrap_or(1);
+    // The file's own version; without a file, the defaults are version 2.
+    let config_version = toml.map_or(Some(2), |t| t.config_version);
     // A config the resolver refuses reports no metadata output.
-    let resolved = crate::config::resolve_metadata(config_version, metadata).unwrap_or_default();
+    let resolved = crate::config::resolve_metadata(metadata).unwrap_or_default();
     let switches = resolved.switches();
     let filters = toml.and_then(|t| t.filters.as_ref());
     let download = toml.and_then(|t| t.download.as_ref());

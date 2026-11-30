@@ -482,7 +482,7 @@ fn first_run_auto_config_does_not_overwrite() {
 
     let content = std::fs::read_to_string(&config_path).unwrap();
     assert_eq!(
-        content, "config_version = 1\n# existing config\n",
+        content, "config_version = 2\n# existing config\n",
         "auto-config must not overwrite existing file"
     );
 }

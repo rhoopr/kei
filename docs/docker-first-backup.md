@@ -10,7 +10,7 @@ is itself an NFS or SMB mount, and a folder shared from a macOS or Windows host
 into Docker Desktop, is unverified for photos and unsupported for `/config`; see
 [storage support](storage.md).
 
-The `latest` image and config below describe released v0.26 builds. When testing the v0.30 development branch, use your locally built candidate image instead and add `config_version = 1` before the first config table. Do not add that marker to a v0.26 config: the released parser rejects it. Review the [rendition-policy migration](rendition-policy-migration.md) before using existing settings with the candidate.
+The `latest` image and config below describe released v0.26 builds. When testing the v0.30 development branch, use your locally built candidate image instead and add `config_version = 2` before the first config table. Do not add that marker to a v0.26 config: the released parser rejects it. Review the [rendition-policy migration](rendition-policy-migration.md) before using existing settings with the candidate.
 
 ## Prepare persistent storage
 

@@ -106,7 +106,7 @@ fn top_level_help_lists_service_run_but_not_install() {
 fn service_run_refuses_a_pid_file_setting_naming_the_line() {
     let tmp = TempDir::new().expect("tempdir");
     let config = tmp.path().join("config.toml");
-    let text = "config_version = 1\n[auth]\nusername = \"service-cli@example.invalid\"\n[watch]\npid_file = \"/run/kei.pid\"\n";
+    let text = "config_version = 2\n[auth]\nusername = \"service-cli@example.invalid\"\n[watch]\npid_file = \"/run/kei.pid\"\n";
     std::fs::write(&config, text).unwrap();
     let output = cmd()
         .env("KEI_DATA_DIR", tmp.path().join("data"))

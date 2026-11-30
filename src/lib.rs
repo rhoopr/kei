@@ -1174,7 +1174,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            "config_version = 1\nlog_level = 'warn'\n[ui]\nfriendly = false\n",
+            "config_version = 2\nlog_level = 'warn'\n[ui]\nfriendly = false\n",
         )
         .unwrap();
         let cli = cli::Cli {

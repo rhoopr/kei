@@ -908,5 +908,5 @@ pub fn write_toml_config(dir: &Path, name: &str, body: &str) -> PathBuf {
     reason = "shared integration helper compiled by independent test targets"
 )]
 pub fn write_versioned_config(path: &Path, body: impl AsRef<str>) -> std::io::Result<()> {
-    std::fs::write(path, format!("config_version = 1\n{}", body.as_ref()))
+    std::fs::write(path, format!("config_version = 2\n{}", body.as_ref()))
 }

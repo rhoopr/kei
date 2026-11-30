@@ -9,37 +9,16 @@ use super::templates::{DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy};
 use std::path::Path;
 
-/// `[metadata]` as `config_version` writes it: the v1 switches, all of them
-/// explicit, or the v2 lists, both of them explicit.
-fn metadata_toml(config_version: u32, metadata: super::MetadataConfig) -> TomlMetadata {
-    if config_version >= 2 {
-        return TomlMetadata {
-            embed: Some(metadata.embed.to_list()),
-            sidecar: Some(metadata.sidecar.to_list()),
-            ..TomlMetadata::default()
-        };
-    }
-    let switches = metadata.switches();
-    #[cfg_attr(
-        not(feature = "xmp"),
-        expect(unused_mut, reason = "xmp switches only exist with the feature")
-    )]
-    let mut toml = TomlMetadata {
-        set_exif_datetime: Some(switches.set_exif_datetime),
-        set_exif_orientation: Some(switches.set_exif_orientation),
-        set_exif_rating: Some(switches.set_exif_rating),
-        set_exif_gps: Some(switches.set_exif_gps),
-        set_exif_description: Some(switches.set_exif_description),
+/// The `config_version` every kei writer emits, and the only one kei reads.
+pub(crate) const CONFIG_VERSION: u32 = 2;
+
+/// `[metadata]` with both lists written out, empty when that output is off.
+fn metadata_toml(metadata: super::MetadataConfig) -> TomlMetadata {
+    TomlMetadata {
+        embed: Some(metadata.embed.to_list()),
+        sidecar: Some(metadata.sidecar.to_list()),
         ..TomlMetadata::default()
-    };
-    #[cfg(feature = "xmp")]
-    {
-        toml.embed_xmp = Some(switches.embed_xmp);
-        toml.xmp_sidecar = Some(switches.xmp_sidecar);
-        toml.include_albums = Some(switches.include_albums);
-        toml.include_people = Some(switches.include_people);
     }
-    toml
 }
 
 impl Config {
@@ -49,7 +28,7 @@ impl Config {
     /// never included. Per-run flags (`dry_run`, CLI date bounds, etc.) are omitted.
     pub(crate) fn to_toml(&self) -> TomlConfig {
         TomlConfig {
-            config_version: Some(self.runtime.config_version),
+            config_version: Some(CONFIG_VERSION),
             data_dir: None,  // Keep automatic discovery unless explicitly configured.
             log_level: None, // only written if user explicitly set it
             auth: Some(TomlAuth {
@@ -165,7 +144,7 @@ impl Config {
                     None
                 },
             }),
-            metadata: Some(metadata_toml(self.runtime.config_version, self.metadata)),
+            metadata: Some(metadata_toml(self.metadata)),
             watch: if self.watch.interval.is_some() || self.watch.notify_systemd {
                 Some(TomlWatch {
                     interval: self.watch.interval,
@@ -346,10 +325,10 @@ fn write_first_run_config(config_path: &Path, output: &str) -> anyhow::Result<()
 #[cfg(test)]
 mod tests {
     #[test]
-    fn metadata_omissions_and_explicit_opt_outs_survive_roundtrip() {
+    fn metadata_lists_and_empty_outputs_survive_roundtrip() {
         for input in [
-            "config_version = 1",
-            "config_version = 1\n[metadata]\nset_exif_datetime = true\nset_exif_rating = false",
+            "config_version = 2",
+            "config_version = 2\n[metadata]\nembed = [\"capture-date\"]\nsidecar = []",
         ] {
             let parsed: super::TomlConfig = toml::from_str(input).unwrap();
             let resolved = super::Config::build(
@@ -360,11 +339,11 @@ mod tests {
             )
             .unwrap();
             let emitted = resolved.to_toml();
+            assert_eq!(emitted.config_version, Some(super::CONFIG_VERSION));
             let metadata = emitted.metadata.as_ref().unwrap();
-            assert_eq!(metadata.set_exif_rating, Some(false));
-            assert_eq!(metadata.set_exif_orientation, Some(false));
-            assert_eq!(metadata.set_exif_gps, Some(false));
-            assert_eq!(metadata.set_exif_description, Some(false));
+            assert_eq!(metadata.embed, Some(resolved.metadata.embed.to_list()));
+            assert_eq!(metadata.sidecar, Some(Vec::new()));
+            assert!(!metadata.has_switches(), "{metadata:?}");
             let serialized = toml::to_string(&emitted).unwrap();
             let parsed = toml::from_str(&serialized).unwrap();
             let reopened = super::Config::build(
@@ -374,18 +353,7 @@ mod tests {
                 Some(&parsed),
             )
             .unwrap();
-            assert_eq!(
-                reopened.metadata.switches().set_exif_datetime,
-                resolved.metadata.switches().set_exif_datetime
-            );
-            assert!(!reopened.metadata.switches().set_exif_rating);
-            #[cfg(feature = "xmp")]
-            {
-                assert!(!reopened.metadata.switches().embed_xmp);
-                assert!(!reopened.metadata.switches().xmp_sidecar);
-                assert!(!reopened.metadata.switches().include_albums);
-                assert!(!reopened.metadata.switches().include_people);
-            }
+            assert_eq!(reopened.metadata, resolved.metadata);
         }
     }
 
@@ -446,7 +414,7 @@ mod tests {
         let toml = cfg.to_toml();
         // Default domain (com) should be omitted
         assert!(toml.auth.as_ref().unwrap().domain.is_none());
-        assert_eq!(toml.config_version, Some(1));
+        assert_eq!(toml.config_version, Some(2));
     }
     //
     // The friendly toggle has three observable states from the TOML's
@@ -492,7 +460,7 @@ mod tests {
         use crate::types::EditedNaming;
 
         let input: TomlConfig =
-            toml::from_str("config_version = 1\n[photos]\nedited_as_primary = true").unwrap();
+            toml::from_str("config_version = 2\n[photos]\nedited_as_primary = true").unwrap();
         let resolved = Config::build(
             &default_globals(),
             &default_password(),
@@ -665,7 +633,7 @@ mod tests {
                 .filter_map(|(index, component)| (mask & (1 << index) != 0).then_some(*component))
                 .collect();
             let mut input: TomlConfig =
-                ::toml::from_str("config_version=1\n[filters]\nexclude=[]").unwrap();
+                ::toml::from_str("config_version=2\n[filters]\nexclude=[]").unwrap();
             input.filters.as_mut().unwrap().exclude = Some(exclusions.clone());
             let result = Config::build(
                 &default_globals(),
@@ -685,7 +653,7 @@ mod tests {
             let config = result.unwrap();
             let serialized = ::toml::to_string_pretty(&config.to_toml()).unwrap();
             let parsed: TomlConfig = ::toml::from_str(&serialized).unwrap();
-            assert_eq!(parsed.config_version, Some(1));
+            assert_eq!(parsed.config_version, Some(2));
             assert_eq!(
                 parsed.filters.as_ref().unwrap().exclude.as_ref(),
                 Some(&exclusions)
@@ -797,24 +765,16 @@ mod tests {
         assert!(content.contains("/photos"));
         assert!(content.contains("Generated by kei"));
         let parsed: TomlConfig = toml::from_str(&content).unwrap();
+        assert_eq!(parsed.config_version, Some(2));
         let metadata = parsed.metadata.unwrap();
-        assert_eq!(metadata.set_exif_datetime, Some(false));
-        assert_eq!(metadata.set_exif_orientation, Some(false));
-        assert_eq!(metadata.set_exif_rating, Some(false));
-        assert_eq!(metadata.set_exif_gps, Some(false));
-        assert_eq!(metadata.set_exif_description, Some(false));
-        #[cfg(feature = "xmp")]
-        {
-            assert_eq!(metadata.embed_xmp, Some(false));
-            assert_eq!(metadata.include_albums, Some(false));
-            assert_eq!(metadata.include_people, Some(false));
-        }
+        assert_eq!(metadata.embed, Some(Vec::new()));
+        assert_eq!(metadata.sidecar, Some(Vec::new()));
+        assert!(!metadata.has_switches(), "{metadata:?}");
     }
     #[tokio::test]
-    async fn first_run_config_keeps_the_version_its_metadata_is_written_for() {
+    async fn first_run_config_writes_version_2_with_metadata_lists() {
         let (_td, path) = persist_test_dir("version_2");
         let mut config = build_config_for_persist("test@example.com", Some("/photos"), None);
-        config.runtime.config_version = 2;
         config.metadata.embed = crate::config::MetadataFields::RATING;
         persist_first_run_config(&path, &config, None)
             .await

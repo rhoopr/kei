@@ -11,7 +11,7 @@ pub(crate) use crate::config::MetadataFields as MetadataFlags;
 /// Standard-field policy; version 1 bundled provider fields and groupings.
 pub(crate) const POLICY_REVISION: u8 = 4;
 
-/// The fingerprint bits the nine v1 switches produced, kept for output that
+/// The fingerprint bits the nine pre-v0.30 switches produced, kept for output that
 /// a set of switches describes so upgrading does not re-check every copy.
 pub(super) fn legacy_flag_bits(metadata: crate::config::MetadataConfig) -> Option<u16> {
     if !metadata.has_switch_form() {
