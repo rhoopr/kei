@@ -483,10 +483,7 @@ fn validate_rejects_html_error_page_as_heic_full_flow() {
         err.is_retryable(),
         "InvalidContent errors should be retryable"
     );
-    assert!(
-        !err.is_session_expired(),
-        "InvalidContent should not be treated as session expired"
-    );
+    assert!(!err.is_refused_url(), "InvalidContent is not a refused URL");
 
     // In the real download flow, attempt_download always removes the .part
     // file after content validation failure (even though the error is retryable),
@@ -513,10 +510,7 @@ fn truncated_download_detected_without_content_length() {
         received: bytes_written,
     };
     assert!(err.is_retryable(), "size mismatch should be retryable");
-    assert!(
-        !err.is_session_expired(),
-        "size mismatch is not a session error"
-    );
+    assert!(!err.is_refused_url(), "size mismatch is not a refused URL");
 }
 
 // --- decode_api_checksum tests ---

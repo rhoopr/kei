@@ -125,6 +125,35 @@ fn service_run_refuses_a_pid_file_setting_naming_the_line() {
     assert!(!tmp.path().join("data").exists());
 }
 
+#[test]
+fn service_run_refuses_repair_truncated_pointing_to_reconcile() {
+    // `--repair-truncated` is retired everywhere, so the refusal must not
+    // tell the user to run it under `kei sync` instead.
+    let tmp = TempDir::new().expect("tempdir");
+    let config = tmp.path().join("config.toml");
+    let text = "config_version = 1\n[auth]\nusername = \"service-cli@example.invalid\"\n";
+    std::fs::write(&config, text).unwrap();
+    let output = cmd()
+        .env("KEI_DATA_DIR", tmp.path().join("data"))
+        .args([
+            "service",
+            "run",
+            "--repair-truncated",
+            "--config",
+            config.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("--confirm-damage"), "{stderr}");
+    assert!(stderr.contains("reconcile --inspect-path"), "{stderr}");
+    assert!(
+        !stderr.contains("Run `kei sync --repair-truncated`"),
+        "{stderr}"
+    );
+}
+
 // ── `kei status` ────────────────────────────────────────────────────────
 
 #[test]

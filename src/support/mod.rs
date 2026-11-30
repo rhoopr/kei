@@ -244,6 +244,8 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
     let mut errno = None;
     let mut http_status = None;
     let mut sqlite_code = None;
+    // A status from the download server, classed as the sync acts on it.
+    let mut download_class = None;
     for cause in error.chain() {
         if let Some(rusqlite::Error::SqliteFailure(code, _)) =
             cause.downcast_ref::<rusqlite::Error>()
@@ -267,6 +269,7 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
                 crate::download::error::DownloadError::HttpStatus { status, .. }
                 | crate::download::error::DownloadError::Http { status, .. } => {
                     http_status = Some(*status);
+                    download_class = Some(download_http_class(download));
                 }
                 crate::download::error::DownloadError::Disk(io) => {
                     errno = io.raw_os_error();
@@ -294,7 +297,9 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
             http_status = request.status().map(|s| s.as_u16());
         }
     }
-    if matches!(http_status, Some(401 | 403 | 421)) {
+    if let Some(download) = download_class {
+        class = download;
+    } else if matches!(http_status, Some(401 | 403 | 421)) {
         class = "authentication";
     } else if matches!(http_status, Some(429 | 503)) {
         class = "rate_limited";
@@ -307,6 +312,18 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
 #[cfg(test)]
 mod tests;
 
+/// The class of a download error that carries an HTTP status. A status
+/// from the download server never means the iCloud session expired.
+fn download_http_class(error: &crate::download::error::DownloadError) -> &'static str {
+    if error.is_refused_url() {
+        "expired_url"
+    } else if error.is_rate_limited() {
+        "rate_limited"
+    } else {
+        "request_failed"
+    }
+}
+
 pub(crate) fn download_error_fields(
     operation: &'static str,
     error: &crate::download::error::DownloadError,
@@ -315,8 +332,7 @@ pub(crate) fn download_error_fields(
     match error {
         DownloadError::HttpStatus { status, .. } | DownloadError::Http { status, .. } => json!({
             "operation": operation, "http_status": status,
-            "class": if error.is_session_expired() { "authentication" } else if error.is_expired_url() { "expired_url" }
-                else if error.is_rate_limited() { "rate_limited" } else { "request_failed" },
+            "class": download_http_class(error),
         }),
         DownloadError::Disk(io) => {
             json!({"operation": operation, "class": "io", "errno": io.raw_os_error()})

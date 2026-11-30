@@ -3,8 +3,7 @@
 use crate::notifications::Notifier;
 use crate::password::{ExposeSecret, SecretString};
 use crate::sync_loop::watch::{
-    refresh_metadata_forces_one_shot, repair_truncated_forces_one_shot,
-    validate_capture_timestamp_repair,
+    refresh_metadata_forces_one_shot, validate_capture_timestamp_repair,
 };
 use crate::sync_loop::{SyncArgs, service_mode_default_interval};
 use crate::systemd::SystemdNotifier;
@@ -96,9 +95,6 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
     let _capture_timestamp_repair =
         validate_capture_timestamp_repair(capture_timestamp_repair, &config.metadata)?;
-    if repair_truncated_forces_one_shot(config.runtime.repair_truncated, service_mode)? {
-        config.watch.interval = None;
-    }
 
     // Service-mode contract: the daemon must poll. If neither CLI nor TOML
     // supplied an interval, fall through to the canonical 24h default so a

@@ -523,11 +523,39 @@ fn restore_exchanged_repair_files_blocking(
     ))
 }
 
+/// How many `.repair-backup-N` names are tried before a replacement is
+/// refused.
 #[cfg(windows)]
-fn repair_backup_path(part_path: &Path) -> PathBuf {
-    let mut name = part_path.as_os_str().to_os_string();
-    name.push(".repair-backup");
-    PathBuf::from(name)
+const REPAIR_BACKUP_NAMES: u32 = 100;
+
+/// The first free backup name beside `part_path`: `<part>.repair-backup`,
+/// then `<part>.repair-backup-1` and so on. `ReplaceFileW` overwrites an
+/// existing backup, and one left by an earlier run may hold bytes nobody
+/// checked, so a taken name is never reused; it no longer blocks every
+/// later replacement of the file either.
+#[cfg(windows)]
+fn repair_backup_path(part_path: &Path) -> std::io::Result<PathBuf> {
+    for number in 0..REPAIR_BACKUP_NAMES {
+        let mut name = part_path.as_os_str().to_os_string();
+        name.push(".repair-backup");
+        if number > 0 {
+            name.push(format!("-{number}"));
+        }
+        let candidate = PathBuf::from(name);
+        // symlink_metadata: a dangling link still takes the name.
+        match std::fs::symlink_metadata(&candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!(
+            "{REPAIR_BACKUP_NAMES} repair backups already exist beside {}",
+            part_path.display()
+        ),
+    ))
 }
 
 #[cfg(windows)]
@@ -536,14 +564,7 @@ fn exchange_repair_files_blocking(
     final_path: &Path,
     expected: ExistingFileFingerprint,
 ) -> anyhow::Result<PathBuf> {
-    let backup_path = repair_backup_path(part_path);
-    if backup_path.try_exists()? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!("repair backup already exists at {}", backup_path.display()),
-        )
-        .into());
-    }
+    let backup_path = repair_backup_path(part_path)?;
     let replace_result = replace_file_with_backup_blocking(final_path, part_path, &backup_path);
     finish_windows_repair_exchange_blocking(final_path, &backup_path, expected, replace_result)
 }

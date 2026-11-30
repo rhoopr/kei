@@ -29,7 +29,7 @@ pub(crate) use fingerprint::compute_sha256;
 pub(super) use fingerprint::fingerprint_open_file_snapshot_blocking;
 pub(super) use fingerprint::fingerprint_regular_file;
 pub(crate) use reconciliation::RecordedTemp;
-pub(super) use reconciliation::remove_recorded_temp_blocking;
+pub(super) use reconciliation::{remove_displaced_copies_blocking, remove_recorded_temp_blocking};
 
 #[cfg(test)]
 pub(crate) use publication::refuse_publication_for_tests;
@@ -53,6 +53,8 @@ pub(super) use replacement::publish_file_if_unchanged_blocking;
 pub(super) use transfer::DownloadLimits;
 pub(super) use transfer::DownloadOpts;
 pub(super) use transfer::download_file_with_mode;
+#[cfg(test)]
+pub(super) use transfer::temp_download_path;
 pub(crate) use validation::is_heif_content;
 
 // These paths remain available even when current sibling callers infer their types.

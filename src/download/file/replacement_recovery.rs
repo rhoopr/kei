@@ -15,7 +15,7 @@ use super::{
     ExistingFileFingerprint,
     replacement::{ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged},
 };
-use crate::fs_util::{ConfinedParents, ConfinedPath, FileIdentity, file_identity};
+use crate::fs_util::{ConfinedPath, ConfinedRoot, FileIdentity, file_identity};
 
 const JOURNAL_PREFIX: &str = ".kei-replace-";
 const FORMAT_VERSION: u32 = 1;
@@ -83,7 +83,7 @@ fn confined(path: &Path) -> Result<ConfinedPath> {
     Ok(ConfinedPath::open(
         Path::new("/"),
         path,
-        ConfinedParents::Existing,
+        ConfinedRoot::Exact,
     )?)
 }
 

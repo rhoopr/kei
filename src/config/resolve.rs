@@ -539,6 +539,7 @@ impl Config {
             .unwrap_or_default();
         if !directory.as_os_str().is_empty() {
             validate_download_dir(&directory)?;
+            crate::fs_util::trust_download_folder(&directory);
         }
         // Resolve bandwidth limit (CLI bytes/sec > TOML human-readable string > None).
         let bandwidth_limit: Option<u64> = if let Some(n) = overrides.bandwidth_limit {
@@ -781,7 +782,6 @@ impl Config {
                 only_print_filenames: sync.only_print_filenames,
                 refresh_metadata: sync.refresh_metadata,
                 repair_capture_timestamps: sync.repair_capture_timestamps,
-                repair_truncated: sync.repair_truncated,
             },
         })
     }
