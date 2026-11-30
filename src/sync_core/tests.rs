@@ -2498,6 +2498,7 @@ fn library_view_reads(h: &Harness) -> usize {
 }
 
 #[tokio::test]
+#[tracing_test::traced_test]
 async fn merged_duplicates_and_unpicked_burst_frames_follow_the_photos_library_view() {
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
@@ -2512,6 +2513,9 @@ async fn merged_duplicates_and_unpicked_burst_frames_follow_the_photos_library_v
     );
     assert_eq!(report.completeness.done, 2);
     assert_eq!(library_view_reads(&h), 1);
+    assert!(logs_contain(
+        "Reading the Photos library view zone=\"PrimarySync\" listed=2 counted=2"
+    ));
 
     // Nothing changed: the library view is not read again.
     let quiet = h.run().await;

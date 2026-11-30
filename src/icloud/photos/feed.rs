@@ -161,9 +161,13 @@ impl PhotoLibrary {
             .iter()
             .find(|(known, _)| *known == name)
             .with_context(|| format!("Unknown smart folder {name}"))?;
-        self.index_members(folder.list_type, folder.query_filter.as_deref())
-            .await
-            .with_context(|| format!("Could not read smart folder {name}"))
+        self.index_members(
+            folder.list_type,
+            folder.query_filter.as_deref(),
+            &mut |_| {},
+        )
+        .await
+        .with_context(|| format!("Could not read smart folder {name}"))
     }
 
     /// `CPLAsset` record names in the Photos app's library view: what iCloud's
@@ -172,10 +176,19 @@ impl PhotoLibrary {
     /// picked, which `changes/zone` still returns.
     ///
     /// Fails unless the read covers every photo the index counts, so a short
-    /// read is never taken to mean a photo is not shown.
-    pub(crate) async fn library_view_members(&self) -> anyhow::Result<HashSet<String>> {
+    /// read is never taken to mean a photo is not shown. `on_page` gets the
+    /// photos listed so far and the count after each page, since a large
+    /// library takes hundreds of requests.
+    pub(crate) async fn library_view_members(
+        &self,
+        on_page: &mut (dyn FnMut(usize, u64) + Send),
+    ) -> anyhow::Result<HashSet<String>> {
         let counted = self.index_count(LIBRARY_VIEW_COUNT).await?;
-        let members = self.index_members(LIBRARY_VIEW_LIST, None).await?;
+        let members = self
+            .index_members(LIBRARY_VIEW_LIST, None, &mut |listed| {
+                on_page(listed, counted)
+            })
+            .await?;
         let listed = u64::try_from(members.len())?;
         anyhow::ensure!(
             listed >= counted,
@@ -184,11 +197,13 @@ impl PhotoLibrary {
         Ok(members)
     }
 
-    /// Every `CPLAsset` record name an index lists, page by page.
+    /// Every `CPLAsset` record name an index lists, page by page. `on_page`
+    /// gets the number listed so far after each page.
     async fn index_members(
         &self,
         list_type: &str,
         query_filter: Option<&Value>,
+        on_page: &mut (dyn FnMut(usize) + Send),
     ) -> anyhow::Result<HashSet<String>> {
         const PAGE: u64 = 200;
         const MAX_PAGES: usize = 100_000;
@@ -234,6 +249,7 @@ impl PhotoLibrary {
             }
             anyhow::ensure!(members.len() > before, "iCloud repeated an index page");
             offset += u64::try_from(assets)?;
+            on_page(members.len());
         }
         anyhow::bail!("iCloud's index has more pages than kei reads")
     }

@@ -943,7 +943,13 @@ async fn library_view(
         );
         return Ok(None);
     }
-    match library.library_view_members().await {
+    let mut progress = progress::Progress::start();
+    let mut on_page = |listed: usize, counted: u64| {
+        if progress.due() {
+            tracing::info!(zone, listed, counted, "Reading the Photos library view");
+        }
+    };
+    match library.library_view_members(&mut on_page).await {
         Ok(view) => Ok(Some(view)),
         Err(error) if crate::icloud::photos::session::is_session_error(&error) => Err(error),
         Err(error) => {
