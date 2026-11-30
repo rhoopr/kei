@@ -38,7 +38,11 @@ The first cycle then lists every library from the start. When it plans a copy, i
 
 ### Files under an older name
 
-Earlier releases sometimes saved a photo under a different name than the one current naming produces, for example `IMG_0001.HEIC` where kei would now choose `IMG_0001-1234567.HEIC` (see [#1119](https://github.com/rhoopr/kei/issues/1119)), or `IMG_0001-<asset ID>.HEIC` for a name two photos shared ([#1146](https://github.com/rhoopr/kei/issues/1146)). If the old state recorded that file for the same photo and rendition in the same folder, v0.30 takes it over under the name it already has, whichever library the old state recorded it under. It does not download a second copy under the new name. New photos use current naming. A file in another folder, or one the old state did not record, is not taken over; kei downloads the copy to its planned path and leaves the other file alone.
+Earlier releases sometimes saved a photo under a different name than the one current naming produces, for example `IMG_0001.HEIC` where kei would now choose `IMG_0001-1234567.HEIC` (see [#1119](https://github.com/rhoopr/kei/issues/1119)), or `IMG_0001-<asset ID>.HEIC` for a name two photos shared ([#1146](https://github.com/rhoopr/kei/issues/1146)). If the old state recorded that file for the same photo and rendition in the same folder, v0.30 takes it over under the name it already has, whichever library the old state recorded it under. It does not download a second copy under the new name. New photos use current naming. A file in another folder, other than a folder for another day (below), or one the old state did not record, is not taken over; kei downloads the copy to its planned path and leaves the other file alone.
+
+### Files in a folder for another day
+
+Releases before 0.24 dated folders by the clock of the machine kei ran on, such as UTC in a container without `TZ`. Later releases date them by where the photo was taken, so a photo taken in the evening or early morning may sit in the folder for the day before or after the one v0.30 picks. If the old state recorded that file for the same photo and rendition, with the same size, v0.30 takes it over where it is ([#1220](https://github.com/rhoopr/kei/issues/1220)). It looks only in the folders your `folder_structure` gives the capture time at some UTC offset from −12:00 to +14:00, so an album copy is never taken from a date folder.
 
 ### Albums with the same name
 

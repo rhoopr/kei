@@ -6315,6 +6315,82 @@ async fn an_upgrade_takes_over_a_copy_in_a_folder_spelled_by_another_case() {
     );
 }
 
+/// A photo taken at 2023-11-15 02:00 UTC, `offset` seconds east of UTC, with
+/// a copy an earlier release saved in `folder`.
+async fn dated_copy(
+    h: &Harness,
+    index: u32,
+    offset: i64,
+    folder: &str,
+) -> (&'static str, String, PathBuf, Vec<u8>, String) {
+    let name = format!("IMG_000{index}.JPG");
+    let bytes = jpeg(&name);
+    let record = h.master(&format!("M{index}"), &name, &bytes).await;
+    let checksum = checksum_of(&record);
+    h.push(record);
+    let id = format!("A{index}");
+    h.push(with_fields(
+        asset(&id, &format!("M{index}")),
+        json!({"assetDate": {"value": 1_700_013_600_000.0_f64}, "timeZoneOffset": {"value": offset}}),
+    ));
+    let relative = format!("{folder}/{name}");
+    write_files(h, &[(&relative, bytes.clone())]);
+    (
+        "PrimarySync",
+        id,
+        h.photos().join(relative),
+        bytes,
+        checksum,
+    )
+}
+
+/// #1220: releases before 0.24 dated folders by the machine's clock. A copy
+/// they saved for the day before or after the capture date is taken over
+/// where it is, not downloaded again into the capture date's folder.
+#[tokio::test]
+async fn contract_upgrade_keeps_saved_copies_filed_under_another_day() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y/%m/%d".into());
+    // 21:00 on the 14th in New York, saved under the UTC date.
+    let evening = dated_copy(&h, 1, -5 * 3600, "2023/11/15").await;
+    // 11:00 on the 15th in Tokyo, saved on a clock west of UTC.
+    let morning = dated_copy(&h, 2, 9 * 3600, "2023/11/14").await;
+    upgrade_without_downloads(&h, &[evening, morning]).await;
+    assert_eq!(
+        row_paths(&h),
+        [
+            ("A1".to_owned(), "2023/11/15/IMG_0001.JPG".to_owned()),
+            ("A2".to_owned(), "2023/11/14/IMG_0002.JPG".to_owned()),
+        ]
+    );
+}
+
+/// #1220: no UTC offset gives a folder two days off, so a copy there is not
+/// taken over, and a file the old state did not record is never taken over.
+#[tokio::test]
+async fn an_upgrade_does_not_take_over_a_copy_beyond_any_time_zone() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y/%m/%d".into());
+    let far = dated_copy(&h, 1, -5 * 3600, "2023/11/16").await;
+    let unrecorded = dated_copy(&h, 2, -5 * 3600, "2023/11/15").await;
+    let (zone, id, path, bytes, checksum) = far;
+    upgrade_from(&h, &[(zone, &id, path, bytes, checksum)]).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 2);
+    assert_eq!(
+        row_paths(&h),
+        [
+            ("A1".to_owned(), "2023/11/14/IMG_0001.JPG".to_owned()),
+            ("A2".to_owned(), "2023/11/14/IMG_0002.JPG".to_owned()),
+        ]
+    );
+    assert_eq!(h.file("2023/11/15/IMG_0002.JPG"), Some(unrecorded.3));
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 1, "the copy two days off is left over");
+}
+
 /// #1048: two albums whose names differ only by Unicode form, which an
 /// earlier release saved in two folders, keep both folders: the download
 /// folder lists both spellings, so they are separate on this storage.

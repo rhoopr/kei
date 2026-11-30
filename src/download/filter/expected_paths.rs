@@ -202,6 +202,43 @@ impl<'a> DerivationContext<'a> {
     }
 }
 
+/// The other folders `config`'s template gives `asset` when its capture time
+/// is read at a whole-hour UTC offset from −12:00 to +14:00, besides the
+/// folder it gives it now. Releases before 0.24 dated folders by the clock of
+/// the machine kei ran on, not by where the photo was taken, so a copy they
+/// saved can be in a folder for the day before or after (#1220). Empty for an
+/// undated photo or a template without a date.
+pub(crate) fn other_day_dirs(
+    asset: &crate::icloud::photos::PhotoAsset,
+    config: &(impl PathDerivationSource + ?Sized),
+) -> Vec<PathBuf> {
+    let (Some(created), Some(local)) = (asset.created(), asset.created_local()) else {
+        return Vec::new();
+    };
+    let dir = |at: &DateTime<FixedOffset>| {
+        paths::local_download_dir(
+            config.directory(),
+            config.folder_structure(),
+            at,
+            config.album_name(),
+        )
+    };
+    let current = dir(&local);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    // A date only moves forward as the offset grows, so whole hours reach
+    // every date any offset in the range gives.
+    for hours in -12..=14 {
+        let Some(offset) = FixedOffset::east_opt(hours * 3600) else {
+            continue;
+        };
+        let other = dir(&created.with_timezone(&offset));
+        if other != current && !dirs.contains(&other) {
+            dirs.push(other);
+        }
+    }
+    dirs
+}
+
 /// Build the primary `DerivedPath` (or `None` if no primary should be
 /// emitted under this config — Skip-mode live photo, VideoOnly mode,
 /// or no usable version under `force_resolution`).
@@ -525,4 +562,75 @@ fn apply_primary_naming(
         p.naming_role = role;
     }
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::other_day_dirs;
+    use crate::config::{PathDerivationCliArgs, resolve_path_derivation_fields};
+    use crate::download::filter::PathDerivationConfig;
+    use crate::icloud::photos::PhotoAsset;
+
+    fn config(folder_structure: &str, album: Option<&str>) -> PathDerivationConfig {
+        let fields =
+            resolve_path_derivation_fields(PathDerivationCliArgs::default(), None).unwrap();
+        let mut config = PathDerivationConfig::from_path_fields(
+            Arc::from(Path::new("/photos")),
+            fields,
+            crate::config::MediaSelection::default(),
+        );
+        config.folder_structure = folder_structure.to_owned();
+        config.album_name = album.map(Arc::from);
+        config
+    }
+
+    /// 2023-11-15 02:00 UTC with `offset` seconds east of UTC.
+    fn photo(offset: Option<i64>) -> PhotoAsset {
+        let mut fields = json!({"assetDate": {"value": 1_700_013_600_000.0_f64}});
+        if let Some(offset) = offset {
+            fields["timeZoneOffset"] = json!({"value": offset});
+        }
+        PhotoAsset::new(json!({"recordName": "M1"}), json!({"fields": fields}))
+    }
+
+    fn dirs(asset: &PhotoAsset, config: &PathDerivationConfig) -> Vec<PathBuf> {
+        let mut dirs = other_day_dirs(asset, config);
+        dirs.sort();
+        dirs
+    }
+
+    #[test]
+    fn other_day_dirs_list_the_days_another_clock_gives_the_capture_time() {
+        // 21:00 on the 14th in New York; 02:00 on the 15th by UTC.
+        let evening = photo(Some(-5 * 3600));
+        assert_eq!(
+            dirs(&evening, &config("%Y/%m/%d", None)),
+            [PathBuf::from("/photos/2023/11/15")]
+        );
+        // 11:00 on the 15th in Tokyo: −12:00 gives the 14th.
+        let morning = photo(Some(9 * 3600));
+        assert_eq!(
+            dirs(&morning, &config("%Y/%m/%d", None)),
+            [PathBuf::from("/photos/2023/11/14")]
+        );
+        // The album stays; only the date changes.
+        assert_eq!(
+            dirs(&evening, &config("{album}/%Y/%m/%d", Some("Trip"))),
+            [PathBuf::from("/photos/Trip/2023/11/15")]
+        );
+        // The month is the same at every offset.
+        assert!(dirs(&evening, &config("%Y/%m", None)).is_empty());
+        assert!(dirs(&evening, &config("none", None)).is_empty());
+    }
+
+    #[test]
+    fn other_day_dirs_are_empty_for_an_undated_photo() {
+        let undated = PhotoAsset::new(json!({"recordName": "M1"}), json!({"fields": {}}));
+        assert!(dirs(&undated, &config("%Y/%m/%d", None)).is_empty());
+    }
 }
