@@ -101,9 +101,15 @@ fresh_session resume-session
 
 # Kill as soon as downloads start, so a copy is likely mid-transfer. Even
 # if every file completes before the kill, the resume pass validates
-# idempotency.
+# idempotency. kei runs as the direct background job, so $! is kei itself;
+# backgrounding the kei_sync function would make $! a bash subshell, and
+# killing that leaves kei running beside the resume.
 SYNC_LOG="$DIR2.log"
-KEI_SYNC_DOWNLOAD_TOML=$'threads = 1\n' kei_sync "$DIR2" >"$SYNC_LOG" 2>&1 &
+RESUME_CONFIG="$(KEI_SYNC_DOWNLOAD_TOML=$'threads = 1\n' kei_write_sync_config "$COOKIES" "$DIR2")"
+KEI_DATA_DIR="$COOKIES" "$KEI" sync \
+    --config "$RESUME_CONFIG" \
+    --no-progress-bar \
+    --log-level info >"$SYNC_LOG" 2>&1 &
 SYNC_PID=$!
 for _ in $(seq 1 1200); do
     grep -q "Saving owed copies" "$SYNC_LOG" && break
@@ -113,18 +119,27 @@ done
 grep -q "Saving owed copies" "$SYNC_LOG"
 kei_check "downloads started before the interrupt"
 sleep 1
-kill -9 $SYNC_PID 2>/dev/null
-wait $SYNC_PID 2>/dev/null
+kill -9 "$SYNC_PID" 2>/dev/null
+wait "$SYNC_PID" 2>/dev/null
 rm -f "$SYNC_LOG"
-kei_clear_stale_lock
+! kill -0 "$SYNC_PID" 2>/dev/null
+kei_check "the interrupted kei is gone"
+# The killed kei leaves its lock file behind, but the kernel released the
+# lock with the process, so the resume must start without removing it.
 
 PART_COUNT=$(find "$DIR2" -name "*.kei-tmp" | wc -l | tr -d ' ')
 FILE_COUNT=$(find "$DIR2" -type f ! -name "*.kei-tmp" | wc -l | tr -d ' ')
 echo "  After interrupt: $FILE_COUNT complete, $PART_COUNT .kei-tmp files"
 
 OUT=$(KEI_SYNC_DOWNLOAD_TOML=$'threads = 1\n' kei_sync "$DIR2")
-kei_check "resume sync exit status" "$?"
+RESUME_EC=$?
 echo "$OUT" | grep -E "Library synced|Saved copies"
+if [ "$RESUME_EC" -ne 0 ]; then
+    # Show why, so a failure can be diagnosed from the phase log.
+    echo "$OUT" | grep -E " (WARN|ERROR) " | tail -20
+    kei_db_query "SELECT state, attempts, last_error FROM files WHERE wanted = 1 AND state != 'done'"
+fi
+kei_check "resume sync exit status ($RESUME_EC)" "$RESUME_EC"
 
 FINAL_FILES=$(find "$DIR2" -type f ! -name "*.kei-tmp" | wc -l | tr -d ' ')
 FINAL_PARTS=$(find "$DIR2" -name "*.kei-tmp" | wc -l | tr -d ' ')
