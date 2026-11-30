@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.30.0-beta.5] - 2026-11-30
+
+Read the [v0.30 upgrade checklist](docs/upgrade.md) before opening an existing backup with this beta. It reads only `config_version = 2`, so a config from an earlier v0.30 beta is refused until you [move it](docs/upgrade.md#coming-from-a-v030-beta), and it moves the state file to schema 7, which earlier betas refuse to open.
 
 ### Added
 
