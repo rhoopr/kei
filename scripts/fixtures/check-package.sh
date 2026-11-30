@@ -17,9 +17,17 @@ done
 
 # Repackaging can retain trailing bytes from an older, larger archive.
 # Generate the source archive in fresh scratch space, retaining build caches.
-cargo package --target-dir "$work/package-target" --allow-dirty --no-verify --offline
+# A packaged manifest drops [patch], so resolving a lockfile for it would
+# need the crates.io xmp_toolkit, which an offline fetch of the patched
+# workspace never downloads. Package without a lockfile, then give the
+# extraction the workspace's lockfile and patch so it builds offline with
+# the dependencies the release build uses.
+cargo package --target-dir "$work/package-target" --allow-dirty --no-verify --offline --exclude-lockfile
 tar -xzf "$work/package-target/package/kei-$version.crate" -C "$work"
 cd "$work/kei-$version"
+cp "$repo_root/Cargo.lock" Cargo.lock
+awk '/^\[patch\.crates-io\]/ { patch = 1; print ""; print; next } /^\[/ { patch = 0 } patch' \
+    "$repo_root/Cargo.toml" >>Cargo.toml
 export CARGO_TARGET_DIR="$target_dir/fixture-package"
 # Retain dependency builds, but rebuild kei with this extraction's absolute
 # CARGO_MANIFEST_DIR instead of reusing a test binary from a removed directory.
