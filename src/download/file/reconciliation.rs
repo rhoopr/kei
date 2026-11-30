@@ -38,8 +38,9 @@ pub(crate) fn remove_recorded_temp_blocking(
 // displaced to a staging path for `path` is removed only while it holds
 // `recorded`, the bytes the copy's row recorded before the replacement.
 // Each file is removed only if it is still the one whose bytes were just
-// checked; links, folders and files with other bytes stay. Returns how many
-// were removed.
+// checked; links, folders and files with other bytes stay. A file that
+// cannot be checked or removed is logged and stays, and the others are
+// still tried. Returns how many were removed.
 pub(crate) fn remove_displaced_copies_blocking(
     path: &Path,
     suffix: &str,
@@ -47,14 +48,20 @@ pub(crate) fn remove_displaced_copies_blocking(
 ) -> anyhow::Result<usize> {
     let mut removed = 0;
     for candidate in super::staging::displaced_candidates(path, suffix)? {
-        match remove_checked(&candidate, |actual| actual.sha256 == recorded, None)? {
-            RecordedTemp::Removed => {
+        match remove_checked(&candidate, |actual| actual.sha256 == recorded, None) {
+            Ok(RecordedTemp::Removed) => {
                 tracing::info!(target: "kei::download::file",
                     path = %candidate.display(),
                     "Removed the old copy an interrupted replacement left");
                 removed += 1;
             }
-            RecordedTemp::Missing | RecordedTemp::Kept(_) => {}
+            Ok(RecordedTemp::Missing | RecordedTemp::Kept(_)) => {}
+            Err(error) => {
+                tracing::warn!(target: "kei::download::file",
+                    path = %candidate.display(),
+                    error = %format!("{error:#}"),
+                    "Could not check a file an interrupted replacement may have left; it stays");
+            }
         }
     }
     Ok(removed)
@@ -250,5 +257,31 @@ mod tests {
             remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
             0
         );
+    }
+
+    /// A copy at the top of a download folder that is itself a link: the
+    /// copy's own folder is the link, and its displaced copy still goes.
+    #[cfg(unix)]
+    #[test]
+    fn contract_temp_file_delete_requires_durable_ownership_works_in_a_linked_download_folder() {
+        let base = tempfile::tempdir().unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let photos = base.path().join("photos");
+        std::os::unix::fs::symlink(&real, &photos).unwrap();
+        crate::fs_util::trust_download_folder(&photos);
+        let copy = photos.join("IMG_0001.JPG");
+        std::fs::write(&copy, b"new version").unwrap();
+        let displaced =
+            crate::download::file::staging::staging_path(&copy, b"v2", ".kei-part").unwrap();
+        std::fs::write(&displaced, b"old version").unwrap();
+
+        let recorded: [u8; 32] = Sha256::digest(b"old version").into();
+        assert_eq!(
+            remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
+            1
+        );
+        assert!(!displaced.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"new version");
     }
 }

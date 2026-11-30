@@ -23,6 +23,7 @@ fn displaced_candidates_are_the_staging_files_and_backups_of_one_destination() {
         other,
         staging_path(&copy, b"v1", ".other").unwrap(),
         name(&v2, ".repair-backup-3x"),
+        name(&v2, ".repair-backup-"),
         copy.clone(),
     ];
     for path in &unrelated {

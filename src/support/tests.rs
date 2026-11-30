@@ -509,6 +509,40 @@ fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
         assert_eq!(fields["class"], "expired_url", "{status}");
         assert_eq!(fields["http_status"], status, "{status}");
     }
+    // An error while reading the body keeps its status but is a failed
+    // request in both classifications, never an authentication failure.
+    for status in [200u16, 0] {
+        let read_failed = || DownloadError::Http {
+            source: Box::new(std::io::Error::other("connection reset")),
+            path: "x".into(),
+            status,
+            content_length: None,
+            bytes_written: 0,
+        };
+        assert_eq!(
+            super::download_error_fields("download", &read_failed())["class"],
+            "request_failed"
+        );
+        let error = anyhow::Error::new(read_failed());
+        assert_eq!(
+            super::classify_support_error("download", &error)["class"],
+            "request_failed"
+        );
+    }
+    for status in [401u16, 403] {
+        let error = anyhow::Error::new(DownloadError::Http {
+            source: Box::new(std::io::Error::other("connection reset")),
+            path: "x".into(),
+            status,
+            content_length: None,
+            bytes_written: 0,
+        });
+        assert_eq!(
+            super::classify_support_error("download", &error)["class"],
+            "request_failed",
+            "{status}"
+        );
+    }
     // A CloudKit 401 is still an authentication failure.
     let session =
         anyhow::Error::new(crate::icloud::error::ICloudError::SessionExpired { status: 401 });

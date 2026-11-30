@@ -94,7 +94,7 @@ kei does not check read-only flags or link counts on saved copies. Replacing a c
 
 The download folder itself can be a symlink, for example to a folder on another disk. kei follows it. On Windows the download folder and the folders above it must not be symlinks or junctions.
 
-Folders inside the download folder must be real folders. kei never creates a folder or saves a copy through a symlink or junction there, so no copy lands outside the download folder. A copy whose year or album folder is a link fails with a message naming the link, and is retried each cycle. Replace the link with a real folder, or point `[download].directory` at the other disk, and the next cycle saves it.
+Folders inside the download folder must be real folders. kei never creates a folder or saves a copy through a symlink or junction there, so no copy lands outside the download folder. A copy whose year or album folder is a link fails with a message naming the link. Like any failed copy it is retried on each of the next three cycles, then after an hour, doubling to at most once a day. Replace the link with a real folder, or point `[download].directory` at the other disk, and the copy is saved at its next retry; `kei status --failed` lists the copies still waiting.
 
 | Tier | What holds |
 |------|------------|

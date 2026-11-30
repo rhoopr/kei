@@ -265,10 +265,57 @@ pub(crate) struct ConfinedPath {
     parent_identity: FileIdentity,
 }
 
+/// Download folders this process saves copies into.
+fn download_folders() -> &'static std::sync::Mutex<Vec<PathBuf>> {
+    static FOLDERS: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> =
+        std::sync::OnceLock::new();
+    FOLDERS.get_or_init(std::sync::Mutex::default)
+}
+
+/// Record `folder` as a download folder. From then on every
+/// [`ConfinedPath`] below it is opened from it, as with
+/// [`ConfinedRoot::Trusted`]: `folder` may be a link, and every folder
+/// between it and the file must be a real folder. A path that is not valid
+/// for confinement is ignored.
+pub(crate) fn trust_download_folder(folder: &Path) {
+    let Ok(folder) = absolute_confined_path(folder) else {
+        return;
+    };
+    let mut folders = download_folders()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !folders.contains(&folder) {
+        folders.push(folder);
+    }
+}
+
+/// The deepest download folder above `path`, if any.
+fn download_folder_above(path: &Path) -> Option<PathBuf> {
+    download_folders()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|folder| path.starts_with(folder) && path != folder.as_path())
+        .max_by_key(|folder| folder.components().count())
+        .cloned()
+}
+
 impl ConfinedPath {
+    /// Open `path` below `root`. When `path` is below a
+    /// [download folder](trust_download_folder), it is opened from that
+    /// folder instead, so no folder inside the download folder is followed
+    /// when it is a link, even above `root`, and the download folder itself
+    /// may be one.
     pub(crate) fn open(root: &Path, path: &Path, root_mode: ConfinedRoot) -> std::io::Result<Self> {
         let root = absolute_confined_path(root)?;
         let path = absolute_confined_path(path)?;
+        // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+        // Every confined read, write and removal below the download folder
+        // starts there, wherever its caller rooted it.
+        let (root, root_mode) = match download_folder_above(&path) {
+            Some(folder) if path.starts_with(&root) => (folder, ConfinedRoot::Trusted),
+            _ => (root, root_mode),
+        };
         let relative = path.strip_prefix(&root).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1609,6 +1656,40 @@ mod tests {
             }
         }
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    /// Below a recorded download folder every confined open starts there:
+    /// a copy's own folder may then be the linked download folder, and a
+    /// linked folder above the caller's root is refused.
+    #[cfg(unix)]
+    #[test]
+    fn confined_paths_below_a_download_folder_start_from_it() {
+        use std::os::unix::fs::symlink;
+
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("Trip")).unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let photos = base.path().join("photos");
+        symlink(&real, &photos).unwrap();
+        symlink(outside.path(), real.join("Albums")).unwrap();
+        std::fs::write(real.join("IMG.JPG"), b"copy").unwrap();
+        std::fs::write(outside.path().join("Trip/IMG.JPG"), b"outside").unwrap();
+        let copy = photos.join("IMG.JPG");
+        let linked = photos.join("Albums/Trip/IMG.JPG");
+
+        // Before the folder is recorded, its link refuses a copy in it.
+        assert!(ConfinedPath::open(&photos, &copy, ConfinedRoot::Exact).is_err());
+        trust_download_folder(&photos);
+        for root in [photos.clone(), PathBuf::from("/")] {
+            let confined = ConfinedPath::open(&root, &copy, ConfinedRoot::Exact).unwrap();
+            assert!(confined.open_regular().is_ok(), "{}", root.display());
+        }
+        // Rooted below the linked folder, the link is still refused.
+        let trip = photos.join("Albums/Trip");
+        assert!(ConfinedPath::open(&trip, &linked, ConfinedRoot::Exact).is_err());
+        assert!(ConfinedPath::open(Path::new("/"), &linked, ConfinedRoot::Exact).is_err());
     }
 
     /// A download folder that is itself a link is followed only when the

@@ -52,10 +52,12 @@ impl HealthStatus {
             }
         };
         let path = dir.join("health.json");
-        let temp = dir.join(format!(".kei-health-{}.tmp", std::process::id()));
         let written = tokio::task::spawn_blocking({
-            let path = path.clone();
-            move || install(&temp, &path, json.as_bytes())
+            let (dir, path) = (dir.to_path_buf(), path.clone());
+            move || {
+                remove_stale_temps(&dir);
+                install(&temp_name(&dir), &path, json.as_bytes())
+            }
         })
         .await
         .map_err(std::io::Error::other)
@@ -66,11 +68,68 @@ impl HealthStatus {
     }
 }
 
-/// Write `bytes` to `temp` and install it at `path` in one rename. A
-/// temporary file that could not be installed is removed.
+const TEMP_PREFIX: &str = ".kei-health-";
+const TEMP_SUFFIX: &str = ".tmp";
+/// A temporary file this old was left by a writer that stopped before
+/// renaming it; no writer takes this long.
+const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// A temporary name no other writer uses: two processes can share the data
+/// directory, and two containers can both be pid 1.
+fn temp_name(dir: &Path) -> std::path::PathBuf {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(
+        "{TEMP_PREFIX}{}-{nanos}-{sequence}{TEMP_SUFFIX}",
+        std::process::id()
+    ))
+}
+
+/// Remove temporary files that writers killed before their rename left.
+/// Only files older than [`STALE_TEMP`] go, so another process's write in
+/// progress is not touched.
+fn remove_stale_temps(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !(name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX)) {
+            continue;
+        }
+        // symlink_metadata: a link is judged, and removed, as itself.
+        let stale = std::fs::symlink_metadata(entry.path())
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_TEMP);
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Write `bytes` to the new file `temp` and install it at `path` in one
+/// rename. `temp` is created new, so nothing already at its name, a link
+/// included, is written through. A temporary file that could not be
+/// installed is removed.
 fn install(temp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let result =
-        std::fs::write(temp, bytes).and_then(|()| crate::fs_util::atomic_install(temp, path));
+    use std::io::Write;
+
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+        .and_then(|mut file| file.write_all(bytes));
+    let result = match written {
+        // Nothing was created when the name was taken; leave what is there.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error),
+        written => written.and_then(|()| crate::fs_util::atomic_install(temp, path)),
+    };
     if result.is_err() {
         let _ = std::fs::remove_file(temp);
     }
@@ -166,6 +225,30 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, ["health.json"], "{names:?}");
+    }
+
+    /// A temporary file a killed writer left is removed once it is old; a
+    /// recent one, maybe another process's write in progress, stays.
+    #[tokio::test]
+    async fn write_removes_only_stale_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join(".kei-health-1-0-0.tmp");
+        let recent = dir.path().join(".kei-health-2-0-0.tmp");
+        std::fs::write(&stale, b"{").unwrap();
+        std::fs::write(&recent, b"{").unwrap();
+        let old = std::time::SystemTime::now() - 2 * STALE_TEMP;
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        HealthStatus::new().write(dir.path()).await;
+
+        assert!(!stale.exists());
+        assert!(recent.exists());
+        assert!(dir.path().join("health.json").is_file());
     }
 
     #[tokio::test]

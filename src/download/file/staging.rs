@@ -75,7 +75,9 @@ pub(super) fn displaced_candidates(path: &Path, suffix: &str) -> anyhow::Result<
         let staged = rest.ends_with(suffix)
             || rest.ends_with(&backup)
             || rest.rsplit_once('-').is_some_and(|(head, number)| {
-                head.ends_with(&backup) && number.bytes().all(|b| b.is_ascii_digit())
+                head.ends_with(&backup)
+                    && !number.is_empty()
+                    && number.bytes().all(|b| b.is_ascii_digit())
             });
         if staged {
             found.push(parent.join(name));
