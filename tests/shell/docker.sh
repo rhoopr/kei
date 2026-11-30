@@ -50,6 +50,26 @@ kei_copy_session_without_state "$DOCKER_CONFIG"
 # Start from the listed catalog so the container reads only recent changes.
 kei_seed_listed_state "$DOCKER_CONFIG" || exit 1
 
+# Lists every entry below the download folder with its size and modification
+# time, so a check can show a run left the folder exactly as it was.
+photos_snapshot() {
+    python3 - "$DOCKER_PHOTOS" <<'PY'
+import os
+import sys
+
+root = sys.argv[1]
+for parent, dirs, files in os.walk(root):
+    dirs.sort()
+    for name in sorted(dirs + files):
+        path = os.path.join(parent, name)
+        info = os.lstat(path)
+        if os.path.isdir(path):
+            print(os.path.relpath(path, root), "dir")
+        else:
+            print(os.path.relpath(path, root), info.st_size, info.st_mtime_ns)
+PY
+}
+
 sync_config="$(kei_write_sync_config "$DOCKER_CONFIG" "/photos")"
 cp "$sync_config" "$DOCKER_CONFIG/config.toml"
 {
@@ -137,22 +157,26 @@ kei_check "re-sync downloads 0 files"
 
 echo ""
 echo "--- 7. Dry run ---"
-DRY_PHOTOS=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-dry-XXXXX")
-docker run --rm \
+# The state records the copies test 1 saved in this folder, so the dry run
+# must see it; an empty folder in its place looks unmounted and stops the run.
+DRY_BEFORE=$(photos_snapshot)
+DRY_OUT=$(docker run --rm \
     -e ICLOUD_USERNAME="$ICLOUD_USERNAME" \
     -e ICLOUD_PASSWORD \
     -e KEI_DATA_DIR=/config \
     -v "$DOCKER_CONFIG:/config" \
-    -v "$DRY_PHOTOS:/photos" \
+    -v "$DOCKER_PHOTOS:/photos" \
     "$IMAGE" sync \
     --config /config/config.toml \
     --no-progress-bar \
     --dry-run \
-    2>&1
-DRY_COUNT=$(find "$DRY_PHOTOS" -type f 2>/dev/null | wc -l | tr -d ' ')
-[ "$DRY_COUNT" -eq 0 ]
-kei_check "dry run writes 0 files (got $DRY_COUNT)"
-rm -rf "$DRY_PHOTOS"
+    2>&1)
+DRY_EC=$?
+echo "$DRY_OUT" | tail -10
+[ "$DRY_EC" -eq 0 ] && grep -q "Dry run: no files or state were changed" <<<"$DRY_OUT"
+kei_check "dry run exits 0 and reports no changes (exit $DRY_EC)"
+[ "$(photos_snapshot)" = "$DRY_BEFORE" ]
+kei_check "dry run leaves the download folder unchanged"
 
 echo ""
 echo "--- 8. Password backend in container ---"
@@ -177,14 +201,13 @@ kei_check "list-albums shows library output"
 
 echo ""
 echo "--- 10. Watch mode cycles + graceful SIGTERM ---"
-WATCH_PHOTOS=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-watch-XXXXX")
 WATCH_NAME="kei-docker-watch-$$"
 docker run -d --name "$WATCH_NAME" \
     -e ICLOUD_USERNAME="$ICLOUD_USERNAME" \
     -e ICLOUD_PASSWORD \
     -e KEI_DATA_DIR=/config \
     -v "$DOCKER_CONFIG:/config" \
-    -v "$WATCH_PHOTOS:/photos" \
+    -v "$DOCKER_PHOTOS:/photos" \
     "$IMAGE" sync \
     --config /config/watch-config.toml \
     --no-progress-bar \
@@ -204,9 +227,11 @@ kei_check "watch drove >= 2 cycles (got $CYCLES)"
 # 0 = normal, 130 = SIGINT, 143 = SIGTERM after handler.
 case "$EXIT_CODE" in 0 | 130 | 143) true ;; *) false ;; esac
 kei_check "container exited cleanly on SIGTERM (exit $EXIT_CODE)"
-docker run --rm -v "$WATCH_PHOTOS:/p" "$IMAGE" \
-    chown -R "$(id -u):$(id -g)" /p >/dev/null 2>&1 || true
-rm -rf "$WATCH_PHOTOS" >/dev/null 2>&1 || true
+# A cycle that stops, such as on a folder that looks unmounted, still waits
+# for the next one, so the cycle count alone does not show the cycles worked.
+WATCH_CF=$(python3 -c "import json; print(json.load(open('$DOCKER_CONFIG/health.json')).get('consecutive_failures', -1))" 2>/dev/null)
+[ "$WATCH_CF" = "0" ]
+kei_check "watch cycles succeeded (consecutive_failures $WATCH_CF)"
 
 echo ""
 echo "--- 11. HEALTHCHECK probe ---"
@@ -235,12 +260,11 @@ echo "--- 12. Password-file (Docker secrets style) ---"
 SECRETS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-secrets-XXXXX")
 printf '%s' "$ICLOUD_PASSWORD" >"$SECRETS_DIR/icloud_password"
 chmod 400 "$SECRETS_DIR/icloud_password"
-PWFILE_PHOTOS=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-pwfile-XXXXX")
 PWFILE_OUT=$(docker run --rm \
     -e ICLOUD_USERNAME="$ICLOUD_USERNAME" \
     -e KEI_DATA_DIR=/config \
     -v "$DOCKER_CONFIG:/config" \
-    -v "$PWFILE_PHOTOS:/photos" \
+    -v "$DOCKER_PHOTOS:/photos" \
     -v "$SECRETS_DIR:/run/secrets:ro" \
     "$IMAGE" sync \
     --config /config/config.toml \
@@ -248,10 +272,11 @@ PWFILE_OUT=$(docker run --rm \
     --no-progress-bar \
     --dry-run \
     2>&1)
+PWFILE_EC=$?
 echo "$PWFILE_OUT" | tail -10
-echo "$PWFILE_OUT" | grep -q "Dry run: no files or state were changed"
-kei_check "password-file auth works in container"
-rm -rf "$SECRETS_DIR" "$PWFILE_PHOTOS"
+[ "$PWFILE_EC" -eq 0 ] && grep -q "Dry run: no files or state were changed" <<<"$PWFILE_OUT"
+kei_check "password-file auth works in container (exit $PWFILE_EC)"
+rm -rf "$SECRETS_DIR"
 
 echo ""
 echo "--- 13. kei status --downloaded inside container ---"
