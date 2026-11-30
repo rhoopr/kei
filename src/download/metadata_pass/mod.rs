@@ -56,7 +56,7 @@ impl Settings {
 
     /// Changes here make every saved copy's metadata worth checking again.
     ///
-    /// Output that the v1 switches describe keeps the fingerprint those
+    /// Output that the pre-v0.30 switches describe keeps the fingerprint those
     /// switches gave, so moving between the switches and the lists that
     /// write the same output does not re-check every copy.
     pub(crate) fn fingerprint(&self) -> String {
@@ -736,7 +736,7 @@ mod tests {
             Settings::from_config(&rating, CaptureTimestampRepair::Preserve, ".part").unwrap();
         assert!(settings.embed.contains(MetadataFlags::RATING));
         assert!(!settings.writes_sidecar());
-        // In a config_version = 1 file, album names alone enrich a writer;
+        // With the pre-v0.30 switches, album names alone enrich a writer;
         // they do not enable one.
         let albums =
             crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {

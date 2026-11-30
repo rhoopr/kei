@@ -138,7 +138,7 @@ exclude = ["live-photo-videos"]
 Medium and thumbnail previews are not imported as originals. Missing selected
 renditions can be downloaded by a later sync. Existing kei configurations need
 the [rendition-policy migration](rendition-policy-migration.md), including the
-top-level `config_version = 1` marker. See
+top-level `config_version = 2` marker. See
 [example.config.toml](../example.config.toml) for supported settings.
 
 You can try a smaller import with `--recent 100`. Import accepts a count, not a date window. Sync uses fixed capture-date bounds; rolling windows such as `--recent 30d` are no longer supported.

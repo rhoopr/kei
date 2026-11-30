@@ -106,7 +106,7 @@ fn seed(root: &Path, username: &'static str, label: &'static str, server: &str) 
     let password = root.join(format!("{label}-empty-password"));
     std::fs::write(&password, "").unwrap();
     let config = root.join(format!("{label}.toml"));
-    std::fs::write(&config,format!("config_version=1\n[auth]\nusername={}\npassword_file={}\n[download]\ndirectory={}\n[ui]\nfriendly=false\nprogress_bar=false\n",
+    std::fs::write(&config,format!("config_version=2\n[auth]\nusername={}\npassword_file={}\n[download]\ndirectory={}\n[ui]\nfriendly=false\nprogress_bar=false\n",
         crate::common::toml_string(username),crate::common::toml_string(password.to_str().unwrap()),crate::common::toml_string(media_dir.to_str().unwrap()))).unwrap();
     Account {
         username,
@@ -183,10 +183,7 @@ async fn rendition_migration_refuses_before_provider_or_state_writes() {
         .join("\n");
     let state_bytes = std::fs::read(&account.path).unwrap();
     let media_bytes = std::fs::read(&account.media).unwrap();
-    let mut configs = vec![
-        unversioned.clone(),
-        format!("config_version=0\n{unversioned}"),
-    ];
+    let mut configs = vec![unversioned.clone()];
     for (section, key, value) in [
         ("photos", "resolution", "'original'"),
         ("photos", "resolution", "'none'"),
@@ -199,7 +196,7 @@ async fn rendition_migration_refuses_before_provider_or_state_writes() {
         ("filters", "media", "['photos']"),
     ] {
         configs.push(format!(
-            "config_version=1\n{unversioned}\n[{section}]\n{key}={value}\n"
+            "config_version=2\n{unversioned}\n[{section}]\n{key}={value}\n"
         ));
     }
     for config in configs {
@@ -212,7 +209,7 @@ async fn rendition_migration_refuses_before_provider_or_state_writes() {
             let output = command(root, &account, &args);
             assert!(!output.status.success(), "{args:?}");
             let error = String::from_utf8_lossy(&output.stderr);
-            assert!(error.contains("config_version = 1"), "{args:?}: {error}");
+            assert!(error.contains("config_version = 2"), "{args:?}: {error}");
             assert!(error.contains("full-resolution"), "{args:?}: {error}");
             assert_eq!(std::fs::read(&account.config).unwrap(), config.as_bytes());
             assert_eq!(std::fs::read(&account.path).unwrap(), state_bytes);

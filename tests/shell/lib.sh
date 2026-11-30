@@ -149,7 +149,7 @@ kei_preflight_selection() (
         kei_copy_session_without_state "$listed"
         config="$listed/listing.toml"
         {
-            echo "config_version = 1"
+            echo "config_version = 2"
             echo "[download]"
             printf 'directory = %s\n' "$(kei_toml_string "$listed/media")"
             echo "[filters]"
@@ -229,7 +229,7 @@ kei_write_sync_config() {
     local config="$data_dir/.kei-shell-sync-$$.toml"
     mkdir -p "$data_dir"
     {
-        echo "config_version = 1"
+        echo "config_version = 2"
         echo "[download]"
         printf 'directory = %s\n' "$(kei_toml_string "$download_dir")"
         kei_append_toml_fragment "$download_extra"

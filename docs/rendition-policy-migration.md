@@ -17,13 +17,18 @@ old defaults were false.
    independent exclusions are `photos`, `videos`, `live-photo-stills` and
    `live-photo-videos`. An empty list includes all four components. Leave at
    least one component included.
-3. Add `config_version = 1` at the top of the file, before any section heading.
+3. Replace the `[metadata]` switches (`set_exif_*`, `embed_xmp`, `xmp_sidecar`,
+   `include_albums`, `include_people`) with the `embed` and `sidecar` lists.
+   kei's refusal prints the lines that write the same output; see
+   [configs from before v0.30](metadata.md#configs-from-before-v030).
+4. Add `config_version = 2` at the top of the file, before any section heading.
+   This is the only version v0.30 reads.
 
 For example, to retain ordinary photos and both Live Photo components while
 excluding ordinary videos:
 
 ```toml
-config_version = 1
+config_version = 2
 
 [filters]
 exclude = ["videos"]

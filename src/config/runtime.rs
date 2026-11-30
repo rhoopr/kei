@@ -454,8 +454,6 @@ pub use super::metadata::MetadataConfig;
 #[derive(Debug)]
 pub struct RuntimeConfig {
     pub(crate) config_path: Option<PathBuf>,
-    /// The file's `config_version`; `config show` writes the same one back.
-    pub(crate) config_version: u32,
     pub dry_run: bool,
     pub only_print_filenames: bool,
     pub refresh_metadata: bool,

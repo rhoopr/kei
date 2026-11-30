@@ -496,7 +496,7 @@ fn reset_state_keeps_a_previous_state_it_cannot_read() {
         .join(format!("{}.db", sanitize_username(username)));
     let before = std::fs::read(&db_path).unwrap();
     let config = dir.path().with_extension("no-directory.toml");
-    std::fs::write(&config, "config_version = 1\n").unwrap();
+    std::fs::write(&config, "config_version = 2\n").unwrap();
 
     clean_cmd()
         .env("ICLOUD_USERNAME", username)

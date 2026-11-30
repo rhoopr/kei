@@ -1,10 +1,11 @@
 //! Metadata output settings: which fields go into the media file and which
 //! into the `.xmp` sidecar.
 //!
-//! `config_version = 2` names them as two lists, `[metadata].embed` and
-//! `[metadata].sidecar`. `config_version = 1` files keep the nine switches
-//! they were written with; [`MetadataConfig::from_switches`] translates them
-//! to the same output they produce today.
+//! A config names them as two lists, `[metadata].embed` and
+//! `[metadata].sidecar`. Configs from before v0.30 used nine switches;
+//! [`MetadataConfig::from_switches`] translates them to the lists that write
+//! the same output, so a refusal can print those lines and the settings
+//! fingerprint of an upgraded config stays the same.
 
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +91,7 @@ impl MetadataField {
 }
 
 impl MetadataFields {
-    /// What a `config_version = 1` sidecar carried: every field iCloud
+    /// What a sidecar carried with the pre-v0.30 switches: every field iCloud
     /// supplies except orientation and the optional groupings.
     pub const LEGACY_SIDECAR: Self = Self::CAPTURE_DATE
         .union(Self::RATING)
@@ -131,7 +132,7 @@ pub struct MetadataConfig {
     pub sidecar: MetadataFields,
 }
 
-/// The nine `config_version = 1` switches, `false` when omitted.
+/// The nine pre-v0.30 `[metadata]` switches, `false` when omitted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MetadataSwitches {
     pub set_exif_datetime: bool,
@@ -146,7 +147,7 @@ pub(crate) struct MetadataSwitches {
 }
 
 impl MetadataConfig {
-    /// The output a `config_version = 1` file writes with these switches.
+    /// The output a pre-v0.30 config wrote with these switches.
     ///
     /// The `set_exif_*` switches and `embed_xmp` choose embedded fields;
     /// album names and people join embedded output only with `embed_xmp`.
@@ -214,7 +215,7 @@ impl MetadataConfig {
         Ok(())
     }
 
-    /// The v1 switches that describe this output, for report and support
+    /// The pre-v0.30 switches that describe this output, for report and support
     /// fields that keep their existing names. Exact for output translated
     /// from switches.
     pub(crate) fn switches(self) -> MetadataSwitches {
@@ -234,8 +235,8 @@ impl MetadataConfig {
         }
     }
 
-    /// Whether these lists are exactly what some set of v1 switches writes,
-    /// so `config show` can write a `config_version = 1` file back.
+    /// Whether these lists are exactly what some set of pre-v0.30 switches
+    /// wrote, so the settings fingerprint can stay the one those switches gave.
     pub(crate) fn has_switch_form(self) -> bool {
         Self::from_switches(self.switches()) == self
     }
