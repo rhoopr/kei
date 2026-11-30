@@ -273,13 +273,12 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
         let actual_type = tiff_u16(self.endian, [entry[2], entry[3]]);
         let actual_count = tiff_u32(self.endian, [entry[4], entry[5], entry[6], entry[7]]);
         if actual_type != expected_type || actual_count != expected_count {
-            tracing::warn!(target: "kei::download::metadata",
-                tag = tag_name,
+            warn_unexpected_gps_entry(
+                tag_name,
                 expected_type,
                 actual_type,
                 expected_count,
                 actual_count,
-                "Source EXIF GPS tag has an unexpected type or count"
             );
             return Ok(None);
         }
@@ -299,6 +298,63 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
         }
         Ok(Some(value))
     }
+
+    /// Reads GPSDateStamp, an ASCII `YYYY:MM:DD` with a terminating NUL
+    /// (count 11). Some writers add NUL padding after it, so a larger count is
+    /// accepted when every byte past the first 11 is NUL. The count is capped
+    /// so a corrupt entry cannot make the reader scan the media payload.
+    fn gps_date_stamp(&mut self, entry: &[u8; 12]) -> Result<Option<String>, TiffGpsError> {
+        let actual_type = tiff_u16(self.endian, [entry[2], entry[3]]);
+        let actual_count = tiff_u32(self.endian, [entry[4], entry[5], entry[6], entry[7]]);
+        let count = usize::try_from(actual_count)
+            .ok()
+            .filter(|count| (GPS_DATE_STAMP_COUNT..=GPS_DATE_STAMP_MAX_COUNT).contains(count));
+        let Some(count) = count.filter(|_| actual_type == 2) else {
+            warn_unexpected_gps_entry("GPSDateStamp", 2, actual_type, 11, actual_count);
+            return Ok(None);
+        };
+        let mut buffer = [0_u8; GPS_DATE_STAMP_MAX_COUNT];
+        let value = buffer.get_mut(..count).ok_or(TiffGpsError::Malformed)?;
+        let offset = u64::from(tiff_u32(
+            self.endian,
+            [entry[8], entry[9], entry[10], entry[11]],
+        ));
+        self.read_exact_at(offset, value)?;
+        let (date, padding) = value.split_at(GPS_DATE_STAMP_COUNT);
+        if padding.iter().any(|byte| *byte != 0) {
+            tracing::warn!(target: "kei::download::metadata",
+                actual_count,
+                "Source EXIF GPSDateStamp has data after the date"
+            );
+            return Ok(None);
+        }
+        Ok(std::str::from_utf8(date)
+            .ok()
+            .map(|value| value.trim_matches('\0').trim().to_owned()))
+    }
+}
+
+/// `YYYY:MM:DD` plus the terminating NUL.
+const GPS_DATE_STAMP_COUNT: usize = 11;
+/// Largest NUL-padded GPSDateStamp accepted. Writers seen in the wild add one
+/// extra NUL; anything far beyond that is not a padded date.
+const GPS_DATE_STAMP_MAX_COUNT: usize = 32;
+
+fn warn_unexpected_gps_entry(
+    tag_name: &'static str,
+    expected_type: u16,
+    actual_type: u16,
+    expected_count: u32,
+    actual_count: u32,
+) {
+    tracing::warn!(target: "kei::download::metadata",
+        tag = tag_name,
+        expected_type,
+        actual_type,
+        expected_count,
+        actual_count,
+        "Source EXIF GPS tag has an unexpected type or count"
+    );
 }
 
 fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
@@ -393,11 +449,7 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
                 }
             }
             0x001D if date.is_none() => {
-                if let Some(value) = reader.entry_value::<11>(&entry, "GPSDateStamp", 2, 11)? {
-                    date = std::str::from_utf8(&value)
-                        .ok()
-                        .map(|value| value.trim_matches('\0').trim().to_owned());
-                }
+                date = reader.gps_date_stamp(&entry)?;
             }
             0x001F if horizontal_positioning_error.is_none() => {
                 if let Some(value) =
@@ -979,6 +1031,78 @@ mod tests {
                 Some(SOURCE_GPS_SPEED),
                 "{name}: sibling field must survive"
             );
+        }
+    }
+
+    /// Byte offsets of the GPSDateStamp entry and value in
+    /// `minimal_tiff_with_source_gps`. The value is `2024:06:15\0` at 92..103
+    /// with a spare NUL at 103.
+    const DATE_TYPE_OFFSET: usize = 66;
+    const DATE_COUNT_OFFSET: usize = 68;
+    const DATE_PADDING_OFFSET: usize = 103;
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn source_gps_reads_nul_padded_date_stamp() {
+        // Some writers store GPSDateStamp with an extra trailing NUL (#1179).
+        for count in [11_u32, 12] {
+            let mut bytes = minimal_tiff_with_source_gps();
+            bytes[DATE_COUNT_OFFSET..DATE_COUNT_OFFSET + 4].copy_from_slice(&count.to_le_bytes());
+            let gps = read_source_gps_from_test_tiff(&bytes, &format!("count-{count}.DNG"));
+            assert_standard_source_gps(&gps);
+        }
+        assert!(!logs_contain("unexpected type or count"));
+        assert!(!logs_contain("GPSDateStamp"));
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn source_gps_rejects_date_stamp_shapes_other_than_nul_padding() {
+        // (name, replacement type, count, replacement padding byte, expected warning)
+        type Case = (&'static str, Option<u16>, u32, Option<u8>, &'static str);
+        let cases: [Case; 5] = [
+            (
+                "undefined type",
+                Some(7),
+                11,
+                None,
+                "unexpected type or count",
+            ),
+            ("short count", None, 10, None, "unexpected type or count"),
+            ("empty count", None, 0, None, "unexpected type or count"),
+            (
+                "oversized count",
+                None,
+                33,
+                None,
+                "unexpected type or count",
+            ),
+            (
+                "data after date",
+                None,
+                12,
+                Some(b'1'),
+                "data after the date",
+            ),
+        ];
+        for (name, value_type, count, padding, message) in cases {
+            let mut bytes = minimal_tiff_with_source_gps();
+            if let Some(value_type) = value_type {
+                bytes[DATE_TYPE_OFFSET..DATE_TYPE_OFFSET + 2]
+                    .copy_from_slice(&value_type.to_le_bytes());
+            }
+            bytes[DATE_COUNT_OFFSET..DATE_COUNT_OFFSET + 4].copy_from_slice(&count.to_le_bytes());
+            if let Some(padding) = padding {
+                bytes[DATE_PADDING_OFFSET] = padding;
+            }
+            let gps = read_source_gps_from_test_tiff(&bytes, &format!("{name}.DNG"));
+            assert_eq!(gps.datetime, None, "{name}");
+            assert_eq!(
+                gps.speed.as_ref().map(XmpRational::encode).as_deref(),
+                Some(SOURCE_GPS_SPEED),
+                "{name}: sibling field must survive"
+            );
+            assert!(logs_contain(message), "{name}");
         }
     }
 
