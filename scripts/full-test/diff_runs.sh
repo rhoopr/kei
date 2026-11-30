@@ -61,6 +61,7 @@ PHASE_META = {
     "nightly_tools":            (30, "nightly", None),
     "package":                  (40, "package", None),
     "docker_full":              (50, "docker", None),
+    "live_listing":             (55, "live", None),
     "live_provider":            (60, "live", 60),
     "test_shell_state_machine": (65, "live-shell", 20),
     "test_shell_concurrency":   (66, "live-shell", 9),

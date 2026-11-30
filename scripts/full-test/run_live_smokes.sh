@@ -70,7 +70,7 @@ seed_wrapper() {
     kei_preflight_selection || return 1
     kei_copy_session_without_state "$DD"
     kei_seed_listed_state "$DD" || return 1
-    rm -rf "$(kei_listed_state_dir)"
+    kei_drop_listed_state
 }
 export -f verify_wrapper seed_wrapper
 export USR DD binary PROJECT_DIR sync_config

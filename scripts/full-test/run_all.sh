@@ -11,6 +11,7 @@
 #   nightly_tools    fuzz build when available + cargo-udeps
 #   package          release build + archive smoke
 #   docker_full      Docker build, PUID smoke, multiarch, CLI/default-command smokes
+#   live_listing     one library listing shared by live phases --live
 #   live_provider    live cargo (just test live)               --live
 #   live_shell       auto-discovered shell suites              --live
 #   live_binary      release-binary live smokes/import checks  --live
@@ -48,6 +49,9 @@ cleanup_failed_run() {
             true
         rm -f "$runs_dir/.run-marker"
     fi
+    if [[ -n "${KEI_LIVE_LISTED_STATE_DIR:-}" ]]; then
+        rm -rf "$KEI_LIVE_LISTED_STATE_DIR"
+    fi
     exit "$rc"
 }
 trap cleanup_failed_run EXIT
@@ -68,9 +72,6 @@ if [[ -f .env ]]; then
     set +a
 fi
 
-current_phase="prereqs"
-"$script_dir/check_prereqs.sh"
-
 # Live env exports (lib.sh + just both consult these)
 export ICLOUD_TEST_COOKIE_DIR="$repo_root/.test-cookies"
 export KEI_DOCKER_IMAGE="${KEI_DOCKER_IMAGE:-kei:dev}"
@@ -84,6 +85,14 @@ export TEMP="$full_tmp_dir"
 export TMP="$full_tmp_dir"
 export KEI_TEST_SCRATCH_DIR="${KEI_TEST_SCRATCH_DIR:-$full_tmp_dir/shell}"
 mkdir -p "$KEI_TEST_SCRATCH_DIR"
+# One listing of the library serves every live phase. It holds session
+# material, so the cleanup below removes it, as does a failed run's exit.
+export KEI_LIVE_LISTED_STATE_DIR="$KEI_TEST_SCRATCH_DIR/listed-state-run"
+rm -rf "$KEI_LIVE_LISTED_STATE_DIR"
+
+# After the scratch exports: the disk check reads where live phases write.
+current_phase="prereqs"
+"$script_dir/check_prereqs.sh"
 
 tp() { "$script_dir/time_phase.sh" "$@"; }
 run_phase() {
@@ -105,6 +114,7 @@ run_phase package -- just test packaging
 run_phase docker_full -- just test docker-full
 
 # --- Live provider + shell + release-binary smokes ------------------------
+run_live_phase live_listing -- "$script_dir/build_live_listing.sh"
 run_live_phase live_provider -- env ICLOUD_TEST_COOKIE_DIR="$ICLOUD_TEST_COOKIE_DIR" just test live
 
 current_phase="live_shell"
@@ -119,7 +129,7 @@ fi
 
 # --- Cleanup --------------------------------------------------------------
 current_phase="cleanup"
-rm -rf "$full_tmp_dir/photos-test" 2>/dev/null || true
+rm -rf "$full_tmp_dir/photos-test" "$KEI_LIVE_LISTED_STATE_DIR" 2>/dev/null || true
 
 # --- Finalize + report ----------------------------------------------------
 current_phase="finalize"

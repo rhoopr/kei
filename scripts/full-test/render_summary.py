@@ -15,6 +15,7 @@ PHASE_ORDER = {
     "nightly_tools": 30,
     "package": 40,
     "docker_full": 50,
+    "live_listing": 55,
     "live_provider": 60,
     "live_status": 70,
     "live_libraries": 71,

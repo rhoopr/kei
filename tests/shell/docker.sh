@@ -41,7 +41,8 @@ docker_cleanup() {
     docker run --rm -v "$DOCKER_CONFIG:/c" -v "$DOCKER_PHOTOS:/p" "$IMAGE" \
         chown -R "$(id -u):$(id -g)" /c /p >/dev/null 2>&1 || true
     chmod -R u+rwX "$DOCKER_CONFIG" "$DOCKER_PHOTOS" >/dev/null 2>&1 || true
-    rm -rf "$DOCKER_CONFIG" "$DOCKER_PHOTOS" "$(kei_listed_state_dir)" >/dev/null 2>&1 || true
+    rm -rf "$DOCKER_CONFIG" "$DOCKER_PHOTOS" >/dev/null 2>&1 || true
+    kei_drop_listed_state >/dev/null 2>&1 || true
     return "$exit_code"
 }
 trap docker_cleanup EXIT

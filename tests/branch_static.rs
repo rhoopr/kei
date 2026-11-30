@@ -3094,16 +3094,18 @@ if [[ "$call" == "${FAIL_CALL:-}" ]]; then
     if [[ "${CANCEL_CHILD:-0}" == 1 ]]; then kill -TERM $$; fi
     exit 23
 fi
-if [[ "${0##*/}" == just || "${0##*/}" == run_* ]]; then
+if [[ "${0##*/}" == just || "${0##*/}" == run_* || "${0##*/}" == build_live_listing.sh ]]; then
     [[ "$TMPDIR" == "$KEI_FULL_TEST_TMPDIR" && "$TMP" == "$TMPDIR" && "$TEMP" == "$TMPDIR" ]]
     [[ "$KEI_TEST_SCRATCH_DIR" == "$TMPDIR/shell" ]]
     [[ "$KEI_DOCKER_IMAGE" == 'fixture image:dev' ]]
+    [[ "$KEI_LIVE_LISTED_STATE_DIR" == "$KEI_TEST_SCRATCH_DIR/listed-state-run" ]]
 fi
 "#;
     write_executable(&bin.join("just"), recorder);
     for name in [
         "check_userland.sh",
         "check_prereqs.sh",
+        "build_live_listing.sh",
         "run_shell_suites.sh",
         "run_live_smokes.sh",
         "run_live_import_rehearsal.sh",
@@ -3159,6 +3161,7 @@ fi
         "just\ttest\tnightly-tools",
         "just\ttest\tpackaging",
         "just\ttest\tdocker-full",
+        "build_live_listing.sh",
         "just\ttest\tlive",
         "run_shell_suites.sh",
         "run_live_smokes.sh",

@@ -23,7 +23,7 @@ kei_require_release_binary
 
 binary=$(kei_release_bin)
 work=$(mktemp -d "${TMPDIR:-/tmp/codex/kei/full-test/tmp}/kei-live-import-rehearsal-XXXXX")
-trap 'rm -rf "$work" "$(kei_listed_state_dir)"' EXIT
+trap 'rm -rf "$work"; kei_drop_listed_state' EXIT
 kei_preflight_selection
 
 sync_data="$work/sync-data"

@@ -120,8 +120,46 @@ fn eligible_inventory(stdout: &[u8]) -> Result<usize, String> {
 const NO_PHOTOS: &str = "2999-01-01";
 
 /// The catalog this test binary's tests start from: one listing of the
-/// whole primary library with nothing selected, so no copies are owed.
-static LISTED: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+/// whole primary library with nothing selected, so no copies are owed. The
+/// temp dir is `None` when the listing is shared through
+/// [`SHARED_LISTING_ENV`] and belongs to the run that set it.
+static LISTED: OnceLock<(Option<tempfile::TempDir>, PathBuf)> = OnceLock::new();
+
+/// Set by the release orchestrators to a directory that `tests/shell/lib.sh`
+/// (`kei_preflight_selection`) already filled with a listing and a passed
+/// selection check, so every live phase of one run shares them.
+const SHARED_LISTING_ENV: &str = "KEI_LIVE_LISTED_STATE_DIR";
+
+/// The filters a shared selection check covered, in the form
+/// `kei_live_filters` in `tests/shell/lib.sh` prints them.
+fn selection_filters(before: &str, after: Option<&str>) -> String {
+    let mut filters = format!("{SELECTION}skip_created_before = \"{before}\"\n");
+    if let Some(after) = after {
+        filters.push_str(&format!("skip_created_after = \"{after}\"\n"));
+    }
+    filters
+}
+
+/// The shared listing's state, once its recorded check covers this run's
+/// selection. Panics when the directory is set but holds no such check, so
+/// a broken orchestrator fails here instead of listing again per binary.
+fn shared_listing(username: &str, dir: &Path) -> PathBuf {
+    let state = dir.join(super::state_file_name(username));
+    let (before, after) = require_fixed_range();
+    let checked = std::fs::read_to_string(dir.join("selection.toml")).unwrap_or_default();
+    assert!(
+        state.is_file()
+            && checked.trim_end() == selection_filters(&before, after.as_deref()).trim_end(),
+        "{SHARED_LISTING_ENV}={} holds no listing checked for this selection; unset it to list per test binary",
+        dir.display()
+    );
+    let count = std::fs::read_to_string(dir.join("eligible-count")).unwrap_or_default();
+    eprintln!(
+        "Live selection: primary library, albums=none, unfiled=true, fixed lower date={before}, eligible filenames={} (shared listing)",
+        count.trim()
+    );
+    state
+}
 
 /// Build the listed state once, then check the bounded selection is not
 /// empty against a copy of it.
@@ -130,8 +168,12 @@ static LISTED: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
 /// about six minutes on a 40k-record account. Each test copies this state
 /// instead and reads only the changes since it was listed; a different
 /// selection or download folder plans every photo again without listing.
+/// With [`SHARED_LISTING_ENV`] set, the run's shared listing replaces both.
 pub(super) fn ensure_selection(username: &str, password: &str, cookies: &Path) {
     LISTED.get_or_init(|| {
+        if let Some(dir) = std::env::var_os(SHARED_LISTING_ENV).filter(|dir| !dir.is_empty()) {
+            return (None, shared_listing(username, Path::new(&dir)));
+        }
         let data = tempfile::tempdir().expect("listed state");
         let config = data.path().join("listing.toml");
         super::write_versioned_config(
@@ -175,7 +217,7 @@ pub(super) fn ensure_selection(username: &str, password: &str, cookies: &Path) {
             let count = eligible_inventory(&output.stdout).expect("live selection preflight");
             eprintln!("Live selection: primary library, albums=none, unfiled=true, fixed lower date={}, eligible filenames={count}", require_fixed_date());
         });
-        (data, state)
+        (Some(data), state)
     });
 }
 
@@ -191,7 +233,8 @@ pub(super) fn copy_listed_state(username: &str, data_dir: &Path) {
 
 fn copy_state(state: &Path, data_dir: &Path, username: &str) {
     let target = data_dir.join(super::state_file_name(username));
-    rusqlite::Connection::open(state)
+    // Read-only: a shared listing serves every live phase of a run.
+    rusqlite::Connection::open_with_flags(state, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .expect("open listed state")
         .backup(
             rusqlite::MAIN_DB,
@@ -243,6 +286,37 @@ fn a_copied_state_forgets_only_its_download_folder() {
         .query_row("SELECT COUNT(*) FROM kv", [], |row| row.get(0))
         .unwrap();
     assert_eq!(source_keys, 2, "the listed state itself is unchanged");
+}
+
+/// A shared check is reused only when its recorded filters match, so the
+/// shell writer and this reader must print them the same way.
+#[cfg(unix)]
+#[test]
+fn shared_selection_filters_match_the_shell_helper() {
+    for after in [None, Some("2025-02-03")] {
+        let mut shell = std::process::Command::new("bash");
+        shell
+            .args(["-c", "source tests/shell/lib.sh && kei_live_filters"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("PROJECT_DIR", env!("CARGO_MANIFEST_DIR"))
+            // lib.sh loads .env only when no username is set.
+            .env("ICLOUD_USERNAME", "user@example.invalid")
+            .env("KEI_LIVE_SKIP_CREATED_BEFORE", "2025-01-02");
+        match after {
+            Some(after) => shell.env("KEI_LIVE_SKIP_CREATED_AFTER", after),
+            None => shell.env_remove("KEI_LIVE_SKIP_CREATED_AFTER"),
+        };
+        let output = shell.output().expect("run kei_live_filters");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            selection_filters("2025-01-02", after)
+        );
+    }
 }
 
 #[test]
