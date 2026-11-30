@@ -22,7 +22,7 @@ if [[ ! -d "$shell_dir" ]]; then
 fi
 
 image="${KEI_DOCKER_IMAGE:-kei:dev}"
-shell_scratch="${KEI_TEST_SCRATCH_DIR:-/tmp/codex/kei/full-test/shell}"
+shell_scratch="${KEI_TEST_SCRATCH_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/shell}"
 mkdir -p "$shell_scratch"
 
 for sh in "$shell_dir"/*.sh; do

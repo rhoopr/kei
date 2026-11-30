@@ -43,7 +43,9 @@ command -v sqlite3 >/dev/null 2>&1 || {
 }
 
 binary=$(kei_release_bin)
-work=$(mktemp -d "${TMPDIR:-/tmp/codex/kei/full-test/tmp}/kei-cross-zone-album-XXXXX")
+tmp_root="${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}"
+mkdir -p "$tmp_root"
+work=$(mktemp -d "$tmp_root/kei-cross-zone-album-XXXXX")
 trap 'rm -rf "$work"' EXIT
 
 data_dir="$work/data"

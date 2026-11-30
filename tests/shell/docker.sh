@@ -31,8 +31,8 @@ echo "Username: $ICLOUD_USERNAME"
 echo ""
 
 # ── Setup: copy the pre-authenticated session into a fresh config dir ───
-DOCKER_CONFIG=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-config-XXXXX")
-DOCKER_PHOTOS=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-photos-XXXXX")
+DOCKER_CONFIG=$(mktemp -d "$(kei_tmp_base)/kei-docker-config-XXXXX")
+DOCKER_PHOTOS=$(mktemp -d "$(kei_tmp_base)/kei-docker-photos-XXXXX")
 docker_cleanup() {
     local exit_code=$?
     # Root-owned files can be left behind on bind mounts; hand ownership
@@ -41,7 +41,8 @@ docker_cleanup() {
     docker run --rm -v "$DOCKER_CONFIG:/c" -v "$DOCKER_PHOTOS:/p" "$IMAGE" \
         chown -R "$(id -u):$(id -g)" /c /p >/dev/null 2>&1 || true
     chmod -R u+rwX "$DOCKER_CONFIG" "$DOCKER_PHOTOS" >/dev/null 2>&1 || true
-    rm -rf "$DOCKER_CONFIG" "$DOCKER_PHOTOS" "$(kei_listed_state_dir)" >/dev/null 2>&1 || true
+    rm -rf "$DOCKER_CONFIG" "$DOCKER_PHOTOS" >/dev/null 2>&1 || true
+    kei_drop_listed_state >/dev/null 2>&1 || true
     return "$exit_code"
 }
 trap docker_cleanup EXIT
@@ -257,7 +258,7 @@ kei_check "healthcheck probe reports HEALTHY"
 
 echo ""
 echo "--- 12. Password-file (Docker secrets style) ---"
-SECRETS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-secrets-XXXXX")
+SECRETS_DIR=$(mktemp -d "$(kei_tmp_base)/kei-docker-secrets-XXXXX")
 printf '%s' "$ICLOUD_PASSWORD" >"$SECRETS_DIR/icloud_password"
 chmod 400 "$SECRETS_DIR/icloud_password"
 PWFILE_OUT=$(docker run --rm \

@@ -50,14 +50,14 @@ fi
 phase="$1"
 shift 2
 
-runs_dir="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/full-test/test-runs}"
+runs_dir="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/test-runs}"
 mkdir -p "$runs_dir"
 current="$runs_dir/.current.jsonl"
 lockfile="$runs_dir/.lock"
 rate_flag="$runs_dir/.rate-limited"
 skip_flag="$runs_dir/.live-skipped"
 
-log_dir="${KEI_FULLTEST_LOG_DIR:-/tmp/codex/kei/full-test/logs}"
+log_dir="${KEI_FULLTEST_LOG_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/logs}"
 mkdir -p "$log_dir"
 phase_log="$log_dir/full-test-$phase.log"
 

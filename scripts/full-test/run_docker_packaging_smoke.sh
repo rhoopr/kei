@@ -4,7 +4,9 @@ set -euo pipefail
 
 repo_root=$(git rev-parse --show-toplevel)
 image="${KEI_DOCKER_IMAGE:-kei:dev}"
-work=$(mktemp -d "${TMPDIR:-/tmp}/kei-docker-packaging-XXXXX")
+tmp_root="${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}"
+mkdir -p "$tmp_root"
+work=$(mktemp -d "$tmp_root/kei-docker-packaging-XXXXX")
 server_pid=""
 cleanup() {
     if [[ -n "$server_pid" ]]; then

@@ -500,7 +500,7 @@ fn legacy_icloudpd_rs_paths_are_not_auto_copied_on_startup() {
     std::fs::write(old_cookie_dir.join("session.json"), "{}").unwrap();
     common::write_versioned_config(
         &config_path,
-        "[auth]\nusername = \"current@example.com\"\n[download]\ndirectory = \"/tmp/codex/kei/photos\"\n",
+        "[auth]\nusername = \"current@example.com\"\n[download]\ndirectory = \"/photos\"\n",
     )
     .unwrap();
 

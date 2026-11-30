@@ -18,11 +18,16 @@
 #   tools    Reports optional local script/full-test helpers. Missing optional
 #            tools do not skip live phases, but the report makes local gate
 #            trust gaps visible before a long run starts.
+#   disk     TMPDIR and KEI_TEST_SCRATCH_DIR, where live phases download and
+#            the Docker suite mounts /photos, each have at least
+#            KEI_FULL_TEST_MIN_FREE_MIB free (default 4096). kei refuses to
+#            sync with under 1 GiB free, so a short disk otherwise fails a
+#            live phase hours into the run.
 
 set -u
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-runs_dir="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/full-test/test-runs}"
+runs_dir="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/test-runs}"
 mkdir -p "$runs_dir"
 flag="$runs_dir/.live-skipped"
 
@@ -74,6 +79,28 @@ else
         } >&2
         reasons+=("cookies: $reason")
     fi
+fi
+
+# --- free space where live phases write -----------------------------------
+min_free_mib="${KEI_FULL_TEST_MIN_FREE_MIB:-4096}"
+disk_ok=1
+for dir in "${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}" "${KEI_TEST_SCRATCH_DIR:-}"; do
+    [[ -n "$dir" ]] || continue
+    mkdir -p "$dir" 2>/dev/null || true
+    free_kib=$(df -Pk "$dir" 2>/dev/null | awk 'NR == 2 { print $4 }')
+    if [[ ! "$free_kib" =~ ^[0-9]+$ ]]; then
+        reason="could not read free space for $dir"
+    elif ((free_kib / 1024 < min_free_mib)); then
+        reason="$((free_kib / 1024)) MiB free in $dir, need $min_free_mib (KEI_FULL_TEST_MIN_FREE_MIB)"
+    else
+        continue
+    fi
+    echo "disk: skip $reason"
+    reasons+=("disk: $reason")
+    disk_ok=0
+done
+if [[ $disk_ok -eq 1 ]]; then
+    echo "disk: pass"
 fi
 
 # --- local tooling visibility --------------------------------------------

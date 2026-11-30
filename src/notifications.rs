@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn notify_with_nonexistent_script() {
-        let notifier = Notifier::new(Some(PathBuf::from("/tmp/codex/kei/nonexistent_notify.sh")));
+        let notifier = Notifier::new(Some(PathBuf::from("/nonexistent/kei/notify.sh")));
         // Should not panic, just log a warning (script existence checked synchronously)
         notifier.notify(Event::SyncComplete, "test message", "user", None, None);
     }
@@ -442,7 +442,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn notifier_semaphore_caps_concurrent_inflight() {
-        let notifier = Notifier::new(Some(PathBuf::from("/tmp/codex/kei/unused-notify.sh")));
+        let notifier = Notifier::new(Some(PathBuf::from("/nonexistent/kei/unused-notify.sh")));
         let held: Vec<_> = (0..NOTIFIER_MAX_INFLIGHT)
             .map(|_| {
                 Arc::clone(&notifier.concurrency)
