@@ -78,6 +78,23 @@ class StorageMatrixTests(unittest.TestCase):
         script = SCRIPT.read_text()
         self.assertEqual(script.count('mounted_as "$mnt"'), 3)
 
+    def test_every_volume_clears_the_free_space_floor(self):
+        # Below MIN_FREE_BYTES every cycle stops before it writes, so the
+        # suites would test the disk-space check, and a test waiting for a
+        # download would wait forever.
+        floor = int(re.search(r"const MIN_FREE_BYTES: u64 = ([\d_]+);",
+                              (ROOT / "src/lib.rs").read_text()).group(1).replace("_", ""))
+        script = SCRIPT.read_text()
+        sizes = {name: int(re.search(rf"(?m)^{name}=(\d+)$", script).group(1))
+                 for name in ("VOLUME_MIB", "FULL_VOLUME_MIB")}
+        for name, mib in sizes.items():
+            with self.subTest(name=name):
+                # Leave a fifth for the filesystem's own overhead.
+                self.assertGreaterEqual(mib << 20, floor * 6 // 5)
+        calls = re.findall(r"mount_image (?:\"\$fs\"|ext4) (\S+) ", script)
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(set(calls) <= {'"$VOLUME_MIB"', '"$FULL_VOLUME_MIB"'}, calls)
+
     def test_host_services_need_actions_or_an_explicit_opt_in(self):
         env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_ACTIONS", "KEI_STORAGE_MATRIX_HOST_SERVICES"}}
         with tempfile.TemporaryDirectory() as directory:

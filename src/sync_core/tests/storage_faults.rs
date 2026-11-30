@@ -40,7 +40,9 @@ async fn photo(h: &Harness, name: &str, file: &str) {
 }
 
 /// After a write fault: no copy and no partial file in the folder, the copy
-/// still owed, and the next cycles download it once the fault is gone.
+/// still owed, and the next cycles download it once the fault is gone. A
+/// `fault` of `None` is a cycle that stopped without a report of the copy; it
+/// may have stopped before listing the photo, so the state may not hold it yet.
 async fn assert_fault_then_recovery(h: &Harness, fault: Option<CycleReport>, clear: impl FnOnce()) {
     if let Some(report) = &fault {
         assert!(!report.complete(), "{report:?}");
@@ -49,11 +51,13 @@ async fn assert_fault_then_recovery(h: &Harness, fault: Option<CycleReport>, cle
     }
     assert_eq!(sorted_files(&h.photos()), Vec::<String>::new());
     let state = h.state().await;
-    let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
-    assert!(
-        matches!(row.state, FileState::Pending | FileState::Failed) && row.sha256.is_none(),
-        "{row:?}"
-    );
+    match state.file_at("2023/IMG_0001.JPG").await.unwrap() {
+        Some(row) => assert!(
+            matches!(row.state, FileState::Pending | FileState::Failed) && row.sha256.is_none(),
+            "{row:?}"
+        ),
+        None => assert!(fault.is_none(), "a failed copy leaves its row"),
+    }
     drop(state);
 
     clear();
@@ -68,7 +72,7 @@ async fn assert_fault_then_recovery(h: &Harness, fault: Option<CycleReport>, cle
 }
 
 #[tokio::test]
-#[ignore = "needs a small volume; run by scripts/ci/storage-matrix.sh faults"]
+#[ignore = "needs a volume it may fill; run by scripts/ci/storage-matrix.sh faults"]
 async fn storage_full_volume_fails_the_copy_and_recovers_when_space_returns() {
     let volume = volume("KEI_TEST_STORAGE_FULL");
     let mut h = Harness::new().await;
@@ -78,9 +82,16 @@ async fn storage_full_volume_fails_the_copy_and_recovers_when_space_returns() {
     let filler = volume.join("filler");
     fill(&filler);
 
-    // A full disk may fail the copy or stop the cycle; either way the state
-    // file, on another volume, stays consistent.
-    let fault = h.try_run(&CancellationToken::new()).await.ok();
+    // A full disk may fail the copy or stop the cycle, with an error or with
+    // the free-space check before any copy starts; either way the state file,
+    // on another volume, stays consistent.
+    let fault = match h.try_run(&CancellationToken::new()).await {
+        Ok(report) if report.stopped.is_some() => {
+            assert_eq!(report.zones[0].drain.downloaded, 0, "{report:?}");
+            None
+        }
+        report => report.ok(),
+    };
     assert_fault_then_recovery(&h, fault, || std::fs::remove_file(&filler).unwrap()).await;
 }
 

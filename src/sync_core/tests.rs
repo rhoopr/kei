@@ -9206,10 +9206,15 @@ async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_durin
     let media = media_requests(&h).await;
 
     let chmod = async {
-        // The batch was prepared once its download has been requested.
-        while media_requests(&h).await == media {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        // The batch was prepared once its download has been requested. A
+        // cycle that stops first fails the test here instead of hanging it.
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while media_requests(&h).await == media {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a download starts");
         set_mode(&path, 0o444);
     };
     let (report, ()) = tokio::join!(h.run(), chmod);
