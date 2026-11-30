@@ -1598,7 +1598,7 @@ fn fixed_date_sync_control_reaches_offline_auth_boundary() {
 fn config_show_round_trips_media_filter() {
     let (stdout, _) = run_config_show("\n[filters]\nexclude = [\"videos\"]\n");
     let parsed: toml::Value = toml::from_str(&stdout).unwrap();
-    assert_eq!(parsed["config_version"].as_integer(), Some(1));
+    assert_eq!(parsed["config_version"].as_integer(), Some(2));
     assert_eq!(
         parsed["filters"]["exclude"].as_array().unwrap(),
         &[toml::Value::String("videos".into())]
