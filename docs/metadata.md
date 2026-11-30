@@ -19,18 +19,18 @@ record their resulting checksums. Back up originals before enabling them.
 
 `orientation` fills absent orientation only on JPEG/TIFF originals qualified by the provider's original-resource checksum and a verified download's unchanged bytes. Existing orientation, edited renditions, asset-level resource overrides and ambiguous evidence are preserved. Native-only builds conservatively skip files containing XMP because they cannot prove the packet has no orientation. Native-only builds support `capture-date`, `orientation`, `rating`, `location` and `description` in `embed`, not sidecars or the XMP-only fields. Provider-internal fields are excluded from new output.
 
-### `config_version = 1` files
+### Configs from before v0.30
 
-Existing `config_version = 1` files keep the nine switches they were written with, and write what they wrote before; omitted switches stay off. The switches translate to the lists like this:
+Configs from v0.26 and earlier chose metadata output with nine switches. kei no longer reads them: a config that still has one is refused, and the message gives the `embed` and `sidecar` lines that write the same output. With those lines, no saved copy is checked again. The switches translate to the lists like this:
 
-| `config_version = 1` switch | Same output with `config_version = 2` |
+| Switch | Same output in the lists |
 | --- | --- |
 | `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description` | `capture-date`, `orientation`, `rating`, `location`, `description` in `embed` |
 | `embed_xmp` | `title` and `keywords` in `embed` |
-| `xmp_sidecar` | `sidecar = ["capture-date", "rating", "location", "description", "title", "keywords"]`: a v1 sidecar carries every field iCloud supplies, location included, whatever the `set_exif_*` switches say |
-| `include_albums`, `include_people` | `albums`, `people` in `sidecar` when `xmp_sidecar` is on, and in `embed` when `embed_xmp` is on |
+| `xmp_sidecar` | `sidecar = ["capture-date", "rating", "location", "description", "title", "keywords"]`: the old sidecar carried every field iCloud supplies, location included, whatever the `set_exif_*` switches said |
+| `include_albums`, `include_people` | `albums`, `people` in `sidecar` when `xmp_sidecar` was on, and in `embed` when `embed_xmp` was on |
 
-To move a file to the lists, set `config_version = 2` and replace the switches. A `config_version = 2` file that still has a switch is refused with the exact `embed` and `sidecar` lines that write the same output; with those lines, no saved copy is checked again. Drop `location` from `sidecar` if sidecars should not carry GPS. `config show` writes a file back with the `config_version` it was read with.
+Drop `location` from `sidecar` if sidecars should not carry GPS.
 
 ## Capture, output, and repair
 

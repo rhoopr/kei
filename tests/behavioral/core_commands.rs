@@ -239,7 +239,7 @@ fn status_scope_follows_the_libraries_the_config_selects_now() {
         std::fs::write(
             &config,
             format!(
-                "config_version = 1\n[download]\ndirectory = {:?}\n[filters]\nlibraries = [\"{libraries}\"]\n",
+                "config_version = 2\n[download]\ndirectory = {:?}\n[filters]\nlibraries = [\"{libraries}\"]\n",
                 dir.path().to_str().unwrap()
             ),
         )
@@ -586,7 +586,7 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
     std::fs::write(
         &config,
         format!(
-            "config_version = 1\n[download]\ndirectory = {}\n[report]\njson = {}\n",
+            "config_version = 2\n[download]\ndirectory = {}\n[report]\njson = {}\n",
             crate::common::toml_string(photos.to_str().unwrap()),
             crate::common::toml_string(dir.path().join("report.json").to_str().unwrap()),
         ),

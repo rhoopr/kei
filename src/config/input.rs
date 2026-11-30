@@ -78,11 +78,12 @@ pub(crate) struct TomlDownload {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TomlMetadata {
-    /// `config_version = 2`: fields written into media files.
+    /// Fields written into media files.
     pub embed: Option<Vec<super::MetadataField>>,
-    /// `config_version = 2`: fields written into `.xmp` sidecars.
+    /// Fields written into `.xmp` sidecars.
     pub sidecar: Option<Vec<super::MetadataField>>,
-    // `config_version = 1` switches, translated by `MetadataConfig::from_switches`.
+    // The switches older files used. They are parsed only so a refusal can
+    // print the `embed` and `sidecar` lines that write the same output.
     pub set_exif_datetime: Option<bool>,
     pub set_exif_orientation: Option<bool>,
     pub set_exif_rating: Option<bool>,
@@ -99,7 +100,7 @@ pub(crate) struct TomlMetadata {
 }
 
 impl TomlMetadata {
-    /// Whether any `config_version = 1` switch is written.
+    /// Whether any of the older metadata switches is written.
     pub(crate) fn has_switches(&self) -> bool {
         let switches = [
             self.set_exif_datetime,
@@ -247,7 +248,7 @@ pub(crate) fn load_toml_config_with_source(
                     } else if parse_error.contains("`filename_exclude`") {
                         message.push_str("Filename-based selection is no longer supported. Remove filename_exclude from [filters] after reviewing the expanded selection. Use album/library selection or fixed capture-date bounds where appropriate. Configuration was not changed.");
                     } else if ["resolution", "live_resolution", "live_photo_mode", "edited", "alternative", "raw_policy", "force_resolution", "media"].iter().any(|key| parse_error.contains(&format!("`{key}`"))) {
-                        message.push_str("Rendition restrictions are retired. Remove resolution, live_resolution, live_photo_mode, edited, alternative, raw_policy and force_resolution from [photos], and media from [filters]. Selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), then set config_version = 1 at the top of the file to accept this migration. Configuration was not changed.");
+                        message.push_str("Rendition restrictions are retired. Remove resolution, live_resolution, live_photo_mode, edited, alternative, raw_policy and force_resolution from [photos], and media from [filters]. Selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), then set config_version = 2 at the top of the file to accept this migration. Configuration was not changed.");
                     } else if parse_error.contains("`reconcile_every_n_cycles`") {
                         message.push_str("Periodic watch reconciliation is no longer supported. Remove reconcile_every_n_cycles from [watch]. Run kei reconcile on your own schedule if you want that check. Configuration was not changed.");
                     } else if parse_error.contains("`pid_file`") {
@@ -268,17 +269,7 @@ pub(crate) fn load_toml_config_with_source(
                 }
                 anyhow::anyhow!(message)
             })?;
-            if let Some(version) = config.config_version.filter(|version| *version > 2) {
-                anyhow::bail!(
-                    "config_version = {version} in {} is not supported by this kei; use 1 or 2. Configuration was not changed.",
-                    path.display()
-                );
-            }
-            anyhow::ensure!(
-                matches!(config.config_version, Some(1 | 2)),
-                "Configuration migration required: selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), remove retired rendition restrictions, then set config_version = 1 at the top of {}. Configuration was not changed.",
-                path.display()
-            );
+            check_config_version(&config, path)?;
             // Warn if config contains a password and file permissions are too open
             #[cfg(unix)]
             if config.auth.as_ref().is_some_and(|a| a.password.is_some()) {
@@ -313,6 +304,39 @@ pub(crate) fn load_toml_config_with_source(
         )),
         Err(e) => Err(e).context(format!("Could not read config file {}", path.display()))?,
     }
+}
+
+/// Refuse a file that is not `config_version = 2`, the only version this kei
+/// reads. A file from before v0.30 has no version and is refused with what
+/// to change, including, when it has the older `[metadata]` switches, the
+/// `embed` and `sidecar` lines that write the same output.
+fn check_config_version(config: &TomlConfig, path: &Path) -> anyhow::Result<()> {
+    match config.config_version {
+        Some(2) => Ok(()),
+        Some(version) => anyhow::bail!(
+            "config_version = {version} in {} is not supported by this kei; use 2. Configuration was not changed.",
+            path.display()
+        ),
+        None => {
+            let mut message = format!(
+                "Configuration migration required: selected components now include all available full-resolution originals, current edits and RAW/JPEG renditions. Review [filters].exclude (photos, videos, live-photo-stills, live-photo-videos), remove retired rendition restrictions, then set config_version = 2 at the top of {}.",
+                path.display()
+            );
+            if let Some(metadata) = config.metadata.as_ref().filter(|m| m.has_switches()) {
+                message.push_str(&switch_replacement(metadata));
+            }
+            message.push_str(" Configuration was not changed.");
+            anyhow::bail!(message)
+        }
+    }
+}
+
+/// What to put in place of the older `[metadata]` switches.
+pub(crate) fn switch_replacement(metadata: &TomlMetadata) -> String {
+    format!(
+        " Replace the [metadata] switches set_exif_*, embed_xmp, xmp_sidecar, include_albums and include_people with these lines, which write the same output:\n\n{}\n\nRemove \"location\" from sidecar if sidecars should not carry GPS.",
+        super::MetadataConfig::from_switches(metadata.switches()).as_toml_lines()
+    )
 }
 
 #[cfg(test)]
@@ -660,7 +684,7 @@ mod tests {
             threads = 4
 
             [metadata]
-            set_exif_datetime = true
+            embed = ["capture-date"]
 
             [ui]
             progress_bar = false
@@ -670,7 +694,10 @@ mod tests {
         assert_eq!(dl.directory.as_deref(), Some("/photos"));
         assert_eq!(dl.folder_structure.as_deref(), Some("%Y-%m"));
         assert_eq!(dl.threads, Some(4));
-        assert_eq!(config.metadata.unwrap().set_exif_datetime, Some(true));
+        assert_eq!(
+            config.metadata.unwrap().embed,
+            Some(vec![crate::config::MetadataField::CaptureDate])
+        );
         assert_eq!(config.ui.unwrap().progress_bar, Some(false));
     }
     #[test]
@@ -766,7 +793,7 @@ mod tests {
         std::fs::write(
             &path,
             r#"
-            config_version = 1
+            config_version = 2
             [auth]
             username = "disk@example.com"
             "#,
@@ -783,7 +810,7 @@ mod tests {
     fn test_load_toml_config_valid_file_required() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test-required.toml");
-        std::fs::write(&path, "config_version = 1\nlog_level = \"warn\"").unwrap();
+        std::fs::write(&path, "config_version = 2\nlog_level = \"warn\"").unwrap();
         let result = load_toml_config(&path, true).unwrap();
         assert!(result.is_some());
         assert_eq!(result.unwrap().log_level, Some(LogLevel::Warn));
@@ -805,28 +832,32 @@ mod tests {
         for text in [
             "",
             "[photos]",
-            "config_version=0",
             "[download]\ndirectory='/photos'",
             "[photos]\nedited=false\nalternative=false",
         ] {
             std::fs::write(&path, text).unwrap();
             let error = load_toml_config(&path, false).unwrap_err().to_string();
-            assert!(error.contains("config_version = 1"), "{error}");
+            assert!(error.contains("config_version = 2"), "{error}");
             assert!(error.contains("full-resolution"), "{error}");
+            assert!(!error.contains("[metadata] switches"), "{error}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
-        // A version from a newer kei is named, not treated as a migration.
-        std::fs::write(&path, "config_version=3").unwrap();
-        let error = load_toml_config(&path, false).unwrap_err().to_string();
-        assert!(
-            error.contains("config_version = 3") && error.contains("use 1 or 2"),
-            "{error}"
-        );
-        assert!(!error.contains("full-resolution"), "{error}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "config_version=3");
+        // Any other version, including the 1 that v0.30 betas used, is
+        // named as unsupported, not treated as a migration.
+        for version in [0, 1, 3] {
+            let text = format!("config_version={version}");
+            std::fs::write(&path, &text).unwrap();
+            let error = load_toml_config(&path, false).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("config_version = {version}")) && error.contains("use 2"),
+                "{error}"
+            );
+            assert!(!error.contains("full-resolution"), "{error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
         std::fs::write(
             &path,
-            "config_version=1\n[filters]\nexclude=['live-photo-videos']",
+            "config_version=2\n[filters]\nexclude=['live-photo-videos']",
         )
         .unwrap();
         let config = load_toml_config(&path, true).unwrap().unwrap();
@@ -836,57 +867,72 @@ mod tests {
         );
     }
     #[test]
+    fn unversioned_config_with_metadata_switches_names_the_replacement_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let text = "[metadata]\nset_exif_datetime = true\nset_exif_rating = true\n";
+        std::fs::write(&path, text).unwrap();
+        let error = load_toml_config(&path, false).unwrap_err().to_string();
+        assert!(error.contains("config_version = 2"), "{error}");
+        assert!(
+            error.contains("embed = [\"capture-date\", \"rating\"]\nsidecar = []"),
+            "{error}"
+        );
+        assert!(error.ends_with("Configuration was not changed."), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+    #[test]
     fn removed_settings_fail_with_guidance_without_rewrite() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("removed.toml");
         for (text, key, guidance) in [
             (
-                "config_version = 1\n[watch]\nreconcile_every_n_cycles = 24\n",
+                "config_version = 2\n[watch]\nreconcile_every_n_cycles = 24\n",
                 "reconcile_every_n_cycles",
                 "Run kei reconcile on your own schedule",
             ),
             (
-                "config_version = 1\n[watch]\nreconcile_every_n_cycles = 0\n",
+                "config_version = 2\n[watch]\nreconcile_every_n_cycles = 0\n",
                 "reconcile_every_n_cycles",
                 "Remove reconcile_every_n_cycles from [watch]",
             ),
             (
-                "config_version = 1\n[watch]\npid_file = \"/run/kei.pid\"\n",
+                "config_version = 2\n[watch]\npid_file = \"/run/kei.pid\"\n",
                 "pid_file",
                 "Remove pid_file from [watch]",
             ),
             (
-                "config_version = 1\n[watch]\ninterval = 3600\npid_file = \"\"\n",
+                "config_version = 2\n[watch]\ninterval = 3600\npid_file = \"\"\n",
                 "pid_file",
                 "Remove pid_file from [watch]",
             ),
             (
-                "config_version = 1\n[download]\nlegacy_preservation_allow_hardlinks = false\n",
+                "config_version = 2\n[download]\nlegacy_preservation_allow_hardlinks = false\n",
                 "legacy_preservation_allow_hardlinks",
                 "Remove legacy_preservation_allow_hardlinks from [download]",
             ),
             (
-                "config_version = 1\n[import]\nstrict = false\n",
+                "config_version = 2\n[import]\nstrict = false\n",
                 "import",
                 "Remove the [import] section",
             ),
             (
-                "config_version = 1\n[import]\n",
+                "config_version = 2\n[import]\n",
                 "import",
                 "Remove the [import] section",
             ),
             (
-                "config_version = 1\n[download.retry]\nper_transfer = 3\n",
+                "config_version = 2\n[download.retry]\nper_transfer = 3\n",
                 "retry",
                 "Remove the [download.retry] section",
             ),
             (
-                "config_version = 1\n[download.retry]\nper_asset = 5\n",
+                "config_version = 2\n[download.retry]\nper_asset = 5\n",
                 "retry",
                 "Remove the [download.retry] section",
             ),
             (
-                "config_version = 1\n[download]\ntemp_suffix = \".kei-tmp\"\n",
+                "config_version = 2\n[download]\ntemp_suffix = \".kei-tmp\"\n",
                 "temp_suffix",
                 "exclude *.kei-tmp",
             ),
@@ -908,7 +954,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let text =
-            "config_version = 1\n[watch]\nnotify_systemd = true\npid_file = \"/run/kei.pid\"\n";
+            "config_version = 2\n[watch]\nnotify_systemd = true\npid_file = \"/run/kei.pid\"\n";
         std::fs::write(&path, text).unwrap();
         let error = load_toml_config(&path, false).unwrap_err().to_string();
         assert!(error.contains("line 4"), "{error}");

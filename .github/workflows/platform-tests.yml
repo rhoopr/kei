@@ -104,7 +104,7 @@ jobs:
             echo "exFAT step: $real is not an exFAT mount (found '${fstype:-nothing}')" >&2
             exit 1
           fi
-          printf 'config_version = 1\n[download]\ndirectory = "%s"\n' "$real/photos" >"$config"
+          printf 'config_version = 2\n[download]\ndirectory = "%s"\n' "$real/photos" >"$config"
           status=0
           ICLOUD_USERNAME=exfat-check@example.invalid KEI_DATA_DIR="$data" \
             target/debug/kei sync --config "$config" >"$log" 2>&1 || status=$?

@@ -296,48 +296,26 @@ pub(crate) fn resolve_notify_systemd(
     cli.or(toml).unwrap_or(notify_socket_present)
 }
 
-/// The metadata outputs a config asks for.
-///
-/// `config_version = 2` names fields in `[metadata].embed` and `sidecar`.
-/// `config_version = 1` keeps its nine switches, translated to the output
-/// they write. Each version refuses the other's keys, the v1 switches with
-/// the lists that replace them.
+/// The metadata outputs a config asks for, from `[metadata].embed` and
+/// `[metadata].sidecar`. The older switches are refused with the lists that
+/// replace them.
 pub(crate) fn resolve_metadata(
-    config_version: u32,
     toml_metadata: Option<&super::input::TomlMetadata>,
 ) -> anyhow::Result<MetadataConfig> {
-    let has_lists = toml_metadata.is_some_and(|m| m.embed.is_some() || m.sidecar.is_some());
-    let has_switches = toml_metadata.is_some_and(super::input::TomlMetadata::has_switches);
-    let switches = toml_metadata
-        .map(super::input::TomlMetadata::switches)
-        .unwrap_or_default();
-    let metadata = match config_version {
-        1 => {
-            anyhow::ensure!(
-                !has_lists,
-                "[metadata].embed and [metadata].sidecar need config_version = 2. Set config_version = 2 at the top of the file, or use the config_version = 1 switches. Configuration was not changed."
-            );
-            MetadataConfig::from_switches(switches)
-        }
-        2 => {
-            anyhow::ensure!(
-                !has_switches,
-                "The [metadata] switches set_exif_*, embed_xmp, xmp_sidecar, include_albums and include_people are config_version = 1 settings. With config_version = 2, replace them in [metadata] with these lines, which write the same output:\n\n{}\n\nRemove \"location\" from sidecar if sidecars should not carry GPS. Configuration was not changed.",
-                MetadataConfig::from_switches(switches).as_toml_lines()
-            );
-            let list = |list: Option<&Vec<MetadataField>>| {
-                list.map_or_else(MetadataFields::empty, |fields| {
-                    MetadataFields::from_list(fields)
-                })
-            };
-            MetadataConfig {
-                embed: list(toml_metadata.and_then(|m| m.embed.as_ref())),
-                sidecar: list(toml_metadata.and_then(|m| m.sidecar.as_ref())),
-            }
-        }
-        other => anyhow::bail!(
-            "config_version = {other} is not supported by this kei; use 1 or 2. Configuration was not changed."
-        ),
+    if let Some(metadata) = toml_metadata.filter(|m| m.has_switches()) {
+        anyhow::bail!(
+            "The [metadata] switches are no longer supported.{} Configuration was not changed.",
+            super::input::switch_replacement(metadata)
+        );
+    }
+    let list = |list: Option<&Vec<MetadataField>>| {
+        list.map_or_else(MetadataFields::empty, |fields| {
+            MetadataFields::from_list(fields)
+        })
+    };
+    let metadata = MetadataConfig {
+        embed: list(toml_metadata.and_then(|m| m.embed.as_ref())),
+        sidecar: list(toml_metadata.and_then(|m| m.sidecar.as_ref())),
     };
     metadata.validate()?;
     Ok(metadata)
@@ -588,8 +566,7 @@ impl Config {
             force_resolution,
             keep_unicode_in_filenames,
         } = resolve_path_derivation_fields(path_derivation_args, toml)?;
-        let config_version = toml.and_then(|t| t.config_version).unwrap_or(1);
-        let metadata = resolve_metadata(config_version, toml_metadata)?;
+        let metadata = resolve_metadata(toml_metadata)?;
         let no_progress_bar =
             sync.no_progress_bar || !toml_ui.and_then(|u| u.progress_bar).unwrap_or(true);
 
@@ -777,7 +754,6 @@ impl Config {
             metadata,
             runtime: RuntimeConfig {
                 config_path: globals.config_source.recovery_path().map(PathBuf::from),
-                config_version,
                 dry_run: sync.dry_run,
                 only_print_filenames: sync.only_print_filenames,
                 refresh_metadata: sync.refresh_metadata,
@@ -1379,7 +1355,7 @@ mod tests {
     fn test_build_boolean_flag_from_toml() {
         let toml_str = r#"
             [metadata]
-            set_exif_datetime = true
+            embed = ["capture-date"]
 
             [filters]
             exclude = ["videos"]
@@ -1400,8 +1376,8 @@ mod tests {
     fn test_build_embed_xmp_and_sidecar_from_toml() {
         let toml_str = r#"
             [metadata]
-            embed_xmp = true
-            xmp_sidecar = true
+            embed = ["title", "keywords"]
+            sidecar = ["rating"]
         "#;
         let toml: TomlConfig = toml::from_str(toml_str).unwrap();
         let cfg = Config::build(
@@ -2252,7 +2228,7 @@ mod tests {
         // the derived runtime skip flags.
         let toml_str = r#"
             [metadata]
-            set_exif_datetime = true
+            embed = ["capture-date"]
 
             [ui]
             progress_bar = false
@@ -2315,13 +2291,16 @@ mod tests {
 
     #[cfg(feature = "xmp")]
     #[test]
-    fn version_2_refuses_switches_with_the_lines_that_replace_them() {
+    fn switches_are_refused_with_the_lines_that_replace_them() {
         let error = build_metadata(
             "config_version = 2\n[metadata]\nset_exif_rating = true\nxmp_sidecar = true\n",
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("config_version = 1 settings"), "{error}");
+        assert!(
+            error.contains("[metadata] switches are no longer supported"),
+            "{error}"
+        );
         assert!(error.contains("embed = [\"rating\"]"), "{error}");
         assert!(
             error.contains(
@@ -2331,9 +2310,12 @@ mod tests {
         );
         assert!(error.contains("Configuration was not changed."), "{error}");
         // The suggested lines resolve to what the switches wrote.
-        let switches = build_metadata("[metadata]\nset_exif_rating = true\nxmp_sidecar = true\n")
-            .unwrap()
-            .metadata;
+        let switches =
+            crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
+                set_exif_rating: true,
+                xmp_sidecar: true,
+                ..crate::config::MetadataSwitches::default()
+            });
         let lines = build_metadata(&format!(
             "config_version = 2\n[metadata]\n{}\n",
             switches.as_toml_lines()
@@ -2344,15 +2326,7 @@ mod tests {
     }
 
     #[test]
-    fn version_1_refuses_lists_and_unknown_versions_are_refused() {
-        let error = build_metadata("config_version = 1\n[metadata]\nembed = [\"rating\"]\n")
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("need config_version = 2"), "{error}");
-        let error = build_metadata("config_version = 3\n")
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("config_version = 3"), "{error}");
+    fn invalid_lists_are_refused() {
         let error = build_metadata("config_version = 2\n[metadata]\nsidecar = [\"orientation\"]\n")
             .unwrap_err()
             .to_string();
@@ -2381,49 +2355,36 @@ mod tests {
     }
 
     #[test]
-    fn config_show_writes_the_same_version_back() {
-        for text in [
-            "config_version = 1\n[metadata]\nset_exif_rating = true\n",
-            "config_version = 2\n[metadata]\nembed = [\"rating\", \"location\"]\n",
-        ] {
-            let config = build_metadata(text).unwrap();
-            let saved = toml::to_string(&config.to_toml()).unwrap();
-            let parsed: TomlConfig = toml::from_str(&saved).unwrap();
-            assert_eq!(parsed.config_version, config.to_toml().config_version);
-            let metadata = parsed.metadata.as_ref().unwrap();
-            if parsed.config_version == Some(2) {
-                assert!(!metadata.has_switches(), "{saved}");
-                assert!(
-                    metadata.embed.is_some() && metadata.sidecar.is_some(),
-                    "{saved}"
-                );
-            } else {
-                assert!(
-                    metadata.embed.is_none() && metadata.sidecar.is_none(),
-                    "{saved}"
-                );
-            }
-            let reopened = Config::build(
-                &default_globals(),
-                &default_password(),
-                default_sync(),
-                Some(&parsed),
-            )
-            .unwrap();
-            assert_eq!(reopened.metadata, config.metadata, "{saved}");
-        }
+    fn config_show_writes_version_2_with_both_lists() {
+        let config =
+            build_metadata("config_version = 2\n[metadata]\nembed = [\"rating\", \"location\"]\n")
+                .unwrap();
+        let saved = toml::to_string(&config.to_toml()).unwrap();
+        let parsed: TomlConfig = toml::from_str(&saved).unwrap();
+        assert_eq!(parsed.config_version, Some(2));
+        let metadata = parsed.metadata.as_ref().unwrap();
+        assert!(!metadata.has_switches(), "{saved}");
+        assert!(
+            metadata.embed.is_some() && metadata.sidecar.is_some(),
+            "{saved}"
+        );
+        let reopened = Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            Some(&parsed),
+        )
+        .unwrap();
+        assert_eq!(reopened.metadata, config.metadata, "{saved}");
     }
 
     #[test]
     fn orientation_is_an_independent_explicit_opt_in() {
         for (text, expected) in [
             ("", false),
-            (
-                "[metadata]\nset_exif_datetime=true\nset_exif_gps=true",
-                false,
-            ),
-            ("[metadata]\nset_exif_orientation=false", false),
-            ("[metadata]\nset_exif_orientation=true", true),
+            ("[metadata]\nembed=[\"capture-date\", \"location\"]", false),
+            ("[metadata]\nembed=[]", false),
+            ("[metadata]\nembed=[\"orientation\"]", true),
         ] {
             let input: TomlConfig = toml::from_str(text).unwrap();
             let config = Config::build(
@@ -2650,7 +2611,7 @@ mod tests {
             threads = 2
 
             [metadata]
-            set_exif_datetime = true
+            embed = ["capture-date"]
 
             [ui]
             progress_bar = false
@@ -3069,7 +3030,7 @@ mod tests {
     #[test]
     fn test_config_build_captures_toml_friendly_true() {
         let toml_input = TomlConfig {
-            config_version: Some(1),
+            config_version: Some(2),
             data_dir: None,
             log_level: None,
             auth: None,
@@ -3104,7 +3065,7 @@ mod tests {
     #[test]
     fn test_config_build_captures_toml_friendly_false() {
         let toml_input = TomlConfig {
-            config_version: Some(1),
+            config_version: Some(2),
             data_dir: None,
             log_level: None,
             auth: None,
