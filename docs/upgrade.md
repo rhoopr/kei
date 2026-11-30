@@ -14,6 +14,17 @@ These steps apply to v0.30, which replaces the sync engine. If you are installin
 6. Check `[filters].libraries` if you select albums or smart folders. Earlier releases looked for named albums and smart folders, such as `smart_folders = ["Hidden"]`, in every library, whatever `libraries` said. v0.30 saves albums and smart folders only from the libraries `libraries` selects. With `libraries = ["shared"]`, the personal library's Hidden photos stop syncing. The cycle still reports complete, and logs a warning with the number of carried-over copies that are not in the selected libraries. To keep them, set `libraries = ["all"]` before the first sync. If you add a library later, kei adopts its files that are still at the paths it plans for them and downloads the others again; the old files stay on disk as leftovers. Run `kei import-existing` afterwards if kei should also update the adopted files with new versions and embedded metadata.
 7. Review `kei config show --config /path/to/config.toml`, then run `kei sync --config /path/to/config.toml`. Check the selected libraries, albums, date range and destination in the first cycle's log. Keep the cold backup until you have checked the result.
 
+### Coming from a v0.30 beta
+
+Every v0.30 beta wrote and required `config_version = 1`. v0.30.0 reads only `config_version = 2`, so it refuses a beta config before signing in, with `config_version = 1 ... is not supported by this kei; use 2`, and doesn't change the file. To move it:
+
+1. Change `config_version = 1` to `config_version = 2` at the top of the file.
+2. If `[metadata]` still has the switches (`set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums`, `include_people`), run `kei config show --config /path/to/config.toml`. kei refuses the switches and prints the `embed` and `sidecar` lines that write the same output. Replace the switches with those lines. With them, no saved copy's metadata is checked or written again. [Configs from before v0.30](metadata.md#configs-from-before-v030) shows how each switch translates.
+3. Remove the settings listed in step 3 above. A config copied from the beta.4 `example.config.toml` has `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks` and an `[import]` section.
+4. Run `kei config show` again until it prints the config without an error.
+
+The rest of this guide applies too. Back up the config, data directory and media together first, because v0.30.0 changes the state file in ways the betas cannot read.
+
 ## What the first sync does
 
 v0.30 keeps its state in a new file, `<account>.sync.db`, next to the old `<account>.db`. The first command that opens state builds the new file from the old one:
