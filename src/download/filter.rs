@@ -19,4 +19,5 @@ mod versions;
 pub(crate) use config::PathDerivationConfig;
 pub(crate) use eligibility::is_asset_filtered;
 pub(super) use expected_paths::derive_expected_paths;
+pub(crate) use expected_paths::other_day_dirs;
 pub(super) use metadata::MetadataPayload;

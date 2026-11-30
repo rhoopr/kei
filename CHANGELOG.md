@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- The first sync after an upgrade took over a copy the old state recorded in the folder for the day before or after the photo's capture date, instead of downloading it again into the capture date's folder and leaving the old file as a leftover. Releases before 0.24 dated folders by the clock of the machine kei ran on, such as UTC in a container without `TZ`, while later releases date them where the photo was taken, so evening and early-morning photos could be one folder apart. The planner now also looks in the folders `folder_structure` gives the capture time at any UTC offset from −12:00 to +14:00, and takes over only a copy the old state recorded for the same photo and rendition, with the same size ([#1220](https://github.com/rhoopr/kei/issues/1220)).
+
 ## [0.30.0-beta.5] - 2026-11-30
 
 Read the [v0.30 upgrade checklist](docs/upgrade.md) before opening an existing backup with this beta. It reads only `config_version = 2`, so a config from an earlier v0.30 beta is refused until you [move it](docs/upgrade.md#coming-from-a-v030-beta), and it moves the state file to schema 7, which earlier betas refuse to open.

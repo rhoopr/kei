@@ -163,6 +163,7 @@ pub(crate) async fn plan_zone(
         config,
         albums: &albums,
         smart: &smart,
+        upgrading: state.has_imported().await?,
     };
     match pass {
         Pass::Ordinary => walk.plan(Step::Ordinary, &mut stats).await?,
@@ -197,6 +198,8 @@ struct Walk<'a> {
     config: &'a CoreConfig,
     albums: &'a Albums,
     smart: &'a [(String, SmartRule)],
+    /// Carried-over copies are still waiting to be taken over.
+    upgrading: bool,
 }
 
 impl Walk<'_> {
@@ -265,6 +268,7 @@ impl Walk<'_> {
                     self.smart,
                     &asset,
                     &mut taken,
+                    self.upgrading,
                 )
                 .await?
                 {
@@ -388,6 +392,7 @@ async fn plan_asset(
     smart: &[(String, SmartRule)],
     asset: &DirtyAsset,
     taken: &mut Taken,
+    upgrading: bool,
 ) -> anyhow::Result<Option<Planned>> {
     let nothing = Planned {
         wanted: Vec::new(),
@@ -441,6 +446,7 @@ async fn plan_asset(
     let mut wanted = Vec::new();
     for placement in live {
         let files = expected_files(&photo, &placement.config);
+        let other_days = other_days(config, &photo, &placement.config, upgrading)?;
         if !files.is_empty()
             && let Some((album_zone, album)) = &placement.album
             && let Some(folder) = albums.folder(album_zone, album)
@@ -464,6 +470,7 @@ async fn plan_asset(
                     [photo.id(), photo.asset_record_name()],
                     file.rendition,
                     &relative,
+                    &other_days,
                     taken,
                 )
                 .await?
@@ -502,6 +509,7 @@ async fn plan_asset(
         }
     }
     for placement in kept_placements {
+        let other_days = other_days(config, &photo, &placement.config, upgrading)?;
         for file in expected_files(&photo, &placement.config) {
             // A row this placement already has stays as it is: not wanted.
             if let Some(existing) = matching_row(&existing, &claimed, &placement.key, &file) {
@@ -515,6 +523,7 @@ async fn plan_asset(
                 [photo.id(), photo.asset_record_name()],
                 file.rendition,
                 &relative,
+                &other_days,
                 taken,
             )
             .await?
@@ -889,17 +898,22 @@ fn matching_row<'a>(
 }
 
 /// A copy the previous engine recorded for this photo and rendition at the
-/// planned path or in the same folder, if its file is still there unchanged
-/// in size.
+/// planned path, in the same folder or in one of `other_days`, if its file is
+/// still there unchanged in size.
 async fn carried_over(
     state: &State,
     directory: &Path,
     ids: [&str; 2],
     rendition: &str,
     relative: &str,
+    other_days: &[String],
     taken: &Taken,
 ) -> anyhow::Result<Option<ImportedCopy>> {
-    let Some(copy) = state.imported_copy(ids, rendition, relative).await? else {
+    let other_days = other_days.to_vec();
+    let Some(copy) = state
+        .imported_copy(ids, rendition, relative, other_days)
+        .await?
+    else {
         return Ok(None);
     };
     // The previous engine chose this path; it keeps it even when another
@@ -913,6 +927,24 @@ async fn carried_over(
             _ => None,
         },
     )
+}
+
+/// The folders, relative to the download folder, where an earlier release
+/// may have saved a dated copy for another day (#1220). Only looked for while
+/// carried-over copies wait.
+fn other_days(
+    config: &CoreConfig,
+    photo: &PhotoAsset,
+    paths: &PathDerivationConfig,
+    upgrading: bool,
+) -> anyhow::Result<Vec<String>> {
+    if !upgrading {
+        return Ok(Vec::new());
+    }
+    crate::download::filter::other_day_dirs(photo, paths)
+        .iter()
+        .map(|dir| relative_path(&config.directory, dir))
+        .collect()
 }
 
 /// Paths chosen earlier in a planning batch, which the state does not hold

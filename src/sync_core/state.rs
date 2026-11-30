@@ -1710,8 +1710,9 @@ impl State {
     /// A carried-over copy for a new row: the one at `path`, or else one of
     /// the same photo and rendition in the same folder. A path or folder
     /// spelled differently only by case or Unicode form (the same
-    /// [`paths::path_key`]) counts too, after an exact match. Paths already
-    /// owned by a file row are never offered.
+    /// [`paths::path_key`]) counts too, after an exact match. Last comes one
+    /// in `other_days`, the folders the date template gives the photo at
+    /// another UTC offset. Paths already owned by a file row are never offered.
     /// The previous engine keyed a copy by the photo's asset record name, or
     /// for older rows its master record name, so `ids` names both.
     pub(crate) async fn imported_copy(
@@ -1719,6 +1720,7 @@ impl State {
         ids: [&str; 2],
         rendition: &str,
         path: &str,
+        other_days: Vec<String>,
     ) -> anyhow::Result<Option<ImportedCopy>> {
         let (ids, rendition, path) = (
             ids.map(ToOwned::to_owned),
@@ -1734,6 +1736,8 @@ impl State {
             };
             let parent = parent_of(&path);
             let (key, parent_key) = (paths::path_key(&path), paths::path_key(&parent));
+            let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+            let day_keys: Vec<String> = other_days.iter().map(|dir| paths::path_key(dir)).collect();
             let mut stmt = conn.prepare(&format!(
                 "SELECT {IMPORTED_COLUMNS} FROM imported i
                  WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
@@ -1744,7 +1748,9 @@ impl State {
                 .query_map(params![path, ids[0], ids[1], rendition], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             // The best match: the planned path, then its key, then the
-            // same folder, then the folder's key; ties go to path order.
+            // same folder, then the folder's key, then a folder the date
+            // template gives the photo at another UTC offset, under the
+            // planned name first; ties go to path order.
             let mut best: Option<(u8, ImportedCopy)> = None;
             for copy in rows {
                 // Only a copy of this photo and rendition is taken over. The
@@ -1764,6 +1770,12 @@ impl State {
                     2
                 } else if paths::path_key(&copy_parent) == parent_key {
                     3
+                } else if day_keys.contains(&paths::path_key(&copy_parent)) {
+                    if copy.path.rsplit('/').next() == Some(name.as_str()) {
+                        4
+                    } else {
+                        5
+                    }
                 } else {
                     continue;
                 };
