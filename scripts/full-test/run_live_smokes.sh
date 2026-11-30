@@ -31,14 +31,16 @@ if [[ ! -x "$binary" ]]; then
 fi
 
 USR="${ICLOUD_USERNAME:-missing@example.invalid}"
-DOWNLOAD_DIR="${KEI_TEST_DOWNLOAD_DIR:-${TMPDIR:-/tmp/codex/kei/full-test/tmp}/photos-test}"
+tmp_root="${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}"
+mkdir -p "$tmp_root"
+DOWNLOAD_DIR="${KEI_TEST_DOWNLOAD_DIR:-$tmp_root/photos-test}"
 kei_live_fixed_date >/dev/null || exit 1
 mkdir -p "$DOWNLOAD_DIR"
 if [[ -n "${KEI_TEST_DATA_DIR:-}" ]]; then
     DD="$KEI_TEST_DATA_DIR"
     seed_data=0
 else
-    DD=$(mktemp -d "${TMPDIR:-/tmp/codex/kei/full-test/tmp}/kei-live-smokes-XXXXX")
+    DD=$(mktemp -d "$tmp_root/kei-live-smokes-XXXXX")
     trap 'rm -rf "$DD"' EXIT
     seed_data=1
 fi
@@ -70,7 +72,7 @@ seed_wrapper() {
     kei_preflight_selection || return 1
     kei_copy_session_without_state "$DD"
     kei_seed_listed_state "$DD" || return 1
-    rm -rf "$(kei_listed_state_dir)"
+    kei_drop_listed_state
 }
 export -f verify_wrapper seed_wrapper
 export USR DD binary PROJECT_DIR sync_config

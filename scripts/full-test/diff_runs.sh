@@ -15,7 +15,7 @@
 
 set -euo pipefail
 
-runs_dir="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/full-test/test-runs}"
+runs_dir="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/test-runs}"
 baseline_n="${KEI_FULLTEST_BASELINE_N:-5}"
 
 mapfile -t recs < <(find "$runs_dir" -maxdepth 1 -name '*.json' -type f -printf '%f\n' | sort)
@@ -61,6 +61,7 @@ PHASE_META = {
     "nightly_tools":            (30, "nightly", None),
     "package":                  (40, "package", None),
     "docker_full":              (50, "docker", None),
+    "live_listing":             (55, "live", None),
     "live_provider":            (60, "live", 60),
     "test_shell_state_machine": (65, "live-shell", 20),
     "test_shell_concurrency":   (66, "live-shell", 9),

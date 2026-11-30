@@ -32,7 +32,7 @@ if [[ -n "${KEI_FULL_TEST_EXPECT_VERSION:-}" && "$version" != "$KEI_FULL_TEST_EX
     exit 1
 fi
 
-work="${TMPDIR:-/tmp/codex/kei/full-test/tmp}/release-archive-smoke"
+work="${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}/release-archive-smoke"
 rm -rf "$work"
 mkdir -p "$work/extract" "$work/data"
 

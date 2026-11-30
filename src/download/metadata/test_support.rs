@@ -58,7 +58,7 @@ pub(super) fn xmp_rational(numerator: u32, denominator: u32) -> XmpRational {
 
 #[cfg(feature = "xmp")]
 pub(super) fn test_tmp_dir(subdir: &str) -> PathBuf {
-    std::env::temp_dir().join("claude").join(subdir)
+    std::env::temp_dir().join("kei-metadata-tests").join(subdir)
 }
 
 #[cfg(feature = "xmp")]

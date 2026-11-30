@@ -13,14 +13,18 @@ cd "$repo_root"
     echo "local release qualification requires a clean exact-commit checkout" >&2
     exit 1
 }
-export KEI_FULL_TEST_RUNS_DIR="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/local-release/test-runs}"
-export KEI_FULLTEST_LOG_DIR="${KEI_FULLTEST_LOG_DIR:-/tmp/codex/kei/local-release/logs}"
-export KEI_TEST_SCRATCH_DIR="${KEI_TEST_SCRATCH_DIR:-/tmp/codex/kei/local-release/shell}"
-export TMPDIR="${KEI_FULL_TEST_TMPDIR:-/tmp/codex/kei/local-release/tmp}"
+export KEI_FULL_TEST_RUNS_DIR="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/test-runs}"
+export KEI_FULLTEST_LOG_DIR="${KEI_FULLTEST_LOG_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/logs}"
+export KEI_TEST_SCRATCH_DIR="${KEI_TEST_SCRATCH_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/shell}"
+export TMPDIR="${KEI_FULL_TEST_TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/tmp}"
 export TMP="$TMPDIR" TEMP="$TMPDIR"
 mkdir -p "$TMPDIR" "$KEI_TEST_SCRATCH_DIR" "$KEI_FULLTEST_LOG_DIR"
 scripts/full-test/begin_run.sh
-trap 'rm -f "$KEI_FULL_TEST_RUNS_DIR/.run-marker"' EXIT
+# One listing of the library serves every live phase; it holds session
+# material, so it goes when the run ends.
+export KEI_LIVE_LISTED_STATE_DIR="$KEI_TEST_SCRATCH_DIR/listed-state-run"
+rm -rf "$KEI_LIVE_LISTED_STATE_DIR"
+trap 'rm -f "$KEI_FULL_TEST_RUNS_DIR/.run-marker"; rm -rf "$KEI_LIVE_LISTED_STATE_DIR"' EXIT
 if [[ -f .env ]]; then
     set -a
     # shellcheck disable=SC1091
@@ -38,6 +42,7 @@ phase() { scripts/full-test/time_phase.sh "$@"; }
 # These builds supply executables for live checks; no offline suite is replayed.
 phase build_release -- cargo build --locked --release
 phase build_live_container -- docker build -t "$KEI_DOCKER_IMAGE" .
+phase --live live_listing -- scripts/full-test/build_live_listing.sh
 phase --live live_provider -- just test live
 scripts/full-test/run_shell_suites.sh
 scripts/full-test/run_live_smokes.sh

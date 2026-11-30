@@ -12,7 +12,8 @@
 #   ICLOUD_PASSWORD             (required) Apple ID password
 #   ICLOUD_TEST_COOKIE_DIR      pre-authenticated session dir (default: $PROJECT_DIR/.test-cookies)
 #   KEI_DOCKER_IMAGE            docker image to test (default: kei:latest)
-#   KEI_TEST_SCRATCH_DIR        base dir for per-suite scratch (default: /tmp/codex/kei/shell-tests-$USER)
+#   KEI_TEST_ROOT               root for everything these suites write (default: ~/kei-testing)
+#   KEI_TEST_SCRATCH_DIR        base dir for per-suite scratch (default: $KEI_TEST_ROOT/shell-tests)
 
 : "${PROJECT_DIR:?PROJECT_DIR must be set by the caller}"
 
@@ -80,8 +81,25 @@ kei_db_path() {
 # kei_preflight_selection. A first sync lists the library from the start
 # (about six minutes on a 40k-record account); seeding a data dir from this
 # state makes its first sync read only the changes since.
+#
+# The release orchestrators set KEI_LIVE_LISTED_STATE_DIR so every live phase
+# of one run, Rust and shell, shares one listing and one selection check.
+# Without it, each script builds its own and removes it with
+# kei_drop_listed_state.
 kei_listed_state_dir() {
-    printf '%s/listed-state-%s' "$(kei_scratch_base)" "$$"
+    if [ -n "${KEI_LIVE_LISTED_STATE_DIR:-}" ]; then
+        printf '%s' "$KEI_LIVE_LISTED_STATE_DIR"
+    else
+        printf '%s/listed-state-%s' "$(kei_scratch_base)" "$$"
+    fi
+}
+
+# Remove this script's own listing. A shared listing belongs to the run that
+# set KEI_LIVE_LISTED_STATE_DIR, which removes it.
+kei_drop_listed_state() {
+    if [ -z "${KEI_LIVE_LISTED_STATE_DIR:-}" ]; then
+        rm -rf "$(kei_listed_state_dir)"
+    fi
 }
 
 # Copy the listed state into DEST, which must hold no state yet. Its download
@@ -140,18 +158,26 @@ PY
 # List the whole primary library once into kei_listed_state_dir, selecting
 # nothing, then fail before account-dependent suites if the bounded selection
 # is empty. Downloads nothing and writes no shared state.
+#
+# A passed check is recorded beside the listing (selection.toml holds the
+# filters it checked), so later callers with the same selection skip the
+# second sync. Suites that add their own filter fragments always check.
 kei_preflight_selection() (
     kei_live_fixed_date >/dev/null || exit 1
-    local listed work config output count
+    local listed partial work config output count selection
     listed="$(kei_listed_state_dir)"
+    selection=$(kei_live_filters) || exit 1
     if [ ! -f "$listed/$(kei_user_slug).sync.db" ]; then
-        rm -rf "$listed"
-        kei_copy_session_without_state "$listed"
-        config="$listed/listing.toml"
+        # Build beside the final path and move it into place, so an
+        # interrupted listing never looks finished to the next caller.
+        partial="$listed.partial-$$"
+        rm -rf "$listed" "$partial"
+        kei_copy_session_without_state "$partial"
+        config="$partial/listing.toml"
         {
             echo "config_version = 2"
             echo "[download]"
-            printf 'directory = %s\n' "$(kei_toml_string "$listed/media")"
+            printf 'directory = %s\n' "$(kei_toml_string "$partial/media")"
             echo "[filters]"
             echo 'albums = ["none"]'
             echo "unfiled = true"
@@ -159,13 +185,21 @@ kei_preflight_selection() (
             echo 'skip_created_before = "2999-01-01"'
             echo 'skip_created_after = "2999-01-01"'
         } >"$config"
-        if ! KEI_DATA_DIR="$listed" "$(kei_release_bin)" sync --config "$config" --no-progress-bar >"$listed/listing.log" 2>&1; then
+        if ! KEI_DATA_DIR="$partial" "$(kei_release_bin)" sync --config "$config" --no-progress-bar >"$partial/listing.log" 2>&1; then
             echo "ABORT: listing the primary library failed" >&2
-            tail -20 "$listed/listing.log" >&2
+            tail -20 "$partial/listing.log" >&2
+            rm -rf "$partial"
             exit 1
         fi
+        mv "$partial" "$listed"
     fi
-    work=$(mktemp -d "${TMPDIR:-/tmp}/kei-live-selection-XXXXXX") || exit 1
+    if [ -z "${KEI_SYNC_DOWNLOAD_TOML:-}${KEI_SYNC_FILTERS_TOML:-}${KEI_SYNC_PHOTOS_TOML:-}" ] &&
+        [ -f "$listed/selection.toml" ] && [ -f "$listed/eligible-count" ] &&
+        [ "$(cat "$listed/selection.toml")" = "$selection" ]; then
+        echo "Live selection: primary library, albums=none, unfiled=true; eligible filenames=$(cat "$listed/eligible-count") (checked earlier this run)" >&2
+        exit 0
+    fi
+    work=$(mktemp -d "$(kei_tmp_base)/kei-live-selection-XXXXXX") || exit 1
     trap 'rm -rf "$work"' EXIT
     kei_copy_session_without_state "$work/data"
     kei_seed_listed_state "$work/data" || exit 1
@@ -180,6 +214,11 @@ kei_preflight_selection() (
         echo "ABORT: empty bounded live selection. Select a fixed date range containing at least one eligible asset. Selection:" >&2
         kei_live_filters >&2
         exit 1
+    fi
+    if [ -z "${KEI_SYNC_DOWNLOAD_TOML:-}${KEI_SYNC_FILTERS_TOML:-}${KEI_SYNC_PHOTOS_TOML:-}" ]; then
+        # The count first: selection.toml marks the check as passed.
+        printf '%s\n' "$count" >"$listed/eligible-count"
+        printf '%s\n' "$selection" >"$listed/selection.toml"
     fi
 )
 
@@ -247,14 +286,28 @@ kei_docker_image() {
     printf '%s' "${KEI_DOCKER_IMAGE:-kei:latest}"
 }
 
-# Base dir for per-suite scratch output. Under /tmp/codex so the repo checkout
-# stays clean and parallel suite invocations don't collide through repo-local
-# paths.
+# Root for everything the live harness writes: run records, logs, scratch
+# state and downloads. Outside the repo checkout, and outside /tmp, which is
+# often a small tmpfs that live downloads and Docker mounts can fill.
+kei_test_root() {
+    printf '%s' "${KEI_TEST_ROOT:-$HOME/kei-testing}"
+}
+
+# Parent for mktemp work dirs: TMPDIR when the orchestrator set one, else
+# under kei_test_root.
+kei_tmp_base() {
+    local dir="${TMPDIR:-$(kei_test_root)/tmp}"
+    mkdir -p "$dir"
+    printf '%s' "$dir"
+}
+
+# Base dir for per-suite scratch output, so parallel suite invocations don't
+# collide through repo-local paths.
 kei_scratch_base() {
     if [ -n "${KEI_TEST_SCRATCH_DIR:-}" ]; then
         printf '%s' "$KEI_TEST_SCRATCH_DIR"
     else
-        printf '/tmp/codex/kei/shell-tests-%s' "${USER:-$(id -un)}"
+        printf '%s/shell-tests' "$(kei_test_root)"
     fi
 }
 
@@ -396,7 +449,7 @@ kei_elapsed() {
 
 # Install an EXIT trap that removes this PID's scratch dirs. Crashed
 # runs would otherwise accumulate `<base>/<suite>-<pid>` directories
-# under /tmp/codex across a day of development.
+# under the scratch base across a day of development.
 kei_install_scratch_cleanup() {
     local base
     base="$(kei_scratch_base)"
