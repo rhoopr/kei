@@ -35,7 +35,7 @@ repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || {
 }
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 cd "$repo_root"
-runs_dir="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/full-test/test-runs}"
+runs_dir="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/test-runs}"
 run_started=0
 current_phase="setup"
 summary_path="$runs_dir/.current.jsonl"
@@ -76,9 +76,9 @@ fi
 export ICLOUD_TEST_COOKIE_DIR="$repo_root/.test-cookies"
 export KEI_DOCKER_IMAGE="${KEI_DOCKER_IMAGE:-kei:dev}"
 
-# Keep child tempdirs out of the repo checkout. These are Codex working files,
-# not retained .scratch documents.
-full_tmp_dir="${KEI_FULL_TEST_TMPDIR:-/tmp/codex/kei/full-test/tmp}"
+# Keep child tempdirs out of the repo checkout and out of /tmp. These are
+# working files, not retained .scratch documents.
+full_tmp_dir="${KEI_FULL_TEST_TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}"
 mkdir -p "$full_tmp_dir"
 export TMPDIR="$full_tmp_dir"
 export TEMP="$full_tmp_dir"

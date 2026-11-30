@@ -22,7 +22,9 @@ kei_require_env
 kei_require_release_binary
 
 binary=$(kei_release_bin)
-work=$(mktemp -d "${TMPDIR:-/tmp/codex/kei/full-test/tmp}/kei-live-import-rehearsal-XXXXX")
+tmp_root="${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}"
+mkdir -p "$tmp_root"
+work=$(mktemp -d "$tmp_root/kei-live-import-rehearsal-XXXXX")
 trap 'rm -rf "$work"; kei_drop_listed_state' EXIT
 kei_preflight_selection
 

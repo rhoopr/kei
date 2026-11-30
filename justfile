@@ -35,7 +35,7 @@ gate:
 lint-workflows:
     #!/usr/bin/env bash
     set -euo pipefail
-    pycache_dir="${PYTHONPYCACHEPREFIX:-/tmp/codex/kei/pycache}"
+    pycache_dir="${PYTHONPYCACHEPREFIX:-${KEI_TEST_ROOT:-$HOME/kei-testing}/pycache}"
     mkdir -p "$pycache_dir"
     python3 .github/scripts/check_workflow_hardening.py
     PYTHONPYCACHEPREFIX="$pycache_dir" python3 -m py_compile .github/scripts/*.py
@@ -51,7 +51,7 @@ lint-workflows:
 lint-scripts:
     #!/usr/bin/env bash
     set -euo pipefail
-    pycache_dir="${PYTHONPYCACHEPREFIX:-/tmp/codex/kei/pycache}"
+    pycache_dir="${PYTHONPYCACHEPREFIX:-${KEI_TEST_ROOT:-$HOME/kei-testing}/pycache}"
     mkdir -p "$pycache_dir"
     mapfile -t shell_files < <(find scripts tests/shell docker -maxdepth 3 -type f \( -name '*.sh' -o -name 'entrypoint.sh' \) -print | sort)
     mapfile -t python_files < <(find scripts .github/scripts -maxdepth 3 -type f -name '*.py' -print | sort)
@@ -82,11 +82,11 @@ release-local:
     bash scripts/full-test/run_local_release.sh
 
 # Pre-release battery with phase logs, metrics, Docker smokes, and live smokes.
-# Stops on first failure. Keeps a /tmp/codex/kei/full-test/logs/kei-full-test-*.log only when failing.
+# Stops on first failure. Keeps a ~/kei-testing/full-test/logs/kei-full-test-*.log (under KEI_TEST_ROOT) only when failing.
 full-test:
     #!/usr/bin/env bash
     set -Eeuo pipefail
-    log_dir="${KEI_FULLTEST_LOG_DIR:-/tmp/codex/kei/full-test/logs}"
+    log_dir="${KEI_FULLTEST_LOG_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/logs}"
     mkdir -p "$log_dir"
     log_path=$(mktemp "$log_dir/kei-full-test-$(date +%Y%m%dT%H%M%S)-XXXXXX.log")
     failed_line=""
@@ -137,7 +137,7 @@ agent-status:
         git diff --cached --stat
     fi
     echo
-    runs_dir="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/full-test/test-runs}"
+    runs_dir="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/test-runs}"
     latest=$(find "$runs_dir" -maxdepth 1 -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)
     echo "latest full-test:"
     if [[ -n "$latest" ]]; then
@@ -168,7 +168,7 @@ agent-failure-summary LOG="":
     log="{{LOG}}"
     log="${log#LOG=}"
     if [[ -z "$log" ]]; then
-        log_dir="${KEI_FULLTEST_LOG_DIR:-/tmp/codex/kei/full-test/logs}"
+        log_dir="${KEI_FULLTEST_LOG_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/logs}"
         log=$(find "$log_dir" -maxdepth 1 -type f \( -name 'full-test-*.log' -o -name 'kei-full-test-*.log' \) -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)
     fi
     if [[ -z "$log" || ! -f "$log" ]]; then
@@ -387,7 +387,7 @@ dev CMD *ARGS:
     export KEI_DATA_DIR="${KEI_DEV_DATA_DIR:-$HOME/.config/kei}"
     cfg="$(mktemp)"
     trap 'rm -f "$cfg"' EXIT
-    printf 'data_dir = "%s"\n[download]\ndirectory = "%s"\n' "$KEI_DATA_DIR" "${KEI_DEV_PHOTOS_DIR:-/tmp/codex/kei/dev-photos}" > "$cfg"
+    printf 'data_dir = "%s"\n[download]\ndirectory = "%s"\n' "$KEI_DATA_DIR" "${KEI_DEV_PHOTOS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/dev-photos}" > "$cfg"
     cargo run -- {{CMD}} --config "$cfg" {{ARGS}}
 
 # Docker: build | multiarch | run | shell | health.

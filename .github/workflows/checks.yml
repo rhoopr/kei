@@ -208,8 +208,8 @@ jobs:
       - run: python3 .github/scripts/check_workflow_hardening.py
       - run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
       - run: |
-          mkdir -p /tmp/codex/kei/pycache
-          PYTHONPYCACHEPREFIX=/tmp/codex/kei/pycache python3 -m py_compile .github/scripts/*.py
+          mkdir -p "$RUNNER_TEMP/pycache"
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/pycache" python3 -m py_compile .github/scripts/*.py
 
   # Keep local script and workflow lint authoritative in protected CI.
   script-lint:

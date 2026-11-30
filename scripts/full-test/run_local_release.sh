@@ -13,10 +13,10 @@ cd "$repo_root"
     echo "local release qualification requires a clean exact-commit checkout" >&2
     exit 1
 }
-export KEI_FULL_TEST_RUNS_DIR="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/local-release/test-runs}"
-export KEI_FULLTEST_LOG_DIR="${KEI_FULLTEST_LOG_DIR:-/tmp/codex/kei/local-release/logs}"
-export KEI_TEST_SCRATCH_DIR="${KEI_TEST_SCRATCH_DIR:-/tmp/codex/kei/local-release/shell}"
-export TMPDIR="${KEI_FULL_TEST_TMPDIR:-/tmp/codex/kei/local-release/tmp}"
+export KEI_FULL_TEST_RUNS_DIR="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/test-runs}"
+export KEI_FULLTEST_LOG_DIR="${KEI_FULLTEST_LOG_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/logs}"
+export KEI_TEST_SCRATCH_DIR="${KEI_TEST_SCRATCH_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/shell}"
+export TMPDIR="${KEI_FULL_TEST_TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/local-release/tmp}"
 export TMP="$TMPDIR" TEMP="$TMPDIR"
 mkdir -p "$TMPDIR" "$KEI_TEST_SCRATCH_DIR" "$KEI_FULLTEST_LOG_DIR"
 scripts/full-test/begin_run.sh

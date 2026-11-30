@@ -27,7 +27,7 @@
 set -u
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-runs_dir="${KEI_FULL_TEST_RUNS_DIR:-/tmp/codex/kei/full-test/test-runs}"
+runs_dir="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/test-runs}"
 mkdir -p "$runs_dir"
 flag="$runs_dir/.live-skipped"
 
@@ -84,7 +84,7 @@ fi
 # --- free space where live phases write -----------------------------------
 min_free_mib="${KEI_FULL_TEST_MIN_FREE_MIB:-4096}"
 disk_ok=1
-for dir in "${TMPDIR:-/tmp}" "${KEI_TEST_SCRATCH_DIR:-}"; do
+for dir in "${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}" "${KEI_TEST_SCRATCH_DIR:-}"; do
     [[ -n "$dir" ]] || continue
     mkdir -p "$dir" 2>/dev/null || true
     free_kib=$(df -Pk "$dir" 2>/dev/null | awk 'NR == 2 { print $4 }')

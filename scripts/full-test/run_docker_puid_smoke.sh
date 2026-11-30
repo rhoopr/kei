@@ -11,7 +11,7 @@ repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 cd "$repo_root"
 
 image="${KEI_DOCKER_IMAGE:-kei:dev}"
-work="${TMPDIR:-/tmp/codex/kei/full-test/tmp}/docker-puid-smoke"
+work="${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}/docker-puid-smoke"
 rm -rf "$work"
 mkdir -p "$work/config" "$work/photos" "$work/sub-config" "$work/sub-photos"
 

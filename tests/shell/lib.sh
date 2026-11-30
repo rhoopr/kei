@@ -12,7 +12,8 @@
 #   ICLOUD_PASSWORD             (required) Apple ID password
 #   ICLOUD_TEST_COOKIE_DIR      pre-authenticated session dir (default: $PROJECT_DIR/.test-cookies)
 #   KEI_DOCKER_IMAGE            docker image to test (default: kei:latest)
-#   KEI_TEST_SCRATCH_DIR        base dir for per-suite scratch (default: /tmp/codex/kei/shell-tests-$USER)
+#   KEI_TEST_ROOT               root for everything these suites write (default: ~/kei-testing)
+#   KEI_TEST_SCRATCH_DIR        base dir for per-suite scratch (default: $KEI_TEST_ROOT/shell-tests)
 
 : "${PROJECT_DIR:?PROJECT_DIR must be set by the caller}"
 
@@ -198,7 +199,7 @@ kei_preflight_selection() (
         echo "Live selection: primary library, albums=none, unfiled=true; eligible filenames=$(cat "$listed/eligible-count") (checked earlier this run)" >&2
         exit 0
     fi
-    work=$(mktemp -d "${TMPDIR:-/tmp}/kei-live-selection-XXXXXX") || exit 1
+    work=$(mktemp -d "$(kei_tmp_base)/kei-live-selection-XXXXXX") || exit 1
     trap 'rm -rf "$work"' EXIT
     kei_copy_session_without_state "$work/data"
     kei_seed_listed_state "$work/data" || exit 1
@@ -285,14 +286,28 @@ kei_docker_image() {
     printf '%s' "${KEI_DOCKER_IMAGE:-kei:latest}"
 }
 
-# Base dir for per-suite scratch output. Under /tmp/codex so the repo checkout
-# stays clean and parallel suite invocations don't collide through repo-local
-# paths.
+# Root for everything the live harness writes: run records, logs, scratch
+# state and downloads. Outside the repo checkout, and outside /tmp, which is
+# often a small tmpfs that live downloads and Docker mounts can fill.
+kei_test_root() {
+    printf '%s' "${KEI_TEST_ROOT:-$HOME/kei-testing}"
+}
+
+# Parent for mktemp work dirs: TMPDIR when the orchestrator set one, else
+# under kei_test_root.
+kei_tmp_base() {
+    local dir="${TMPDIR:-$(kei_test_root)/tmp}"
+    mkdir -p "$dir"
+    printf '%s' "$dir"
+}
+
+# Base dir for per-suite scratch output, so parallel suite invocations don't
+# collide through repo-local paths.
 kei_scratch_base() {
     if [ -n "${KEI_TEST_SCRATCH_DIR:-}" ]; then
         printf '%s' "$KEI_TEST_SCRATCH_DIR"
     else
-        printf '/tmp/codex/kei/shell-tests-%s' "${USER:-$(id -un)}"
+        printf '%s/shell-tests' "$(kei_test_root)"
     fi
 }
 
@@ -434,7 +449,7 @@ kei_elapsed() {
 
 # Install an EXIT trap that removes this PID's scratch dirs. Crashed
 # runs would otherwise accumulate `<base>/<suite>-<pid>` directories
-# under /tmp/codex across a day of development.
+# under the scratch base across a day of development.
 kei_install_scratch_cleanup() {
     local base
     base="$(kei_scratch_base)"

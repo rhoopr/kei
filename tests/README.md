@@ -313,11 +313,12 @@ details are baked into test code.
 | `KEI_LIVE_SKIP_CREATED_AFTER` | unset | Optional inclusive fixed `YYYY-MM-DD` upper capture-date bound, written as `[filters].skip_created_after`; must not precede the lower date |
 | `KEI_DOCKER_IMAGE` | `kei:latest` | Docker image under test |
 | `CARGO_TARGET_DIR` | `./target` | Cargo build directory. Full-test packaging, shell, live, and metrics phases use release artifacts from this directory. |
-| `KEI_FULL_TEST_TMPDIR` | `/tmp/codex/kei/full-test/tmp` | Temporary directory for full-test child processes and shell-suite scratch data. |
-| `KEI_TEST_SCRATCH_DIR` | `/tmp/codex/kei/shell-tests-$USER` | Base dir for standalone shell-suite scratch; `just full-test` overrides this to `$KEI_FULL_TEST_TMPDIR/shell` or `/tmp/codex/kei/full-test/tmp/shell` |
+| `KEI_TEST_ROOT` | `~/kei-testing` | Root for everything the full-test, local release and shell harnesses write: run records, logs, scratch state and downloads. The defaults below sit under it. |
+| `KEI_FULL_TEST_TMPDIR` | `$KEI_TEST_ROOT/full-test/tmp` (`local-release/tmp` for the local release run) | Temporary directory for full-test child processes and shell-suite scratch data. |
+| `KEI_TEST_SCRATCH_DIR` | `$KEI_TEST_ROOT/shell-tests` | Base dir for standalone shell-suite scratch; `just full-test` overrides this to `$KEI_FULL_TEST_TMPDIR/shell` |
 | `KEI_LIVE_LISTED_STATE_DIR` | unset | Set by `just full-test` and the local release run to `$KEI_TEST_SCRATCH_DIR/listed-state-run`: one listing and selection check shared by every live phase, removed when the run ends. Rust live tests fail fast if it is set without a passed check for the current selection. |
 | `KEI_FULL_TEST_MIN_FREE_MIB` | `4096` | Free space `check_prereqs.sh` requires in `TMPDIR` and `KEI_TEST_SCRATCH_DIR`; less skips the live phases at the start of the run. |
-| `KEI_IMPORT_FIXTURE_DIR` | `/tmp/codex/kei/import-fixture` | Parent directory for isolated import fixture runs retained for failure inspection |
+| `KEI_IMPORT_FIXTURE_DIR` | `$KEI_TEST_ROOT/import-fixture` | Parent directory for isolated import fixture runs retained for failure inspection |
 | `KEI_FULL_TEST_CROSS_ZONE_ALBUM` | unset | Optional full-test album fixture for cross-zone hydration. The album must include at least one asset from a non-primary source zone. |
 | `KEI_FULL_TEST_CROSS_ZONE_MIN_FILES` | `1` | Minimum non-primary downloaded asset rows required when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set. |
 | `KEI_FULL_TEST_EXPECT_VERSION` | unset | Optional exact Cargo package version expected by the release-archive smoke |

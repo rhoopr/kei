@@ -23,7 +23,8 @@
 //! ```
 //!
 //! Each invocation downloads one bounded fixture into a fresh run directory
-//! under `KEI_IMPORT_FIXTURE_DIR` (default `/tmp/codex/kei/import-fixture/`).
+//! under `KEI_IMPORT_FIXTURE_DIR` (default `~/kei-testing/import-fixture/`,
+//! under `KEI_TEST_ROOT` when set).
 //! Runs retain their media and seed DB for failure inspection. Reusing old
 //! media with a new seed DB can select collision paths that differ from the
 //! paths an import of the original files must match.
@@ -99,7 +100,14 @@ fn fixture_root() -> PathBuf {
     if let Ok(dir) = std::env::var("KEI_IMPORT_FIXTURE_DIR") {
         return PathBuf::from(dir);
     }
-    PathBuf::from("/tmp/codex/kei/import-fixture")
+    let root = std::env::var_os("KEI_TEST_ROOT").map_or_else(
+        || {
+            PathBuf::from(std::env::var_os("HOME").expect("HOME or KEI_TEST_ROOT must be set"))
+                .join("kei-testing")
+        },
+        PathBuf::from,
+    );
+    root.join("import-fixture")
 }
 
 fn fresh_fixture_download_dir(root: &Path) -> PathBuf {

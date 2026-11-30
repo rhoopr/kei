@@ -2360,7 +2360,9 @@ fn live_import_smoke_uses_toml_directory() {
         "live smokes must run in a scratch data dir with a listed catalog, never the shared session dir"
     );
     assert!(
-        smokes.contains(r#"${TMPDIR:-/tmp/codex/kei/full-test/tmp}/photos-test"#),
+        smokes
+            .contains(r#"tmp_root="${TMPDIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/tmp}""#)
+            && smokes.contains(r#"${KEI_TEST_DOWNLOAD_DIR:-$tmp_root/photos-test}"#),
         "live smoke download scratch should follow full-test's TMPDIR"
     );
 }

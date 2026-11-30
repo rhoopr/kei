@@ -296,12 +296,12 @@ mod tests {
     #[test]
     fn open_error_display_includes_path() {
         let err = StateError::Open {
-            path: PathBuf::from("/tmp/codex/kei/test.db"),
+            path: PathBuf::from("/var/lib/kei/test.db"),
             source: make_rusqlite_error(),
         };
         let display = err.to_string();
         assert!(
-            display.contains("/tmp/codex/kei/test.db"),
+            display.contains("/var/lib/kei/test.db"),
             "expected path in display, got: {display}"
         );
         assert!(
@@ -313,12 +313,12 @@ mod tests {
     #[test]
     fn parent_dir_error_display_includes_path() {
         let err = StateError::ParentDir {
-            path: PathBuf::from("/tmp/codex/kei/missing/dir"),
+            path: PathBuf::from("/var/lib/kei/missing/dir"),
             source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
         };
         let display = err.to_string();
         assert!(
-            display.contains("/tmp/codex/kei/missing/dir"),
+            display.contains("/var/lib/kei/missing/dir"),
             "expected path in display, got: {display}"
         );
         assert!(
