@@ -394,15 +394,6 @@ kei_elapsed() {
     printf '%dm %02ds' $((delta / 60)) $((delta % 60))
 }
 
-# Remove the current user's lock only, not every lock in the cookie
-# dir - other kei processes may share the dir.
-kei_clear_stale_lock() {
-    local cookies slug
-    cookies="$(kei_cookie_dir)"
-    slug="$(kei_user_slug)"
-    rm -f "$cookies/$slug.lock"
-}
-
 # Install an EXIT trap that removes this PID's scratch dirs. Crashed
 # runs would otherwise accumulate `<base>/<suite>-<pid>` directories
 # under /tmp/codex across a day of development.
