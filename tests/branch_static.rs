@@ -3827,7 +3827,7 @@ fn docker_support_export_skips_repairs_and_keeps_numeric_privilege_drop() {
     );
     let text = std::fs::read_to_string(&output).unwrap();
     let bundle: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(bundle["schema_version"], 1);
+    assert_eq!(bundle["schema_version"], 2);
     assert_eq!(bundle["configuration"]["status"], "available");
     assert!(!text.contains("private-"));
     assert_eq!(std::fs::read_to_string(&uid).unwrap(), "4321:4322");
