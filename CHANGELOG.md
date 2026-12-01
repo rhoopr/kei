@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Checking merged duplicates and burst frames against the Photos library view reads iCloud's library index up to 8 pages at a time instead of one. A 64k-photo library took about 12 minutes one page at a time, and every new burst or merge reads the whole index again. The read still has to list every photo the index counts: a page that comes back short is read again from where it stopped, and a read that ends early or fails still saves every merged duplicate and burst frame. Queried smart folders are read one page at a time as before, and now log `Reading a smart folder` progress at most every 30 seconds ([#1163](https://github.com/rhoopr/kei/issues/1163)).
+
 ### Fixed
 
 - The warning each cycle logs when a Shared Library is not selected, and the [`kei status` docs](docs/backup-maintenance.md) for that scope reason, said its photos were moved there. The count covers every photo in that library the personal library links to, however it got there. The warning also said the photos were not backed up and told you to set `libraries = ["all"]`, although another config may back that library up. It now says this config does not save them and suggests adding the library to the current list, for example `libraries = ["primary", "shared"]` ([#1231](https://github.com/rhoopr/kei/issues/1231)).

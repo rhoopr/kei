@@ -422,7 +422,13 @@ pub(crate) async fn run_cycle(
             if cancel.is_cancelled() {
                 break;
             }
-            match library.smart_folder_members(&folder).await {
+            let mut progress = progress::Progress::start();
+            let mut on_page = |listed: usize| {
+                if progress.due() {
+                    tracing::info!(zone = %zone, folder = %folder, listed, "Reading a smart folder");
+                }
+            };
+            match library.smart_folder_members(&folder, &mut on_page).await {
                 Ok(members) => {
                     state.replace_smart_members(&zone, &folder, members).await?;
                     state.set_kv(&smart_read_key(&zone, &folder), "1").await?;
