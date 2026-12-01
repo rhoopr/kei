@@ -3103,6 +3103,7 @@ if [[ "${0##*/}" == just || "${0##*/}" == run_* || "${0##*/}" == build_live_list
     [[ "$KEI_TEST_SCRATCH_DIR" == "$TMPDIR/shell" ]]
     [[ "$KEI_DOCKER_IMAGE" == 'fixture image:dev' ]]
     [[ "$KEI_LIVE_LISTED_STATE_DIR" == "$KEI_TEST_SCRATCH_DIR/listed-state-run" ]]
+    [[ "$KEI_LIVE_LISTING_CACHE_DIR" == "${KEI_TEST_ROOT:-$HOME/kei-testing}/live-listing-cache" ]]
 fi
 "#;
     write_executable(&bin.join("just"), recorder);
@@ -3320,6 +3321,215 @@ fn live_shell_preflight_rejects_empty_selection() {
             );
         }
     }
+}
+
+/// The kept listing is caught up instead of listed again, holds only the state
+/// database, and falls back to a listing from the start whenever it cannot be
+/// used: another schema, an unreadable file, or a catch-up that fails. A 503
+/// stops the listing instead, and no failure loses the kept listing.
+#[cfg(target_os = "linux")]
+#[test]
+fn live_listing_is_kept_between_runs_and_caught_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("kei");
+    let calls = dir.path().join("calls");
+    let listing = dir.path().join("listing.toml");
+    let cache_dir = dir.path().join("cache");
+    let schema: i64 = repo_file("src/sync_core/state.rs")
+        .lines()
+        .find_map(|line| line.strip_prefix("pub(crate) const SCHEMA_VERSION: i64 = "))
+        .and_then(|value| value.strip_suffix(';'))
+        .expect("lib.sh reads SCHEMA_VERSION from this exact line")
+        .parse()
+        .unwrap();
+    // The listing sync records whether it found state, then adds a row so a
+    // kept copy shows which runs built it. FAIL makes the catch-up fail, with
+    // or without iCloud's 503, or both listings fail. The preview prints one
+    // name.
+    write_executable(
+        &binary,
+        "#!/bin/sh\nif [ \"$4\" = --only-print-filenames ]; then\n  echo controlled.JPG\n  exit 0\nfi\n\
+         db=\"$KEI_DATA_DIR/$SLUG.sync.db\"\n\
+         if [ -f \"$db\" ]; then\n  echo catchup >>\"$CALLS\"\n  case \"$FAIL\" in catchup | both) exit 1 ;; rate-limited) echo '503 Service Unavailable' >&2; exit 1 ;; esac\nelse\n  echo fresh >>\"$CALLS\"\n  [ \"$FAIL\" != both ] || exit 1\nfi\n\
+         cp \"$3\" \"$LISTING_CONFIG\"\n\
+         python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"CREATE TABLE IF NOT EXISTS kv (key TEXT, value TEXT)\"); c.execute(\"INSERT INTO kv VALUES (?, ?)\", (\"run\", sys.argv[2])); c.execute(\"PRAGMA user_version = \" + sys.argv[3]); c.commit()' \"$db\" \"$RUN\" \"$SCHEMA\"\n",
+    );
+    let slug = String::from_utf8(
+        Command::new("bash")
+            .args([
+                "-c",
+                r#"source "$PROJECT_DIR/tests/shell/lib.sh"; kei_user_slug"#,
+            ])
+            .env("PROJECT_DIR", env!("CARGO_MANIFEST_DIR"))
+            .env("ICLOUD_USERNAME", "fixture@example.invalid")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let cache = cache_dir.join(format!("{slug}.sync.db"));
+    let runs_in = |db: &Path| -> Vec<String> {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        let mut statement = conn
+            .prepare("SELECT value FROM kv WHERE key = 'run'")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let run = |name: &str, cache_setting: &str, fail: &str| {
+        std::fs::write(&calls, "").unwrap();
+        let listed = dir.path().join(format!("listed-{name}"));
+        let output = Command::new("bash")
+            .args(["-c", r#"source "$PROJECT_DIR/tests/shell/lib.sh"; kei_release_bin() { printf '%s' "$BINARY"; }; kei_copy_session_without_state() { mkdir -p "$1"; echo cookie > "$1/session-cookie"; }; kei_preflight_selection"#])
+            .env("PROJECT_DIR", env!("CARGO_MANIFEST_DIR"))
+            .env("ICLOUD_USERNAME", "fixture@example.invalid")
+            .env("BINARY", &binary)
+            .env("KEI_LIVE_SKIP_CREATED_BEFORE", "2025-01-02")
+            .env("KEI_TEST_SCRATCH_DIR", dir.path())
+            .env("KEI_LIVE_LISTED_STATE_DIR", &listed)
+            .env("KEI_LIVE_LISTING_CACHE_DIR", cache_setting)
+            .env("SLUG", &slug)
+            .env("SCHEMA", schema.to_string())
+            .env("RUN", name)
+            .env("FAIL", fail)
+            .env("CALLS", &calls)
+            .env("LISTING_CONFIG", &listing)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let calls: Vec<String> = std::fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        if !output.status.success() {
+            assert!(!listed.exists(), "{name}: a failed listing left {listed:?}");
+            return (false, calls, stderr, String::new());
+        }
+        assert!(
+            listed.join(format!("{slug}.sync.db")).is_file(),
+            "{name}: no listing"
+        );
+        let config: toml::Table = std::fs::read_to_string(&listing).unwrap().parse().unwrap();
+        let directory = config["download"]["directory"].as_str().unwrap().to_owned();
+        (true, calls, stderr, directory)
+    };
+    let cache_setting = cache_dir.to_str().unwrap();
+
+    // No kept listing: list from the start, then keep only the database.
+    let (ok, calls, stderr, directory) = run("first", cache_setting, "");
+    assert!(ok, "{stderr}");
+    assert_eq!(calls, ["fresh"], "{stderr}");
+    assert!(
+        stderr.contains("listed the library from the start"),
+        "{stderr}"
+    );
+    assert_eq!(runs_in(&cache), ["first"]);
+    assert_eq!(
+        std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(&cache_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let mut kept: Vec<String> = std::fs::read_dir(&cache_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [".lock".to_owned(), format!("{slug}.sync.db")],
+        "no session files are kept"
+    );
+    // Every kept listing plans for the same download folder, so catching up
+    // does not plan the whole library again.
+    assert_eq!(directory, cache_dir.join("media").to_str().unwrap());
+
+    // A kept listing is caught up and replaced by the caught-up copy.
+    // A copy an interrupted run left half written is removed.
+    let stale = cache_dir.join(format!("{slug}.sync.db.partial-1"));
+    std::fs::write(&stale, b"half written").unwrap();
+    let (ok, calls, stderr, directory) = run("second", cache_setting, "");
+    assert!(ok, "{stderr}");
+    assert!(!stale.exists(), "a stale partial copy was left behind");
+    assert_eq!(calls, ["catchup"], "{stderr}");
+    assert!(stderr.contains("caught up the listing kept"), "{stderr}");
+    assert_eq!(runs_in(&cache), ["first", "second"]);
+    assert_eq!(directory, cache_dir.join("media").to_str().unwrap());
+
+    // Another schema version lists from the start.
+    rusqlite::Connection::open(&cache)
+        .unwrap()
+        .pragma_update(None, "user_version", schema - 1)
+        .unwrap();
+    let (ok, calls, stderr, _) = run("schema", cache_setting, "");
+    assert!(ok, "{stderr}");
+    assert_eq!(calls, ["fresh"], "{stderr}");
+    assert!(
+        stderr.contains(&format!("schema {}", schema - 1)),
+        "{stderr}"
+    );
+    assert_eq!(runs_in(&cache), ["schema"]);
+
+    // An unreadable kept listing lists from the start.
+    std::fs::write(&cache, b"not a database").unwrap();
+    let (ok, calls, stderr, _) = run("unreadable", cache_setting, "");
+    assert!(ok, "{stderr}");
+    assert_eq!(calls, ["fresh"], "{stderr}");
+    assert_eq!(runs_in(&cache), ["unreadable"]);
+
+    // A 503 while catching up stops the listing instead of listing from the
+    // start against a rate-limited iCloud, and the kept listing stays.
+    let (ok, calls, stderr, _) = run("rate-limited", cache_setting, "rate-limited");
+    assert!(!ok, "{stderr}");
+    assert_eq!(calls, ["catchup"], "{stderr}");
+    assert!(stderr.contains("503"), "{stderr}");
+    assert_eq!(runs_in(&cache), ["unreadable"]);
+
+    // When the listing from the start fails too, the kept listing stays.
+    let (ok, calls, stderr, _) = run("both", cache_setting, "both");
+    assert!(!ok, "{stderr}");
+    assert_eq!(calls, ["catchup", "fresh"], "{stderr}");
+    assert_eq!(runs_in(&cache), ["unreadable"]);
+
+    // A catch-up that fails lists from the start in the same run, and that
+    // listing replaces the kept one.
+    let (ok, calls, stderr, _) = run("failed", cache_setting, "catchup");
+    assert!(ok, "{stderr}");
+    assert_eq!(calls, ["catchup", "fresh"], "{stderr}");
+    assert!(stderr.contains("could not be caught up"), "{stderr}");
+    assert_eq!(runs_in(&cache), ["failed"]);
+
+    // Without a cache directory nothing is read or kept.
+    let (ok, calls, stderr, directory) = run("disabled", "", "");
+    assert!(ok, "{stderr}");
+    assert_eq!(calls, ["fresh"], "{stderr}");
+    assert_eq!(runs_in(&cache), ["failed"]);
+    assert!(!directory.starts_with(cache_setting), "{directory}");
+
+    // A directory that already exists keeps its mode; the kept file is private.
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (ok, _, stderr, _) = run("shared", shared.to_str().unwrap(), "");
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        std::fs::metadata(shared.join(format!("{slug}.sync.db")))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }
 
 #[cfg(target_os = "linux")]

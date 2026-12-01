@@ -155,9 +155,156 @@ print(before)
 PY
 }
 
+# A listing kept between runs, so a run catches up from its saved position
+# instead of listing the whole library from the start, which takes minutes on
+# a large library. The release orchestrators set
+# KEI_LIVE_LISTING_CACHE_DIR; unset or empty lists from the start every time.
+#
+# Only the account's state database is kept, never the session files beside
+# it. It is named for the account, so another Apple ID never reads it.
+kei_listing_cache_file() {
+    [ -n "${KEI_LIVE_LISTING_CACHE_DIR:-}" ] || return 0
+    printf '%s/%s.sync.db' "$KEI_LIVE_LISTING_CACHE_DIR" "$(kei_user_slug)"
+}
+
+# The state schema the checked-out build writes. The release binary is built
+# from this checkout, so its source is the authority.
+kei_state_schema_version() {
+    sed -n 's/^pub(crate) const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);$/\1/p' \
+        "$PROJECT_DIR/src/sync_core/state.rs"
+}
+
+# Whether a kept listing can be caught up by this build: same schema version
+# and a database that passes SQLite's quick check.
+kei_listing_cache_usable() {
+    local cache="$1" schema
+    schema=$(kei_state_schema_version)
+    if [ -z "$schema" ]; then
+        echo "Live listing: cannot read SCHEMA_VERSION from src/sync_core/state.rs; not using the kept listing" >&2
+        return 1
+    fi
+    python3 - "$cache" "$schema" <<'PY'
+import sqlite3
+import sys
+
+cache, schema = sys.argv[1], int(sys.argv[2])
+try:
+    with sqlite3.connect(f"file:{cache}?mode=ro", uri=True) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        healthy = conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+except sqlite3.Error as error:
+    sys.exit(f"Live listing: the kept listing is unreadable ({error}); listing from the start")
+if version != schema:
+    sys.exit(f"Live listing: the kept listing has schema {version}, this build writes {schema}; listing from the start")
+if not healthy:
+    sys.exit("Live listing: the kept listing failed SQLite's quick check; listing from the start")
+PY
+}
+
+# Copy SOURCE's state database to TARGET with SQLite's backup API, which reads
+# a consistent copy even while a write-ahead log is beside it.
+kei_copy_state_db() {
+    python3 - "$1" "$2" <<'PY'
+import sqlite3
+import sys
+
+source, target = sys.argv[1:]
+with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src, sqlite3.connect(target) as dst:
+    src.backup(dst)
+PY
+}
+
+# Keep DATA's listing for the next run: write a private copy beside the kept
+# one, then rename it into place, so a reader never sees half a database.
+kei_keep_listing() {
+    local data="$1" cache="$2" partial
+    partial="$cache.partial-$$"
+    rm -f "$partial"
+    if ! (umask 077 && kei_copy_state_db "$data/$(kei_user_slug).sync.db" "$partial"); then
+        rm -f "$partial"
+        echo "Live listing: could not keep the listing for the next run" >&2
+        return 0
+    fi
+    chmod 600 "$partial"
+    mv -f "$partial" "$cache"
+}
+
+# Sync with a selection that matches no photo, so kei records the whole
+# primary library and downloads nothing. With a kept listing it reads only the
+# changes since that listing; without one, or when the kept one cannot be
+# caught up, it lists from the start. A good listing is kept for next time.
+kei_list_library() (
+    local data="$1" slug cache cache_dir media config
+    slug=$(kei_user_slug)
+    cache=$(kei_listing_cache_file)
+    media="$data/media"
+    if [ -n "$cache" ]; then
+        cache_dir=$(dirname "$cache")
+        # A new directory is private; an existing one keeps its mode, since
+        # the kept file is private on its own.
+        if ! (umask 077 && mkdir -p "$cache_dir"); then
+            return 1
+        fi
+        # One run at a time reads and replaces the kept listing. A listing
+        # takes minutes, so an hour's wait means the other run is stuck.
+        exec 8>"$cache_dir/.lock"
+        if ! flock -w 3600 8; then
+            echo "Live listing: another run has held $cache_dir/.lock for an hour" >&2
+            return 1
+        fi
+        # A copy an interrupted run left half written is never used.
+        rm -f -- "$cache".partial-*
+        # The planning fingerprint covers the download folder, so every
+        # listing that is kept uses the same one. Nothing is downloaded to it.
+        media="$cache_dir/media"
+    fi
+    config="$data/listing.toml"
+    {
+        echo "config_version = 2"
+        echo "[download]"
+        printf 'directory = %s\n' "$(kei_toml_string "$media")"
+        echo "[filters]"
+        echo 'albums = ["none"]'
+        echo "unfiled = true"
+        echo 'libraries = ["primary"]'
+        echo 'skip_created_before = "2999-01-01"'
+        echo 'skip_created_after = "2999-01-01"'
+    } >"$config"
+    if [ -n "$cache" ] && [ -f "$cache" ] && kei_listing_cache_usable "$cache"; then
+        local age now
+        now=$(date +%s)
+        age=$(((now - $(stat -c %Y "$cache")) / 3600))
+        if kei_copy_state_db "$cache" "$data/$slug.sync.db" &&
+            KEI_DATA_DIR="$data" "$(kei_release_bin)" sync --config "$config" --no-progress-bar >"$data/listing.log" 2>&1; then
+            echo "Live listing: caught up the listing kept ${age}h ago" >&2
+            kei_keep_listing "$data" "$cache"
+            return 0
+        fi
+        # Listing from the start would only press a rate-limited iCloud
+        # harder. Keep the kept listing for the next run and stop here.
+        if grep -Eq '503 Service (Temporarily )?Unavailable' "$data/listing.log" 2>/dev/null; then
+            echo "Live listing: iCloud answered 503 while catching up; the kept listing stays for the next run" >&2
+            return 1
+        fi
+        echo "Live listing: the kept listing could not be caught up; listing from the start" >&2
+        tail -5 "$data/listing.log" >&2 2>/dev/null || true
+        # The kept listing is replaced only once a listing from the start
+        # succeeds, so a failure that also stops that listing loses nothing.
+        rm -f "$data/$slug.sync.db" "$data/$slug.sync.db-wal" "$data/$slug.sync.db-shm"
+    fi
+    if ! KEI_DATA_DIR="$data" "$(kei_release_bin)" sync --config "$config" --no-progress-bar >"$data/listing.log" 2>&1; then
+        return 1
+    fi
+    echo "Live listing: listed the library from the start" >&2
+    if [ -n "$cache" ]; then
+        kei_keep_listing "$data" "$cache"
+    fi
+)
+
 # List the whole primary library once into kei_listed_state_dir, selecting
 # nothing, then fail before account-dependent suites if the bounded selection
-# is empty. Downloads nothing and writes no shared state.
+# is empty. Downloads nothing. Writes no shared state, apart from the kept
+# listing when KEI_LIVE_LISTING_CACHE_DIR is set (see kei_list_library).
 #
 # A passed check is recorded beside the listing (selection.toml holds the
 # filters it checked), so later callers with the same selection skip the
@@ -173,19 +320,7 @@ kei_preflight_selection() (
         partial="$listed.partial-$$"
         rm -rf "$listed" "$partial"
         kei_copy_session_without_state "$partial"
-        config="$partial/listing.toml"
-        {
-            echo "config_version = 2"
-            echo "[download]"
-            printf 'directory = %s\n' "$(kei_toml_string "$partial/media")"
-            echo "[filters]"
-            echo 'albums = ["none"]'
-            echo "unfiled = true"
-            echo 'libraries = ["primary"]'
-            echo 'skip_created_before = "2999-01-01"'
-            echo 'skip_created_after = "2999-01-01"'
-        } >"$config"
-        if ! KEI_DATA_DIR="$partial" "$(kei_release_bin)" sync --config "$config" --no-progress-bar >"$partial/listing.log" 2>&1; then
+        if ! kei_list_library "$partial"; then
             echo "ABORT: listing the primary library failed" >&2
             tail -20 "$partial/listing.log" >&2
             rm -rf "$partial"

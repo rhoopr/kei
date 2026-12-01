@@ -23,6 +23,9 @@ scripts/full-test/begin_run.sh
 # One listing of the library serves every live phase; it holds session
 # material, so it goes when the run ends.
 export KEI_LIVE_LISTED_STATE_DIR="$KEI_TEST_SCRATCH_DIR/listed-state-run"
+# The listing is kept between runs without its session files and caught up
+# from its saved position. Set KEI_LIVE_LISTING_CACHE_DIR= to list from the start.
+export KEI_LIVE_LISTING_CACHE_DIR="${KEI_LIVE_LISTING_CACHE_DIR-${KEI_TEST_ROOT:-$HOME/kei-testing}/live-listing-cache}"
 rm -rf "$KEI_LIVE_LISTED_STATE_DIR"
 trap 'rm -f "$KEI_FULL_TEST_RUNS_DIR/.run-marker"; rm -rf "$KEI_LIVE_LISTED_STATE_DIR"' EXIT
 if [[ -f .env ]]; then
