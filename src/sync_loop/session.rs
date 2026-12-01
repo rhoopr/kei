@@ -379,7 +379,7 @@ where
 /// A session that no longer validates goes through [`reauthenticate`], the
 /// same path as startup and mid-cycle recovery. A failure other than a
 /// changed account leaves recovery to the cycle, which retries mid-sync.
-pub(crate) async fn reacquire_session(
+async fn reacquire_session(
     shared_session: &auth::SharedSession,
     config: &config::Config,
     password_provider: &crate::password::PasswordProvider,
@@ -563,9 +563,48 @@ pub(super) async fn initialize_libraries(
     }
 }
 
+/// The runner's entry to recovery after iCloud refused a cycle. Recovery can
+/// wait for a 2FA code, so a stop request ends it; returns `false` then.
+pub(crate) async fn recover_cycle_unless_stopped(
+    run: &crate::sync_core::runner::Run<'_>,
+    reauth_attempts: &mut u32,
+) -> anyhow::Result<bool> {
+    tokio::select! {
+        biased;
+        () = run.shutdown.cancelled() => Ok(false),
+        result = recover_expired_cycle(
+            &run.session,
+            run.config,
+            run.password,
+            run.notifier,
+            reauth_attempts,
+            run.input_mode,
+        ) => result.map(|()| true),
+    }
+}
+
+/// The runner's entry to [`reacquire_session`] after a watch-mode wait.
+/// Re-validation can wait for a 2FA code, so a stop request ends it;
+/// returns `false` then.
+pub(crate) async fn reacquire_session_unless_stopped(
+    run: &crate::sync_core::runner::Run<'_>,
+) -> anyhow::Result<bool> {
+    tokio::select! {
+        biased;
+        () = run.shutdown.cancelled() => Ok(false),
+        result = reacquire_session(
+            &run.session,
+            run.config,
+            run.password,
+            run.notifier,
+            run.input_mode,
+        ) => result.map(|()| true),
+    }
+}
+
 /// Recover a cycle that iCloud refused, through the same [`reauthenticate`]
 /// path as startup. The caller repeats the cycle from the saved positions.
-pub(crate) async fn recover_expired_cycle(
+async fn recover_expired_cycle(
     shared_session: &auth::SharedSession,
     config: &config::Config,
     password_provider: &crate::password::PasswordProvider,
