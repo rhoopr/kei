@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `kei verify` no longer fails on copies the selection no longer wants, such as merged duplicates and burst frames left out since [#1178](https://github.com/rhoopr/kei/issues/1178) or album copies of a photo that left the album. Before, removing such a file counted it as missing and made verify exit 1 while `kei status` reported the backup complete, and `kei reconcile`, which it suggested, did nothing for it. These copies are now counted on their own line as still on disk, removed or unreadable, and the files still on disk are listed so you can remove them; a file at a path a selected copy also uses is left off the list ([#1229](https://github.com/rhoopr/kei/issues/1229)).
+- `kei verify` no longer fails on copies the selection no longer wants, such as merged duplicates and burst frames left out since [#1178](https://github.com/rhoopr/kei/issues/1178) or album copies of a photo that left the album. Before, removing such a file counted it as missing and made verify exit 1 while `kei status` reported the backup complete, and `kei reconcile`, which it suggested, did nothing for it. These copies are now counted on their own line as still on disk, removed or unreadable, and the files still on disk are listed so you can remove them; a file that is, or may be, the file of a copy kei keeps, such as a selected or locally modified copy whose path differs only by case, is left off the list ([#1229](https://github.com/rhoopr/kei/issues/1229)).
 
 ## [0.30.0-beta.5] - 2026-11-30
 
