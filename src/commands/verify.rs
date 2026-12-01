@@ -3,13 +3,16 @@
     reason = "CLI subcommand whose primary purpose is to print verification results to stdout"
 )]
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
 use crate::cli;
 use crate::config;
 use crate::download;
+use crate::download::paths::path_key;
+use crate::fs_util;
 use crate::sync_core::state::FileState;
 
 use super::{LISTING_CAP, print_truncation_tail};
@@ -29,12 +32,35 @@ pub(crate) async fn run_verify(
     let directory = super::state_directory(toml, &state)
         .await?
         .context("Set [download].directory in the config file to verify downloaded files.")?;
+    let files = state.list_files(&[]).await?;
+    let imported = state.list_imported().await?;
+
+    // Paths whose file kei still keeps for a copy, by path key. A copy the
+    // selection no longer wants may share its key with one of them; on a
+    // filesystem that treats the two paths as one file, it is that copy's
+    // file and is never listed for removal (#1229).
+    let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+    for file in &files {
+        if owns_its_file(file) {
+            owners
+                .entry(path_key(&file.path))
+                .or_default()
+                .push(file.path.clone());
+        }
+    }
+    for copy in &imported {
+        owners
+            .entry(path_key(&copy.path))
+            .or_default()
+            .push(copy.path.clone());
+    }
+
     // A copy kept as it was for a hold is a saved file too, not a locally
     // modified one (#1048).
-    let mut targets: Vec<Target> = state
-        .list_files(&[FileState::Done, FileState::Modified])
-        .await?
+    let saved = [FileState::Done.as_str(), FileState::Modified.as_str()];
+    let mut targets: Vec<Target> = files
         .into_iter()
+        .filter(|file| saved.contains(&file.state))
         .map(|file| Target {
             modified: file.state == FileState::Modified.as_str() && !file.held,
             selected: file.wanted,
@@ -43,7 +69,7 @@ pub(crate) async fn run_verify(
             sha256: file.sha256,
         })
         .collect();
-    targets.extend(state.list_imported().await?.into_iter().map(|copy| Target {
+    targets.extend(imported.into_iter().map(|copy| Target {
         path: copy.path,
         asset: copy.master,
         sha256: copy.sha256,
@@ -51,7 +77,15 @@ pub(crate) async fn run_verify(
         selected: true,
     }));
 
-    println!("Verifying {} saved copies...", targets.len());
+    let unselected_count = targets.iter().filter(|target| !target.selected).count();
+    if unselected_count == 0 {
+        println!("Verifying {} saved copies...", targets.len());
+    } else {
+        println!(
+            "Verifying {} saved copies and {unselected_count} copies no longer selected...",
+            targets.len() - unselected_count
+        );
+    }
     println!();
 
     let mut missing: usize = 0;
@@ -60,7 +94,7 @@ pub(crate) async fn run_verify(
     let mut different: usize = 0;
     let mut unreadable: usize = 0;
     let mut modified = Modified::default();
-    let mut not_selected: usize = 0;
+    let mut unselected = Unselected::default();
     let mut printed_issues: usize = 0;
     let mut report = |line: String| {
         if printed_issues < LISTING_CAP {
@@ -71,15 +105,35 @@ pub(crate) async fn run_verify(
 
     for target in &targets {
         let path = directory.join(&target.path);
-        let label = target.label();
         let asset = &target.asset;
-        if !target.selected {
-            not_selected += 1;
-        }
         if target.modified {
             modified.total += 1;
         }
+        if !target.selected {
+            unselected.total += 1;
+            if target.modified {
+                unselected.modified += 1;
+            }
+        }
         match inspect_local_path(&path).await {
+            // A copy the selection no longer wants is not part of the
+            // backup, so nothing found for it fails the check (#1229). A
+            // file still there is listed for the user to remove, unless it
+            // is, or may be, the file of a copy kei keeps.
+            LocalPathState::File if !target.modified && !target.selected => {
+                let others: Vec<PathBuf> = owners
+                    .get(&path_key(&target.path))
+                    .into_iter()
+                    .flatten()
+                    .map(|other| directory.join(other))
+                    .collect();
+                if !others.is_empty() && may_be_same_file(path.clone(), others).await {
+                    unselected.shared += 1;
+                } else {
+                    unselected.on_disk.push(path.display().to_string());
+                }
+                continue;
+            }
             LocalPathState::File => {}
             // A locally modified copy is the user's; its absence or an
             // unreadable file is reported with it, not as a backup problem.
@@ -91,14 +145,22 @@ pub(crate) async fn run_verify(
                 modified.unreadable += 1;
                 continue;
             }
+            LocalPathState::Missing if !target.selected => {
+                unselected.removed += 1;
+                continue;
+            }
+            LocalPathState::Unreadable(_) if !target.selected => {
+                unselected.unreadable += 1;
+                continue;
+            }
             LocalPathState::Missing => {
-                report(format!("MISSING: {} ({asset}){label}", path.display()));
+                report(format!("MISSING: {} ({asset})", path.display()));
                 missing += 1;
                 continue;
             }
             LocalPathState::Unreadable(error) => {
                 report(format!(
-                    "UNREADABLE: {} ({asset}){label} - {error}",
+                    "UNREADABLE: {} ({asset}) - {error}",
                     path.display()
                 ));
                 unreadable += 1;
@@ -124,14 +186,14 @@ pub(crate) async fn run_verify(
             Err(_) if target.modified => modified.unreadable += 1,
             Ok(false) => {
                 report(format!(
-                    "DIFFERENT: {} ({asset}){label} - does not match the SHA-256 kei recorded",
+                    "DIFFERENT: {} ({asset}) - does not match the SHA-256 kei recorded",
                     path.display()
                 ));
                 different += 1;
             }
             Err(error) => {
                 report(format!(
-                    "UNREADABLE: {} ({asset}){label} - {error}",
+                    "UNREADABLE: {} ({asset}) - {error}",
                     path.display()
                 ));
                 unreadable += 1;
@@ -143,6 +205,27 @@ pub(crate) async fn run_verify(
     if total_issues > printed_issues {
         println!();
         print_truncation_tail(total_issues, printed_issues);
+    }
+
+    if !unselected.on_disk.is_empty() {
+        println!();
+        println!(
+            "No longer selected, still on disk (not part of the backup; kei keeps them, and you \
+             can remove each file and its .xmp sidecar if it has one):"
+        );
+        for path in unselected.on_disk.iter().take(LISTING_CAP) {
+            println!("  {path}");
+        }
+        if unselected.on_disk.len() > LISTING_CAP {
+            print_truncation_tail(unselected.on_disk.len(), LISTING_CAP);
+            println!(
+                "`{}` lists every copy; those with `selected` false are no longer selected.",
+                cli::command_for_config(
+                    "manifest --format csv",
+                    globals.config_source.recovery_path()
+                )
+            );
+        }
     }
 
     println!();
@@ -172,9 +255,11 @@ pub(crate) async fn run_verify(
             modified.total, modified.missing, modified.unreadable
         );
     }
-    if not_selected > 0 {
+    if unselected.total > 0 {
         println!(
-            "  No longer selected:             {not_selected} (counted above; their files are kept)"
+            "  No longer selected:             {} (not part of the backup: {})",
+            unselected.total,
+            unselected.breakdown()
         );
     }
     println!();
@@ -214,14 +299,75 @@ struct Target {
     selected: bool,
 }
 
-impl Target {
-    /// Suffix for a reported line.
-    fn label(&self) -> &'static str {
-        if self.selected {
-            ""
-        } else {
-            " (no longer selected)"
+/// Whether kei still keeps a row's file: the row is selected, locally
+/// modified, or found in place and waiting to be taken over. A copy the
+/// selection no longer wants that is none of these is not kept for anyone.
+fn owns_its_file(file: &crate::sync_core::state::ListedFile) -> bool {
+    file.wanted
+        || (file.state == FileState::Modified.as_str() && !file.held)
+        || file.state == FileState::Adopt.as_str()
+}
+
+/// Whether `path` is, or may be, the same file as one of `others`: two paths
+/// that differ by case or Unicode form are one file on most Mac and Windows
+/// disks and two on Linux. A file that cannot be identified counts as the
+/// same, so it is never listed for removal.
+async fn may_be_same_file(path: PathBuf, others: Vec<PathBuf>) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let identity =
+            |path: &Path| std::fs::File::open(path).and_then(|file| fs_util::file_identity(&file));
+        let Ok(this) = identity(&path) else {
+            return true;
+        };
+        others.iter().any(|other| match identity(other) {
+            Ok(that) => that == this,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        })
+    })
+    .await
+    .unwrap_or(true)
+}
+
+/// Copies the selection no longer wants, by what the check found. They are
+/// not part of the backup, so none of them fails the check. Locally
+/// modified ones are checked with the other locally modified copies.
+#[derive(Default)]
+struct Unselected {
+    total: usize,
+    /// Files still at their path, listed for the user to remove.
+    on_disk: Vec<String>,
+    /// Files that are, or may be, the file of a copy kei keeps; not listed,
+    /// since removing one may remove that copy.
+    shared: usize,
+    removed: usize,
+    unreadable: usize,
+    modified: usize,
+}
+
+impl Unselected {
+    /// The summary line's parts, leaving out zero counts other than the
+    /// files still on disk and the ones removed.
+    fn breakdown(&self) -> String {
+        let mut parts = vec![
+            format!("{} still on disk", self.on_disk.len() + self.shared),
+            format!("{} removed", self.removed),
+        ];
+        if self.shared > 0 {
+            parts.push(format!(
+                "{} not listed because they are or may be the file of a copy kei keeps",
+                self.shared
+            ));
         }
+        if self.unreadable > 0 {
+            parts.push(format!("{} unreadable", self.unreadable));
+        }
+        if self.modified > 0 {
+            parts.push(format!(
+                "{} locally modified, counted on that line",
+                self.modified
+            ));
+        }
+        parts.join(", ")
     }
 }
 
