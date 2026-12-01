@@ -511,8 +511,8 @@ pub(super) async fn initialize_libraries(
         let mut released_generation = this_auth.session.generation();
         let init_result =
             init_photos_service(this_auth, api_retry_config, config.ui.personality_mode).await;
-        let error = match init_result {
-            Err(error) => error,
+        let (error, live) = match init_result {
+            Err(error) => (error, None),
             Ok((ss, mut ps)) => {
                 let discovery = async {
                     let selected =
@@ -529,18 +529,21 @@ pub(super) async fn initialize_libraries(
                         ps.retain_discovery_indexing(&discovery_indexing, &libraries);
                         return Ok((ss, ps, libraries));
                     }
-                    Err(error) => {
-                        // Release the live session so recovery can take the lock.
-                        let session = ss.read().await;
-                        released_generation = session.generation();
-                        session.release_lock()?;
-                        error
-                    }
+                    Err(error) => (error, Some((ss, ps))),
                 }
             }
         };
         if !should_retry_session_init(&error, retried_after_session_error) {
             return Err(error);
+        }
+        if let Some((ss, ps)) = live {
+            // Release the live session so recovery can take the lock.
+            let session = ss.read().await;
+            released_generation = session.generation();
+            session.release_lock()?;
+            drop(session);
+            drop(ps);
+            drop(ss);
         }
         tracing::warn!(
             %error,
@@ -609,11 +612,11 @@ pub(crate) async fn recover_expired_cycle(
 #[cfg(test)]
 mod tests {
     use crate::auth;
+    use crate::sync_loop::session::should_wait_for_2fa;
     use crate::sync_loop::session::{
         AuthErrorClass, classify_auth_error, clear_validation_cache_for_reauth,
         reacquire_session_lock_after_idle, should_retry_session_init, take_pending_auth,
     };
-    use crate::sync_loop::session::should_wait_for_2fa;
 
     async fn make_shared_session_for_run_cycle() -> (tempfile::TempDir, auth::SharedSession) {
         let dir = tempfile::tempdir().expect("session tempdir");
@@ -1604,6 +1607,109 @@ mod tests {
         assert_eq!(
             tokio::fs::read(&media).await.expect("media"),
             b"synthetic seeded media"
+        );
+    }
+
+    /// When the saved session also fails mid-cycle, recovery strips the
+    /// session's routing state (keeping the trust token, so 2FA is usually
+    /// skipped) and signs in with the password, as startup does.
+    #[tokio::test]
+    async fn mid_cycle_expiry_falls_back_to_srp_after_stripping_routing_state() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let server = crate::start_wiremock_or_skip!(
+            "mid_cycle_expiry_falls_back_to_srp_after_stripping_routing_state"
+        );
+        let directory = tempfile::tempdir().expect("tempdir");
+        let username = "mid-cycle-srp@example.invalid";
+        let mock_base = server.uri();
+        let account_data = synthetic_cloudkit_auth_account(&mock_base, "synthetic-principal-a");
+        let session_path = auth::session_file_path(directory.path(), username, "com");
+        tokio::fs::write(
+            &session_path,
+            serde_json::to_vec(&serde_json::json!({
+                "session_token": "synthetic-session-token",
+                "trust_token": "synthetic-trust-token",
+                "client_id": "synthetic-client",
+            }))
+            .expect("session json"),
+        )
+        .await
+        .expect("persisted session");
+
+        let mut session =
+            auth::session::Session::new(directory.path(), username, "https://www.icloud.com", None)
+                .await
+                .expect("cycle session");
+        session.bind_principal(&account_data, None).unwrap();
+        let shared_session: auth::SharedSession =
+            std::sync::Arc::new(tokio::sync::RwLock::new(session));
+
+        let mut config = make_run_cycle_config();
+        config.auth.cookie_directory = directory.path().to_path_buf();
+        config.auth.username = username.to_string();
+        config.auth.domain = crate::types::Domain::Com;
+        config.runtime.dry_run = false;
+        let password_requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&password_requests);
+        // No password: SRP stops before any network request, which is
+        // enough to show recovery reached it.
+        let password_provider: crate::password::PasswordProvider = std::sync::Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let notifier = crate::notifications::Notifier::new(None);
+
+        for endpoint in ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"] {
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
+                .mount(&server)
+                .await;
+        }
+
+        let mut attempts = 0;
+        let error = Box::pin(crate::auth::endpoints::with_test_endpoint(
+            &mock_base,
+            super::recover_expired_cycle(
+                &shared_session,
+                &config,
+                &password_provider,
+                &notifier,
+                &mut attempts,
+                crate::InputMode::NoInput,
+            ),
+        ))
+        .await
+        .expect_err("recovery without a password must fail");
+        assert!(
+            error
+                .downcast_ref::<auth::error::AuthError>()
+                .is_some_and(|error| matches!(error, auth::error::AuthError::FailedLogin(_))),
+            "expected FailedLogin, got: {error:#}"
+        );
+
+        let requests = server.received_requests().await.expect("requests");
+        let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+        assert_eq!(
+            paths,
+            ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"],
+            "after stripping, the session token is gone, so only SRP remains"
+        );
+        assert_eq!(
+            password_requests.load(Ordering::SeqCst),
+            2,
+            "the saved-session attempt and the attempt after stripping both reach SRP"
+        );
+        let stripped: std::collections::HashMap<String, String> =
+            serde_json::from_slice(&tokio::fs::read(&session_path).await.expect("session"))
+                .expect("session json");
+        assert!(!stripped.contains_key("session_token"));
+        assert_eq!(
+            stripped.get("trust_token").map(String::as_str),
+            Some("synthetic-trust-token")
         );
     }
 }

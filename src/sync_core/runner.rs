@@ -92,16 +92,24 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                 metrics.record_session_expiration();
             }
             // Everything observed so far is recorded; sign in again and
-            // repeat the cycle from the saved positions.
-            crate::sync_loop::session::recover_expired_cycle(
-                &run.session,
-                config,
-                run.password,
-                run.notifier,
-                &mut reauth_attempts,
-                run.input_mode,
-            )
-            .await?;
+            // repeat the cycle from the saved positions. Recovery can wait
+            // for a 2FA code, so a stop request must not wait behind it.
+            tokio::select! {
+                biased;
+                () = run.shutdown.cancelled() => {
+                    return crate::shutdown::stop_result(
+                        config.watch.interval.is_some() || run.service_mode,
+                    );
+                }
+                result = crate::sync_loop::session::recover_expired_cycle(
+                    &run.session,
+                    config,
+                    run.password,
+                    run.notifier,
+                    &mut reauth_attempts,
+                    run.input_mode,
+                ) => result?,
+            }
             continue;
         }
         reauth_attempts = 0;
@@ -146,14 +154,18 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             () = run.shutdown.cancelled() => return Ok(()),
             () = tokio::time::sleep(Duration::from_secs(interval)) => {}
         }
-        crate::sync_loop::session::reacquire_session(
-            &run.session,
-            config,
-            run.password,
-            run.notifier,
-            run.input_mode,
-        )
-        .await?;
+        // Re-validation can wait for a 2FA code; a stop request ends it.
+        tokio::select! {
+            biased;
+            () = run.shutdown.cancelled() => return Ok(()),
+            result = crate::sync_loop::session::reacquire_session(
+                &run.session,
+                config,
+                run.password,
+                run.notifier,
+                run.input_mode,
+            ) => result?,
+        }
     }
 }
 
