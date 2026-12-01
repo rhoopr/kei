@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::Context;
 use tokio::fs;
 
-/// Exact bytes that retry planning authorized the publisher to replace.
+/// Size and SHA-256 of a file's exact bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::download) struct ExistingFileFingerprint {
     pub(in crate::download) size: u64,

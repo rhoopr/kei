@@ -1,4 +1,3 @@
-use super::hydration_progress;
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -486,19 +485,13 @@ pub async fn retry_post(
     headers: &[(&str, &str)],
     retry_config: &RetryConfig,
 ) -> anyhow::Result<Value> {
-    hydration_progress::request_started();
-    let result = retry::retry_with_backoff(retry_config, classify_api_error, || async {
-        hydration_progress::attempt_started();
-        let result = session
+    retry::retry_with_backoff(retry_config, classify_api_error, || async {
+        session
             .post(url, body.to_owned(), headers)
             .await
-            .and_then(check_cloudkit_errors);
-        hydration_progress::attempt_finished();
-        result
+            .and_then(check_cloudkit_errors)
     })
-    .await;
-    hydration_progress::request_finished();
-    result
+    .await
 }
 
 /// Retry transport and HTTP failures while leaving record-level CloudKit
@@ -512,16 +505,10 @@ pub(crate) async fn retry_post_allowing_record_errors(
     headers: &[(&str, &str)],
     retry_config: &RetryConfig,
 ) -> anyhow::Result<Value> {
-    hydration_progress::request_started();
-    let response = retry::retry_with_backoff(retry_config, classify_api_error, || async {
-        hydration_progress::attempt_started();
-        let result = session.post(url, body.to_owned(), headers).await;
-        hydration_progress::attempt_finished();
-        result
+    retry::retry_with_backoff(retry_config, classify_api_error, || async {
+        session.post(url, body.to_owned(), headers).await
     })
-    .await;
-    hydration_progress::request_finished();
-    response
+    .await
 }
 
 /// Errors from `changes/zone` when syncToken is invalid.

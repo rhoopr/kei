@@ -21,7 +21,7 @@ const TWO_FA_CODE_LENGTH: usize = 6;
 /// status code (e.g. 401, 403).
 ///
 /// Only `401` and `403` values are acted on. `421` has been observed in the
-/// wild but is handled at the HTTP-status layer in `auth::authenticate`
+/// wild but is handled at the HTTP-status layer in `auth::authenticate_with_modes`
 /// (via `AuthError::is_misdirected_request`), so we ignore it here to avoid
 /// mis-routing through the session-rejection path.
 pub(crate) fn check_rscd_from_headers(headers: &reqwest::header::HeaderMap) -> Option<u16> {
@@ -424,7 +424,7 @@ pub async fn trust_session(
 /// POST `{setup_endpoint}/validate` with body "null".
 /// Returns the parsed JSON response body on success.
 ///
-/// 421 Misdirected Request surfaces as-is; the caller (`auth::authenticate`)
+/// 421 Misdirected Request surfaces as-is; the caller (`auth::authenticate_with_modes`)
 /// resets the HTTP connection pool once before trying `accountLogin`/SRP.
 pub async fn validate_token(
     session: &mut Session,
@@ -471,7 +471,7 @@ pub async fn validate_token(
 /// Returns the parsed JSON response containing account data.
 ///
 /// 421 Misdirected Request surfaces as-is; pool resets happen at the
-/// `auth::authenticate` level so the reset amortizes across callers.
+/// `auth::authenticate_with_modes` level so the reset amortizes across callers.
 pub async fn authenticate_with_token(
     session: &mut Session,
     endpoints: &Endpoints,

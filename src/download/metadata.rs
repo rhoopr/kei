@@ -17,11 +17,8 @@
 //! owns sidecar preparation, ownership, and publication. `formats` owns
 //! content detection. Child production dependencies are one-way.
 //!
-//! Tests retain their names and assertions. Former `metadata::tests` paths
-//! become `metadata::<owner>::tests`; native tests become
-//! `metadata::<owner>::native_tests`. Shared fixtures live in `test_support`.
-//! The audited datetime conversion stays here so its `UNSAFE.md` entry remains
-//! valid within this issue's facade-plus-child-directory boundary.
+//! Shared test fixtures live in `test_support`. The audited datetime
+//! conversion stays in this file so its `UNSAFE.md` entry stays valid.
 
 mod embedded;
 mod formats;
@@ -49,12 +46,6 @@ mod xmp_fields;
 #[cfg(feature = "xmp")]
 mod xmp_writer;
 
-#[cfg(test)]
-#[allow(
-    unused_imports,
-    reason = "preserve the existing test helper path without the xmp feature"
-)]
-pub(super) use embedded::apply_metadata_with_expected_fingerprint;
 pub(super) use embedded::prepare_metadata_with_expected_fingerprint;
 pub(crate) use formats::is_embed_writable_path;
 pub(crate) use prepared::{EMBED_TEMP_PREFIX, is_lasting_refusal};
@@ -64,10 +55,7 @@ fn is_missing_native_metadata(error: &std::io::Error) -> bool {
     let message = error.to_string();
     message.contains("No EXIF data found") || message.contains("No metadata found")
 }
-#[allow(
-    unused_imports,
-    reason = "preserve the existing facade type path in non-test builds"
-)]
+#[cfg(all(test, feature = "xmp"))]
 pub(super) use probe::HeifNativeCaptureTime;
 pub(in crate::download) use probe::original_orientation_missing;
 pub(crate) use probe::{ExifProbe, probe_exif};
@@ -79,11 +67,6 @@ pub(crate) use source_gps::fuzz_tiff_source_gps;
 pub(crate) use source_gps::read_source_gps;
 #[cfg(feature = "xmp")]
 pub(crate) use values::SourceGpsMetadata;
-#[allow(
-    unused_imports,
-    reason = "preserve the existing facade type path for both feature configurations"
-)]
-pub(crate) use values::XmpRational;
 pub(crate) use values::{GpsCoords, MetadataWrite};
 #[cfg(all(test, feature = "xmp"))]
 pub(crate) use xmp_writer::{ToolkitWriteHook, after_toolkit_write, take_after_toolkit_write};

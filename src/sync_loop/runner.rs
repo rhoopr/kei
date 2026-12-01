@@ -265,7 +265,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         config.auth.domain.as_str(),
         &auth_result.data,
     )?;
-    // Post-auth narration. Lands above any future bar; no-op in off mode.
+    // Post-auth narration; no-op in off mode.
     crate::personality::narration::auth_ok_to_stderr(
         config.ui.personality_mode,
         &config.auth.username,

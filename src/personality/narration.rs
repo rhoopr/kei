@@ -1,22 +1,19 @@
-//! Friendly narration lines printed above the active progress bar.
+//! Friendly narration lines printed to stderr.
 //!
 //! Tracing in friendly mode is filtered to WARN+, so successful sync events
 //! never reach the user via logging. This module fills that gap with
-//! short lines printed to stderr (the same stream the bar uses).
+//! short lines printed to stderr.
 //!
 //! Off mode is a strict no-op: nothing is written, no allocation, no lock
 //! contention.
 
-#[cfg(test)]
 use std::io::Write;
 
 use crate::personality::Mode;
 
 /// Write a single narration line to `w`, appending a newline. In off mode
 /// this is a no-op and `w` is not touched. Test-only surface that mirrors
-/// the off-vs-friendly gate used by `line_to_stderr`; production callers
-/// go through `line_to_stderr` (which routes through indicatif's
-/// `MultiProgress::println` to coexist with an active bar).
+/// the off-vs-friendly gate used by `line_to_stderr`.
 #[cfg(test)]
 fn line<W: Write>(w: &mut W, mode: Mode, text: &str) -> std::io::Result<()> {
     if !mode.is_friendly() {
@@ -25,22 +22,13 @@ fn line<W: Write>(w: &mut W, mode: Mode, text: &str) -> std::io::Result<()> {
     writeln!(w, "{text}")
 }
 
-/// Print a narration line above any active progress bar.
-///
-/// Routes through `MultiProgress::println` rather than `suspend(...) +
-/// eprintln!`: println is a single atomic draw that combines the new line
-/// with the bars, so indicatif's cursor tracking stays consistent. The
-/// suspend path has a window between clear and redraw where caller writes
-/// don't update indicatif's line count - on a bar whose last row reaches
-/// the terminal's right edge, the cursor wraps to a new line and the
-/// next redraw lands off-by-one, leaving a stale row above the bar.
-///
-/// Cheap when no bar is registered (indicatif's println short-circuits).
+/// Print a narration line to stderr in friendly mode.
 pub fn line_to_stderr(mode: Mode, text: &str) {
     if !mode.is_friendly() {
         return;
     }
-    crate::personality::active_bar::println_above_bars(text);
+    // A closed or failing stderr must not abort the sync.
+    let _ = writeln!(std::io::stderr().lock(), "{text}");
 }
 
 /// Post-auth narration: confirms the account that just authenticated.
@@ -217,8 +205,7 @@ mod tests {
             (3, "✓ Listed 3 libraries\n"),
         ] {
             // Reproduce the body of libraries_resolved_to_stderr inline so
-            // the test exercises the wording table without depending on
-            // active_bar / indicatif state.
+            // the test exercises the wording table without writing to stderr.
             let text = match n {
                 0 => "No libraries available; nothing to sync.".to_string(),
                 1 => "✓ Listed 1 library".to_string(),

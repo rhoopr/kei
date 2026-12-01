@@ -8,12 +8,6 @@ use tokio::fs;
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::fs_util::ConfinedPath;
 
-#[cfg(all(test, feature = "xmp", target_os = "linux"))]
-thread_local! {
-    pub(in crate::download) static RECONCILIATION_RENAME_FAULT: std::cell::Cell<Option<fn(&Path)>> =
-        const { std::cell::Cell::new(None) };
-}
-
 pub(super) fn fsync_parent_dir_best_effort_blocking(path: &Path) {
     if let Err(error) = crate::fs_util::fsync_parent_dir(path) {
         tracing::warn!(target: "kei::download::file",

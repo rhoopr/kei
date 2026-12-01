@@ -1,10 +1,9 @@
 //! Sync command facade. Keeps command-facing paths stable.
 //!
 //! Ownership: session authentication and recovery (`session`), Photos service
-//! setup and library selection (`photos`), 2FA waits (`two_factor`), scoped provider
-//! prechecks (`precheck`), library plans and notices (`planning`), local drift
-//! (`reconcile`), watch policy (`watch`), and cycle reporting (`reporting`).
-//! `runner` composes these owners without changing their safety gates.
+//! setup and library selection (`photos`), 2FA waits (`two_factor`), and watch
+//! policy (`watch`). `runner` composes these owners without changing their
+//! safety gates.
 
 use std::sync::Arc;
 
