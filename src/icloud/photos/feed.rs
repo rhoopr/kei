@@ -6,10 +6,12 @@
 //! part of an observation: they expire, and the download step refreshes them
 //! with [`lookup_records`].
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::LazyLock;
 
 use anyhow::Context;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use serde_json::{Map, Value, json};
 
 use super::PhotoLibrary;
@@ -33,6 +35,12 @@ const FOLDER_ALBUM_TYPE: i64 = 3;
 /// The index behind the Photos app's library view, and its count.
 const LIBRARY_VIEW_LIST: &str = "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted";
 const LIBRARY_VIEW_COUNT: &str = "CPLAssetByAssetDateWithoutHiddenOrDeleted";
+/// Photos per index page.
+const INDEX_PAGE: u64 = 200;
+/// Index pages requested at once while reading a counted index.
+const INDEX_READS_IN_FLIGHT: usize = 8;
+/// Pages one index read may take before kei gives up on it.
+const MAX_INDEX_PAGES: usize = 100_000;
 
 static DESIRED_KEY_SET: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| DESIRED_KEYS.iter().copied().collect());
@@ -155,7 +163,12 @@ impl PhotoLibrary {
     }
 
     /// `CPLAsset` record names in a queried smart folder, from iCloud's index.
-    pub(crate) async fn smart_folder_members(&self, name: &str) -> anyhow::Result<HashSet<String>> {
+    /// `on_page` gets the number listed so far after each page.
+    pub(crate) async fn smart_folder_members(
+        &self,
+        name: &str,
+        on_page: &mut (dyn FnMut(usize) + Send),
+    ) -> anyhow::Result<HashSet<String>> {
         let folders = super::smart_folders::smart_folders();
         let (_, folder) = folders
             .iter()
@@ -164,7 +177,8 @@ impl PhotoLibrary {
         self.index_members(
             folder.list_type,
             folder.query_filter.as_deref(),
-            &mut |_| {},
+            None,
+            on_page,
         )
         .await
         .with_context(|| format!("Could not read smart folder {name}"))
@@ -185,7 +199,7 @@ impl PhotoLibrary {
     ) -> anyhow::Result<HashSet<String>> {
         let counted = self.index_count(LIBRARY_VIEW_COUNT).await?;
         let members = self
-            .index_members(LIBRARY_VIEW_LIST, None, &mut |listed| {
+            .index_members(LIBRARY_VIEW_LIST, None, Some(counted), &mut |listed| {
                 on_page(listed, counted)
             })
             .await?;
@@ -197,61 +211,118 @@ impl PhotoLibrary {
         Ok(members)
     }
 
-    /// Every `CPLAsset` record name an index lists, page by page. `on_page`
-    /// gets the number listed so far after each page.
+    /// Every `CPLAsset` record name an index lists. `on_page` gets the
+    /// number listed so far after each page.
+    ///
+    /// With the index's count as `expected`, the ranks below it are split
+    /// into ranges of a page each, read [`INDEX_READS_IN_FLIGHT`] at a time.
+    /// Each range keeps only its own ranks, so ranges never overlap. A page
+    /// that returns fewer records than its range holds is continued from where
+    /// it stopped, so a short page leaves no gap, and an empty one fails the
+    /// read, since the index then holds fewer photos than it counts. The
+    /// ranks from `expected` on, and the whole index without a count, are
+    /// read one page at a time until a page comes back empty.
     async fn index_members(
         &self,
         list_type: &str,
         query_filter: Option<&Value>,
+        expected: Option<u64>,
         on_page: &mut (dyn FnMut(usize) + Send),
     ) -> anyhow::Result<HashSet<String>> {
-        const PAGE: u64 = 200;
-        const MAX_PAGES: usize = 100_000;
         let mut members = HashSet::new();
-        let mut offset = 0u64;
-        for _ in 0..MAX_PAGES {
-            let mut filter = vec![
-                json!({"fieldName": "startRank", "fieldValue": {"type": "INT64", "value": offset}, "comparator": "EQUALS"}),
-                json!({"fieldName": "direction", "fieldValue": {"type": "STRING", "value": "ASCENDING"}, "comparator": "EQUALS"}),
-            ];
-            if let Some(extra) = query_filter.and_then(Value::as_array) {
-                filter.extend(extra.iter().cloned());
+        let mut pages = 0usize;
+        // The count comes from iCloud: a page per range must stay within
+        // what one read may take before any range is built.
+        anyhow::ensure!(
+            expected.unwrap_or(0).div_ceil(INDEX_PAGE) <= u64::try_from(MAX_INDEX_PAGES)?,
+            "iCloud's index has more pages than kei reads"
+        );
+        let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
+        let mut start = 0;
+        while start < expected.unwrap_or(0) {
+            let end = expected.unwrap_or(0).min(start + INDEX_PAGE);
+            ranges.push_back((start, end));
+            start = end;
+        }
+        let mut running = FuturesUnordered::new();
+        loop {
+            while running.len() < INDEX_READS_IN_FLIGHT
+                && let Some((start, end)) = ranges.pop_front()
+            {
+                running.push(async move {
+                    let page = self.index_page(list_type, query_filter, start).await;
+                    (start, end, page)
+                });
             }
-            let body = json!({
-                "query": {"filterBy": filter, "recordType": list_type},
-                "resultsLimit": PAGE * 2,
-                "desiredKeys": ["recordName", "recordType"],
-                "zoneID": self.zone_id(),
-            });
-            let response = retry_post(
-                self.session(),
-                &self.endpoint_url("records/query"),
-                &body.to_string(),
-                &[("Content-type", "text/plain")],
-                self.retry_config(),
-            )
-            .await?;
-            let records: Vec<Record> = serde_json::from_value(
-                response
-                    .get("records")
-                    .cloned()
-                    .unwrap_or(Value::Array(Vec::new())),
-            )
-            .context("iCloud returned a malformed index page")?;
-            let before = members.len();
-            let assets = records
-                .into_iter()
-                .filter(|record| record.record_type == "CPLAsset" && !record.record_name.is_empty())
-                .map(|record| members.insert(record.record_name))
-                .count();
-            if assets == 0 {
+            let Some((start, end, page)) = running.next().await else {
+                break;
+            };
+            // Records past `end` belong to the next range, which reads them.
+            let mut page = page?;
+            page.truncate(usize::try_from(end - start)?);
+            let listed = add_index_page(&mut members, page, &mut pages)?;
+            anyhow::ensure!(
+                listed > 0,
+                "iCloud's index ended at rank {start} of the {} photos it counts",
+                expected.unwrap_or(0)
+            );
+            on_page(members.len());
+            if start + listed < end {
+                ranges.push_back((start + listed, end));
+            }
+        }
+        let mut offset = expected.unwrap_or(0);
+        loop {
+            let page = self.index_page(list_type, query_filter, offset).await?;
+            let listed = add_index_page(&mut members, page, &mut pages)?;
+            if listed == 0 {
                 return Ok(members);
             }
-            anyhow::ensure!(members.len() > before, "iCloud repeated an index page");
-            offset += u64::try_from(assets)?;
+            offset += listed;
             on_page(members.len());
         }
-        anyhow::bail!("iCloud's index has more pages than kei reads")
+    }
+
+    /// The `CPLAsset` record names on one page of an index, from `offset`.
+    async fn index_page(
+        &self,
+        list_type: &str,
+        query_filter: Option<&Value>,
+        offset: u64,
+    ) -> anyhow::Result<Vec<String>> {
+        let mut filter = vec![
+            json!({"fieldName": "startRank", "fieldValue": {"type": "INT64", "value": offset}, "comparator": "EQUALS"}),
+            json!({"fieldName": "direction", "fieldValue": {"type": "STRING", "value": "ASCENDING"}, "comparator": "EQUALS"}),
+        ];
+        if let Some(extra) = query_filter.and_then(Value::as_array) {
+            filter.extend(extra.iter().cloned());
+        }
+        let body = json!({
+            "query": {"filterBy": filter, "recordType": list_type},
+            "resultsLimit": INDEX_PAGE * 2,
+            "desiredKeys": ["recordName", "recordType"],
+            "zoneID": self.zone_id(),
+        });
+        let response = retry_post(
+            self.session(),
+            &self.endpoint_url("records/query"),
+            &body.to_string(),
+            &[("Content-type", "text/plain")],
+            self.retry_config(),
+        )
+        .await?;
+        let records: Vec<Record> = serde_json::from_value(
+            response
+                .get("records")
+                .cloned()
+                .unwrap_or(Value::Array(Vec::new())),
+        )
+        .context("iCloud returned a malformed index page")?;
+        Ok(records
+            .into_iter()
+            .filter(|record| record.record_type == "CPLAsset" && !record.record_name.is_empty())
+            .map(|record| record.record_name)
+            .collect())
     }
 
     /// How many photos an index holds, from `HyperionIndexCountLookup`.
@@ -317,6 +388,29 @@ impl PhotoLibrary {
         }
         Ok(found)
     }
+}
+
+/// Add one index page to `members`, returning how many ranks it covered.
+/// A page that adds no new name means iCloud served it twice, and a read
+/// that takes more than [`MAX_INDEX_PAGES`] pages never ends.
+fn add_index_page(
+    members: &mut HashSet<String>,
+    page: Vec<String>,
+    pages: &mut usize,
+) -> anyhow::Result<u64> {
+    *pages += 1;
+    anyhow::ensure!(
+        *pages <= MAX_INDEX_PAGES,
+        "iCloud's index has more pages than kei reads"
+    );
+    let listed = u64::try_from(page.len())?;
+    let before = members.len();
+    members.extend(page);
+    anyhow::ensure!(
+        listed == 0 || members.len() > before,
+        "iCloud repeated an index page"
+    );
+    Ok(listed)
 }
 
 /// How the core knows a smart folder's members.
@@ -697,5 +791,209 @@ mod tests {
         assert_eq!(original.size, 3);
         assert_eq!(&*original.url, "kei-stored:AQID");
         assert_eq!(stored.filename(), Some("IMG_0001.JPG"));
+    }
+
+    /// An iCloud index for `index_members`: serves `names` from `startRank`,
+    /// half of `resultsLimit` per page as asset and master pairs, and counts
+    /// the requests in flight at once.
+    #[derive(Clone, Default)]
+    struct FakeIndex(std::sync::Arc<FakeIndexState>);
+
+    #[derive(Default)]
+    struct FakeIndexState {
+        names: Vec<String>,
+        count: Option<u64>,
+        /// Records served from these ranks, at most.
+        short: std::collections::HashMap<u64, usize>,
+        /// Ranks whose page fails, and ranks that serve the first page again.
+        fails: HashSet<u64>,
+        repeats: HashSet<u64>,
+        /// Ranks whose page answers last.
+        slow: HashSet<u64>,
+        in_flight: std::sync::atomic::AtomicUsize,
+        most_in_flight: std::sync::atomic::AtomicUsize,
+        pages: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeIndex {
+        fn new(len: usize, edit: impl FnOnce(&mut FakeIndexState)) -> Self {
+            let mut state = FakeIndexState {
+                names: (0..len).map(|rank| format!("A{rank}")).collect(),
+                ..FakeIndexState::default()
+            };
+            edit(&mut state);
+            Self(std::sync::Arc::new(state))
+        }
+
+        fn library(&self) -> PhotoLibrary {
+            PhotoLibrary::new_stub(Box::new(self.clone()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::session::PhotosSession for FakeIndex {
+        async fn post(
+            &self,
+            url: &str,
+            body: String,
+            _headers: &[(&str, &str)],
+        ) -> anyhow::Result<Value> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let state = &self.0;
+            let body: Value = serde_json::from_str(&body)?;
+            if url.contains("/internal/records/query/batch") {
+                let count = state.count.unwrap_or(state.names.len() as u64);
+                return Ok(json!({"batch": [{"records": [{
+                    "recordName": "count", "recordType": "HyperionIndexCountLookup",
+                    "fields": {"itemCount": {"value": count}}
+                }]}]}));
+            }
+            anyhow::ensure!(url.contains("/records/query"), "unexpected request {url}");
+            let now = state.in_flight.fetch_add(1, SeqCst) + 1;
+            state.most_in_flight.fetch_max(now, SeqCst);
+            state.pages.fetch_add(1, SeqCst);
+            let rank = body["query"]["filterBy"][0]["fieldValue"]["value"]
+                .as_u64()
+                .unwrap_or_default();
+            let wait = if state.slow.contains(&rank) { 100 } else { 5 };
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            state.in_flight.fetch_sub(1, SeqCst);
+            anyhow::ensure!(!state.fails.contains(&rank), "index page failed");
+            let from = if state.repeats.contains(&rank) {
+                0
+            } else {
+                rank
+            };
+            let limit = body["resultsLimit"].as_u64().unwrap_or_default() / 2;
+            let take = state
+                .short
+                .get(&rank)
+                .copied()
+                .unwrap_or(usize::MAX)
+                .min(usize::try_from(limit)?);
+            let records: Vec<Value> = state
+                .names
+                .iter()
+                .skip(usize::try_from(from)?)
+                .take(take)
+                .flat_map(|name| {
+                    [
+                        json!({"recordName": name, "recordType": "CPLAsset"}),
+                        json!({"recordName": format!("M-{name}"), "recordType": "CPLMaster"}),
+                    ]
+                })
+                .collect();
+            Ok(json!({"records": records}))
+        }
+
+        fn clone_box(&self) -> Box<dyn super::super::session::PhotosSession> {
+            Box::new(self.clone())
+        }
+    }
+
+    fn names(len: usize) -> HashSet<String> {
+        (0..len).map(|rank| format!("A{rank}")).collect()
+    }
+
+    #[tokio::test]
+    async fn library_view_reads_counted_pages_in_parallel() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let index = FakeIndex::new(1_650, |_| {});
+        let mut seen = Vec::new();
+        let members = index
+            .library()
+            .library_view_members(&mut |listed, counted| seen.push((listed, counted)))
+            .await
+            .unwrap();
+        assert_eq!(members, names(1_650));
+        let most = index.0.most_in_flight.load(SeqCst);
+        assert!(most > 1, "the counted pages are read at once, not {most}");
+        assert!(most <= INDEX_READS_IN_FLIGHT);
+        // 9 pages for 1,650 photos, and the empty page after them.
+        assert_eq!(index.0.pages.load(SeqCst), 10);
+        assert_eq!(seen.last(), Some(&(1_650, 1_650)));
+    }
+
+    #[tokio::test]
+    async fn a_short_index_page_is_continued_where_it_stopped() {
+        let index = FakeIndex::new(1_650, |state| {
+            state.short.insert(200, 150);
+            state.short.insert(350, 10);
+            // The page after a short one runs into the last range, which
+            // answers after it and still adds its own photos.
+            state.short.insert(1_400, 150);
+            state.slow.insert(1_600);
+        });
+        let members = index.library().library_view_members(&mut |_, _| {}).await;
+        assert_eq!(members.unwrap(), names(1_650));
+    }
+
+    #[tokio::test]
+    async fn an_index_longer_than_its_count_is_read_to_its_end() {
+        // The last range is shorter than a page, and its page also returns
+        // every photo past the count. The tail reads those, from the count.
+        let index = FakeIndex::new(350, |state| state.count = Some(237));
+        let members = index.library().library_view_members(&mut |_, _| {}).await;
+        assert_eq!(members.unwrap(), names(350));
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_library_view_read_fails() {
+        let shorter = FakeIndex::new(500, |state| state.count = Some(700));
+        let error = shorter.library().library_view_members(&mut |_, _| {}).await;
+        assert!(format!("{:#}", error.unwrap_err()).contains("ended at rank"));
+
+        // The index holds every counted photo, but one page comes back
+        // empty: only that page can fail the read.
+        let short_page = FakeIndex::new(600, |state| {
+            state.count = Some(501);
+            state.short.insert(400, 0);
+        });
+        let error = short_page
+            .library()
+            .library_view_members(&mut |_, _| {})
+            .await;
+        assert!(
+            format!("{:#}", error.unwrap_err()).contains("ended at rank 400"),
+            "a page that ends early is not the end"
+        );
+
+        let absurd = FakeIndex::new(10, |state| state.count = Some(u64::MAX));
+        let error = absurd.library().library_view_members(&mut |_, _| {}).await;
+        assert!(format!("{:#}", error.unwrap_err()).contains("more pages than kei reads"));
+
+        let failed = FakeIndex::new(1_000, |state| {
+            state.fails.insert(600);
+        });
+        let error = failed.library().library_view_members(&mut |_, _| {}).await;
+        assert!(format!("{:#}", error.unwrap_err()).contains("index page failed"));
+
+        let repeated = FakeIndex::new(1_000, |state| {
+            state.repeats.insert(400);
+        });
+        let error = repeated
+            .library()
+            .library_view_members(&mut |_, _| {})
+            .await;
+        assert!(format!("{:#}", error.unwrap_err()).contains("repeated an index page"));
+    }
+
+    #[tokio::test]
+    async fn a_smart_folder_is_read_one_page_at_a_time_with_progress() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (name, _) = super::super::smart_folders::smart_folders()
+            .into_iter()
+            .find(|(_, folder)| folder.query_filter.is_some())
+            .unwrap();
+        let index = FakeIndex::new(450, |_| {});
+        let mut seen = Vec::new();
+        let members = index
+            .library()
+            .smart_folder_members(name, &mut |listed| seen.push(listed))
+            .await
+            .unwrap();
+        assert_eq!(members, names(450));
+        assert_eq!(seen, [200, 400, 450]);
+        assert_eq!(index.0.most_in_flight.load(SeqCst), 1);
     }
 }

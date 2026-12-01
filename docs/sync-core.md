@@ -47,7 +47,7 @@ Existing account-owner, temp-file ownership and migration-backup behavior is kep
 
 Saved copies are recorded relative to the download folder. When the folder setting changes, every saved copy missing from the new folder is owed again, so the new folder ends up complete. The old folder is left as it is.
 
-Long steps log progress at most every 30 seconds: pages and records listed (each page is already saved, so a restart resumes there), photos read from the Photos library view while merged duplicates and burst frames are checked, copies planned, copies downloaded, adopted or failed with bytes and the number still owed, and metadata written. A quiet cycle logs only its summary.
+Long steps log progress at most every 30 seconds: pages and records listed (each page is already saved, so a restart resumes there), photos read from the Photos library view while merged duplicates and burst frames are checked, photos read from a queried smart folder, copies planned, copies downloaded, adopted or failed with bytes and the number still owed, and metadata written. A quiet cycle logs only its summary.
 
 When iCloud refuses the session, the runner signs in again, with the existing attempt limit and the 2FA wait in watch mode, and repeats the cycle from the saved positions. Between watch cycles it releases the session lock and checks the session again on waking.
 
