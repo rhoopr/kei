@@ -366,11 +366,20 @@ mod tests {
 
     #[test]
     fn both_views_agree_on_every_setting_they_share() {
+        // Builds without XMP reject any sidecar list, so only list one when
+        // this build can write it.
+        let sidecar = if cfg!(feature = "xmp") {
+            "sidecar=[\"location\"]\n"
+        } else {
+            ""
+        };
         for input in [
-            "",
-            "[filters]\nalbums=[\"PRIVATE_A\",\"PRIVATE_B\",\"!PRIVATE_C\"]\nsmart_folders=[\"all-with-sensitive\",\"!PRIVATE_D\"]\nlibraries=[\"primary\",\"shared\",\"!PRIVATE_E\"]\nunfiled=false\nexclude=[\"videos\",\"live-photo-videos\"]\nskip_created_before=\"2020-01-01\"\n[photos]\nfile_match_policy=\"name-id7\"\nlive_photo_mov_filename_policy=\"original\"\nedited_as_primary=true\nkeep_unicode_in_filenames=true\n[metadata]\nembed=[\"capture-date\",\"rating\"]\nsidecar=[\"location\"]\n[watch]\ninterval=3600",
+            String::new(),
+            format!(
+                "[filters]\nalbums=[\"PRIVATE_A\",\"PRIVATE_B\",\"!PRIVATE_C\"]\nsmart_folders=[\"all-with-sensitive\",\"!PRIVATE_D\"]\nlibraries=[\"primary\",\"shared\",\"!PRIVATE_E\"]\nunfiled=false\nexclude=[\"videos\",\"live-photo-videos\"]\nskip_created_before=\"2020-01-01\"\n[photos]\nfile_match_policy=\"name-id7\"\nlive_photo_mov_filename_policy=\"original\"\nedited_as_primary=true\nkeep_unicode_in_filenames=true\n[metadata]\nembed=[\"capture-date\",\"rating\"]\n{sidecar}[watch]\ninterval=3600"
+            ),
         ] {
-            let (config, toml, _dir) = config(input);
+            let (config, toml, _dir) = config(&input);
             let run = Shape::from_config(&config).to_value();
             let file = Shape::from_file(Some(&toml), true).to_value();
             let (run, file) = (run.as_object().unwrap(), file.as_object().unwrap());
