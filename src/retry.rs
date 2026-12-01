@@ -71,6 +71,54 @@ impl RetryConfig {
     }
 }
 
+/// The attempt budget of one retry loop.
+///
+/// Every retry loop counts attempts and picks its delays here, including
+/// loops that cannot hand their operation to [`retry_with_backoff`] because
+/// each attempt needs `&mut` access to a session or transport.
+#[derive(Debug)]
+pub(crate) struct Backoff<'a> {
+    config: &'a RetryConfig,
+    failed: u32,
+}
+
+impl<'a> Backoff<'a> {
+    #[must_use]
+    pub(crate) fn new(config: &'a RetryConfig) -> Self {
+        Self { config, failed: 0 }
+    }
+
+    /// Attempts this loop may make: the first one plus `max_retries`.
+    #[must_use]
+    pub(crate) fn total_attempts(&self) -> u32 {
+        self.config.max_retries.saturating_add(1)
+    }
+
+    /// Attempts that have failed so far, which is also the 1-based number of
+    /// the attempt that just failed.
+    #[must_use]
+    pub(crate) fn failed_attempts(&self) -> u32 {
+        self.failed
+    }
+
+    /// Record a failed attempt. Returns how long to wait before the next
+    /// one, or `None` when `action` is `Abort` or the budget is spent.
+    /// A `RetryAfter` delay is capped at `max_delay_secs`.
+    pub(crate) fn after_failure(&mut self, action: RetryAction) -> Option<Duration> {
+        let retry = self.failed;
+        self.failed = self.failed.saturating_add(1);
+        if action == RetryAction::Abort || self.failed >= self.total_attempts() {
+            return None;
+        }
+        Some(match action {
+            RetryAction::RetryAfter(delay) => {
+                delay.min(Duration::from_secs(self.config.max_delay_secs))
+            }
+            _ => self.config.delay_for_retry(retry),
+        })
+    }
+}
+
 /// Retry an async operation with exponential backoff and jitter.
 ///
 /// - `config`: retry configuration
@@ -94,84 +142,23 @@ where
     C: Fn(&E) -> RetryAction,
     E: std::fmt::Display,
 {
-    retry_with_backoff_with_mode(config, classifier, operation, crate::personality::Mode::Off).await
-}
-
-/// Retry an async operation with friendly-mode narration around each
-/// pause. Identical to `retry_with_backoff` except `mode` controls
-/// whether retry-pause / retry-recovery lines fire above the active bar.
-/// Off-mode is a strict no-op on the narration side - tracing events
-/// are unchanged either way.
-/// # Errors
-///
-/// Returns the last error if all retry attempts are exhausted or the
-/// classifier returns `Abort` for a non-retryable error.
-pub async fn retry_with_backoff_with_mode<F, Fut, T, E, C>(
-    config: &RetryConfig,
-    classifier: C,
-    operation: F,
-    mode: crate::personality::Mode,
-) -> Result<T, E>
-where
-    F: Fn() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-    C: Fn(&E) -> RetryAction,
-    E: std::fmt::Display,
-{
-    let total_attempts = config.max_retries.saturating_add(1);
-    // Bookend lines only make sense if there was a prior retry-pause line
-    // for them to close out. One-shot failures stay silent.
-    let mut paused_at_least_once = false;
-
-    for attempt in 0..total_attempts {
-        match operation().await {
-            Ok(val) => {
-                if paused_at_least_once {
-                    crate::personality::narration::back_on_track_to_stderr(mode);
-                }
-                return Ok(val);
-            }
-            Err(e) => {
-                let action = classifier(&e);
-                if action == RetryAction::Abort {
-                    return Err(e);
-                }
-                let is_last = attempt + 1 >= total_attempts;
-                if is_last {
-                    if paused_at_least_once {
-                        crate::personality::narration::giving_up_to_stderr(mode);
-                    }
-                    return Err(e);
-                }
-                let delay = match action {
-                    RetryAction::RetryAfter(d) => {
-                        let max = std::time::Duration::from_secs(config.max_delay_secs);
-                        d.min(max)
-                    }
-                    _ => config.delay_for_retry(attempt),
-                };
-                tracing::warn!(
-                    attempt = attempt + 1,
-                    total_attempts,
-                    retry_delay_secs = delay.as_secs(),
-                    error = %e,
-                    "Retryable error, retrying"
-                );
-                crate::personality::narration::retry_pause_to_stderr(mode, delay);
-                paused_at_least_once = true;
-                tokio::time::sleep(delay).await;
-            }
-        }
-    }
-
-    // This is unreachable: the loop always runs at least once (total_attempts >= 1)
-    // and either returns Ok, returns Err on abort, or returns Err on last attempt.
-    #[allow(
-        clippy::unreachable,
-        reason = "loop always returns via Ok, abort-Err, or last-attempt Err"
-    )]
-    {
-        unreachable!("retry loop must return before exhausting iterations")
+    let mut backoff = Backoff::new(config);
+    loop {
+        let error = match operation().await {
+            Ok(val) => return Ok(val),
+            Err(error) => error,
+        };
+        let Some(delay) = backoff.after_failure(classifier(&error)) else {
+            return Err(error);
+        };
+        tracing::warn!(
+            attempt = backoff.failed_attempts(),
+            total_attempts = backoff.total_attempts(),
+            retry_delay_secs = delay.as_secs(),
+            error = %error,
+            "Retryable error, retrying"
+        );
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -519,37 +506,29 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn retry_with_backoff_with_mode_off_matches_default_wrapper() {
-        // The default wrapper just delegates to the with_mode form with
-        // Mode::Off; this exercises the with_mode entry point so a future
-        // refactor that diverges the two paths breaks here.
+    #[test]
+    fn backoff_counts_attempts_and_caps_server_delays() {
         let config = RetryConfig {
             max_retries: 2,
             base_delay_secs: 0,
-            max_delay_secs: 0,
+            max_delay_secs: 7,
         };
-        let call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let cc = call_count.clone();
-        let result: Result<i32, String> = retry_with_backoff_with_mode(
-            &config,
-            |_| RetryAction::Retry,
-            || {
-                let cc = cc.clone();
-                async move {
-                    let n = cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if n < 1 {
-                        Err("transient".to_string())
-                    } else {
-                        Ok(7)
-                    }
-                }
-            },
-            crate::personality::Mode::Off,
-        )
-        .await;
-        assert_eq!(result.unwrap(), 7);
-        assert_eq!(call_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let mut backoff = Backoff::new(&config);
+        assert_eq!(backoff.total_attempts(), 3);
+        assert_eq!(
+            backoff.after_failure(RetryAction::RetryAfter(Duration::from_secs(3600))),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(backoff.failed_attempts(), 1);
+        assert_eq!(
+            backoff.after_failure(RetryAction::Retry),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(backoff.after_failure(RetryAction::Retry), None);
+        assert_eq!(backoff.failed_attempts(), 3);
+
+        let mut aborted = Backoff::new(&config);
+        assert_eq!(aborted.after_failure(RetryAction::Abort), None);
     }
 
     #[tokio::test]

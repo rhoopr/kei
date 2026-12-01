@@ -226,16 +226,30 @@ fn error_reason(status: u16, body: &str) -> &'static str {
     }
 }
 
-/// Recognize provider session failures without inspecting provider text or URLs.
-/// Callers must retain their checkpoint and route these through bounded reauthentication.
+/// Whether iCloud refused the session. This is the only place that decides it.
+///
+/// - 401 and 403: the session or its routing cookies are no longer accepted.
+/// - 421: the request reached the wrong CloudKit partition. Where it can,
+///   kei first retries once on a fresh connection pool; a 421 that reaches
+///   this check has outlived that, and stale routing state in the session
+///   is the likely cause.
+/// - 429 and 5xx are not session errors. They are retried with backoff.
+///
+/// The decision reads typed statuses only, never provider text or URLs.
+/// Callers keep their checkpoint and route a `true` through the bounded
+/// re-authentication in `crate::sync_loop::session`.
 #[must_use]
 pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
+    use crate::icloud::error::ICloudError;
     error
         .downcast_ref::<HttpStatusError>()
         .is_some_and(|http| matches!(http.status, 401 | 403 | 421))
-        || error
-            .downcast_ref::<crate::icloud::error::ICloudError>()
-            .is_some_and(crate::icloud::error::ICloudError::is_session_error)
+        || error.downcast_ref::<ICloudError>().is_some_and(|error| {
+            matches!(
+                error,
+                ICloudError::SessionExpired { .. } | ICloudError::MisdirectedRequest
+            )
+        })
 }
 
 /// Maximum number of bytes preserved from an HTTP error body. Apple's
@@ -472,12 +486,6 @@ pub async fn retry_post(
     headers: &[(&str, &str)],
     retry_config: &RetryConfig,
 ) -> anyhow::Result<Value> {
-    // CloudKit API retries (album listing, query, sync-token paging) typically
-    // run before or alongside a download bar but resolve in well under a
-    // second; friendly retry-pause narration would flicker on every transient
-    // 503 / CAS_OP_LOCK and add noise without adding signal. Calling the
-    // no-mode variant pins to Off; download retries (where the user is actively
-    // watching) get the friendly framing via `retry_with_backoff_with_mode`.
     hydration_progress::request_started();
     let result = retry::retry_with_backoff(retry_config, classify_api_error, || async {
         hydration_progress::attempt_started();
@@ -694,6 +702,81 @@ mod tests {
         assert!(!is_session_error(&anyhow::anyhow!(
             "HTTP 421 Invalid global session"
         )));
+    }
+
+    /// The one session classifier: 401, 403 and 421 mean iCloud refused the
+    /// session, whether they arrive as a raw HTTP status or as the typed
+    /// errors library setup produces. 429 and 5xx are retried, never
+    /// re-authenticated.
+    #[test]
+    fn session_error_decision_for_401_403_421_and_5xx() {
+        use crate::icloud::error::ICloudError;
+        let http = |status| {
+            anyhow::Error::new(HttpStatusError {
+                status,
+                url: "https://example.invalid/records/query".into(),
+                retry_after: None,
+                body: None,
+            })
+        };
+        for status in [401, 403, 421] {
+            assert!(is_session_error(&http(status)), "HTTP {status}");
+        }
+        for status in [429, 500, 502, 503, 504] {
+            assert!(!is_session_error(&http(status)), "HTTP {status}");
+        }
+
+        let session: Vec<(&str, anyhow::Error)> = vec![
+            ("401", ICloudError::SessionExpired { status: 401 }.into()),
+            ("403", ICloudError::SessionExpired { status: 403 }.into()),
+            ("421", ICloudError::MisdirectedRequest.into()),
+            (
+                "wrapped 401",
+                anyhow::Error::from(ICloudError::SessionExpired { status: 401 })
+                    .context("while initializing photos service"),
+            ),
+        ];
+        for (label, error) in session {
+            assert!(is_session_error(&error), "{label}");
+        }
+
+        let other: Vec<(&str, anyhow::Error)> = vec![
+            (
+                "connection",
+                ICloudError::Connection("DNS timeout".into()).into(),
+            ),
+            (
+                "service not activated",
+                ICloudError::ServiceNotActivated {
+                    code: "ZONE_NOT_FOUND".into(),
+                    reason: "ADP".into(),
+                }
+                .into(),
+            ),
+            (
+                "io",
+                ICloudError::from(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "denied",
+                ))
+                .into(),
+            ),
+            (
+                "json",
+                ICloudError::from(
+                    serde_json::from_str::<serde_json::Value>("not json").unwrap_err(),
+                )
+                .into(),
+            ),
+            (
+                "boxed foreign error",
+                anyhow::Error::from_boxed(Box::new(std::io::Error::other("foreign"))),
+            ),
+            ("plain message", anyhow::anyhow!("config parse failed")),
+        ];
+        for (label, error) in other {
+            assert!(!is_session_error(&error), "{label}");
+        }
     }
 
     #[test]

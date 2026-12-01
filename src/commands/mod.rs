@@ -8,7 +8,6 @@ mod migrate_state;
 mod password;
 pub(crate) mod reconcile;
 mod reset;
-mod service;
 mod status;
 mod verify;
 
@@ -23,9 +22,6 @@ pub(crate) use password::run_password;
 pub(crate) use reconcile::run_reconcile;
 pub(crate) use reset::{
     run_reset_leftovers, run_reset_session, run_reset_state, run_reset_sync_token,
-};
-pub(crate) use service::{
-    MAX_REAUTH_ATTEMPTS, attempt_reauth, init_photos_service, resolve_libraries, wait_and_retry_2fa,
 };
 pub(crate) use status::run_status;
 pub(crate) use verify::run_verify;

@@ -7,7 +7,7 @@ kei syncs iCloud Photos media and metadata to local storage. Use this map to fin
 | Decision | Start here | Boundary |
 |----------|------------|----------|
 | Which command runs, with which settings and local state? | `src/lib.rs`, `src/config/`, `src/service/` | Dispatch selects the command. Config resolves policy and paths. Services enter the same sync runner as the CLI. |
-| Which session and libraries does a sync use? | `src/sync_loop/`, `src/commands/service.rs` | Startup signs in, resolves libraries and hands them to the core runner. Re-authentication after an expired session lives here too. |
+| Which session and libraries does a sync use? | `src/sync_loop/session.rs`, `src/sync_loop/photos.rs`, `src/icloud/photos/session.rs` | Startup signs in, resolves libraries and hands them to the core runner. When iCloud refuses the session, at startup, mid-cycle or after a watch-mode wait, `reauthenticate` in `src/sync_loop/session.rs` signs in again. Only `is_session_error` in `src/icloud/photos/session.rs` decides that iCloud refused it: HTTP 401, 403, or a 421 that a fresh connection did not fix. |
 | Which collections are in scope? | `src/selection.rs`, `src/sync_core/plan.rs` | Selection parses selectors; planning applies them to the local catalog. Sync and import share the plan. |
 | What did iCloud report? | `src/icloud/photos/feed.rs`, `src/icloud/photos/asset.rs` | The adapter turns `changes/zone` pages and record lookups into observations. It cannot authorize local replacement. |
 | What survives interruption? | `src/sync_core/state.rs` | One SQLite file per account. A zone's position commits with the records it covers; owed downloads are rows that retry on later cycles. |

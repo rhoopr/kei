@@ -15,7 +15,7 @@ use super::responses::AppleServiceError;
 use super::session::Session;
 use super::twofa::{check_rscd_from_headers, rscd_service_error};
 use crate::auth::error::{AuthError, is_terminal_apple_auth_code};
-use crate::retry::parse_retry_after_header;
+use crate::retry::{RetryAction, parse_retry_after_header};
 
 /// Buffered HTTP response for SRP authentication steps.
 /// Decouples the SRP flow from `reqwest::Response` for testability.
@@ -668,17 +668,7 @@ pub async fn authenticate_srp(
     Ok(())
 }
 
-/// POST to an Apple SRP endpoint, retrying on transient 429/5xx responses.
-///
-/// The first call uses `prebuilt_headers` so the caller's carefully-ordered
-/// header map (with Origin/Referer overrides) is preserved. Retries call
-/// `rebuild_headers` against the latest `session_data`, since Apple rotates
-/// `scnt`/`session_id` on many responses and the retry would otherwise carry
-/// stale values.
-///
-/// After the retry budget is exhausted, the last response is returned as
-/// `Ok`; the caller's status-match sees the lingering 429/5xx and produces
-/// the user-facing `AuthError`.
+/// Whether a failed SRP POST is a network error worth retrying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SrpPostErrorClass {
     Network,
@@ -696,6 +686,17 @@ fn classify_srp_post_error(error: &anyhow::Error) -> SrpPostErrorClass {
     }
 }
 
+/// POST to an Apple SRP endpoint, retrying on transient 429/5xx responses.
+///
+/// The first call uses `prebuilt_headers` so the caller's carefully-ordered
+/// header map (with Origin/Referer overrides) is preserved. Retries call
+/// `rebuild_headers` against the latest `session_data`, since Apple rotates
+/// `scnt`/`session_id` on many responses and the retry would otherwise carry
+/// stale values.
+///
+/// After the retry budget is exhausted, the last response is returned as
+/// `Ok`; the caller's status-match sees the lingering 429/5xx and produces
+/// the user-facing `AuthError`.
 async fn srp_post<F>(
     transport: &mut impl SrpTransport,
     step: &'static str,
@@ -708,57 +709,48 @@ where
     F: Fn(&HashMap<String, String>) -> Result<HeaderMap>,
 {
     let max_delay = Duration::from_secs(AUTH_RETRY_CONFIG.max_delay_secs);
-    let total_attempts = AUTH_RETRY_CONFIG.max_retries.saturating_add(1);
-    let mut last_transient: Option<SrpResponse> = None;
-    let mut last_err: Option<anyhow::Error> = None;
-    for attempt in 0..total_attempts {
+    let mut backoff = crate::retry::Backoff::new(&AUTH_RETRY_CONFIG);
+    loop {
         let headers = match prebuilt_headers.take() {
             Some(h) => h,
             None => rebuild_headers(transport.session_data())?,
         };
         match transport.post(url, Some(body), Some(headers)).await {
-            Ok(resp) => {
-                let status = resp.status;
-                let is_transient = status == 429 || resp.is_server_error();
-                if !is_transient || attempt + 1 >= total_attempts {
+            Ok(resp) if resp.status == 429 || resp.is_server_error() => {
+                let action = parse_retry_after_header(&resp.headers, max_delay)
+                    .map_or(RetryAction::Retry, RetryAction::RetryAfter);
+                let Some(delay) = backoff.after_failure(action) else {
                     return Ok(resp);
-                }
-                let delay = parse_retry_after_header(&resp.headers, max_delay)
-                    .unwrap_or_else(|| AUTH_RETRY_CONFIG.delay_for_retry(attempt));
+                };
                 tracing::warn!(
-                    attempt = attempt + 1,
-                    total_attempts,
-                    status,
+                    attempt = backoff.failed_attempts(),
+                    total_attempts = backoff.total_attempts(),
+                    status = resp.status,
                     retry_delay_secs = delay.as_secs(),
                     "SRP {step}: transient HTTP failure, retrying"
                 );
-                last_transient = Some(resp);
                 tokio::time::sleep(delay).await;
             }
+            Ok(resp) => return Ok(resp),
             Err(e) => {
-                let is_last = attempt + 1 >= total_attempts;
-                if is_last || classify_srp_post_error(&e) != SrpPostErrorClass::Network {
+                let action = match classify_srp_post_error(&e) {
+                    SrpPostErrorClass::Network => RetryAction::Retry,
+                    SrpPostErrorClass::Other => RetryAction::Abort,
+                };
+                let Some(delay) = backoff.after_failure(action) else {
                     return Err(e);
-                }
-                let delay = AUTH_RETRY_CONFIG.delay_for_retry(attempt);
+                };
                 tracing::warn!(
-                    attempt = attempt + 1,
-                    total_attempts,
+                    attempt = backoff.failed_attempts(),
+                    total_attempts = backoff.total_attempts(),
                     error = %e,
                     retry_delay_secs = delay.as_secs(),
                     "SRP {step}: network error, retrying"
                 );
-                last_err = Some(e);
                 tokio::time::sleep(delay).await;
             }
         }
     }
-    if let Some(resp) = last_transient {
-        return Ok(resp);
-    }
-    Err(last_err.unwrap_or_else(|| {
-        anyhow::anyhow!("Apple SRP login step `{step}` did not succeed after all retries.")
-    }))
 }
 
 #[cfg(test)]

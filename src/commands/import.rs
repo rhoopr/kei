@@ -14,7 +14,7 @@ use crate::retry;
 use crate::state;
 use crate::systemd::SystemdNotifier;
 
-use super::service::{init_photos_service, resolve_libraries};
+use crate::sync_loop::{init_photos_service, resolve_libraries};
 
 pub(crate) async fn run_import_existing(
     args: cli::ImportArgs,

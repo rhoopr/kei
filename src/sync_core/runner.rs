@@ -93,15 +93,13 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             }
             // Everything observed so far is recorded; sign in again and
             // repeat the cycle from the saved positions.
-            crate::sync_loop::session::recover_expired_cycle(
-                &run.session,
-                config,
-                run.password,
-                run.notifier,
-                &mut reauth_attempts,
-                run.input_mode,
-            )
-            .await?;
+            if !crate::sync_loop::session::recover_cycle_unless_stopped(&run, &mut reauth_attempts)
+                .await?
+            {
+                return crate::shutdown::stop_result(
+                    config.watch.interval.is_some() || run.service_mode,
+                );
+            }
             continue;
         }
         reauth_attempts = 0;
@@ -146,13 +144,9 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             () = run.shutdown.cancelled() => return Ok(()),
             () = tokio::time::sleep(Duration::from_secs(interval)) => {}
         }
-        crate::sync_loop::session::reacquire_session(
-            &run.session,
-            config,
-            run.password,
-            run.input_mode,
-        )
-        .await?;
+        if !crate::sync_loop::session::reacquire_session_unless_stopped(&run).await? {
+            return Ok(());
+        }
     }
 }
 
