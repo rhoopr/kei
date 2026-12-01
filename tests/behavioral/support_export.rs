@@ -464,6 +464,12 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
             "outcome":"partial_failure","build_version":"0.25.1","configuration":{},"stats":{},"diagnostics":diagnostics,
         })
     };
+    let counted = |mut cycle: Value, observations: u64| {
+        cycle["observations_total"] = json!(observations);
+        cycle["observations_shown"] = json!(observations);
+        cycle["observations_omitted"] = json!(0);
+        cycle
+    };
     let new_inventory = |owner: &str, owner_type: &str| {
         diagnostic(
             "legacy_inventory_failure_v2",
@@ -474,35 +480,38 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
             }),
         )
     };
-    let current = cycle(vec![
-        new_inventory("private_default", "string"),
-        new_inventory("other_string", "string"),
-        new_inventory("null", "null"),
-        new_inventory("malformed", "number"),
-        diagnostic(
-            "support_discovery_v1",
-            json!({"phase":"primary_discovery","database":"private","zone_class":"primary","listing_validated":true,
+    let current = counted(
+        cycle(vec![
+            new_inventory("private_default", "string"),
+            new_inventory("other_string", "string"),
+            new_inventory("null", "null"),
+            new_inventory("malformed", "number"),
+            diagnostic(
+                "support_discovery_v1",
+                json!({"phase":"primary_discovery","database":"private","zone_class":"primary","listing_validated":true,
             "primary_eligibility":"eligible","owner":"private_default","owner_type":"string","qualification_published":false}),
-        ),
-        diagnostic(
-            "support_discovery_v1",
-            json!({"phase":"selected_qualified_indexing","database":"private","zone_class":"other",
+            ),
+            diagnostic(
+                "support_discovery_v1",
+                json!({"phase":"selected_qualified_indexing","database":"private","zone_class":"other",
             "owner":"private_default","owner_type":"string","selected_indexing":true,"qualification_published":true}),
-        ),
-        diagnostic(
-            "support_discovery_v1",
-            json!({"phase":"primary_publication","database":"private","zone_class":"primary",
+            ),
+            diagnostic(
+                "support_discovery_v1",
+                json!({"phase":"primary_publication","database":"private","zone_class":"primary",
             "owner":"private_default","owner_type":"string","selected_indexing":true,"qualification_published":true}),
-        ),
-        diagnostic(
-            "support_missing_reference_v1",
-            json!({
+            ),
+            diagnostic(
+                "support_missing_reference_v1",
+                json!({
             "record_history":"replacement", "prior_reference":"present", "sparse_marker":"true",
             "linkage":"partial_fields", "lookup_outcome":"live_reference", "lookup_family":"candidate",
             "lookup_scope":"matched", "lookup_shape":"live_reference",
             "raw_reference":"PRIVATE_REFERENCE_CANARY"}),
-        ),
-    ]);
+            ),
+        ]),
+        8,
+    );
     let old = cycle(vec![
         diagnostic(
             "legacy_inventory_failure_v2",
@@ -558,16 +567,20 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
     assert_eq!(bundle["history"]["status"], "available");
     let cycles = bundle["history"]["data"]["cycles"].as_array().unwrap();
     // Inventory and missing-reference records have no current producer. They
-    // are dropped at load and counted as omitted groups.
+    // are dropped at load. These records predate observation accounting, so
+    // their null totals already mark the export partial.
     for cycle in cycles {
         for event in cycle["diagnostics"].as_array().unwrap() {
             assert_eq!(event["kind"], "support_discovery_v1", "{event}");
         }
     }
-    assert_eq!(bundle["history"]["data"]["groups_omitted"], 9);
+    assert_eq!(bundle["history"]["data"]["groups_omitted"], 0);
     assert_eq!(bundle["summary"]["partial"], true);
     let events = cycles[0]["diagnostics"].as_array().unwrap();
     assert_eq!(events.len(), 3);
+    // The five dropped observations count against their own record.
+    assert_eq!(cycles[0]["observations_omitted"], 5);
+    assert_eq!(cycles[0]["observations_total"], 8);
     assert_eq!(events[0]["fields"]["primary_eligibility"], "eligible");
     assert_eq!(events[1]["fields"]["zone_class"], "other");
     assert_eq!(events[2]["fields"]["phase"], "primary_publication");

@@ -29,9 +29,6 @@ pub(super) struct Shape {
     naming: Option<Naming>,
     #[serde(flatten)]
     metadata: Option<Metadata>,
-    /// Only a run knows whether it is a dry run.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dry_run: Option<bool>,
     /// Only the file view knows where settings came from.
     #[serde(flatten)]
     source: Option<Source>,
@@ -161,7 +158,6 @@ impl Shape {
                 keep_unicode_in_filenames: config.photos.keep_unicode_in_filenames,
             }),
             metadata: Some(Metadata::new(&config.metadata)),
-            dry_run: Some(config.runtime.dry_run),
             source: None,
         }
     }
@@ -228,7 +224,6 @@ impl Shape {
             metadata: crate::config::resolve_metadata(toml.and_then(|t| t.metadata.as_ref()))
                 .ok()
                 .map(|metadata| Metadata::new(&metadata)),
-            dry_run: None,
             source: Some(Source {
                 config_explicit: explicit,
                 // The file's own version; without a file, the defaults are version 2.
@@ -274,7 +269,6 @@ const SCALARS: &[&str] = &[
     "keep_unicode_in_filenames",
     "metadata_embed_fields",
     "metadata_sidecar_fields",
-    "dry_run",
     "config_explicit",
     "config_version",
     "data_dir_from_environment",
@@ -381,9 +375,7 @@ mod tests {
             let file = Shape::from_file(Some(&toml), true).to_value();
             let (run, file) = (run.as_object().unwrap(), file.as_object().unwrap());
             for (key, value) in run {
-                if key != "dry_run" {
-                    assert_eq!(file.get(key), Some(value), "{key} in {input:?}");
-                }
+                assert_eq!(file.get(key), Some(value), "{key} in {input:?}");
             }
             assert!(!format!("{run:?}{file:?}").contains("PRIVATE"));
         }

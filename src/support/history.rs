@@ -109,18 +109,21 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
         }
         cycle.configuration = super::configuration::revalidate(&cycle.configuration);
         cycle.stats = privacy::stats(&cycle.stats);
-        let original_groups = cycle.diagnostics.len();
         let original_observations = cycle
             .diagnostics
             .iter()
             .fold(0_u64, |n, d| n.saturating_add(d.observations));
         // A kind no current producer writes, such as one an earlier release
-        // recorded, is dropped here and counted as omitted.
-        cycle.diagnostics.retain(|d| {
-            privacy::known_kind(&d.kind) && utc(&d.first_at).is_some() && utc(&d.last_at).is_some()
-        });
+        // recorded, is dropped here. Its observations count only against this
+        // record's `observations_omitted`, so the omission rotates out with the
+        // record instead of staying in the history-wide `groups_omitted`.
+        cycle.diagnostics.retain(|d| privacy::known_kind(&d.kind));
+        let current_groups = cycle.diagnostics.len();
+        cycle
+            .diagnostics
+            .retain(|d| utc(&d.first_at).is_some() && utc(&d.last_at).is_some());
         history.groups_omitted = history.groups_omitted.saturating_add(
-            u64::try_from(original_groups - cycle.diagnostics.len()).unwrap_or(u64::MAX),
+            u64::try_from(current_groups - cycle.diagnostics.len()).unwrap_or(u64::MAX),
         );
         for d in &mut cycle.diagnostics {
             d.fields = privacy::diagnostic(&d.kind, &d.fields).unwrap_or_default();

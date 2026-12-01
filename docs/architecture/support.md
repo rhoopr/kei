@@ -44,9 +44,9 @@ missing.
 Stored history is revalidated against the same contract when it is read, for
 export and before the worker writes it again. A kind no current producer
 writes, such as the inventory, lookup, token and checkpoint records the sync
-engine before v0.30 wrote, is dropped there and counted in `groups_omitted`
-and the record's `observations_omitted`, so the export reports partial
-evidence. The next save leaves those rows out of the file. kei keeps no code
+engine before v0.30 wrote, is dropped there and counted in that record's
+`observations_omitted`, so the export reports partial evidence while the record
+is retained. The next save leaves those rows out of the file. kei keeps no code
 to interpret them: history holds at most 16 records, so dropping old rows only
 narrows what one export shows.
 

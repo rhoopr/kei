@@ -582,8 +582,9 @@ fn retired_history_kinds_are_dropped_at_load() {
     let cycle = &history.cycles[0];
     let kinds: Vec<_> = cycle.diagnostics.iter().map(|d| d.kind.as_str()).collect();
     assert_eq!(kinds, ["support_startup_v1"]);
-    // The dropped groups and their observations are counted, not hidden.
-    assert_eq!(history.groups_omitted, 18);
+    // The dropped observations are counted against their record, not hidden,
+    // and not against the whole history, so the omission rotates out with it.
+    assert_eq!(history.groups_omitted, 0);
     assert_eq!(cycle.observations_shown, Some(2));
     assert_eq!(cycle.observations_omitted, Some(36));
     assert_eq!(cycle.observations_total, Some(38));
@@ -622,7 +623,8 @@ async fn retired_history_rows_leave_the_file_at_the_next_save() {
     let (history, status) = read(&path);
     assert_eq!(status, "available");
     assert_eq!(history.cycles.len(), 2);
-    assert_eq!(history.groups_omitted, 18);
+    assert_eq!(history.groups_omitted, 0);
+    assert_eq!(history.cycles[0].observations_omitted, Some(36));
     assert_eq!(history.cycles[0].diagnostics.len(), 1);
 }
 

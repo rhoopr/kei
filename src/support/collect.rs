@@ -90,7 +90,7 @@ pub(super) fn export(
         || history
             .cycles
             .iter()
-            .any(|c| c.observations_total.is_none());
+            .any(|c| c.observations_total.is_none() || c.observations_omitted > Some(0));
     let cycles = history.cycles.len();
     let bundle = json!({
         "schema_version": SCHEMA_VERSION,
@@ -125,7 +125,7 @@ pub(super) fn export(
             "Novel provider fields and historical account participation are unavailable. A maintainer may request a controlled private reproduction.",
             "No media scan, checksum calculation, metadata read or filesystem write probe was performed. Real-platform media verification is case-specific.",
             "Fields absent from a typed diagnostic were not recorded.",
-            "Diagnostic kinds an earlier release recorded and this release no longer writes are omitted from retained records and counted in groups_omitted.",
+            "Diagnostic kinds an earlier release recorded and this release no longer writes are omitted from retained records and counted in that record's observations_omitted.",
             "Grouped observations may overlap. Observation counts are not unique asset counts.",
         ],
         "next_actions": next_actions(&history),
@@ -161,7 +161,14 @@ fn next_actions(history: &history::History) -> Vec<&'static str> {
     if history.cycles.iter().any(|c| c.completed_at.is_none()) {
         actions.push("For unfinished operations, compare recorded startup/shutdown and task errors with the host supervisor or OOM history.");
     }
-    if history.queue_dropped > 0 || history.groups_omitted > 0 || history.cycles_evicted > 0 {
+    if history.queue_dropped > 0
+        || history.groups_omitted > 0
+        || history.cycles_evicted > 0
+        || history
+            .cycles
+            .iter()
+            .any(|c| c.observations_omitted > Some(0))
+    {
         actions.push("Evidence was bounded or omitted. Treat retained records as a sample and tell the maintainer which operation/time window you are investigating.");
     }
     actions

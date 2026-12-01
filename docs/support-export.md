@@ -111,8 +111,8 @@ Version 2 removed the inventory, lookup, sync-token, checkpoint, transfer-pass,
 import, publication and recovery records, the storage and compaction counters,
 and the settings that no longer exist, which earlier releases recorded. Nothing
 in this release writes them. Records an earlier release saved are left out of
-the export and counted as omitted groups, so the export reports partial
-evidence until those records rotate out.
+the export and counted in their record's `observations_omitted`, so the export
+reports partial evidence until those records rotate out.
 
 ## Limits and partial evidence
 
@@ -125,7 +125,8 @@ reported later. Authentication/session/database state is still not created by
 failed pre-authentication validation. The export command creates only its
 requested output file.
 It retains at most 16 records, 128 diagnostic groups per record and 512 KiB.
-Verified metadata details are sampled at 64 groups per record. Later failures
+Metadata details, other than failed verifications, are sampled at 64 groups
+per record. Later failures
 can replace older detail/failure groups, and startup and shutdown records take
 priority over both. Each new record reports observations_total,
 observations_shown and observations_omitted; these count observations, not
