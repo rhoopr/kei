@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The warning each cycle logs when a Shared Library is not selected, and the `kei status` and `report.json` docs for that scope reason, said its photos were moved there. The count covers every photo the personal library links to in that library, which on a participant's account includes photos other participants added. The warning now says "Some photos are in a Shared Library that is not selected". What is counted did not change ([#1231](https://github.com/rhoopr/kei/issues/1231)).
+- The warning each cycle logs when a Shared Library is not selected, and the [`kei status` docs](docs/backup-maintenance.md) for that scope reason, said its photos were moved there. The count covers every photo in that library the personal library links to, however it got there. The warning also said the photos were not backed up and told you to set `libraries = ["all"]`, although another config may back that library up. It now says this config does not save them and suggests adding the library to the current list, for example `libraries = ["primary", "shared"]` ([#1231](https://github.com/rhoopr/kei/issues/1231)).
+- A personal-library stand-in whose link to the Shared Library kei could not read was counted as a photo in an unselected Shared Library, so the warning and `Scope:` could report a library as not selected when every library was. kei now counts these apart and logs a separate warning with their number; they no longer make the scope partial ([#1231](https://github.com/rhoopr/kei/issues/1231)).
 
 ## [0.30.0-beta.5] - 2026-11-30
 

@@ -308,7 +308,8 @@ async fn scope_line(
         Ok(config) => {
             let unselected_shared = state
                 .uncovered_stand_ins(selected_zones(config, zones))
-                .await?;
+                .await?
+                .0;
             let known: Vec<String> = zones.iter().map(|zone| zone.zone.clone()).collect();
             config.backup_scope(unselected_shared, &known).to_string()
         }

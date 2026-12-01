@@ -59,8 +59,8 @@ pub(crate) enum Observation {
         body: String,
         deleted: bool,
         hidden: bool,
-        /// A personal-library stand-in for a photo in the Shared Library,
-        /// whoever added it there. It has no media of its own here.
+        /// A personal-library stand-in for a photo in the Shared Library.
+        /// It has no media of its own here.
         sparse: Option<SparseLink>,
     },
     /// A `CPLMaster`. `body` is a URL-free stored record.

@@ -1225,6 +1225,8 @@ SharedSync delta: CPLMaster + CPLAsset + CPLLibraryInfo + CPLSharedLibraryQuota 
 - Your PrimarySync delta: 0 records (no cross-zone effect)
 - The photo exists only in SharedSync, not in your PrimarySync
 
+Unverified conflict: [#1231](https://github.com/rhoopr/kei/issues/1231) reports a participant account whose PrimarySync held a sparse stand-in (`isSparsePrivateRecord`) for every Shared Library photo, including photos other participants added. That has not been checked against a fixture account. Until it is, kei's docs do not say which photos get a stand-in.
+
 #### Another person removes a photo from shared library
 
 SharedSync delta: soft delete (`isDeleted: 1`) on both CPLMaster and CPLAsset, with the `deletedBy` field identifying who did it.
