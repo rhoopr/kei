@@ -22,7 +22,7 @@ use crate::state::types::{EmbeddedMetadataFields, VersionSizeKey};
 
 #[cfg(feature = "xmp")]
 use planning::gps_from_payload;
-pub(crate) use planning::{CaptureTimestampRepair, MetadataFlags};
+pub(crate) use planning::{CaptureTimestampRepair, MetadataFlags, current_fingerprint};
 use planning::{offset_time_original, plan_metadata_write_with_repair};
 
 /// Which metadata the user enabled, and how to write it.
@@ -55,25 +55,18 @@ impl Settings {
     }
 
     /// Changes here make every saved copy's metadata worth checking again.
-    ///
-    /// Output that the pre-v0.30 switches describe keeps the fingerprint those
-    /// switches gave, so moving between the switches and the lists that
-    /// write the same output does not re-check every copy.
+    /// A fingerprint saved in the pre-v0.30 switch encoding is read through
+    /// [`planning::current_fingerprint`].
     pub(crate) fn fingerprint(&self) -> String {
         let config = crate::config::MetadataConfig {
             embed: self.embed,
             sidecar: self.sidecar,
         };
-        match planning::legacy_flag_bits(config) {
-            Some(bits) => format!("{}:{bits}:{:?}", planning::POLICY_REVISION, self.repair),
-            None => format!(
-                "{}:embed={}:sidecar={}:{:?}",
-                planning::POLICY_REVISION,
-                self.embed.bits(),
-                self.sidecar.bits(),
-                self.repair
-            ),
-        }
+        planning::fingerprint_of(
+            planning::POLICY_REVISION,
+            config,
+            format!("{:?}", self.repair),
+        )
     }
 
     fn embeds(&self) -> bool {
@@ -124,9 +117,10 @@ fn output_payload(
 }
 
 /// Build the payload for `rendition` of `asset`. `owned` are the embedded
-/// fields kei wrote into this file before; only those may be cleared.
+/// fields kei wrote into this file before; only those may be cleared. `key`
+/// is the saved settings fingerprint the payload's hash is made from.
 pub(crate) fn payload(
-    settings: &Settings,
+    (settings, key): (&Settings, &str),
     asset: &PhotoAsset,
     rendition: &str,
     albums: &[String],
@@ -160,7 +154,7 @@ pub(crate) fn payload(
     );
     let created_local = asset.created_local();
     let mut digest = Sha256::new();
-    digest.update(settings.fingerprint().as_bytes());
+    digest.update(key.as_bytes());
     digest.update(
         created_local
             .map_or_else(|| "undated".to_owned(), |created| created.to_rfc3339())
