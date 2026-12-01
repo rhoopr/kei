@@ -236,7 +236,8 @@ impl MetadataConfig {
     }
 
     /// Whether these lists are exactly what some set of pre-v0.30 switches
-    /// wrote, so the settings fingerprint can stay the one those switches gave.
+    /// wrote.
+    #[cfg(test)]
     pub(crate) fn has_switch_form(self) -> bool {
         Self::from_switches(self.switches()) == self
     }

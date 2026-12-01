@@ -5055,32 +5055,32 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), after);
     }
 
-    /// The v1 switches and the lists that translate them give one
-    /// fingerprint, so moving a config from one to the other re-checks no
-    /// copy. Lists the switches cannot describe get their own.
-    #[test]
-    fn translated_lists_keep_the_v1_fingerprint() {
-        let settings = |metadata: crate::config::MetadataConfig| {
-            Settings::from_config(&metadata, CaptureTimestampRepair::Preserve, ".kei-part")
-                .unwrap()
-                .fingerprint()
-        };
-        let legacy =
-            crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
-                set_exif_datetime: true,
-                set_exif_rating: true,
-                embed_xmp: true,
-                xmp_sidecar: true,
-                include_albums: true,
-                ..crate::config::MetadataSwitches::default()
-            });
-        // DATETIME | RATING | EMBED_XMP | XMP_SIDECAR | INCLUDE_ALBUMS.
-        assert_eq!(settings(legacy), "4:115:Preserve");
-        let no_sidecar_gps = crate::config::MetadataConfig {
-            sidecar: legacy.sidecar.difference(MetadataFlags::LOCATION),
-            ..legacy
-        };
-        assert_ne!(settings(no_sidecar_gps), settings(legacy));
+    /// #1192: a settings fingerprint saved in the pre-v0.30 switch encoding is
+    /// rewritten in the current one without re-checking a copy, and the next
+    /// cycle is quiet. One that names other settings still re-checks them.
+    #[tokio::test]
+    async fn a_v1_settings_fingerprint_is_rewritten_without_rechecking() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        assert_eq!(h.run().await.zones[0].metadata.written, 1);
+        let key = || async { h.state().await.get_kv("metadata_config").await.unwrap() };
+        let current = key().await;
+        // `rating` writes the capture date and rating: switch bits 0 and 1.
+        for (stored, rechecked) in [("4:3:Preserve", 0), ("4:1:Preserve", 1)] {
+            let state = h.state().await;
+            state.set_kv("metadata_config", stored).await.unwrap();
+            drop(state);
+            let report = h.run().await;
+            assert_eq!(
+                report.zones[0].metadata.unchanged, rechecked,
+                "{stored}: {report:?}"
+            );
+            assert_eq!(key().await, current, "{stored}");
+            assert_eq!(h.run().await.zones[0].metadata, Default::default());
+        }
     }
 
     #[tokio::test]

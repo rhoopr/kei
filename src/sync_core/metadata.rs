@@ -54,8 +54,13 @@ pub(crate) async fn prepare(
     refresh: bool,
 ) -> anyhow::Result<()> {
     let fingerprint = settings.fingerprint();
-    if refresh || state.get_kv(METADATA_CONFIG_KEY).await?.as_deref() != Some(&fingerprint) {
+    let stored = state.get_kv(METADATA_CONFIG_KEY).await?;
+    // One saved in the pre-v0.30 switch encoding is rewritten, not rechecked.
+    let current = stored.as_deref().map(writers::current_fingerprint);
+    if refresh || current.as_deref() != Some(&fingerprint) {
         state.mark_all_metadata_dirty(refresh).await?;
+    }
+    if stored.as_deref() != Some(&fingerprint) {
         state.set_kv(METADATA_CONFIG_KEY, &fingerprint).await?;
     }
     Ok(())
