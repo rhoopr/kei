@@ -277,6 +277,14 @@ pub(crate) fn resolve_path_derivation_fields(
     })
 }
 
+/// Download concurrency when neither the command line nor the config file
+/// sets it. When a bandwidth limit is set, the default is 1: many connections
+/// starving for a capped total budget just fragment downloads and add
+/// connection overhead.
+pub(crate) const fn default_threads(bandwidth_limited: bool) -> u16 {
+    if bandwidth_limited { 1 } else { 10 }
+}
+
 /// Resolve `--notify-systemd` given the explicit CLI / TOML values and
 /// whether `NOTIFY_SOCKET` is present in the environment.
 ///
@@ -531,21 +539,10 @@ impl Config {
         };
 
         let toml_threads = toml_dl.and_then(|d| d.threads);
-
-        // When a bandwidth limit is set without an explicit thread-count flag,
-        // default concurrency to 1: many connections starving for a capped
-        // total budget just fragments downloads and adds connection overhead.
-        let threads_explicitly_set = overrides.threads.is_some() || toml_threads.is_some();
-        let threads_default = if bandwidth_limit.is_some() && !threads_explicitly_set {
-            1
-        } else {
-            10
-        };
-
         let threads_num = overrides
             .threads
             .or(toml_threads)
-            .unwrap_or(threads_default);
+            .unwrap_or(default_threads(bandwidth_limit.is_some()));
         anyhow::ensure!(
             (1..=64).contains(&threads_num),
             "[download].threads must be between 1 and 64, got {threads_num}."

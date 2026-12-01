@@ -143,7 +143,8 @@ fn support_export_is_readonly_with_old_schema_and_malicious_inputs() {
     let text = String::from_utf8(bytes).unwrap();
     assert!(!text.contains("private-"), "{text}");
     let bundle: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(bundle["schema_version"], 1);
+    assert_eq!(bundle["schema_version"], 2);
+    assert_eq!(bundle["privacy_contract"], "allowlist_v2");
     // A previous release's file waits for the next sync to upgrade it.
     assert_eq!(bundle["state"]["status"], "upgrade_pending");
     assert_eq!(bundle["state"]["migration_performed"], false);
@@ -314,13 +315,9 @@ fn support_export_retains_history_summary_when_sqlite_is_unavailable() {
     assert_eq!(bundle["state"]["status"], "live_wal_snapshot_unavailable");
     assert_eq!(bundle["history"]["status"], "available");
     let cycle = &bundle["history"]["data"]["cycles"][0];
-    // Retired storage counters from earlier releases are dropped on read.
+    // Retired storage and compaction sections from earlier releases are dropped on read.
     assert!(cycle.get("storage_reuse").is_none());
-    assert_eq!(
-        cycle["transport_compaction"]["invalid_canonical_or_member"],
-        2
-    );
-    assert_eq!(cycle["transport_compaction"]["committed_reclaim"], 600);
+    assert!(cycle.get("transport_compaction").is_none());
     drop(conn);
 }
 
@@ -443,7 +440,7 @@ fn support_export_current_owned_state_reports_counts_and_wrong_owner_degrades() 
 }
 
 #[test]
-fn support_export_owner_provenance_roundtrip_preserves_old_unavailable_fields() {
+fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
     use serde_json::json;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
@@ -560,50 +557,37 @@ fn support_export_owner_provenance_roundtrip_preserves_old_unavailable_fields() 
     let bundle: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(bundle["history"]["status"], "available");
     let cycles = bundle["history"]["data"]["cycles"].as_array().unwrap();
+    // Inventory and missing-reference records have no current producer. They
+    // are dropped at load and counted as omitted groups.
+    for cycle in cycles {
+        for event in cycle["diagnostics"].as_array().unwrap() {
+            assert_eq!(event["kind"], "support_discovery_v1", "{event}");
+        }
+    }
+    assert_eq!(bundle["history"]["data"]["groups_omitted"], 9);
+    assert_eq!(bundle["summary"]["partial"], true);
     let events = cycles[0]["diagnostics"].as_array().unwrap();
-    assert_eq!(events[0]["fields"]["expected_owner"], "absent");
-    assert_ne!(events[0]["fields"], events[1]["fields"]);
-    assert_eq!(events[2]["fields"]["supplied_owner"], "null");
-    assert_eq!(events[3]["fields"]["supplied_owner_type"], "number");
-    assert_eq!(events[4]["fields"]["primary_eligibility"], "eligible");
-    assert_eq!(events[5]["fields"]["zone_class"], "other");
-    assert_eq!(events[6]["fields"]["phase"], "primary_publication");
-    assert_eq!(
-        events[7]["fields"],
-        json!({"record_history":"replacement", "prior_reference":"present",
-        "sparse_marker":"true", "linkage":"partial_fields", "lookup_outcome":"live_reference", "lookup_family":"candidate",
-        "lookup_scope":"matched", "lookup_shape":"live_reference"})
-    );
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["fields"]["primary_eligibility"], "eligible");
+    assert_eq!(events[1]["fields"]["zone_class"], "other");
+    assert_eq!(events[2]["fields"]["phase"], "primary_publication");
     // Missing historical fields remain unavailable. They are never synthesized
     // into an observed absent owner or a false primary-publication decision.
-    for key in [
-        "expected_owner",
-        "expected_owner_type",
-        "supplied_owner",
-        "supplied_owner_type",
-    ] {
-        assert!(cycles[1]["diagnostics"][0]["fields"].get(key).is_none());
-    }
+    let old = &cycles[1]["diagnostics"][0]["fields"];
     for key in [
         "zone_class",
         "owner_type",
         "primary_eligibility",
         "listing_validated",
     ] {
-        assert!(cycles[1]["diagnostics"][1]["fields"].get(key).is_none());
+        assert!(old.get(key).is_none());
     }
-    assert_eq!(cycles[1]["diagnostics"][1]["fields"]["owner"], "other");
-    for key in ["lookup_scope", "lookup_shape"] {
-        assert!(cycles[1]["diagnostics"][2]["fields"].get(key).is_none());
-    }
-    assert_eq!(
-        cycles[2]["diagnostics"][2]["fields"],
-        json!({"record_history":"first_seen"})
-    );
+    // `other` is an owner category no current release writes.
+    assert!(old.get("owner").is_none());
+    assert_eq!(old["selected_indexing"], true);
     assert_eq!(cycles[1]["observations_total"], Value::Null);
-    assert_eq!(cycles[2]["diagnostics"][0]["fields"], json!({"pages":17}));
     assert_eq!(
-        cycles[2]["diagnostics"][1]["fields"],
+        cycles[2]["diagnostics"][0]["fields"],
         json!({"listing_validated":true})
     );
 }
