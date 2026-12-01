@@ -2110,8 +2110,13 @@ impl State {
     }
 
     /// Personal-library stand-ins whose Shared Library photo no selected
-    /// zone covers. Their photos are not saved.
-    pub(crate) async fn uncovered_stand_ins(&self, zones: Vec<String>) -> anyhow::Result<u64> {
+    /// zone covers, whose photos are not saved, and stand-ins whose link kei
+    /// could not read, so which library holds their photo is unknown:
+    /// `(uncovered, unlinked)`.
+    pub(crate) async fn uncovered_stand_ins(
+        &self,
+        zones: Vec<String>,
+    ) -> anyhow::Result<(u64, u64)> {
         self.with(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT link_zone, COUNT(*) FROM assets
@@ -2123,13 +2128,15 @@ impl State {
                     Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut uncovered = 0u64;
+            let (mut uncovered, mut unlinked) = (0u64, 0u64);
             for (zone, count) in rows {
-                if zone.is_none_or(|zone| !zones.contains(&zone)) {
-                    uncovered += u64::try_from(count)?;
+                match zone {
+                    None => unlinked += u64::try_from(count)?,
+                    Some(zone) if !zones.contains(&zone) => uncovered += u64::try_from(count)?,
+                    Some(_) => {}
                 }
             }
-            Ok(uncovered)
+            Ok((uncovered, unlinked))
         })
         .await
     }

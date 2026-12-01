@@ -250,7 +250,8 @@ pub(crate) enum ScopeReason {
     DateRange,
     /// `libraries` leaves out the personal library or a library kei knows.
     LibraryNotSelected,
-    /// Photos were moved to a Shared Library that is not selected.
+    /// The personal library links to photos in a Shared Library that is not
+    /// selected.
     UnselectedSharedLibrary { photos: u64 },
 }
 
@@ -386,9 +387,9 @@ impl Config {
     /// left out. A library counts as not selected when the selection leaves
     /// out the personal library or one of `known_zones`, the libraries kei
     /// has recorded or resolved; an exclusion that matches no known library
-    /// changes nothing. `unselected_shared` counts photos moved to a Shared
-    /// Library that is not selected; kei learns of a Shared Library it never
-    /// synced only that way.
+    /// changes nothing. `unselected_shared` counts photos in a Shared Library
+    /// that is not selected, through the personal library's stand-ins for
+    /// them; kei learns of a Shared Library it never synced only that way.
     pub(crate) fn backup_scope(&self, unselected_shared: u64, known_zones: &[String]) -> Scope {
         let mut reasons = self.selection_narrowing();
         let libraries = &self.filters.selection.libraries;

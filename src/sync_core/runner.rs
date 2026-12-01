@@ -631,8 +631,17 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
     if report.unselected_shared > 0 {
         tracing::warn!(
             photos = report.unselected_shared,
-            "Some photos were moved to a Shared Library that is not selected, so they are not \
-             backed up. Add it with [filters] libraries = [\"all\"] in the config file."
+            "Some photos are in a Shared Library this config does not select, so this config \
+             does not save them. To save them here, add the library to [filters] libraries in \
+             the config file, for example libraries = [\"primary\", \"shared\"]."
+        );
+    }
+    if report.unlinked_stand_ins > 0 {
+        tracing::warn!(
+            photos = report.unlinked_stand_ins,
+            "Some photos in the personal library link to a Shared Library in a form kei cannot \
+             read, so kei cannot tell which library holds them. They are saved only if that \
+             library is selected."
         );
     }
     if report.unselected_imported > 0 {

@@ -124,9 +124,13 @@ impl CoreConfig {
 pub(crate) struct CycleReport {
     pub(crate) zones: Vec<ZoneReport>,
     pub(crate) completeness: state::Completeness,
-    /// Photos moved to a Shared Library that is not selected. They are
-    /// not saved; selecting that library saves them.
+    /// Photos in a Shared Library that is not selected, counted from the
+    /// personal library's stand-ins for them. They are not saved; selecting
+    /// that library saves them.
     pub(crate) unselected_shared: u64,
+    /// Personal-library stand-ins whose link kei could not read, so which
+    /// library holds their photo is unknown. They are not counted above.
+    pub(crate) unlinked_stand_ins: u64,
     /// Copies carried over from the previous state that nothing took over,
     /// recorded under a library that is not selected, whose photo the
     /// selected libraries do not hold and whose file is still on disk.
@@ -626,7 +630,8 @@ pub(crate) async fn run_cycle(
             }
         }
     }
-    report.unselected_shared = state.uncovered_stand_ins(selected).await?;
+    (report.unselected_shared, report.unlinked_stand_ins) =
+        state.uncovered_stand_ins(selected).await?;
     let downloaded = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
     let failed = report.completeness.failed;
     report.interrupted = cancel.is_cancelled();

@@ -3273,13 +3273,27 @@ async fn stand_ins_for_an_unselected_shared_library_are_counted() {
     let h = Harness::new().await;
     h.push(stand_in("P1", "S1"));
     h.push(stand_in("P2", "S2"));
+    // A stand-in without a readable link names no library, so it is counted
+    // apart, whether or not the Shared Library is selected.
+    let mut unlinked = stand_in("P3", "S3");
+    unlinked["fields"] = json!({
+        "assetDate": {"value": CAPTURED_MS},
+        "isSparsePrivateRecord": {"value": 1, "type": "INT64"}
+    });
+    h.push(unlinked);
     let report = h.run().await;
-    assert_eq!(report.unselected_shared, 2);
+    assert_eq!(
+        (report.unselected_shared, report.unlinked_stand_ins),
+        (2, 1)
+    );
     assert!(sorted_files(&h.photos()).is_empty());
 
     h.zones.lock().unwrap().push(SHARED.into());
     let report = h.run().await;
-    assert_eq!(report.unselected_shared, 0);
+    assert_eq!(
+        (report.unselected_shared, report.unlinked_stand_ins),
+        (0, 1)
+    );
 }
 
 fn account(user: &str) -> crate::state::db::account::AccountOwner {
