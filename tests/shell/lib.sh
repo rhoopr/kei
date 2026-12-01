@@ -240,12 +240,20 @@ kei_list_library() (
     media="$data/media"
     if [ -n "$cache" ]; then
         cache_dir=$(dirname "$cache")
-        if ! mkdir -p "$cache_dir" || ! chmod 700 "$cache_dir"; then
+        # A new directory is private; an existing one keeps its mode, since
+        # the kept file is private on its own.
+        if ! (umask 077 && mkdir -p "$cache_dir"); then
             return 1
         fi
-        # One run at a time reads and replaces the kept listing.
+        # One run at a time reads and replaces the kept listing. A listing
+        # takes minutes, so an hour's wait means the other run is stuck.
         exec 8>"$cache_dir/.lock"
-        flock 8
+        if ! flock -w 3600 8; then
+            echo "Live listing: another run has held $cache_dir/.lock for an hour" >&2
+            return 1
+        fi
+        # A copy an interrupted run left half written is never used.
+        rm -f -- "$cache".partial-*
         # The planning fingerprint covers the download folder, so every
         # listing that is kept uses the same one. Nothing is downloaded to it.
         media="$cache_dir/media"
@@ -272,9 +280,17 @@ kei_list_library() (
             kei_keep_listing "$data" "$cache"
             return 0
         fi
+        # Listing from the start would only press a rate-limited iCloud
+        # harder. Keep the kept listing for the next run and stop here.
+        if grep -Eq '503 Service (Temporarily )?Unavailable' "$data/listing.log" 2>/dev/null; then
+            echo "Live listing: iCloud answered 503 while catching up; the kept listing stays for the next run" >&2
+            return 1
+        fi
         echo "Live listing: the kept listing could not be caught up; listing from the start" >&2
         tail -5 "$data/listing.log" >&2 2>/dev/null || true
-        rm -f "$cache" "$data/$slug.sync.db" "$data/$slug.sync.db-wal" "$data/$slug.sync.db-shm"
+        # The kept listing is replaced only once a listing from the start
+        # succeeds, so a failure that also stops that listing loses nothing.
+        rm -f "$data/$slug.sync.db" "$data/$slug.sync.db-wal" "$data/$slug.sync.db-shm"
     fi
     if ! KEI_DATA_DIR="$data" "$(kei_release_bin)" sync --config "$config" --no-progress-bar >"$data/listing.log" 2>&1; then
         return 1

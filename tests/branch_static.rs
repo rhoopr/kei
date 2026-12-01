@@ -3325,7 +3325,8 @@ fn live_shell_preflight_rejects_empty_selection() {
 
 /// The kept listing is caught up instead of listed again, holds only the state
 /// database, and falls back to a listing from the start whenever it cannot be
-/// used: another schema, an unreadable file, or a catch-up that fails.
+/// used: another schema, an unreadable file, or a catch-up that fails. A 503
+/// stops the listing instead, and no failure loses the kept listing.
 #[cfg(target_os = "linux")]
 #[test]
 fn live_listing_is_kept_between_runs_and_caught_up() {
@@ -3342,12 +3343,14 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
         .parse()
         .unwrap();
     // The listing sync records whether it found state, then adds a row so a
-    // kept copy shows which runs built it. The preview prints one name.
+    // kept copy shows which runs built it. FAIL makes the catch-up fail, with
+    // or without iCloud's 503, or both listings fail. The preview prints one
+    // name.
     write_executable(
         &binary,
         "#!/bin/sh\nif [ \"$4\" = --only-print-filenames ]; then\n  echo controlled.JPG\n  exit 0\nfi\n\
          db=\"$KEI_DATA_DIR/$SLUG.sync.db\"\n\
-         if [ -f \"$db\" ]; then echo catchup >>\"$CALLS\"; [ -z \"$FAIL_CATCHUP\" ] || exit 1; else echo fresh >>\"$CALLS\"; fi\n\
+         if [ -f \"$db\" ]; then\n  echo catchup >>\"$CALLS\"\n  case \"$FAIL\" in catchup | both) exit 1 ;; rate-limited) echo '503 Service Unavailable' >&2; exit 1 ;; esac\nelse\n  echo fresh >>\"$CALLS\"\n  [ \"$FAIL\" != both ] || exit 1\nfi\n\
          cp \"$3\" \"$LISTING_CONFIG\"\n\
          python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"CREATE TABLE IF NOT EXISTS kv (key TEXT, value TEXT)\"); c.execute(\"INSERT INTO kv VALUES (?, ?)\", (\"run\", sys.argv[2])); c.execute(\"PRAGMA user_version = \" + sys.argv[3]); c.commit()' \"$db\" \"$RUN\" \"$SCHEMA\"\n",
     );
@@ -3376,7 +3379,7 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
             .map(Result::unwrap)
             .collect()
     };
-    let run = |name: &str, cache_setting: &str, fail_catchup: bool| {
+    let run = |name: &str, cache_setting: &str, fail: &str| {
         std::fs::write(&calls, "").unwrap();
         let listed = dir.path().join(format!("listed-{name}"));
         let output = Command::new("bash")
@@ -3391,30 +3394,34 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
             .env("SLUG", &slug)
             .env("SCHEMA", schema.to_string())
             .env("RUN", name)
-            .env("FAIL_CATCHUP", if fail_catchup { "1" } else { "" })
+            .env("FAIL", fail)
             .env("CALLS", &calls)
             .env("LISTING_CONFIG", &listing)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(output.status.success(), "{name}: {stderr}");
-        assert!(
-            listed.join(format!("{slug}.sync.db")).is_file(),
-            "{name}: no listing"
-        );
         let calls: Vec<String> = std::fs::read_to_string(&calls)
             .unwrap()
             .lines()
             .map(str::to_owned)
             .collect();
+        if !output.status.success() {
+            assert!(!listed.exists(), "{name}: a failed listing left {listed:?}");
+            return (false, calls, stderr, String::new());
+        }
+        assert!(
+            listed.join(format!("{slug}.sync.db")).is_file(),
+            "{name}: no listing"
+        );
         let config: toml::Table = std::fs::read_to_string(&listing).unwrap().parse().unwrap();
         let directory = config["download"]["directory"].as_str().unwrap().to_owned();
-        (calls, stderr, directory)
+        (true, calls, stderr, directory)
     };
     let cache_setting = cache_dir.to_str().unwrap();
 
     // No kept listing: list from the start, then keep only the database.
-    let (calls, stderr, directory) = run("first", cache_setting, false);
+    let (ok, calls, stderr, directory) = run("first", cache_setting, "");
+    assert!(ok, "{stderr}");
     assert_eq!(calls, ["fresh"], "{stderr}");
     assert!(
         stderr.contains("listed the library from the start"),
@@ -3444,7 +3451,12 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
     assert_eq!(directory, cache_dir.join("media").to_str().unwrap());
 
     // A kept listing is caught up and replaced by the caught-up copy.
-    let (calls, stderr, directory) = run("second", cache_setting, false);
+    // A copy an interrupted run left half written is removed.
+    let stale = cache_dir.join(format!("{slug}.sync.db.partial-1"));
+    std::fs::write(&stale, b"half written").unwrap();
+    let (ok, calls, stderr, directory) = run("second", cache_setting, "");
+    assert!(ok, "{stderr}");
+    assert!(!stale.exists(), "a stale partial copy was left behind");
     assert_eq!(calls, ["catchup"], "{stderr}");
     assert!(stderr.contains("caught up the listing kept"), "{stderr}");
     assert_eq!(runs_in(&cache), ["first", "second"]);
@@ -3455,7 +3467,8 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
         .unwrap()
         .pragma_update(None, "user_version", schema - 1)
         .unwrap();
-    let (calls, stderr, _) = run("schema", cache_setting, false);
+    let (ok, calls, stderr, _) = run("schema", cache_setting, "");
+    assert!(ok, "{stderr}");
     assert_eq!(calls, ["fresh"], "{stderr}");
     assert!(
         stderr.contains(&format!("schema {}", schema - 1)),
@@ -3465,21 +3478,58 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
 
     // An unreadable kept listing lists from the start.
     std::fs::write(&cache, b"not a database").unwrap();
-    let (calls, stderr, _) = run("unreadable", cache_setting, false);
+    let (ok, calls, stderr, _) = run("unreadable", cache_setting, "");
+    assert!(ok, "{stderr}");
     assert_eq!(calls, ["fresh"], "{stderr}");
     assert_eq!(runs_in(&cache), ["unreadable"]);
 
-    // A catch-up that fails lists from the start in the same run.
-    let (calls, stderr, _) = run("failed", cache_setting, true);
+    // A 503 while catching up stops the listing instead of listing from the
+    // start against a rate-limited iCloud, and the kept listing stays.
+    let (ok, calls, stderr, _) = run("rate-limited", cache_setting, "rate-limited");
+    assert!(!ok, "{stderr}");
+    assert_eq!(calls, ["catchup"], "{stderr}");
+    assert!(stderr.contains("503"), "{stderr}");
+    assert_eq!(runs_in(&cache), ["unreadable"]);
+
+    // When the listing from the start fails too, the kept listing stays.
+    let (ok, calls, stderr, _) = run("both", cache_setting, "both");
+    assert!(!ok, "{stderr}");
+    assert_eq!(calls, ["catchup", "fresh"], "{stderr}");
+    assert_eq!(runs_in(&cache), ["unreadable"]);
+
+    // A catch-up that fails lists from the start in the same run, and that
+    // listing replaces the kept one.
+    let (ok, calls, stderr, _) = run("failed", cache_setting, "catchup");
+    assert!(ok, "{stderr}");
     assert_eq!(calls, ["catchup", "fresh"], "{stderr}");
     assert!(stderr.contains("could not be caught up"), "{stderr}");
     assert_eq!(runs_in(&cache), ["failed"]);
 
     // Without a cache directory nothing is read or kept.
-    let (calls, stderr, directory) = run("disabled", "", false);
+    let (ok, calls, stderr, directory) = run("disabled", "", "");
+    assert!(ok, "{stderr}");
     assert_eq!(calls, ["fresh"], "{stderr}");
     assert_eq!(runs_in(&cache), ["failed"]);
     assert!(!directory.starts_with(cache_setting), "{directory}");
+
+    // A directory that already exists keeps its mode; the kept file is private.
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (ok, _, stderr, _) = run("shared", shared.to_str().unwrap(), "");
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        std::fs::metadata(shared.join(format!("{slug}.sync.db")))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }
 
 #[cfg(target_os = "linux")]
