@@ -312,6 +312,190 @@ fn verify_never_fails_on_locally_modified_copies() {
     );
 }
 
+/// A copy the selection no longer wants is not part of the backup: whether
+/// its file is still there, removed, unreadable or changed, `kei verify`
+/// passes. Files still on disk are listed so the user can remove them,
+/// except one that is the file of a copy kei keeps: a selected copy in any
+/// state or a locally modified one. A path that differs only by case from
+/// such a copy's is listed where the disk keeps it a separate file, as on
+/// Linux, and not where it is the same file, as on most Mac and Windows
+/// disks (#1229).
+#[test]
+fn verify_lists_unselected_copies_and_never_fails_on_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("probe"), b"").unwrap();
+    let case_sensitive = !root.join("PROBE").exists();
+    std::fs::remove_file(root.join("probe")).unwrap();
+    // A second path for one file: a hard link where the disk keeps the two
+    // spellings apart, and already the same file where it does not.
+    let alias = |path: &str, other: &str| {
+        if case_sensitive {
+            std::fs::hard_link(root.join(path), root.join(other)).unwrap();
+        }
+    };
+    let state = core_state(root);
+    std::fs::write(root.join("kept.jpg"), b"kept").unwrap();
+    add_file(&state, "kept.jpg", "done", Some(&sha256_hex(b"kept")), None);
+    std::fs::write(root.join("dup.jpg"), b"edit").unwrap();
+    add_file(&state, "dup.jpg", "done", Some(&sha256_hex(b"dup!")), None);
+    add_file(&state, "gone.jpg", "done", Some(&sha256_hex(b"gone")), None);
+    std::fs::create_dir(root.join("folder.jpg")).unwrap();
+    add_file(
+        &state,
+        "folder.jpg",
+        "done",
+        Some(&sha256_hex(b"dir!")),
+        None,
+    );
+    // A path that differs only by case from a selected copy's: a separate
+    // file on a case-sensitive disk, that copy's file on any other.
+    std::fs::write(root.join("SHARED.JPG"), b"mine").unwrap();
+    add_file(
+        &state,
+        "SHARED.JPG",
+        "done",
+        Some(&sha256_hex(b"mine")),
+        None,
+    );
+    if case_sensitive {
+        std::fs::write(root.join("shared.jpg"), b"same").unwrap();
+    }
+    add_file(
+        &state,
+        "shared.jpg",
+        "done",
+        Some(&sha256_hex(b"same")),
+        None,
+    );
+    // One file under two spellings: a selected copy still owed, and a
+    // locally modified copy no longer selected, each with a copy no longer
+    // selected at the other spelling.
+    std::fs::write(root.join("owed.jpg"), b"owed").unwrap();
+    add_file(&state, "owed.jpg", "pending", None, None);
+    alias("owed.jpg", "OWED.JPG");
+    add_file(&state, "OWED.JPG", "done", Some(&sha256_hex(b"owed")), None);
+    std::fs::write(root.join("edited.jpg"), b"mine").unwrap();
+    add_file(
+        &state,
+        "edited.jpg",
+        "modified",
+        Some(&sha256_hex(b"kei!")),
+        None,
+    );
+    alias("edited.jpg", "EDITED.JPG");
+    add_file(
+        &state,
+        "EDITED.JPG",
+        "done",
+        Some(&sha256_hex(b"kei!")),
+        None,
+    );
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute(
+            "UPDATE files SET wanted = 0 WHERE path IN \
+             ('dup.jpg', 'gone.jpg', 'folder.jpg', 'shared.jpg', 'OWED.JPG', 'edited.jpg', \
+             'EDITED.JPG')",
+            [],
+        )
+        .unwrap();
+
+    let (kept_back, listed_names): (usize, &[&str]) = if case_sensitive {
+        (2, &["dup.jpg", "shared.jpg"])
+    } else {
+        (3, &["dup.jpg"])
+    };
+    for args in [&["verify"][..], &["verify", "--checksums"]] {
+        let out = stdout(&mut kei(root, args));
+        assert!(
+            out.contains("Verifying 2 saved copies and 7 copies no longer selected..."),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "No longer selected:             7 (not part of the backup: 4 still on disk, 1 \
+                 removed, {kept_back} not listed because they are or may be the file of a copy \
+                 kei keeps, 1 unreadable, 1 locally modified, counted on that line)"
+            )),
+            "{out}"
+        );
+        assert!(out.contains("Missing:                        0"), "{out}");
+        assert!(out.contains("Unreadable:                     0"), "{out}");
+        assert!(
+            !out.contains("MISSING:")
+                && !out.contains("UNREADABLE:")
+                && !out.contains("DIFFERENT:"),
+            "{out}"
+        );
+        let listed: Vec<String> = out
+            .lines()
+            .skip_while(|line| !line.starts_with("No longer selected, still on disk"))
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .map(|line| {
+                let path = std::path::Path::new(line.trim_start());
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            })
+            .collect();
+        assert_eq!(listed, listed_names, "{out}");
+    }
+    let out = stdout(&mut kei(root, &["verify", "--checksums"]));
+    assert!(out.contains("Checksum verified:              2"), "{out}");
+    assert!(out.contains("Different checksum:             0"), "{out}");
+    assert!(
+        out.contains("Locally modified:               1 (1 differ from the recorded SHA-256"),
+        "{out}"
+    );
+
+    // A selected copy's missing file still fails the check.
+    std::fs::remove_file(root.join("kept.jpg")).unwrap();
+    kei(root, &["verify"]).assert().failure();
+}
+
+/// Past the listing cap, `kei verify` points to the manifest, which lists
+/// every copy the selection no longer wants.
+#[test]
+fn verify_points_to_the_manifest_past_the_unselected_listing_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    let conn = rusqlite::Connection::open(&state).unwrap();
+    for n in 0..201 {
+        let path = format!("dup-{n:03}.jpg");
+        std::fs::write(dir.path().join(&path), b"dup!").unwrap();
+        conn.execute(
+            "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256, state, wanted)
+             VALUES ('PrimarySync', ?1, 'original', '', ?1, 4, 'AQID', NULL, 'done', 0)",
+            [&path],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let out = stdout(&mut kei(dir.path(), &["verify"]));
+    assert!(
+        out.contains("... and 1 more (listing capped at 200)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("manifest --format csv` lists every copy"),
+        "{out}"
+    );
+    assert!(
+        out.contains("No longer selected:             201 (not part of the backup: 201 still on disk, 0 removed)"),
+        "{out}"
+    );
+    let manifest = stdout(&mut kei(dir.path(), &["manifest", "--format", "csv"]));
+    assert_eq!(
+        manifest
+            .lines()
+            .filter(|line| line.contains(",saved,false,"))
+            .count(),
+        201,
+        "{manifest}"
+    );
+}
+
 #[test]
 fn status_counts_copies_carried_over_from_the_previous_state() {
     let dir = tempfile::tempdir().unwrap();
