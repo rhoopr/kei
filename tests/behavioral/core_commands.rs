@@ -218,7 +218,7 @@ fn status_states_the_selection_scope_and_owed_metadata() {
 }
 
 /// A Shared Library the state recorded but the config no longer selects is
-/// out of scope, and photos moved to it count against the libraries the
+/// out of scope, and its photos count against the libraries the
 /// config selects now, as sync counts them.
 #[test]
 fn status_scope_follows_the_libraries_the_config_selects_now() {

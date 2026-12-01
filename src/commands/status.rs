@@ -296,7 +296,7 @@ fn selected_zones(
 }
 
 /// Whether the selection covers the whole library, from the same owner the
-/// sync summary and `report.json` use. Photos moved to an unselected Shared
+/// sync summary and `report.json` use. Photos in an unselected Shared
 /// Library are counted against the libraries the config selects, as sync
 /// counts them; without a config nothing is counted.
 async fn scope_line(

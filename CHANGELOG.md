@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- The warning each cycle logs when a Shared Library is not selected, and the `kei status` and `report.json` docs for that scope reason, said its photos were moved there. The count covers every photo the personal library links to in that library, which on a participant's account includes photos other participants added. The warning now says "Some photos are in a Shared Library that is not selected". What is counted did not change ([#1231](https://github.com/rhoopr/kei/issues/1231)).
+
 ## [0.30.0-beta.5] - 2026-11-30
 
 Read the [v0.30 upgrade checklist](docs/upgrade.md) before opening an existing backup with this beta. It reads only `config_version = 2`, so a config from an earlier v0.30 beta is refused until you [move it](docs/upgrade.md#coming-from-a-v030-beta), and it moves the state file to schema 7, which earlier betas refuse to open.

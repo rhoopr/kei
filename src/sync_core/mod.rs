@@ -124,8 +124,9 @@ impl CoreConfig {
 pub(crate) struct CycleReport {
     pub(crate) zones: Vec<ZoneReport>,
     pub(crate) completeness: state::Completeness,
-    /// Photos moved to a Shared Library that is not selected. They are
-    /// not saved; selecting that library saves them.
+    /// Photos in a Shared Library that is not selected, counted from the
+    /// personal library's stand-ins for them. They are not saved; selecting
+    /// that library saves them.
     pub(crate) unselected_shared: u64,
     /// Copies carried over from the previous state that nothing took over,
     /// recorded under a library that is not selected, whose photo the

@@ -631,8 +631,8 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
     if report.unselected_shared > 0 {
         tracing::warn!(
             photos = report.unselected_shared,
-            "Some photos were moved to a Shared Library that is not selected, so they are not \
-             backed up. Add it with [filters] libraries = [\"all\"] in the config file."
+            "Some photos are in a Shared Library that is not selected, so they are not backed \
+             up. Add it with [filters] libraries = [\"all\"] in the config file."
         );
     }
     if report.unselected_imported > 0 {
