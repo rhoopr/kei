@@ -533,9 +533,8 @@ pub(crate) async fn run_cycle(
             let stats = plan::plan_zone(state, zone, config, pass).await?;
             zone_report.plan.add(stats);
         }
-        // Repairs leftovers from `main` builds between #1159 and #1174 only;
-        // see `plan::link_leftovers`. A leftover may belong to a deleted
-        // photo in any zone, so every zone must be planned first.
+        // Only `main` builds between #1159 and #1174 left such leftovers. One
+        // may belong to a deleted photo in any zone: plan every zone first.
         if planned_every_zone {
             let zones: Vec<String> = libraries
                 .iter()

@@ -648,14 +648,10 @@ struct LeftoverClaim {
 
 /// Give leftovers back to the photos deleted in iCloud they belong to.
 ///
-/// Only `main` builds between #1159 and #1174 leave a state this repairs:
-/// they did not keep the carried-over copies of photos deleted in iCloud
-/// and listed their files as leftovers, which record no photo (#1166).
-/// Builds before #1159, beta.4 included, kept no leftovers at all (#1230),
-/// and later builds keep those copies in the catalog, so on other states
-/// there is normally nothing to link.
-///
-/// A leftover is linked to a deleted photo when it is at the exact path
+/// Only `main` builds between #1159 and #1174 listed the carried-over copies
+/// of photos deleted in iCloud as leftovers, which record no photo (#1166).
+/// beta.4 kept no leftovers (#1230); later builds keep those copies in the
+/// catalog. A leftover is linked to a deleted photo when it is at the exact path
 /// that photo's copy would have if the photo were not deleted, with the same
 /// rendition and size, the file is still there with that size, and no other
 /// deleted photo in `zones` claims the path. The zone the leftover recorded
