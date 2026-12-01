@@ -1535,6 +1535,24 @@ mod exif_selection_tests {
     }
 
     #[test]
+    fn source_gps_streams_exif_beyond_the_retained_allowance() {
+        // The GPS read streams a one-extent TIFF from the file, so an Exif
+        // item larger than the 8 MiB the writer may hold still yields GPS.
+        let mut primary = exif_payload("2023:09:03 09:28:14", "+03:00", "2023:09:03", 42);
+        primary.resize(9 * 1024 * 1024, 0);
+        let bytes = heic_with_exif_items(&[(6, &primary)], vec![ref_box(b"cdsc", 6, &[1])]);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large-exif.heic");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (gps, heap) =
+            crate::test_helpers::allocation::measure_heap_high_water(|| read_source_gps(&path));
+        let gps = gps.unwrap();
+        assert_eq!(gps.speed.map(|speed| speed.numerator), Some(42));
+        assert!(heap.largest_allocation < 1024 * 1024, "{heap:?}");
+    }
+
+    #[test]
     fn gps_probe_and_writer_refuse_ambiguous_primary_exif() {
         let first = exif_payload("2023:09:03 09:28:14", "+03:00", "2023:09:03", 42);
         let second = exif_payload("2001:01:01 00:00:00", "+00:00", "2001:01:01", 7);

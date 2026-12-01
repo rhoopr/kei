@@ -47,7 +47,7 @@ pub(crate) use boxes::{is_heif_content, is_heif_path};
 #[cfg(feature = "__fuzz_internals")]
 pub(crate) use fuzz::fuzz_rewrite_xmp_preserves;
 
-pub(crate) use stream::FileLayout;
+pub(crate) use stream::{ExifTiff, FileLayout};
 #[cfg(test)]
 pub(crate) use test_support::{
     apple_multi_exif_heic, apple_multi_xmp_heic, apple_tmap_conflicting_xmp_heic,

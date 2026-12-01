@@ -19,6 +19,14 @@ pub(super) struct Patch {
     pub(super) bytes: Vec<u8>,
 }
 
+/// The primary image's Exif TIFF, from [`FileLayout::tiff_source`].
+pub(crate) enum ExifTiff {
+    /// File offsets of a TIFF stored in one extent.
+    InFile(Range<u64>),
+    /// A TIFF whose item is split across extents, joined in memory.
+    Joined(Vec<u8>),
+}
+
 pub(crate) struct FileLayout {
     // Compact parser view: synthetic meta/hdlr headers and only the four
     // controls used by the existing item/relationship parsers.
@@ -141,9 +149,16 @@ impl FileLayout {
         if meta_box.header_size != 8 {
             return Err(invalid_layout("large-size meta boxes are unsupported"));
         }
+        // Read no further than the meta box: a short box at the end of the
+        // file is a layout kei cannot use, not an I/O failure.
         let mut prefix = [0; 12];
+        let prefix_len = (meta_box.end() - meta_box.body_start()).min(prefix.len());
         source.seek(SeekFrom::Start(meta_box.body_start() as u64))?;
-        source.read_exact(&mut prefix)?;
+        source.read_exact(
+            prefix
+                .get_mut(..prefix_len)
+                .ok_or_else(|| invalid_layout("meta prefix"))?,
+        )?;
         let prefix_size = if prefix.get(4..8) == Some(b"hdlr") {
             0
         } else if prefix.get(8..12) == Some(b"hdlr") {
@@ -366,6 +381,47 @@ impl FileLayout {
             .ok_or_else(|| invalid_layout("Exif TIFF offset is outside the item"))?;
         payload.drain(..start);
         Ok(Some(payload))
+    }
+
+    /// Where the primary image's Exif TIFF lies, for a reader that streams it
+    /// from the file instead of loading it: `start..end` file offsets when
+    /// the item is one extent of file bytes. An item split across extents is
+    /// joined in memory, within the retained-data allowance.
+    pub(crate) fn tiff_source<R: Read + Seek>(
+        &self,
+        source: &mut R,
+    ) -> Result<Option<ExifTiff>, HeifError> {
+        let Some(id) = self.exif_item_id()? else {
+            return Ok(None);
+        };
+        let (_, _, iloc, _, _, _) = find_meta_layout(&self.control_bytes)?;
+        let items = parse_iloc(&self.control_bytes, iloc)?;
+        let item = items
+            .items
+            .iter()
+            .find(|item| item.item_id == id)
+            .ok_or_else(|| invalid_layout("metadata item has no iloc entry"))?;
+        if item.construction_method != 0 || item.data_reference_index != 0 {
+            return Err(invalid_layout(
+                "metadata item uses an unsupported iloc layout",
+            ));
+        }
+        let extents = self.extents(item)?;
+        let [extent] = extents.as_slice() else {
+            return self.tiff(source).map(|tiff| tiff.map(ExifTiff::Joined));
+        };
+        let mut prefix = [0; 4];
+        if extent.len() < prefix.len() {
+            return Err(invalid_layout("Exif item offset is truncated"));
+        }
+        source.seek(SeekFrom::Start(extent.start as u64))?;
+        source.read_exact(&mut prefix)?;
+        let start = (u32::from_be_bytes(prefix) as usize)
+            .checked_add(4)
+            .and_then(|offset| extent.start.checked_add(offset))
+            .filter(|start| *start <= extent.end)
+            .ok_or_else(|| invalid_layout("Exif TIFF offset is outside the item"))?;
+        Ok(Some(ExifTiff::InFile(start as u64..extent.end as u64)))
     }
 
     pub(crate) fn capture_time<R: Read + Seek>(
@@ -904,7 +960,7 @@ mod tests {
 
 #[cfg(test)]
 mod exif_tests {
-    use super::FileLayout;
+    use super::{ExifTiff, FileLayout};
     use crate::download::heif::HeifError;
     use crate::download::heif::test_support::{
         HeicSpec, ItemSpec, apple_multi_exif_heic, apple_multi_xmp_spec, build_heic, exif_item,
@@ -993,6 +1049,27 @@ mod exif_tests {
             "HEIF Exif lookup read {} bytes",
             source.bytes_read
         );
+    }
+
+    #[test]
+    fn tiff_source_locates_one_extent_and_joins_split_items() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let bytes = heif_with_exif(&tiff, 7, 1, 64);
+        let mut source = Cursor::new(&bytes);
+        let layout = FileLayout::read(&mut source, bytes.len() as u64).unwrap();
+        let Some(ExifTiff::InFile(range)) = layout.tiff_source(&mut source).unwrap() else {
+            panic!("one-extent Exif must be located in the file");
+        };
+        assert_eq!(&bytes[range.start as usize..range.end as usize], tiff);
+
+        // Two extents (here the same bytes twice) are joined, as `tiff` does.
+        let split = heif_with_exif(&tiff, 0, 2, 0);
+        let mut source = Cursor::new(&split);
+        let layout = FileLayout::read(&mut source, split.len() as u64).unwrap();
+        let Some(ExifTiff::Joined(joined)) = layout.tiff_source(&mut source).unwrap() else {
+            panic!("split Exif must be joined");
+        };
+        assert_eq!(Some(joined), layout.tiff(&mut source).unwrap());
     }
 
     #[test]
@@ -1090,7 +1167,7 @@ mod exif_tests {
     }
 
     #[test]
-    fn tiff_refuses_exif_outside_file_extents() {
+    fn tiff_refuses_exif_stored_in_idat() {
         let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
         let mut spec = exif_spec(1, 5, 2, &tiff);
         let exif = &mut spec.items[1];
