@@ -6800,7 +6800,8 @@ async fn only_row(h: &Harness, asset: &str) -> (String, String, state::FileState
 }
 
 /// #1166: beta.4 gave a photo deleted in iCloud no placement, so the copy
-/// the previous release saved was never taken over and became a leftover.
+/// the previous release saved was never taken over: beta.4 dropped it when
+/// its cleanup ran, and later `main` builds before #1174 made it a leftover.
 /// The copy is kept as a row that is not wanted, the upgrade leaves no
 /// leftover, and restoring the photo in iCloud wants the same copy again
 /// without downloading it.
@@ -6957,9 +6958,10 @@ async fn an_upgrade_keeps_the_hidden_folder_copy_of_a_deleted_hidden_photo() {
     assert_eq!(snapshot(&photos), before);
 }
 
-/// #1166: a beta.4 state whose upgrade already finished keeps the copies of
-/// deleted photos as leftovers, which record no photo. The next cycle gives
-/// a leftover back to its deleted photo when it is at the path that photo's
+/// #1166: a state from a `main` build with #1159 but not #1174, whose upgrade
+/// already finished, keeps the copies of deleted photos as leftovers, which
+/// record no photo. (beta.4 itself kept no leftovers; #1230.) The next cycle
+/// gives a leftover back to its deleted photo when it is at the path that photo's
 /// copy would have, with the same size, and no other deleted photo claims
 /// it. A path two deleted photos could own, or a file whose size differs,
 /// stays a leftover. No file is touched, and the check runs once. Only the
@@ -6984,7 +6986,7 @@ async fn leftovers_of_deleted_photos_are_given_back_once() {
     assert!(first.complete(), "{first:?}");
     assert_eq!(first.completeness.done, 0);
 
-    // The state beta.4 left after its upgrade finished.
+    // The state such a build left after its upgrade finished.
     let photos = h.photos();
     write_files(
         &h,
@@ -7188,7 +7190,8 @@ async fn a_deleted_photo_planned_by_beta4_keeps_its_waiting_carried_over_copy() 
     assert_eq!(snapshot(&photos), before);
 }
 
-/// Seed a leftover the way beta.4's upgrade recorded it.
+/// Seed a leftover the way an upgrade on a `main` build with #1159 but not
+/// #1174 recorded it.
 fn seed_leftover(h: &Harness, path: &str, zone: &str, bytes: &[u8]) {
     let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
     db.execute(
@@ -7252,7 +7255,7 @@ async fn leftovers_wait_while_a_deleted_photo_cannot_be_placed() {
 }
 
 /// #1166 review: an older release could record a Shared Library photo's
-/// copy under the personal library (#1146), so beta.4's leftover names the
+/// copy under the personal library (#1146), so such a leftover names the
 /// wrong zone. The leftover is still given back to the deleted Shared
 /// Library photo, under that photo's zone.
 #[tokio::test]
