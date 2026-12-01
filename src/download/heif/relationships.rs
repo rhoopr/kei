@@ -260,6 +260,10 @@ pub(super) fn select_exif_item_id(
     let Some((first, rest)) = exif_item_ids.split_first() else {
         return Ok(None);
     };
+    // Exif describes the primary image only when that image exists.
+    if !known_item_ids.contains(&primary_item_id) {
+        return Err(invalid_layout("HEIC primary item is absent from iinf"));
+    }
     let Some(iref) = iref else {
         return if rest.is_empty() {
             Ok(Some(*first))

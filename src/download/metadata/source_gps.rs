@@ -72,24 +72,29 @@ pub(in crate::download) fn read_source_gps_from_file(
             .metadata()
             .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?
             .len();
-        let extent = match heif::locate_exif_tiff(source, source_len) {
-            Ok(extent) => extent,
-            Err(heif::HeifExifError::Malformed) => {
+        // The probe and the writer read the same Exif item through the same
+        // layout, so all three agree on which item describes the photo.
+        let tiff = {
+            let _admission = super::prepared::admit_heif_metadata();
+            heif::FileLayout::read(source, source_len).and_then(|layout| layout.tiff(source))
+        };
+        let tiff = match tiff {
+            Ok(Some(tiff)) => tiff,
+            // A layout kei cannot read has no source GPS to report.
+            Ok(None)
+            | Err(heif::HeifError::InvalidLayout { .. } | heif::HeifError::ValueOverflow { .. }) => {
                 return Ok(SourceGpsMetadata::default());
             }
-            Err(heif::HeifExifError::ResourceUnsupported(error)) => {
-                return Err(error.into());
-            }
-            Err(heif::HeifExifError::Io(error)) => {
+            Err(heif::HeifError::Io(error)) => {
                 return Err(error).with_context(|| {
                     format!("Could not read {} for source GPS metadata", path.display())
                 });
             }
+            Err(error) => return Err(error.into()),
         };
-        let Some((tiff_start, tiff_len)) = extent else {
-            return Ok(SourceGpsMetadata::default());
-        };
-        return match read_tiff_source_gps(source, tiff_start, tiff_len) {
+        let tiff_len = u64::try_from(tiff.len())
+            .map_err(|_error| anyhow::anyhow!("Source Exif in {} is too large", path.display()))?;
+        return match read_tiff_source_gps(&mut std::io::Cursor::new(tiff), 0, tiff_len) {
             Ok(metadata) => Ok(metadata),
             Err(TiffGpsError::Malformed) => Ok(SourceGpsMetadata::default()),
             Err(TiffGpsError::Io(error)) => Err(error).with_context(|| {

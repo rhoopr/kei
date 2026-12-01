@@ -324,12 +324,11 @@ pub(super) fn plan_xmp<R: Read + Seek>(
 mod tests {
     use super::super::HeifError;
     use super::super::boxes::{find_meta_layout, is_heif_content, scan_raw_boxes};
-    use super::super::exif::extract_exif_tiff_bytes;
     #[cfg(feature = "__fuzz_internals")]
     use super::super::fuzz::fuzz_rewrite_xmp_preserves;
-    use super::super::insert_xmp;
     use super::super::items::{parse_iloc, write_uint};
-    use super::super::preservation::validate_rewrite_preserves_non_xmp_items;
+    use super::super::oracle::{extract_xmp_bytes, extract_xmp_strict};
+    use super::super::stream::FileLayout;
     use super::super::test_support::{
         AUX_XMP, HeicSpec, ItemSpec, MATRIX_XMP, PRIMARY_XMP, apple_multi_xmp_spec,
         apple_tmap_insertion_heic, apple_tmap_insertion_spec,
@@ -338,7 +337,7 @@ mod tests {
         find_mdat, meta_child_bytes, ref_box, resolve_item_data, tone_map_item,
         xmp_and_primary_item_ids, xmp_item,
     };
-    use super::super::xmp_read::{extract_xmp_bytes, extract_xmp_strict};
+    use super::super::validate_rewrite_preserves_non_xmp_items;
     use super::{locate_xmp, rewrite_xmp};
     use mp4_atom::{Any, DecodeMaybe, Encode, Iloc, ItemLocation, ItemLocationExtent};
 
@@ -547,7 +546,7 @@ mod tests {
     fn rewrite_xmp_existing_item_can_append_after_unhandled_top_level_box() {
         let seed = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF/></x:xmpmeta>";
         let mut seeded = Vec::new();
-        insert_xmp(
+        rewrite_xmp(
             include_bytes!("../../../tests/data/sample.heic"),
             seed,
             &mut seeded,
@@ -1403,8 +1402,11 @@ mod tests {
         let input = build_heic(&spec);
         let mut output = Vec::new();
 
+        let mut source = std::io::Cursor::new(&input);
         assert!(
-            extract_exif_tiff_bytes(&input).is_err(),
+            FileLayout::read(&mut source, input.len() as u64)
+                .and_then(|layout| layout.tiff(&mut source))
+                .is_err(),
             "several Exif items naming the primary image are ambiguous"
         );
         rewrite_xmp(&input, MATRIX_XMP, &mut output)

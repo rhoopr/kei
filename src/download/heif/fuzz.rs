@@ -1,7 +1,7 @@
 //! Fuzz entry points that exercise the production writer and preservation checks.
 
 use super::boxes::{find_meta_layout, is_heif_content};
-use super::preservation::validate_rewrite_preserves_non_xmp_items;
+use super::validate_rewrite_preserves_non_xmp_items;
 use super::xmp_write::{locate_xmp, rewrite_xmp};
 
 /// Fuzz-only driver that exercises [`rewrite_xmp`] with a fixed XMP marker and

@@ -4,7 +4,7 @@ use super::boxes::{find_meta_layout, scan_raw_boxes};
 use super::items::{parse_iinf, parse_iloc};
 use super::relationships::select_xmp_item_id;
 use super::xmp_write::locate_xmp;
-use mp4_atom::{Any, Encode, FourCC, Iloc};
+use mp4_atom::Iloc;
 
 pub(super) fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let size = u32::try_from(body.len() + 8).expect("test atom size");
@@ -222,112 +222,6 @@ pub(super) fn cdsc_references(bytes: &[u8]) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Build a minimal HEIC with Apple QuickTime Meta (no version+flags)
-/// and meta-before-mdat layout. Contains one hvc1 image item with
-/// a 16-byte payload.
-pub(super) fn build_apple_qt_heic_fixture() -> Vec<u8> {
-    use mp4_atom::{
-        Hdlr, Hvcc, Iinf, Iloc, Ipco, Ipma, Iprp, ItemInfoEntry, ItemLocation, ItemLocationExtent,
-        Pitm, PropertyAssociation, PropertyAssociations,
-    };
-
-    let payload: Vec<u8> = (0..16).collect();
-    let mut tmp: Vec<u8> = Vec::new();
-
-    let hdlr = Hdlr {
-        handler: FourCC::new(b"pict"),
-        name: String::new(),
-    };
-    hdlr.encode(&mut tmp).unwrap();
-    let hdlr_enc: Vec<u8> = std::mem::take(&mut tmp);
-
-    Pitm { item_id: 1 }.encode(&mut tmp).unwrap();
-    let pitm_enc: Vec<u8> = std::mem::take(&mut tmp);
-
-    Iinf {
-        item_infos: vec![ItemInfoEntry {
-            item_id: 1,
-            item_protection_index: 0,
-            item_type: Some(FourCC::new(b"hvc1")),
-            item_name: String::new(),
-            content_type: None,
-            content_encoding: None,
-            item_uri_type: None,
-            item_not_in_presentation: false,
-        }],
-    }
-    .encode(&mut tmp)
-    .unwrap();
-    let iinf_enc: Vec<u8> = std::mem::take(&mut tmp);
-
-    Iprp {
-        ipco: Ipco {
-            properties: vec![Any::Hvcc(Hvcc::new())],
-        },
-        ipma: vec![Ipma {
-            item_properties: vec![PropertyAssociations {
-                item_id: 1,
-                associations: vec![PropertyAssociation {
-                    essential: true,
-                    property_index: 1,
-                }],
-            }],
-        }],
-    }
-    .encode(&mut tmp)
-    .unwrap();
-    let iprp_enc: Vec<u8> = std::mem::take(&mut tmp);
-
-    // Iterate to find iloc size / mdat offset fixed point.
-    let non_iloc = hdlr_enc.len() + pitm_enc.len() + iinf_enc.len() + iprp_enc.len();
-    let ftyp = 24u64;
-    let meta_hdr = 8u64; // no version+flags for Apple QT
-    let mut base: u64 = 0;
-    let iloc_enc: Vec<u8> = loop {
-        let iloc = Iloc {
-            item_locations: vec![ItemLocation {
-                item_id: 1,
-                construction_method: 0,
-                data_reference_index: 0,
-                base_offset: base,
-                extents: vec![ItemLocationExtent {
-                    item_reference_index: 0,
-                    offset: 0,
-                    length: payload.len() as u64,
-                }],
-            }],
-        };
-        iloc.encode(&mut tmp).unwrap();
-        let ilc = std::mem::take(&mut tmp);
-        let correct = ftyp + meta_hdr + non_iloc as u64 + ilc.len() as u64 + 8;
-        if correct == base {
-            break ilc;
-        }
-        base = correct;
-    };
-
-    let meta_box = 8 + non_iloc + iloc_enc.len();
-    let mdat_box = 8 + payload.len();
-    let mut buf: Vec<u8> = Vec::new();
-    buf.extend_from_slice(&0x18_u32.to_be_bytes());
-    buf.extend_from_slice(b"ftyp");
-    buf.extend_from_slice(b"heic");
-    buf.extend_from_slice(&0_u32.to_be_bytes());
-    buf.extend_from_slice(b"mif1");
-    buf.extend_from_slice(b"heic");
-    buf.extend_from_slice(&(meta_box as u32).to_be_bytes());
-    buf.extend_from_slice(b"meta");
-    buf.extend_from_slice(&hdlr_enc);
-    buf.extend_from_slice(&pitm_enc);
-    buf.extend_from_slice(&iloc_enc);
-    buf.extend_from_slice(&iinf_enc);
-    buf.extend_from_slice(&iprp_enc);
-    buf.extend_from_slice(&(mdat_box as u32).to_be_bytes());
-    buf.extend_from_slice(b"mdat");
-    buf.extend_from_slice(&payload);
-    buf
-}
-
 /// Find the first mdat atom: return (file_offset_of_atom, data_bytes).
 pub(super) fn find_mdat(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let mut pos = 0;
@@ -373,25 +267,6 @@ pub(super) fn decode_iloc_from_heic(bytes: &[u8]) -> Option<Iloc> {
                 cur = &cur[ss..];
             }
             return None;
-        }
-        if sz == 0 || pos + sz > bytes.len() {
-            break;
-        }
-        pos += sz;
-    }
-    None
-}
-
-/// Return the byte offset of the end (start + size) of the first
-/// top-level atom with the given FourCC.
-pub(super) fn find_atom_end(bytes: &[u8], tag: &str) -> Option<u64> {
-    let tag = tag.as_bytes();
-    let mut pos = 0;
-    while pos + 8 <= bytes.len() {
-        let sz = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
-            as usize;
-        if &bytes[pos + 4..pos + 8] == tag {
-            return Some((pos + sz) as u64);
         }
         if sz == 0 || pos + sz > bytes.len() {
             break;
@@ -451,7 +326,7 @@ fn write_width(buf: &mut Vec<u8>, width: u8, value: u64) {
 
 /// A version-0 single-item-type reference box (`dimg`, `thmb`, ...) with
 /// 16-bit ids, matching the shapes `append_cdsc_reference` validates.
-pub(super) fn ref_box(kind: &[u8; 4], from: u16, to: &[u16]) -> Vec<u8> {
+pub(crate) fn ref_box(kind: &[u8; 4], from: u16, to: &[u16]) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&from.to_be_bytes());
     body.extend_from_slice(&u16::try_from(to.len()).unwrap().to_be_bytes());
@@ -925,7 +800,7 @@ pub(super) fn capture_exif_payload_with_thumbnail_alias() -> Vec<u8> {
     payload
 }
 
-pub(super) fn heic_with_exif_items(
+pub(crate) fn heic_with_exif_items(
     exif_items: &[(u32, &[u8])],
     iref_children: Vec<Vec<u8>>,
 ) -> Vec<u8> {
