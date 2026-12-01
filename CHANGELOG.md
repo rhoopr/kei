@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- `kei verify` no longer fails on copies the selection no longer wants, such as merged duplicates and burst frames left out since [#1178](https://github.com/rhoopr/kei/issues/1178) or album copies of a photo that left the album. Before, removing such a file counted it as missing and made verify exit 1 while `kei status` reported the backup complete, and `kei reconcile`, which it suggested, did nothing for it. These copies are now counted on their own line as still on disk, removed or unreadable, and the files still on disk are listed so you can remove them; a file at a path a selected copy also uses is left off the list ([#1229](https://github.com/rhoopr/kei/issues/1229)).
+
 ## [0.30.0-beta.5] - 2026-11-30
 
 Read the [v0.30 upgrade checklist](docs/upgrade.md) before opening an existing backup with this beta. It reads only `config_version = 2`, so a config from an earlier v0.30 beta is refused until you [move it](docs/upgrade.md#coming-from-a-v030-beta), and it moves the state file to schema 7, which earlier betas refuse to open.
