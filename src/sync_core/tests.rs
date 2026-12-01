@@ -4323,6 +4323,128 @@ mod metadata_pass {
         );
     }
 
+    /// #1192: a visit that embeds metadata reads the media whole once before
+    /// the writer, for its own hash. Every later read is a check the writer or
+    /// publication owns: the XMP writer copies and hashes the approved bytes
+    /// in one read; the HEIF writer hashes them before streaming and again
+    /// after, to catch drift; publication checks the copy it replaces, then
+    /// the bytes it installed.
+    #[tokio::test]
+    async fn an_embedded_write_reads_the_media_once_before_the_writer() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        let heic = include_bytes!("../../tests/data/sample.heic").to_vec();
+        for (master, asset, name, bytes) in [
+            ("M1", "A1", "IMG_0001.JPG", small_jpeg()),
+            ("M2", "A2", "IMG_0002.HEIC", heic),
+        ] {
+            let record = h.master(master, name, &bytes).await;
+            h.push(record);
+            h.push(favorite(asset, master, true));
+        }
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].metadata.written, 2, "{first:?}");
+        let copies: Vec<_> = h
+            .state()
+            .await
+            .list_files(&[])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|file| h.photos().join(file.path))
+            .collect();
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        for path in &copies {
+            crate::download::file::full_reads::take(path);
+        }
+
+        h.push(favorite("A1", "M1", false));
+        h.push(favorite("A2", "M2", false));
+        let changed = h.run().await;
+        assert!(changed.complete(), "{changed:?}");
+        assert_eq!(changed.zones[0].drain.downloaded, 0, "{changed:?}");
+        assert_eq!(changed.zones[0].metadata.written, 2, "{changed:?}");
+        for path in &copies {
+            let bytes = std::fs::read(path).unwrap();
+            // Visit hash, then the writer's reads, then publication's two.
+            let writer = if crate::download::heif::is_heif_content(&bytes[..12]) {
+                2
+            } else {
+                1
+            };
+            assert_eq!(
+                crate::download::file::full_reads::take(path),
+                1 + writer + 2,
+                "{}",
+                path.display()
+            );
+        }
+    }
+
+    /// #1192: the embedded writer alone proves the copy still holds the bytes
+    /// the visit hashed. An edit made after the hash, while the rewrite is
+    /// being prepared, leaves the copy as edited and marks it modified, with
+    /// no temporary file left. The next cycle leaves it alone.
+    #[tokio::test]
+    async fn an_edit_after_the_visit_hashed_the_copy_is_left_as_it_is() {
+        let h = Harness::new().await;
+        let heic = include_bytes!("../../tests/data/sample.heic").to_vec();
+        for (master, asset, name, bytes) in [
+            ("M1", "A1", "IMG_0001.JPG", small_jpeg()),
+            ("M2", "A2", "IMG_0002.HEIC", heic),
+        ] {
+            let record = h.master(master, name, &bytes).await;
+            h.push(record);
+            h.push(favorite(asset, master, true));
+        }
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        let copies: Vec<_> = h
+            .state()
+            .await
+            .list_files(&[])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        let mut edited = Vec::new();
+        for relative in &copies {
+            let path = h.photos().join(relative);
+            let bytes = [std::fs::read(&path).unwrap(), b"edited".to_vec()].concat();
+            let write = bytes.clone();
+            crate::download::metadata_pass::before_prepare(
+                &path,
+                Box::new(move |path| std::fs::write(path, write).unwrap()),
+            );
+            edited.push((relative.clone(), bytes));
+        }
+        let before = snapshot(&h.photos());
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        let report = h.run().await;
+        assert_eq!(report.zones[0].metadata.modified, 2, "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 0, "{report:?}");
+        for (relative, bytes) in &edited {
+            assert_eq!(&h.file(relative).unwrap(), bytes, "{relative}");
+        }
+        let after = snapshot(&h.photos());
+        assert_eq!(
+            after.keys().collect::<Vec<_>>(),
+            before.keys().collect::<Vec<_>>(),
+            "no temporary file is left beside the copies"
+        );
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata.written, 0, "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0, "{quiet:?}");
+        for (relative, bytes) in &edited {
+            assert_eq!(&h.file(relative).unwrap(), bytes, "{relative}");
+        }
+    }
+
     /// #942, #941: a catalog an earlier build wrote holds fields kei no
     /// longer requests and lacks the importer fields. An unchanged cycle
     /// fills nothing in; after `kei reset sync-token` the listing stores the

@@ -64,7 +64,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     path: &Path,
     write: &MetadataWrite,
     temp: impl Into<EmbedTemp<'a>>,
-    expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
+    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     ensure_initialized();
 
@@ -78,7 +78,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     // exactly the bytes that are checked against the approved fingerprint.
     let expected = copy_fingerprinted(path, &mut file, &tmp_path)?;
     drop(file);
-    if expected_fingerprint.is_some_and(|approved| approved != expected) {
+    if expected_fingerprint != expected {
         return Err(
             crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
                 path: path.to_path_buf(),
@@ -392,6 +392,7 @@ mod tests {
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::super::xmp_fields::KEI_XMP_NS;
     use super::prepare_metadata_xmp_toolkit;
+    use crate::download::metadata::test_support::current_fingerprint;
     use crate::test_helpers::ur64;
     use little_exif::exif_tag::ExifTag;
     use little_exif::metadata::Metadata;
@@ -637,7 +638,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let owned = (*prepared.embedded_fields).clone();
@@ -664,7 +665,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         cleared.publish(&path).unwrap();
@@ -695,7 +696,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .err()
         .unwrap();
@@ -727,7 +728,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap()
         .publish(&path)
@@ -768,7 +769,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap()
         .publish(&path)
@@ -780,7 +781,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap()
         .publish(&path)
@@ -1031,7 +1032,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let result = prepared.publish_with(&path, move |tmp, dst, _expected, _replacement| {
@@ -1078,7 +1079,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let result = prepared.publish_with(&path, |src, dst, expected, expected_replacement| {
@@ -1379,7 +1380,7 @@ mod tests {
                 &path,
                 &every_movie_field(),
                 ".meta-tmp",
-                None,
+                current_fingerprint(&path),
             ) {
                 Ok(_) => panic!("{label}: damaged rewrite was accepted"),
                 Err(error) => error,
@@ -1433,11 +1434,15 @@ mod tests {
                 fs::write(destination, bytes).unwrap();
             }),
         );
-        let error =
-            match prepare_metadata_xmp_toolkit(&path, &every_movie_field(), ".meta-tmp", None) {
-                Ok(_) => panic!("an edited destination was accepted"),
-                Err(error) => error,
-            };
+        let error = match prepare_metadata_xmp_toolkit(
+            &path,
+            &every_movie_field(),
+            ".meta-tmp",
+            current_fingerprint(&path),
+        ) {
+            Ok(_) => panic!("an edited destination was accepted"),
+            Err(error) => error,
+        };
         assert!(
             crate::download::file::classify_conditional_publish_error(&error).target_changed,
             "{error:#}"

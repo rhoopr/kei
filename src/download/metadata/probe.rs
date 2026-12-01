@@ -612,6 +612,7 @@ mod native_tests {
 
 #[cfg(all(test, not(feature = "xmp")))]
 mod native_heif_memory_tests {
+    use crate::download::metadata::test_support::current_fingerprint;
     #[test]
     fn native_only_heif_probe_does_not_read_unsupported_media() {
         use std::io::Write;
@@ -635,7 +636,7 @@ mod native_heif_memory_tests {
                     ..Default::default()
                 },
                 ".metadata-tmp",
-                None,
+                current_fingerprint(&path),
             )
         });
         let error = result.err().expect("native HEIF remains unsupported");
@@ -650,7 +651,7 @@ mod native_heif_memory_tests {
             &path,
             &Default::default(),
             ".metadata-tmp",
-            Some(stale),
+            stale,
         )
         .err()
         .expect("stale approval remains input-changed");

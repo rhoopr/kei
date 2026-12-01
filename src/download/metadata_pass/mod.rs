@@ -444,16 +444,49 @@ fn plan_embed_blocking(
     Outcome::Written(write)
 }
 
+#[cfg(test)]
+pub(crate) type BeforePrepareHook = Box<dyn FnOnce(&Path) + Send>;
+/// Test hooks keyed by media path. Each runs once, after the visit planned an
+/// embedded rewrite and before the writer reads the file, so sync-level tests
+/// can change the copy in that window.
+#[cfg(test)]
+static BEFORE_PREPARE: std::sync::Mutex<Vec<(std::path::PathBuf, BeforePrepareHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Run `hook(path)` before the next embedded rewrite of `path` is prepared.
+#[cfg(all(test, feature = "xmp"))]
+pub(crate) fn before_prepare(path: &Path, hook: BeforePrepareHook) {
+    BEFORE_PREPARE
+        .lock()
+        .unwrap()
+        .push((path.to_path_buf(), hook));
+}
+
 fn prepare_embed_blocking(
     path: &Path,
     planned: PlannedEmbed,
     temp: &Path,
 ) -> Outcome<PreparedEmbed> {
+    #[cfg(test)]
+    {
+        let hook = {
+            let mut hooks = BEFORE_PREPARE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            hooks
+                .iter()
+                .position(|(hooked, _)| hooked == path)
+                .map(|index| hooks.remove(index).1)
+        };
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
     let prepared = match super::metadata::prepare_metadata_with_expected_fingerprint(
         path,
         &planned.write,
         super::metadata::EmbedTemp::Reserved(temp),
-        Some(planned.expected),
+        planned.expected,
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
