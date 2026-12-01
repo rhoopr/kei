@@ -231,6 +231,12 @@ impl PhotoLibrary {
     ) -> anyhow::Result<HashSet<String>> {
         let mut members = HashSet::new();
         let mut pages = 0usize;
+        // The count comes from iCloud: a page per range must stay within
+        // what one read may take before any range is built.
+        anyhow::ensure!(
+            expected.unwrap_or(0).div_ceil(INDEX_PAGE) <= u64::try_from(MAX_INDEX_PAGES)?,
+            "iCloud's index has more pages than kei reads"
+        );
         let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
         let mut start = 0;
         while start < expected.unwrap_or(0) {
@@ -937,7 +943,9 @@ mod tests {
         let error = shorter.library().library_view_members(&mut |_, _| {}).await;
         assert!(format!("{:#}", error.unwrap_err()).contains("ended at rank"));
 
-        let short_page = FakeIndex::new(500, |state| {
+        // The index holds every counted photo, but one page comes back
+        // empty: only that page can fail the read.
+        let short_page = FakeIndex::new(600, |state| {
             state.count = Some(501);
             state.short.insert(400, 0);
         });
@@ -945,7 +953,14 @@ mod tests {
             .library()
             .library_view_members(&mut |_, _| {})
             .await;
-        assert!(error.is_err(), "a page that ends early is not the end");
+        assert!(
+            format!("{:#}", error.unwrap_err()).contains("ended at rank 400"),
+            "a page that ends early is not the end"
+        );
+
+        let absurd = FakeIndex::new(10, |state| state.count = Some(u64::MAX));
+        let error = absurd.library().library_view_members(&mut |_, _| {}).await;
+        assert!(format!("{:#}", error.unwrap_err()).contains("more pages than kei reads"));
 
         let failed = FakeIndex::new(1_000, |state| {
             state.fails.insert(600);

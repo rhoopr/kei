@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Checking merged duplicates and burst frames against the Photos library view reads iCloud's library index up to 8 pages at a time instead of one. A 64k-photo library took about 12 minutes one page at a time, and every new burst or merge reads the whole index again. The read still has to list every photo the index counts: a page that comes back short is read again from where it stopped, and a read that ends early or fails still saves every merged duplicate and burst frame. Queried smart folders are read one page at a time as before, and now log `Reading a smart folder` progress at most every 30 seconds ([#1163](https://github.com/rhoopr/kei/issues/1163)).
+- Checking merged duplicates and burst frames against the Photos library view reads iCloud's library index up to 8 pages at a time instead of one. A 64k-photo library took about 12 minutes one page at a time, and every new burst or merge reads the whole index again. The read still has to list every photo the index counts: a page that comes back short is read again from where it stopped, and a read that ends early or fails still saves every merged duplicate and burst frame, except that an expired session makes them wait for a new one, as before. Queried smart folders are read one page at a time as before, and now log `Reading a smart folder` progress at most every 30 seconds ([#1163](https://github.com/rhoopr/kei/issues/1163)).
 
 ### Fixed
 
