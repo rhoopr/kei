@@ -24,12 +24,19 @@ fn history_roundtrip_groups_observations_and_bounds_restarts() {
             Message::Begin(json!({"threads": 2, "username": "private-username"})),
         );
         for _ in 0..3 {
-            add(&mut h, "exact_lookup_rejection_v1", json!({"rejected_requests": n, "expected_owner": "absent", "stage": "master_reference_scope", "reason": "owner_unqualified"}).as_object().unwrap().clone());
+            add(
+                &mut h,
+                "support_task_error_v1",
+                json!({"errno": n, "operation": "download", "class": "io"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
         }
         apply(
             &mut h,
             Message::Complete(
-                json!({"bytes_downloaded": 604, "disk_bytes_written": 17}),
+                json!({"bytes_downloaded": 604, "downloaded": 17}),
                 "partial_failure",
             ),
         );
@@ -43,10 +50,7 @@ fn history_roundtrip_groups_observations_and_bounds_restarts() {
         reopened.cycles.last().unwrap().diagnostics[0].observations,
         3
     );
-    assert_eq!(
-        reopened.cycles.last().unwrap().stats["disk_bytes_written"],
-        17
-    );
+    assert_eq!(reopened.cycles.last().unwrap().stats["downloaded"], 17);
     assert!(std::fs::metadata(&path).unwrap().len() <= MAX_BYTES);
     assert!(
         !serde_json::to_string(&reopened)
@@ -85,8 +89,8 @@ fn groups_and_queue_have_explicit_omission_counts() {
     for n in 0..(MAX_GROUPS + 5) {
         add(
             &mut h,
-            "metadata_capture_ambiguity_counts_v1",
-            json!({"matching_children": n}).as_object().unwrap().clone(),
+            "support_task_error_v1",
+            json!({"errno": n}).as_object().unwrap().clone(),
         );
     }
     assert_eq!(h.cycles[0].diagnostics.len(), MAX_GROUPS);
@@ -98,10 +102,7 @@ fn groups_and_queue_have_explicit_omission_counts() {
         dropped: Arc::new(AtomicU64::new(0)),
     };
     for _ in 0..(QUEUE + 5) {
-        recorder.send(Message::Observe(
-            "sparse_identity_state_failed",
-            Default::default(),
-        ));
+        recorder.send(Message::Observe("support_startup_v1", Default::default()));
     }
     assert_eq!(recorder.dropped.load(Ordering::Relaxed), 5);
 }
@@ -121,13 +122,12 @@ fn diagnostic_layer_runs_below_log_filter_and_ignores_private_fields() {
     );
     tracing::subscriber::with_default(subscriber, || {
         tracing::debug!(
-            diagnostic = "exact_lookup_rejection_v1",
-            target = "paired",
-            stage = "master_reference_scope",
-            reason = "owner_unqualified",
-            expected_owner = "absent",
-            lookup_zone = "primary",
-            rejected_requests = 604u64,
+            diagnostic = "support_task_error_v1",
+            operation = "download",
+            stage = "private-stage",
+            class = "io",
+            errno = 28i64,
+            http_status = 604u64,
             asset_id = "private-id",
             path = "/private/path",
             error = "private-password",
@@ -146,9 +146,9 @@ fn diagnostic_layer_runs_below_log_filter_and_ignores_private_fields() {
     let Message::Event(kind, fields) = *message else {
         panic!("expected diagnostic")
     };
-    assert_eq!(kind, "exact_lookup_rejection_v1");
-    assert_eq!(fields["rejected_requests"], 604);
-    assert_eq!(fields.len(), 6);
+    assert_eq!(kind, "support_task_error_v1");
+    assert_eq!(fields["http_status"], 604);
+    assert_eq!(fields.len(), 4);
     assert!(!serde_json::to_string(&fields).unwrap().contains("private"));
     assert!(receiver.try_recv().is_err());
 }
@@ -169,7 +169,7 @@ fn untrusted_saved_strings_and_unknown_schema_never_escape() {
     cycle.build_version = "0.private-token".into();
     cycle.outcome = "private-error".into();
     cycle.stats = json!({"inventory_drop_library": "private-album", "bytes_downloaded": 1});
-    add(&mut h, "exact_lookup_rejection_v1", json!({"reason": "private-error", "target": "private-id", "rejected_requests": 4, "path": "/private/path"}).as_object().unwrap().clone());
+    add(&mut h, "support_task_error_v1", json!({"class": "private-error", "operation": "private-id", "errno": 4, "path": "/private/path"}).as_object().unwrap().clone());
     std::fs::write(&path, serde_json::to_vec(&h).unwrap()).unwrap();
     let (clean, status) = read(&path);
     assert_eq!(status, "available");
@@ -190,8 +190,11 @@ async fn normal_worker_flushes_restart_history() {
     recorder
         .sender
         .send(Message::Event(
-            "sparse_deletion_validation_failed".into(),
-            Default::default(),
+            "support_startup_v1".into(),
+            json!({"phase": "startup", "outcome": "starting"})
+                .as_object()
+                .unwrap()
+                .clone(),
         ))
         .unwrap();
     guard.finish().await;
@@ -205,10 +208,7 @@ async fn normal_worker_flushes_restart_history() {
     assert_eq!(status, "available");
     assert_eq!(history.cycles.len(), 2);
     assert_eq!(history.cycles[1].stats["failed"], 1);
-    assert_eq!(
-        history.cycles[0].diagnostics[0].kind,
-        "sparse_deletion_validation_failed"
-    );
+    assert_eq!(history.cycles[0].diagnostics[0].kind, "support_startup_v1");
 }
 
 #[test]
@@ -221,16 +221,13 @@ fn serialized_byte_limit_rotates_complete_records() {
     };
     for _ in 0..MAX_CYCLES {
         apply(&mut history, Message::Begin(json!({})));
-        // Fill fixed scalar fields with long numeric encodings, not private text.
+        // Fill fixed fields with long encodings, not private text.
         for n in 0..MAX_GROUPS {
-            let fields = json!({"pages":n,"records":u64::MAX,"transferred_bytes":u64::MAX,"retained_bytes":u64::MAX,
-                "page_budget":u64::MAX,"record_budget":u64::MAX,"page_byte_budget":u64::MAX,"retained_byte_budget":u64::MAX,
-                "elapsed_secs":1.7976931348623157e308,"reason":"invalid_inventory_evidence","phase":"family_scan","subreason":"child_reference_scope_mismatch",
-                "eof_observed":true,"family_context":"unrelated","scope_mismatch_component":"owner","child_soft_deleted":false,
-                "expected_owner":"private_default","expected_owner_type":"string","supplied_owner":"other_string","supplied_owner_type":"string"});
+            let fields = json!({"operation":"metadata_capture","stage":"metadata_prepare","class":"permission_denied",
+                "errno":n,"http_status":i64::MIN,"sqlite_code":i64::MIN,"publication_committed":null});
             add(
                 &mut history,
-                "legacy_inventory_failure_v2",
+                "support_task_error_v1",
                 fields.as_object().unwrap().clone(),
             );
         }
@@ -328,10 +325,7 @@ fn dropped_cycle_handoff_cannot_overwrite_prior_completed_evidence() {
     apply(&mut history, receiver.recv().unwrap());
     let prior = serde_json::to_value(&history.cycles[0]).unwrap();
     // A stalled writer has a full observation queue at the next cycle boundary.
-    recorder.send(Message::Observe(
-        "sparse_identity_state_failed",
-        Default::default(),
-    ));
+    recorder.send(Message::Observe("support_startup_v1", Default::default()));
     recorder.send(Message::Begin(json!({"threads":4})));
     assert_eq!(recorder.dropped.load(Ordering::Relaxed), 1);
     apply(&mut history, receiver.recv().unwrap());
@@ -386,6 +380,37 @@ fn failed_history_rename_never_uses_an_unowned_copy_fallback() {
     assert!(path.is_dir());
 }
 
+/// A distinct verified metadata observation for each `n` below 324: sampled detail.
+fn metadata_detail(n: usize) -> serde_json::Map<String, serde_json::Value> {
+    let tri = |digit: usize| match digit % 3 {
+        0 => None,
+        1 => Some(true),
+        _ => Some(false),
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "operation".into(),
+        json!(["prepare", "probe", "sidecar"][n % 3]),
+    );
+    if let Some(backend) = [None, Some("native_exif"), Some("heif"), Some("xmp")][(n / 3) % 4] {
+        fields.insert("backend".into(), json!(backend));
+    }
+    for (index, key) in [
+        "source_fractional",
+        "planned_fractional",
+        "timestamp_planned",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(value) = tri(n / (12 * 3usize.pow(u32::try_from(index).unwrap()))) {
+            fields.insert(key.into(), json!(value));
+        }
+    }
+    fields.insert("verified".into(), json!(true));
+    fields
+}
+
 #[test]
 fn late_failures_and_summary_survive_sampled_details_and_report_counts() {
     let mut h = History {
@@ -394,27 +419,22 @@ fn late_failures_and_summary_survive_sampled_details_and_report_counts() {
     };
     apply(&mut h, Message::Begin(json!({})));
     for n in 0..200 {
-        let fields = json!({"phase":"scan","reason":"candidate","scan_index":n});
         for _ in 0..2 {
-            add(
-                &mut h,
-                "support_import_v1",
-                fields.as_object().unwrap().clone(),
-            );
+            add(&mut h, "support_metadata_v1", metadata_detail(n));
         }
     }
     add(
         &mut h,
-        "support_import_v1",
-        json!({"phase":"adoption","reason":"strict_refusal"})
+        "support_task_error_v1",
+        json!({"operation":"metadata_capture","stage":"sidecar_write","class":"io"})
             .as_object()
             .unwrap()
             .clone(),
     );
     add(
         &mut h,
-        "support_import_v1",
-        json!({"phase":"complete","total":200,"strict_refused":1})
+        "support_startup_v1",
+        json!({"phase":"shutdown","outcome":"partial_failure","class":"io"})
             .as_object()
             .unwrap()
             .clone(),
@@ -427,26 +447,30 @@ fn late_failures_and_summary_survive_sampled_details_and_report_counts() {
     assert!(
         c.diagnostics
             .iter()
-            .any(|d| d.fields.get("strict_refused") == Some(&json!(1)))
+            .any(|d| d.fields.get("stage") == Some(&json!("sidecar_write")))
     );
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("support.json");
     save(&path, &mut h).unwrap();
     let (clean, status) = read(&path);
     assert_eq!(status, "available");
+    assert_eq!(
+        clean.cycles[0].diagnostics.len(),
+        super::MAX_DETAIL_GROUPS + 2
+    );
     assert_eq!(clean.cycles[0].observations_omitted, Some(272));
-    // Exhaust failure groups too: late summary displaces an earlier failure.
+    // Exhaust failure groups too: a late summary displaces an earlier failure.
     for n in 0..MAX_GROUPS {
         add(
             &mut h,
-            "exact_lookup_rejection_v1",
-            json!({"rejected_requests":n}).as_object().unwrap().clone(),
+            "support_task_error_v1",
+            json!({"errno":n}).as_object().unwrap().clone(),
         );
     }
     add(
         &mut h,
-        "support_import_v1",
-        json!({"phase":"complete","total":201,"strict_refused":2})
+        "support_startup_v1",
+        json!({"phase":"shutdown","outcome":"partial_failure","class":"state"})
             .as_object()
             .unwrap()
             .clone(),
@@ -462,7 +486,7 @@ fn late_failures_and_summary_survive_sampled_details_and_report_counts() {
     assert!(
         c.diagnostics
             .iter()
-            .any(|d| d.fields.get("total") == Some(&json!(201)))
+            .any(|d| d.fields.get("class") == Some(&json!("state")))
     );
 }
 
@@ -492,432 +516,116 @@ fn older_history_observation_accounting_is_explicitly_unavailable() {
     assert!(read.cycles[0].observations_omitted.is_none());
 }
 
-#[test]
-fn issue956_pair_reference_reasons_survive_history_reopen_without_private_fields() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("history.json");
-    let mut history = History {
-        schema_version: 1,
-        ..History::default()
+/// A history file as an earlier release wrote it: one cycle holding every
+/// retired diagnostic kind and section, beside a kind current producers write.
+fn earlier_release_history() -> serde_json::Value {
+    let diagnostic = |kind: &str, fields: serde_json::Value| {
+        json!({"kind": kind, "fields": fields, "observations": 2,
+            "first_at": "2026-10-11T00:00:00Z", "last_at": "2026-10-11T00:00:00Z"})
     };
-    apply(&mut history, Message::Begin(json!({})));
-    let reasons = [
-        "master_reference_missing",
-        "master_reference_malformed",
-        "child_master_mismatch",
-        "record_provider_error",
-    ];
-    for reason in reasons {
-        add(
-            &mut history,
-            "exact_lookup_rejection_v1",
-            json!({
-                "reason":reason,"target":"paired","stage":"pairing","rejected_requests":1,
-                "recordName":"PRIVATE_RECORD_CANARY"
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-        );
-    }
-    save(&path, &mut history).unwrap();
-    let (reopened, status) = read(&path);
-    assert_eq!(status, "available");
-    let saved: Vec<_> = reopened.cycles[0]
-        .diagnostics
-        .iter()
-        .map(|observation| observation.fields["reason"].as_str().unwrap())
-        .collect();
-    assert_eq!(saved, reasons);
-    assert!(
-        !serde_json::to_string(&reopened)
-            .unwrap()
-            .contains("PRIVATE_RECORD_CANARY")
-    );
-}
-
-#[test]
-fn missing_reference_history_survives_restart_and_revalidates_export() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("support.json");
-    let mut history = History {
-        schema_version: 1,
-        ..History::default()
-    };
-    apply(&mut history, Message::Begin(json!({})));
-    let fields = json!({"record_history":"replacement", "prior_reference":"unavailable",
-        "sparse_marker":"not_recorded", "linkage":"not_recorded", "lookup_outcome":"scope_unavailable", "lookup_family":"not_established", "lookup_scope":"child_unavailable", "lookup_shape":"provider_error"});
-    add(
-        &mut history,
+    let mut diagnostics: Vec<_> = [
+        "exact_lookup_rejection_v1",
         "support_missing_reference_v1",
-        fields.as_object().unwrap().clone(),
-    );
-    apply(
-        &mut history,
-        Message::Complete(json!({}), "partial_failure"),
-    );
-    save(&path, &mut history).unwrap();
-    let (reopened, status) = read(&path);
-    assert_eq!(status, "available");
-    let diagnostic = &reopened.cycles[0].diagnostics[0];
-    assert_eq!(diagnostic.kind, "support_missing_reference_v1");
-    assert_eq!(serde_json::Value::Object(diagnostic.fields.clone()), fields);
-    let mut poisoned: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for key in ["lookup_family", "lookup_scope", "lookup_shape"] {
-        poisoned["cycles"][0]["diagnostics"][0]["fields"][key] = json!("private-provider-id");
-    }
-    std::fs::write(&path, serde_json::to_vec(&poisoned).unwrap()).unwrap();
-    assert!(
-        !serde_json::to_string(&read(&path).0)
-            .unwrap()
-            .contains("private-provider-id")
-    );
-}
-
-#[test]
-fn historical_legacy_receipt_prerequisites_roundtrip_only_fixed_labels() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("support.json");
-    let mut history = History {
-        schema_version: 1,
-        ..History::default()
-    };
-    apply(&mut history, Message::Begin(json!({})));
-    let labels = [
-        "child_not_ready",
-        "rendition_missing",
-        "path_receipt_missing",
-        "receipt_binding_mismatch",
-        "source_receipt_missing",
-        "source_receipt_invalid",
-        "receipt_state_changed",
-        "diagnostic_unavailable",
-    ];
-    for label in labels {
-        add(&mut history, "legacy_receipt_prerequisite_v1", json!({"prerequisite":label,"id":"private-id","path":"/private/path","checksum":"private-checksum","error":"private-error"}).as_object().unwrap().clone());
-    }
-    add(
-        &mut history,
+        "legacy_inventory_failure_v2",
+        "metadata_capture_ambiguity_counts_v1",
+        "exact_refresh_outcomes_v1",
+        "record_provider_error",
+        "support_transfer_pass_v1",
+        "support_publication_v1",
+        "support_import_v1",
+        "support_token_equivalence_v1",
+        "support_token_evidence_v1",
+        "support_delta_bridge_v1",
+        "support_hydration_wait_v1",
+        "support_pass_completion_v1",
+        "support_checkpoint_v1",
+        "recovery_decision_v1",
         "legacy_receipt_prerequisite_v1",
-        json!({"prerequisite":"private-new-label"})
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
-    save(&path, &mut history).unwrap();
-    let (reopened, status) = read(&path);
-    assert_eq!(status, "available");
-    let observed: Vec<_> = reopened.cycles[0]
-        .diagnostics
-        .iter()
-        .filter_map(|d| {
-            d.fields
-                .get("prerequisite")
-                .and_then(serde_json::Value::as_str)
-        })
-        .collect();
-    assert_eq!(observed, labels);
-    assert!(
-        !serde_json::to_string(&reopened)
-            .unwrap()
-            .contains("private")
-    );
-}
-
-#[test]
-fn issue956_lookup_record_statuses_survive_reopen_and_reject_untrusted_values() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("history.json");
-    let mut history = History {
-        schema_version: 1,
-        ..History::default()
-    };
-    apply(&mut history, Message::Begin(json!({})));
-    for (master, child) in [("not_found", "returned"), ("returned", "access_denied")] {
-        add(
-            &mut history,
-            "exact_lookup_rejection_v1",
-            json!({
-                "target":"paired","stage":"record_error","reason":"record_provider_error",
-                "master_status":master,"child_status":child,"rejected_requests":3,
-                "serverErrorCode":"PRIVATE_ERROR_CANARY","recordName":"PRIVATE_RECORD_CANARY"
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-        );
-    }
-    save(&path, &mut history).unwrap();
-    let (reopened, status) = read(&path);
-    assert_eq!(status, "available");
-    let events = &reopened.cycles[0].diagnostics;
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].fields["master_status"], "not_found");
-    assert_eq!(events[0].fields["child_status"], "returned");
-    assert_eq!(events[1].fields["master_status"], "returned");
-    assert_eq!(events[1].fields["child_status"], "access_denied");
-    assert!(
-        !serde_json::to_string(&reopened)
-            .unwrap()
-            .contains("PRIVATE_")
-    );
-
-    let mut untrusted = serde_json::to_value(&reopened).unwrap();
-    untrusted["cycles"][0]["diagnostics"][0]["fields"]["master_status"] =
-        json!("PRIVATE_STATUS_CANARY");
-    untrusted["cycles"][0]["diagnostics"][0]["fields"]["child_status"] = json!(401);
-    std::fs::write(&path, serde_json::to_vec(&untrusted).unwrap()).unwrap();
-    let (clean, status) = read(&path);
-    assert_eq!(status, "available");
-    assert!(
-        !clean.cycles[0].diagnostics[0]
-            .fields
-            .contains_key("master_status")
-    );
-    assert!(
-        !clean.cycles[0].diagnostics[0]
-            .fields
-            .contains_key("child_status")
-    );
-    assert_eq!(
-        clean.cycles[0].diagnostics[1].fields["child_status"],
-        "access_denied"
-    );
-    assert!(!serde_json::to_string(&clean).unwrap().contains("PRIVATE_"));
-}
-
-#[test]
-fn issue956_lookup_statuses_cross_the_production_tracing_recorder_and_reopen() {
-    let statuses = [
-        "not_requested",
-        "omitted",
-        "returned",
-        "tombstone",
-        "not_found",
-        "access_denied",
-        "authentication_failed",
-        "zone_not_found",
-        "retry_later",
-        "throttled",
-        "server_error",
-        "other_error",
-        "malformed_error",
-    ];
-    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let (recorder, drain) = super::test_layer();
-    let subscriber = tracing_subscriber::registry().with(recorder);
-    tracing::subscriber::with_default(subscriber, || {
-        for status in statuses {
-            tracing::info!(
-                diagnostic = "exact_lookup_rejection_v1",
-                target = "paired",
-                master_status = status,
-                child_status = status,
-                rejected_requests = 1u64,
-                record_name = "PRIVATE_RECORD_CANARY",
-                error = "PRIVATE_ERROR_CANARY",
-                "PRIVATE_MESSAGE_CANARY"
-            );
-        }
-        tracing::info!(
-            diagnostic = "exact_lookup_rejection_v1",
-            master_status = "PRIVATE_STATUS_CANARY",
-            child_status = 401u64,
-            rejected_requests = 2u64,
-            "untrusted categories"
-        );
-    });
-    let events = drain();
-    assert_eq!(events.len(), statuses.len() + 1);
-    for (event, status) in events.iter().zip(statuses) {
-        assert_eq!(event["fields"]["master_status"], status);
-        assert_eq!(event["fields"]["child_status"], status);
-    }
-    let last = events.last().unwrap()["fields"].as_object().unwrap();
-    assert_eq!(last.len(), 1);
-    assert_eq!(last["rejected_requests"], 2);
-    assert!(!serde_json::to_string(&events).unwrap().contains("PRIVATE_"));
-
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("history.json");
-    let mut history = History {
-        schema_version: 1,
-        ..History::default()
-    };
-    apply(&mut history, Message::Begin(json!({})));
-    for event in events {
-        add(
-            &mut history,
-            event["kind"].as_str().unwrap(),
-            event["fields"].as_object().unwrap().clone(),
-        );
-    }
-    save(&path, &mut history).unwrap();
-    let (reopened, status) = read(&path);
-    assert_eq!(status, "available");
-    for (event, status) in reopened.cycles[0].diagnostics.iter().zip(statuses) {
-        assert_eq!(event.fields["master_status"], status);
-        assert_eq!(event.fields["child_status"], status);
-    }
-}
-
-#[test]
-fn issue956_child_reference_status_crosses_tracing_and_reopen_without_private_values() {
-    use tracing_subscriber::layer::SubscriberExt;
-    let labels = [
-        "not_requested",
-        "omitted",
-        "unavailable",
-        "invalid_child",
-        "missing",
-        "malformed",
-        "sparse",
-        "matches_requested",
-        "different",
-    ];
-    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let (recorder, drain) = super::test_layer();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(recorder), || {
-        for label in labels {
-            tracing::info!(
-                diagnostic = "exact_lookup_rejection_v1",
-                child_reference_status = label,
-                record_name = "PRIVATE_RECORD_CANARY",
-                "PRIVATE_MESSAGE_CANARY"
-            );
-        }
-    });
-    let events = drain();
-    assert_eq!(events.len(), labels.len());
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("history.json");
-    let mut history = History {
-        schema_version: 1,
-        ..History::default()
-    };
-    apply(&mut history, Message::Begin(json!({})));
-    for (event, label) in events.iter().zip(labels) {
-        assert_eq!(event["fields"]["child_reference_status"], label);
-        add(
-            &mut history,
-            "exact_lookup_rejection_v1",
-            event["fields"].as_object().unwrap().clone(),
-        );
-    }
-    save(&path, &mut history).unwrap();
-    let (reopened, status) = read(&path);
-    assert_eq!(status, "available");
-    assert_eq!(reopened.cycles[0].diagnostics.len(), labels.len());
-    for (event, label) in reopened.cycles[0].diagnostics.iter().zip(labels) {
-        assert_eq!(event.fields["child_reference_status"], label);
-    }
-    assert!(
-        !serde_json::to_string(&reopened)
-            .unwrap()
-            .contains("PRIVATE_")
-    );
-    let mut untrusted = serde_json::to_value(&reopened).unwrap();
-    for (index, invalid) in [json!("PRIVATE_REFERENCE_CANARY"), json!(42)]
-        .into_iter()
-        .enumerate()
-    {
-        untrusted["cycles"][0]["diagnostics"][index]["fields"]["child_reference_status"] = invalid;
-    }
-    std::fs::write(&path, serde_json::to_vec(&untrusted).unwrap()).unwrap();
-    let (clean, status) = read(&path);
-    assert_eq!(status, "available");
-    assert!(
-        clean.cycles[0].diagnostics[..2]
-            .iter()
-            .all(|event| !event.fields.contains_key("child_reference_status"))
-    );
-    assert_eq!(
-        clean.cycles[0].diagnostics[2].fields["child_reference_status"],
-        labels[2]
-    );
-    assert!(!serde_json::to_string(&clean).unwrap().contains("PRIVATE_"));
-}
-
-#[test]
-fn historical_compaction_evidence_survives_new_cycles_and_reopen() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("support.json");
-    for reason in ["committed", "migration_failed", "rollback_failed"] {
-        let mut history = History {
-            schema_version: 1,
-            ..History::default()
-        };
-        apply(&mut history, Message::Begin(json!({})));
-        let evidence = json!({
-            "committed": 2, "failed": 1, "reason": reason,
-            "examined_raw_pages": 10, "eligible": 8, "compacted_aliases": 3,
-            "retained_unsupported_shape": 1, "retained_projection_or_dependency": 2,
-            "no_equivalent_peer": 3, "invalid_canonical_or_member": 4,
-            "no_positive_saving": 5, "retained_representative": 6,
-            "logical_charge_before": 100, "logical_charge_after": 40,
-            "committed_reclaim": 60
-        });
-        let mut legacy = serde_json::to_value(&history).unwrap();
-        legacy["cycles"][0]["transport_compaction"] = evidence.clone();
-        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        for _ in 0..2 {
-            let (mut reopened, _) = read(&path);
-            assert_eq!(
-                serde_json::to_value(&reopened.cycles[0].transport_compaction).unwrap(),
-                evidence
-            );
-            apply(&mut reopened, Message::Begin(json!({})));
-            let current = &reopened.cycles.last().unwrap().transport_compaction;
-            assert_eq!(current.reason, super::CompactionReason::NotObserved);
-            assert_eq!((current.committed, current.failed), (0, 0));
-            assert_eq!(current.committed_reclaim, None);
-            save(&path, &mut reopened).unwrap();
-        }
-        let (reopened, _) = read(&path);
-        assert_eq!(
-            serde_json::to_value(&reopened.cycles[0].transport_compaction).unwrap(),
-            evidence
-        );
-    }
-}
-
-#[test]
-fn older_storage_and_migration_fields_default_without_rejecting_history() {
-    let value = json!({
-        "schema_version": 1,
-        "cycles_evicted": 0,
-        "queue_dropped": 0,
-        "groups_omitted": 0,
+        "sparse_identity_state_failed",
+    ]
+    .into_iter()
+    .map(|kind| diagnostic(kind, json!({"reason": "owner_unqualified", "pages": 461})))
+    .collect();
+    diagnostics.push(diagnostic(
+        "support_startup_v1",
+        json!({"phase": "startup", "outcome": "starting"}),
+    ));
+    json!({
+        "schema_version": 1, "cycles_evicted": 0, "queue_dropped": 0, "groups_omitted": 0,
         "previous_history_unavailable": false,
         "cycles": [{
             "id": uuid::Uuid::new_v4().to_string(),
-            "started_at": "2026-10-22T00:00:00Z",
-            "completed_at": null,
-            "outcome": "running",
-            "build_version": "0.25.1",
-            "configuration": {},
-            "stats": {},
-            "diagnostics": [],
-            "storage_reuse": {
-                "inbox": {"new":1,"exact":0,"equivalent":0,"capacity_rejected":0},
-                "selection": {"new":0,"exact":0,"equivalent":0,"capacity_rejected":0},
-                "work": {"new":0,"exact":0,"equivalent":0,"capacity_rejected":0}
-            },
-            "transport_compaction": {
-                "committed": 1,
-                "failed": 0,
-                "reason": "committed",
-                "examined_raw_pages": 2
-            }
+            "started_at": "2026-10-11T00:00:00Z", "completed_at": "2026-10-11T00:01:00Z",
+            "outcome": "partial_failure", "build_version": "0.29.0",
+            "configuration": {"threads": 2, "per_asset": 0, "strict": false, "raw_policy": "as-is"},
+            "stats": {"downloaded": 17, "disk_bytes_written": 4, "sync_token_blocked": true,
+                "sync_token_blocked_reason": "veto", "skipped": {"by_state": 3}},
+            "diagnostics": diagnostics,
+            "observations_total": 38, "observations_shown": 38, "observations_omitted": 0,
+            "storage_reuse": {"inbox": {"new": 1}},
+            "transport_compaction": {"committed": 1, "reason": "committed", "committed_reclaim": 60},
         }]
-    });
-    // Histories from earlier releases still read; their storage counters are dropped.
-    let history: History = serde_json::from_value(value).unwrap();
-    assert_eq!(
-        history.cycles[0].transport_compaction.logical_charge_before,
-        None
-    );
+    })
+}
+
+#[test]
+fn retired_history_kinds_are_dropped_at_load() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("support.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&earlier_release_history()).unwrap(),
+    )
+    .unwrap();
+    let (history, status) = read(&path);
+    assert_eq!(status, "available");
+    let cycle = &history.cycles[0];
+    let kinds: Vec<_> = cycle.diagnostics.iter().map(|d| d.kind.as_str()).collect();
+    assert_eq!(kinds, ["support_startup_v1"]);
+    // The dropped observations are counted against their record, not hidden,
+    // and not against the whole history, so the omission rotates out with it.
+    assert_eq!(history.groups_omitted, 0);
+    assert_eq!(cycle.observations_shown, Some(2));
+    assert_eq!(cycle.observations_omitted, Some(36));
+    assert_eq!(cycle.observations_total, Some(38));
+    assert_eq!(cycle.stats, json!({"downloaded": 17}));
+    assert_eq!(cycle.configuration, json!({"threads": 2}));
+    assert_eq!(cycle.outcome, "partial_failure");
+    let saved = serde_json::to_value(&history).unwrap();
+    for retired in ["storage_reuse", "transport_compaction"] {
+        assert!(saved["cycles"][0].get(retired).is_none(), "{retired}");
+    }
+}
+
+#[tokio::test]
+async fn retired_history_rows_leave_the_file_at_the_next_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("support.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&earlier_release_history()).unwrap(),
+    )
+    .unwrap();
+    // The next normal run loads the file through the same contract and saves it.
+    let (_, guard) = super::start(path.clone(), json!({"threads": 4})).unwrap();
+    guard.finish().await;
+    let text = std::fs::read_to_string(&path).unwrap();
+    for retired in [
+        "exact_lookup_rejection_v1",
+        "support_token_equivalence_v1",
+        "transport_compaction",
+        "storage_reuse",
+        "disk_bytes_written",
+        "per_asset",
+    ] {
+        assert!(!text.contains(retired), "{retired}");
+    }
+    let (history, status) = read(&path);
+    assert_eq!(status, "available");
+    assert_eq!(history.cycles.len(), 2);
+    assert_eq!(history.groups_omitted, 0);
+    assert_eq!(history.cycles[0].observations_omitted, Some(36));
+    assert_eq!(history.cycles[0].diagnostics.len(), 1);
 }
 
 #[test]
@@ -955,7 +663,7 @@ fn unknown_fixed_enum_labels_do_not_escape_from_stored_history() {
     value["cycles"][0]["transport_compaction"] = json!({"reason":"PRIVATE_ENUM_CANARY"});
     std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
     let (clean, status) = read(&path);
-    assert_eq!(status, "invalid_or_interrupted");
+    assert_eq!(status, "available");
     assert!(
         !serde_json::to_string(&clean)
             .unwrap()

@@ -55,7 +55,10 @@ impl FailedAssetEntry {
 }
 
 /// The report's schema version. 7 dropped `options.username`, the Apple ID.
-pub(crate) const REPORT_VERSION: &str = "7";
+/// 8 wrote `options.file_match_policy` and `options.live_photo_mode` as the
+/// config file spells them, such as `name-size-dedup-with-suffix` and
+/// `image-only`.
+pub(crate) const REPORT_VERSION: &str = "8";
 
 /// Top-level JSON report written after each sync cycle.
 #[derive(Debug, Serialize)]
@@ -128,26 +131,26 @@ const fn is_zero_usize(n: &usize) -> bool {
 /// User-facing options captured from the resolved Config. No secrets, and
 /// no Apple ID: schema 7 dropped `username`.
 ///
-/// `resolution`, `live_photo_mode`, `live_resolution`, `file_match_policy`, and
-/// `library` are serialized as lowercased `{:?}` of the underlying enum
-/// (e.g. `VersionSize::Original` → `"original"`). Those enum variant names
-/// are therefore part of the `sync_report.json` wire format — renaming a
-/// variant will silently change the emitted JSON. When a variant rename
-/// is needed, either keep the old lowercase string here explicitly or
-/// bump the report schema version.
+/// `live_photo_mode` and `file_match_policy` are serialized as the config
+/// file spells them. `resolution` and `live_resolution` are serialized as
+/// lowercased `{:?}` of the underlying enum (e.g. `VersionSize::Original` →
+/// `"original"`). Those spellings are part of the `sync_report.json` wire
+/// format: renaming a variant will silently change the emitted JSON. When a
+/// rename is needed, either keep the old string here explicitly or bump the
+/// report schema version.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunOptions {
     pub download_dir: PathBuf,
     pub folder_structure: String,
     pub resolution: String,
-    pub live_photo_mode: String,
+    pub live_photo_mode: crate::types::LivePhotoMode,
     pub live_resolution: String,
     pub edited: bool,
     #[serde(skip_serializing_if = "edited_naming_is_default")]
     pub edited_naming: crate::types::EditedNaming,
     pub alternative: bool,
     pub raw_policy: String,
-    pub file_match_policy: String,
+    pub file_match_policy: crate::types::FileMatchPolicy,
     pub force_resolution: bool,
     pub albums: Vec<String>,
     pub library: String,
@@ -181,7 +184,7 @@ impl RunOptions {
             download_dir: config.download.directory.clone(),
             folder_structure: config.download.folder_structure.clone(),
             resolution: format!("{:?}", config.photos.resolution).to_lowercase(),
-            live_photo_mode: format!("{:?}", config.photos.live_photo_mode).to_lowercase(),
+            live_photo_mode: config.photos.live_photo_mode,
             live_resolution: format!("{:?}", config.photos.live_resolution).to_lowercase(),
             edited: config.photos.edited,
             edited_naming: config.photos.edited_naming,
@@ -191,7 +194,7 @@ impl RunOptions {
                 crate::types::RawPolicy::PreferRaw => "prefer-raw".to_string(),
                 crate::types::RawPolicy::PreferJpeg => "prefer-jpeg".to_string(),
             },
-            file_match_policy: format!("{:?}", config.photos.file_match_policy).to_lowercase(),
+            file_match_policy: config.photos.file_match_policy,
             force_resolution: config.photos.force_resolution,
             albums: config.filters.selection.albums.to_raw(),
             library: config.filters.selection.libraries.to_raw().join(","),
@@ -280,14 +283,14 @@ mod tests {
             download_dir: PathBuf::from("/photos"),
             folder_structure: "{:%Y/%m/%d}".to_string(),
             resolution: "original".to_string(),
-            live_photo_mode: "original".to_string(),
+            live_photo_mode: crate::types::LivePhotoMode::Both,
             live_resolution: "original".to_string(),
             edited: false,
             edited_naming: crate::types::EditedNaming::Suffix,
             alternative: false,
             raw_policy: "as-is".to_string(),
             force_resolution: false,
-            file_match_policy: "name-size-dedup".to_string(),
+            file_match_policy: crate::types::FileMatchPolicy::NameSizeDedupWithSuffix,
             albums: vec!["Favorites".to_string()],
             library: "personal".to_string(),
             media: crate::config::MediaSelection::all().to_kinds(),
@@ -366,7 +369,7 @@ mod tests {
         let json = serde_json::to_string_pretty(&report).expect("serialize");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
 
-        assert_eq!(parsed["version"], "7");
+        assert_eq!(parsed["version"], "8");
         assert_eq!(parsed["status"], "partial_failure");
         assert_eq!(parsed["backup"], "incomplete");
         assert_eq!(
@@ -461,6 +464,9 @@ mod tests {
             download_dir.path().display().to_string()
         );
         assert_eq!(json["threads"], 6);
+        // Schema 8: policies are spelled as the config file spells them.
+        assert_eq!(json["file_match_policy"], "name-size-dedup-with-suffix");
+        assert_eq!(json["live_photo_mode"], "both");
         assert!(
             json.get("directory").is_none(),
             "schema v3 must not emit the legacy options.directory key"
@@ -585,7 +591,7 @@ mod tests {
 
         let content = std::fs::read_to_string(&path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
-        assert_eq!(parsed["version"], "7");
+        assert_eq!(parsed["version"], "8");
         assert!(parsed["options"].get("username").is_none(), "{parsed}");
     }
 

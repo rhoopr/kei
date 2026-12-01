@@ -42,9 +42,9 @@ pub(crate) use persistence::persist_first_run_config;
     reason = "preserve existing config facade paths and visibility"
 )]
 pub(crate) use resolve::{
-    PathDerivationCliArgs, PathDerivationFields, SyncConfigOverrides, resolve_account,
-    resolve_auth, resolve_library_selector, resolve_media_selection, resolve_metadata,
-    resolve_notify_systemd, resolve_path_derivation_fields, unfiled_default,
+    PathDerivationCliArgs, PathDerivationFields, SyncConfigOverrides, default_threads,
+    resolve_account, resolve_auth, resolve_library_selector, resolve_media_selection,
+    resolve_metadata, resolve_notify_systemd, resolve_path_derivation_fields, unfiled_default,
 };
 #[cfg(test)]
 pub(crate) use runtime::ScopeReason;

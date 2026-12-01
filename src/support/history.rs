@@ -35,38 +35,6 @@ pub(super) struct History {
     pub cycles: Vec<Cycle>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum CompactionReason {
-    #[default]
-    NotObserved,
-    Committed,
-    MigrationFailed,
-    RollbackFailed,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub(super) struct TransportCompactionEvidence {
-    pub committed: u64,
-    pub failed: u64,
-    pub reason: CompactionReason,
-    pub examined_raw_pages: u64,
-    pub eligible: u64,
-    pub compacted_aliases: u64,
-    pub retained_unsupported_shape: u64,
-    pub retained_projection_or_dependency: u64,
-    pub no_equivalent_peer: u64,
-    pub invalid_canonical_or_member: u64,
-    pub no_positive_saving: u64,
-    pub retained_representative: u64,
-    pub logical_charge_before: Option<u64>,
-    pub logical_charge_after: Option<u64>,
-    /// Logical `charged_bytes` reclaimed by committed compaction. This is a
-    /// budget-accounting value, never a physical disk-shrink claim.
-    pub committed_reclaim: Option<u64>,
-}
-
 #[derive(Serialize, Deserialize)]
 pub(super) struct Cycle {
     pub id: String,
@@ -80,8 +48,6 @@ pub(super) struct Cycle {
     pub build_dirty: Option<bool>,
     pub configuration: Value,
     pub stats: Value,
-    #[serde(default)]
-    pub transport_compaction: TransportCompactionEvidence,
     pub diagnostics: Vec<Diagnostic>,
     /// None identifies history written before observation accounting existed.
     #[serde(default)]
@@ -127,7 +93,7 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
     for cycle in &mut history.cycles {
         cycle.started_at = utc(&cycle.started_at).unwrap_or_default();
         cycle.completed_at = cycle.completed_at.as_deref().and_then(utc);
-        if !privacy::fixed_label(&cycle.outcome) {
+        if !privacy::cycle_outcome(&cycle.outcome) {
             cycle.outcome = "unknown".into();
         }
         // Versions from stored files are not trusted build identities.
@@ -141,20 +107,23 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
         {
             cycle.build_revision = None;
         }
-        cycle.configuration = privacy::configuration(&cycle.configuration);
+        cycle.configuration = super::configuration::revalidate(&cycle.configuration);
         cycle.stats = privacy::stats(&cycle.stats);
-        let original_groups = cycle.diagnostics.len();
         let original_observations = cycle
             .diagnostics
             .iter()
             .fold(0_u64, |n, d| n.saturating_add(d.observations));
-        cycle.diagnostics.retain(|d| {
-            privacy::contract(&d.kind).is_some()
-                && utc(&d.first_at).is_some()
-                && utc(&d.last_at).is_some()
-        });
+        // A kind no current producer writes, such as one an earlier release
+        // recorded, is dropped here. Its observations count only against this
+        // record's `observations_omitted`, so the omission rotates out with the
+        // record instead of staying in the history-wide `groups_omitted`.
+        cycle.diagnostics.retain(|d| privacy::known_kind(&d.kind));
+        let current_groups = cycle.diagnostics.len();
+        cycle
+            .diagnostics
+            .retain(|d| utc(&d.first_at).is_some() && utc(&d.last_at).is_some());
         history.groups_omitted = history.groups_omitted.saturating_add(
-            u64::try_from(original_groups - cycle.diagnostics.len()).unwrap_or(u64::MAX),
+            u64::try_from(current_groups - cycle.diagnostics.len()).unwrap_or(u64::MAX),
         );
         for d in &mut cycle.diagnostics {
             d.fields = privacy::diagnostic(&d.kind, &d.fields).unwrap_or_default();
@@ -180,22 +149,6 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
             cycle.observations_total = cycle
                 .observations_total
                 .map(|_| shown.saturating_add(omitted));
-        }
-    }
-    let mut aliases = std::collections::HashMap::new();
-    for cycle in &mut history.cycles {
-        for d in &mut cycle.diagnostics {
-            for key in ["item_alias", "scope_alias"] {
-                if let Some(value) = d.fields.get_mut(key) {
-                    let ordinal = aliases.len() + 1;
-                    if let Some(original) = value.as_str() {
-                        let alias = aliases
-                            .entry(original.to_owned())
-                            .or_insert_with(|| format!("alias-{ordinal}"));
-                        *value = Value::String(alias.clone());
-                    }
-                }
-            }
         }
     }
     trim(&mut history);
@@ -267,7 +220,9 @@ static ACTIVE: OnceLock<Recorder> = OnceLock::new();
 
 pub(crate) fn begin(configuration: Value) {
     if let Some(recorder) = ACTIVE.get() {
-        recorder.send(Message::Begin(privacy::configuration(&configuration)));
+        recorder.send(Message::Begin(super::configuration::revalidate(
+            &configuration,
+        )));
     }
 }
 
@@ -380,7 +335,9 @@ pub(crate) fn start(path: PathBuf, configuration: Value) -> Option<(Recorder, Gu
         })
         .ok()?;
     let _ = ACTIVE.set(recorder.clone());
-    recorder.send(Message::Start(privacy::configuration(&configuration)));
+    recorder.send(Message::Start(super::configuration::revalidate(
+        &configuration,
+    )));
     Some((recorder.clone(), Guard { recorder, worker }))
 }
 
@@ -458,7 +415,6 @@ fn begin_record(history: &mut History, configuration: Value, complete_startup: b
         build_dirty: option_env!("KEI_BUILD_DIRTY").and_then(|v| v.parse().ok()),
         configuration,
         stats: Value::Object(Map::new()),
-        transport_compaction: TransportCompactionEvidence::default(),
         diagnostics: Vec::new(),
         observations_total: Some(0),
         observations_shown: Some(0),
@@ -468,29 +424,11 @@ fn begin_record(history: &mut History, configuration: Value, complete_startup: b
 }
 
 // This is a retention policy only: it does not change ownership or checkpoint
-// decisions. Summary and failure observations can displace sampled detail.
+// decisions. Startup summaries and failures can displace sampled detail.
 fn priority(kind: &str, fields: &Map<String, Value>) -> u8 {
-    let phase = fields.get("phase").and_then(Value::as_str);
-    let reason = fields.get("reason").and_then(Value::as_str);
-    if matches!(
-        kind,
-        "support_checkpoint_v1"
-            | "support_delta_bridge_v1"
-            | "support_pass_completion_v1"
-            | "support_token_evidence_v1"
-            | "support_token_equivalence_v1"
-            | "support_missing_reference_v1"
-            | "support_transfer_pass_v1"
-            | "support_startup_v1"
-    ) || (kind == "support_import_v1" && phase == Some("complete"))
-    {
+    if kind == "support_startup_v1" {
         2
-    } else if (kind == "support_import_v1" && matches!(reason, Some("candidate" | "no_match")))
-        || (kind == "support_metadata_v1" && fields.get("verified") != Some(&Value::Bool(false)))
-        || (kind == "support_publication_v1"
-            && reason.is_none()
-            && fields.get("receipt_match") != Some(&Value::Bool(false)))
-    {
+    } else if kind == "support_metadata_v1" && fields.get("verified") != Some(&Value::Bool(false)) {
         0
     } else {
         1
@@ -605,8 +543,9 @@ fn save(path: &Path, history: &mut History) -> std::io::Result<()> {
     result
 }
 
-// Only allowlisted fixed labels and scalar fields are visited. Messages, IDs,
-// paths, tokens, provider strings, responses and arbitrary errors are ignored.
+// Fields are collected for the event's diagnostic kind, then reduced to its
+// contract before anything leaves the layer. Messages, IDs, paths, tokens,
+// provider strings, responses and arbitrary errors never pass that contract.
 #[derive(Default)]
 struct Visitor {
     kind: Option<String>,
@@ -615,13 +554,10 @@ struct Visitor {
 impl Visit for Visitor {
     fn record_str(&mut self, field: &Field, value: &str) {
         if field.name() == "diagnostic" {
-            if privacy::contract(value).is_some() {
+            if privacy::known_kind(value) {
                 self.kind = Some(value.into());
             }
-        } else if privacy::fixed_label(value)
-            || (field.name() == "child_reference_status"
-                && privacy::is_child_reference_status(value))
-        {
+        } else {
             self.fields.insert(field.name().into(), value.into());
         }
     }
@@ -648,20 +584,8 @@ impl Visit for Visitor {
                 // The selected diagnostic contract is applied again on_event.
                 self.fields.extend(fields);
             }
-            return;
         }
-        // Formatting is allowed only for explicitly typed enum/optional scalar
-        // fields. Other debug values can carry arbitrary private data.
-        if matches!(field.name(), "oldest_refreshed_url_observed_age_secs") {
-            let rendered = format!("{value:?}");
-            if let Some(number) = rendered
-                .strip_prefix("Some(")
-                .and_then(|s| s.strip_suffix(')'))
-                .and_then(|s| s.parse::<f64>().ok())
-            {
-                self.record_f64(field, number);
-            }
-        }
+        // Other debug values can carry arbitrary private data.
     }
 }
 impl<S: tracing::Subscriber> Layer<S> for Recorder {

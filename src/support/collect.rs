@@ -5,6 +5,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 const INPUT_BYTES: u64 = 1024 * 1024;
+/// Version 2 removed the diagnostic kinds, stats and settings the sync
+/// engine before v0.30 produced.
+const SCHEMA_VERSION: u32 = 2;
 const OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) fn read_json(path: &Path, limit: u64) -> Option<Value> {
@@ -53,13 +56,7 @@ pub(super) fn export(
     let health = read_json(&directory.join("health.json"), 32 * 1024).map(|v| {
         let mut safe = super::privacy::numbers(
             &v,
-            &[
-                "consecutive_failures",
-                "total_syncs",
-                "total_failures",
-                "unattributed_legacy_assets",
-                "unattributed_legacy_pending",
-            ],
+            &["consecutive_failures", "total_syncs", "total_failures"],
         );
         for key in ["last_sync_at", "last_success_at"] {
             if let Some(timestamp) = v
@@ -93,12 +90,12 @@ pub(super) fn export(
         || history
             .cycles
             .iter()
-            .any(|c| c.observations_total.is_none());
+            .any(|c| c.observations_total.is_none() || c.observations_omitted > Some(0));
     let cycles = history.cycles.len();
     let bundle = json!({
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "generated_at": chrono::Utc::now().to_rfc3339(),
-        "privacy_contract": "allowlist_v1",
+        "privacy_contract": "allowlist_v2",
         "summary": {"retained_records": cycles, "partial": partial,
             "collection": "offline_read_only", "automatic_upload": false},
         "build": {
@@ -127,9 +124,9 @@ pub(super) fn export(
             "Docker digest is unavailable; provide your image digest separately if needed.",
             "Novel provider fields and historical account participation are unavailable. A maintainer may request a controlled private reproduction.",
             "No media scan, checksum calculation, metadata read or filesystem write probe was performed. Real-platform media verification is case-specific.",
-            "Item and scope aliases correlate only within a bounded process lifetime; restart aliases differ. SQL publication observations before commit do not prove durable finalization.",
-            "Fields absent from a typed diagnostic were not recorded. Null selection comparability means unavailable, not comparable.",
-            "Grouped observations may overlap. Diagnostic request counts, inventory counts and selected-pass totals must not be summed as unique assets.",
+            "Fields absent from a typed diagnostic were not recorded.",
+            "Diagnostic kinds an earlier release recorded and this release no longer writes are omitted from retained records and counted in that record's observations_omitted.",
+            "Grouped observations may overlap. Observation counts are not unique asset counts.",
         ],
         "next_actions": next_actions(&history),
     });
@@ -164,30 +161,14 @@ fn next_actions(history: &history::History) -> Vec<&'static str> {
     if history.cycles.iter().any(|c| c.completed_at.is_none()) {
         actions.push("For unfinished operations, compare recorded startup/shutdown and task errors with the host supervisor or OOM history.");
     }
-    if history
-        .cycles
-        .iter()
-        .flat_map(|c| &c.diagnostics)
-        .any(|d| d.kind == "exact_lookup_rejection_v1")
+    if history.queue_dropped > 0
+        || history.groups_omitted > 0
+        || history.cycles_evicted > 0
+        || history
+            .cycles
+            .iter()
+            .any(|c| c.observations_omitted > Some(0))
     {
-        actions.push("Inspect exact lookup target, stage, owner category and scope reason. These retained requests may overlap; scope rejection does not authorize choosing an owner.");
-    }
-    if history
-        .cycles
-        .iter()
-        .any(|c| c.stats.get("sync_token_blocked").and_then(Value::as_bool) == Some(true))
-    {
-        actions.push("Use the checkpoint reason, pass completion and receiver observations to distinguish intentional bounds, provider token conflict, identity debt and state-write failure.");
-    }
-    if history
-        .cycles
-        .iter()
-        .flat_map(|cycle| &cycle.diagnostics)
-        .any(|diagnostic| diagnostic.kind == "recovery_decision_v1")
-    {
-        actions.push("Recovery decisions apply only to their recorded evidence and scope. Partial work is not a complete backup; local acceptance is not provider authority. Preserve unresolved obligations and historical files. Unsupported means this recovery path cannot proceed with the available proof, not permission to reset state or request another diagnostic run.");
-    }
-    if history.queue_dropped > 0 || history.groups_omitted > 0 || history.cycles_evicted > 0 {
         actions.push("Evidence was bounded or omitted. Treat retained records as a sample and tell the maintainer which operation/time window you are investigating.");
     }
     actions

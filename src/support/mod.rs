@@ -4,9 +4,9 @@
     reason = "support-export prints its local result and review instructions"
 )]
 mod collect;
+mod configuration;
 pub(crate) mod history;
 mod privacy;
-pub(crate) mod token_equivalence;
 
 pub(crate) use history::{begin, complete, observe};
 
@@ -37,183 +37,14 @@ pub(crate) fn initialize(
     ))
 }
 
+/// The settings a sync cycle runs with, for its support history record.
 pub(crate) fn runtime_configuration(config: &crate::config::Config) -> Value {
-    let mut value =
-        serde_json::to_value(crate::report::RunOptions::from_config(config)).unwrap_or(Value::Null);
-    if let Some(map) = value.as_object_mut() {
-        map.insert(
-            "file_match_policy".into(),
-            json!(match config.photos.file_match_policy {
-                crate::types::FileMatchPolicy::NameSizeDedupWithSuffix =>
-                    "name-size-dedup-with-suffix",
-                crate::types::FileMatchPolicy::NameId7 => "name-id7",
-            }),
-        );
-        map.insert(
-            "raw_policy".into(),
-            json!(match config.photos.raw_policy {
-                crate::types::RawPolicy::AsIs => "as-is",
-                crate::types::RawPolicy::PreferRaw => "prefer-raw",
-                crate::types::RawPolicy::PreferJpeg => "prefer-jpeg",
-            }),
-        );
-        map.insert(
-            "live_photo_mode".into(),
-            json!(match config.photos.live_photo_mode {
-                crate::types::LivePhotoMode::Both => "both",
-                crate::types::LivePhotoMode::ImageOnly => "image-only",
-                crate::types::LivePhotoMode::VideoOnly => "video-only",
-                crate::types::LivePhotoMode::Skip => "skip",
-            }),
-        );
-        map.insert("filename_exclusions".into(), json!(0));
-        map.insert("watch_interval_secs".into(), json!(config.watch.interval));
-        map.insert(
-            "per_transfer".into(),
-            json!(crate::retry::RetryConfig::default().max_retries),
-        );
-        map.insert("per_asset".into(), json!(0));
-        map.insert("legacy_preservation_allow_hardlinks".into(), json!(false));
-        map.insert(
-            "keep_unicode_in_filenames".into(),
-            json!(config.photos.keep_unicode_in_filenames),
-        );
-        map.insert(
-            "date_filter_present".into(),
-            json!(
-                config.filters.skip_created_before.is_some()
-                    || config.filters.skip_created_after.is_some()
-            ),
-        );
-        map.insert("recent_limit_present".into(), json!(false));
-        map.insert(
-            "report_configured".into(),
-            json!(config.report.json.is_some()),
-        );
-        map.insert("strict".into(), json!(false));
-        map.insert("xmp_feature".into(), json!(cfg!(feature = "xmp")));
-        use crate::selection::{AlbumSelector, SmartFolderSelector};
-        let (mode, included, excluded) = match &config.filters.selection.albums {
-            AlbumSelector::None => ("none", 0, 0),
-            AlbumSelector::All { excluded } => ("all", 0, excluded.len()),
-            AlbumSelector::Named { included, excluded } => {
-                ("named", included.len(), excluded.len())
-            }
-        };
-        map.insert("album_mode".into(), json!(mode));
-        map.insert("album_selectors".into(), json!(included));
-        map.insert("album_exclusions".into(), json!(excluded));
-        let (mode, included, excluded, sensitive) = match &config.filters.selection.smart_folders {
-            SmartFolderSelector::None => ("none", 0, 0, false),
-            SmartFolderSelector::All {
-                excluded,
-                include_sensitive,
-            } => ("all", 0, excluded.len(), *include_sensitive),
-            SmartFolderSelector::Named { included, excluded } => {
-                ("named", included.len(), excluded.len(), false)
-            }
-        };
-        map.insert("smart_folder_mode".into(), json!(mode));
-        map.insert("smart_folder_selectors".into(), json!(included));
-        map.insert("smart_folder_exclusions".into(), json!(excluded));
-        map.insert("sensitive_folders".into(), json!(sensitive));
-        map.insert(
-            "library_selectors".into(),
-            json!(config.filters.selection.libraries.named.len()),
-        );
-        map.insert(
-            "library_exclusions".into(),
-            json!(config.filters.selection.libraries.excluded.len()),
-        );
-        map.insert(
-            "primary_library".into(),
-            json!(config.filters.selection.libraries.primary),
-        );
-        map.insert(
-            "shared_libraries".into(),
-            json!(config.filters.selection.libraries.shared_all),
-        );
-        map.insert("unfiled".into(), json!(config.filters.selection.unfiled));
-    }
-    privacy::configuration(&value)
+    configuration::Shape::from_config(config).to_value()
 }
 
+/// The config file's settings, for the startup record and the export.
 fn configuration(toml: Option<&crate::config::TomlConfig>, explicit: bool) -> Value {
-    let metadata = toml.and_then(|t| t.metadata.as_ref());
-    // The file's own version; without a file, the defaults are version 2.
-    let config_version = toml.map_or(Some(2), |t| t.config_version);
-    // A config the resolver refuses reports no metadata output.
-    let resolved = crate::config::resolve_metadata(metadata).unwrap_or_default();
-    let switches = resolved.switches();
-    let filters = toml.and_then(|t| t.filters.as_ref());
-    let download = toml.and_then(|t| t.download.as_ref());
-    let auth = toml.and_then(|t| t.auth.as_ref());
-    let watch = toml.and_then(|t| t.watch.as_ref());
-    let mut value = json!({
-        "config_explicit": explicit,
-        "data_dir_from_environment": std::env::var_os("KEI_DATA_DIR").is_some(),
-        "username_from_environment": std::env::var_os("ICLOUD_USERNAME").is_some(),
-        "data_dir_configured": toml.is_some_and(|t| t.data_dir.is_some()),
-        "password_command_configured": auth.is_some_and(|a| a.password_command.is_some()),
-        "password_file_configured": auth.is_some_and(|a| a.password_file.is_some()),
-        "album_selectors": filters.and_then(|f| f.albums.as_ref()).map_or(0, Vec::len),
-        "smart_folder_selectors": filters.and_then(|f| f.smart_folders.as_ref()).map_or(0, Vec::len),
-        "library_selectors": filters.and_then(|f| f.libraries.as_ref()).map_or(0, Vec::len),
-        "filename_exclusions": 0,
-        "resolution": "original",
-        "live_resolution": "original",
-        "edited": true,
-        "alternative": true,
-        "force_resolution": true,
-        "raw_policy": "as-is",
-        "live_photo_mode": crate::config::MediaExclusion::live_mode(
-            filters.and_then(|f| f.exclude.as_deref()).unwrap_or_default()
-        ),
-        "unfiled": filters.and_then(|f| f.unfiled).unwrap_or(true),
-        "date_filter_present": filters.is_some_and(|f| f.skip_created_before.is_some() || f.skip_created_after.is_some()),
-        "recent_limit_present": false,
-        "threads": download.and_then(|d| d.threads).unwrap_or(3),
-        "legacy_preservation_allow_hardlinks": false,
-        "watch_interval_secs": watch.and_then(|w| w.interval),
-        "reconcile_every_n_cycles": null,
-        "report_configured": toml.and_then(|t| t.report.as_ref()).is_some_and(|r| r.json.is_some()),
-        "notification_configured": toml.and_then(|t| t.notifications.as_ref()).is_some_and(|n| n.script.is_some()),
-        "server_configured": toml.is_some_and(|t| t.server.is_some()),
-        "folder_template_custom": download.is_some_and(|d| d.folder_structure.is_some()),
-        "album_template_custom": download.is_some_and(|d| d.folder_structure_albums.is_some()),
-        "smart_template_custom": download.is_some_and(|d| d.folder_structure_smart_folders.is_some()),
-        "xmp_feature": cfg!(feature = "xmp"),
-        "config_version": config_version,
-        "metadata_embed_fields": resolved.embed.bits(),
-        "metadata_sidecar_fields": resolved.sidecar.bits(),
-        "set_exif_datetime": switches.set_exif_datetime,
-        "set_exif_orientation": switches.set_exif_orientation,
-        "set_exif_rating": switches.set_exif_rating,
-        "set_exif_gps": switches.set_exif_gps,
-        "set_exif_description": switches.set_exif_description,
-    });
-    #[cfg(feature = "xmp")]
-    if let Some(map) = value.as_object_mut() {
-        for (key, enabled) in [
-            ("embed_xmp", switches.embed_xmp),
-            ("xmp_sidecar", switches.xmp_sidecar),
-            ("include_albums", switches.include_albums),
-            ("include_people", switches.include_people),
-        ] {
-            map.insert(key.into(), json!(enabled));
-        }
-    }
-    // Input enums are already parsed into typed values, but the wire contract
-    // remains an explicit projection rather than serializing the TOML object.
-    if let Some(photos) = toml.and_then(|t| t.photos.as_ref())
-        && let Ok(v) = serde_json::to_value(photos)
-        && let (Some(dst), Some(src)) = (value.as_object_mut(), v.as_object())
-    {
-        for (k, v) in src {
-            dst.insert(k.clone(), v.clone());
-        }
-    }
-    privacy::configuration(&value)
+    configuration::Shape::from_file(toml, explicit).to_value()
 }
 
 pub(crate) async fn export(
