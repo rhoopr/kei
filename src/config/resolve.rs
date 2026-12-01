@@ -62,7 +62,7 @@ pub(crate) struct SyncConfigOverrides {
 ///
 /// Returns the parsed [`crate::selection::LibrarySelector`]; the matching
 /// against live CloudKit zones happens in
-/// `commands::service::resolve_libraries`.
+/// `sync_loop::resolve_libraries`.
 pub(crate) fn resolve_library_selector(
     cli_libraries: Vec<String>,
     toml_filters: Option<&TomlFilters>,

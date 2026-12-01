@@ -1,13 +1,22 @@
-//! Session authentication, 2FA recovery, and idle lock handoffs.
+//! Session authentication and recovery.
+//!
+//! Startup sign-in, the one re-authentication path taken whenever iCloud
+//! refuses the session (at startup, mid-cycle, and after watch-mode idle),
+//! 2FA waits, and idle lock handoffs. Whether an error means "iCloud refused
+//! the session" is decided by [`is_session_error`] alone.
 
-use crate::commands::{
-    MAX_REAUTH_ATTEMPTS, attempt_reauth, init_photos_service, resolve_libraries, wait_and_retry_2fa,
-};
+use super::photos::{init_photos_service, resolve_libraries};
+use super::two_factor::wait_and_retry_2fa;
+use crate::icloud::photos::session::is_session_error;
 use crate::notifications::Notifier;
 use crate::{auth, config, notifications};
 
+/// Maximum number of re-authentication attempts before giving up.
+pub(crate) const MAX_REAUTH_ATTEMPTS: u32 = 3;
+
+/// Auth outcomes that change what session recovery does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SyncAuthErrorClass {
+pub(super) enum AuthErrorClass {
     TwoFactorRequired,
     LockContention,
     SessionReset,
@@ -15,25 +24,24 @@ enum SyncAuthErrorClass {
     Other,
 }
 
-/// Classify auth errors at the sync-loop orchestration boundary.
+/// Classify an auth error at the session-recovery boundary.
 ///
-/// The sync loop uses these classes for distinct behaviors: initial-auth 2FA
-/// wait, mid-cycle reauth 2FA wait vs one-shot return, and lock-reacquire
-/// shutdown messaging. Callers still return the original `anyhow::Error`.
-fn classify_sync_auth_error(err: &anyhow::Error) -> SyncAuthErrorClass {
+/// Callers still return the original `anyhow::Error`; this only picks the
+/// branch: wait for 2FA, retry on lock contention, or stop.
+pub(super) fn classify_auth_error(err: &anyhow::Error) -> AuthErrorClass {
     let Some(auth_err) = err.downcast_ref::<auth::error::AuthError>() else {
-        return SyncAuthErrorClass::Other;
+        return AuthErrorClass::Other;
     };
     if auth_err.is_two_factor_required() {
-        SyncAuthErrorClass::TwoFactorRequired
+        AuthErrorClass::TwoFactorRequired
     } else if auth_err.is_lock_contention() {
-        SyncAuthErrorClass::LockContention
+        AuthErrorClass::LockContention
     } else if auth_err.is_account_identity_changed() {
-        SyncAuthErrorClass::AccountChanged
+        AuthErrorClass::AccountChanged
     } else if auth_err.is_session_reset() {
-        SyncAuthErrorClass::SessionReset
+        AuthErrorClass::SessionReset
     } else {
-        SyncAuthErrorClass::Other
+        AuthErrorClass::Other
     }
 }
 
@@ -49,26 +57,11 @@ fn notify_two_factor_required(config: &config::Config, notifier: &Notifier) {
     );
 }
 
-/// Classify whether an error from `init_photos_service` or
-/// `resolve_libraries` indicates a stale session / routing state that
-/// an SRP re-auth would fix.
+/// Whether startup should sign in again after an error from
+/// `init_photos_service` or `resolve_libraries`.
 ///
-/// Returns `true` for `ICloudError::SessionExpired` (CloudKit 401/403)
-/// and `ICloudError::MisdirectedRequest` (persistent 421 after pool
-/// reset) — the two classes that invalidate the cached session and
-/// trigger the reauth retry branch. Extracted as a free function so
-/// the classification is independently testable without spinning up
-/// a full sync cycle.
-fn is_session_error(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<crate::icloud::error::ICloudError>()
-        .is_some_and(crate::icloud::error::ICloudError::is_session_error)
-}
-
-/// Whether a CloudKit init/query error should trigger an SRP re-auth retry.
-///
-/// Returns `true` only on the first session-error encounter. A second
-/// session-error bails cleanly instead of looping under Docker's restart
-/// policy.
+/// Returns `true` only on the first session error. A second one bails
+/// cleanly instead of looping under Docker's restart policy.
 fn should_retry_session_init(err: &anyhow::Error, already_retried: bool) -> bool {
     !already_retried && is_session_error(err)
 }
@@ -88,87 +81,67 @@ fn take_scoped_pending_auth(
     Ok(result)
 }
 
-/// Re-authenticate after a session-error signature from CloudKit.
+/// Sign in again after iCloud refused the session.
 ///
-/// Drops any live session + service (releasing the file lock), removes only the
-/// validation cache, then retries normal authentication so `/accountLogin` can
-/// consume persisted session state. If that cannot recover, falls back to the
-/// older forced-SRP path by stripping routing state. 2FA-required errors get one
-/// final persisted-session retry, then notify and wait for
-/// `kei login submit-code`.
-async fn reauth_after_session_error(
+/// This is the only re-authentication path. Startup calls it from
+/// [`initialize_libraries`]; mid-cycle and idle recovery call it through
+/// [`reauthenticate_in_place`]. The caller has released the session lock and
+/// passes the generation it released, so a session another process reset in
+/// the meantime is refused rather than overwritten.
+///
+/// 1. Remove only the validation cache, so Apple checks the saved session.
+/// 2. Authenticate with the saved session (`/validate`, then `/accountLogin`).
+/// 3. If that fails for a reason other than 2FA, a reset or changed session,
+///    or lock contention, strip the session's routing state and authenticate
+///    again, which runs SRP.
+///
+/// When either attempt needs 2FA, the saved session is retried once, because
+/// the failed attempt may have written trusted state. Then the user is
+/// notified; watch mode waits for `kei login submit-code`, and a one-shot run
+/// returns the error.
+async fn reauthenticate(
     config: &config::Config,
     password_provider: &crate::password::PasswordProvider,
     notifier: &Notifier,
-    live: Option<(auth::SharedSession, crate::icloud::photos::PhotosService)>,
-    released_generation: Option<auth::session::SessionGeneration>,
-    is_watch_mode: bool,
     input_mode: crate::InputMode,
+    expected_generation: Option<auth::session::SessionGeneration>,
 ) -> anyhow::Result<auth::AuthResult> {
     anyhow::ensure!(
         !config.runtime.dry_run,
         "Preview authentication expired; refresh authentication before retrying the preview"
     );
-    let expected_generation = if let Some((ss, ps)) = live {
-        let session = ss.read().await;
-        let generation = session.generation();
-        session.release_lock()?;
-        drop(session);
-        drop(ps);
-        drop(ss);
-        Some(generation)
-    } else {
-        released_generation
-    };
-
     clear_validation_cache_for_reauth(
         &config.auth.cookie_directory,
         &config.auth.username,
         config.auth.domain.as_str(),
     )
     .await;
-    match authenticate_sync_session(config, password_provider, input_mode, expected_generation)
-        .await
-    {
-        Ok(result) => return Ok(result),
-        Err(e)
-            if matches!(
-                classify_sync_auth_error(&e),
-                SyncAuthErrorClass::SessionReset | SyncAuthErrorClass::LockContention
-            ) =>
+    let error =
+        match authenticate_sync_session(config, password_provider, input_mode, expected_generation)
+            .await
         {
-            return Err(e);
-        }
-        Err(e) if classify_sync_auth_error(&e) == SyncAuthErrorClass::TwoFactorRequired => {
-            let expected_generation = auth::two_factor_generation(&e).or(expected_generation);
-            if let Some(result) = retry_persisted_session_after_two_factor(
-                config,
-                password_provider,
-                input_mode,
-                expected_generation,
-            )
-            .await?
-            {
-                return Ok(result);
-            }
-            if !super::should_wait_for_2fa(is_watch_mode, &e) {
-                return Err(e);
-            }
-            return notify_and_wait_for_2fa(
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+    match classify_auth_error(&error) {
+        AuthErrorClass::TwoFactorRequired => {
+            return after_two_factor_required(
                 config,
                 password_provider,
                 notifier,
                 input_mode,
                 expected_generation,
+                error,
             )
             .await;
         }
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "Persisted-session authentication did not recover; forcing SRP re-authentication"
-            );
-        }
+        AuthErrorClass::SessionReset
+        | AuthErrorClass::LockContention
+        | AuthErrorClass::AccountChanged => return Err(error),
+        AuthErrorClass::Other => tracing::warn!(
+            %error,
+            "Persisted-session authentication did not recover; forcing SRP re-authentication"
+        ),
     }
 
     auth::strip_session_routing_state(
@@ -182,52 +155,80 @@ async fn reauth_after_session_error(
     match authenticate_sync_session(config, password_provider, input_mode, expected_generation)
         .await
     {
-        Ok(result) => Ok(result),
-        Err(e) if classify_sync_auth_error(&e) == SyncAuthErrorClass::SessionReset => Err(e),
-        Err(e) if classify_sync_auth_error(&e) == SyncAuthErrorClass::TwoFactorRequired => {
-            let expected_generation = auth::two_factor_generation(&e).or(expected_generation);
-            if let Some(result) = retry_persisted_session_after_two_factor(
-                config,
-                password_provider,
-                input_mode,
-                expected_generation,
-            )
-            .await?
-            {
-                return Ok(result);
-            }
-            if !super::should_wait_for_2fa(is_watch_mode, &e) {
-                return Err(e);
-            }
-            notify_and_wait_for_2fa(
+        Err(error) if classify_auth_error(&error) == AuthErrorClass::TwoFactorRequired => {
+            after_two_factor_required(
                 config,
                 password_provider,
                 notifier,
                 input_mode,
                 expected_generation,
+                error,
             )
             .await
         }
-        Err(e) => Err(e),
+        result => result,
     }
 }
 
-/// A provider rejection invalidates the cached validation, not durable sync state.
-async fn prepare_mid_cycle_reauth(
+async fn after_two_factor_required(
+    config: &config::Config,
+    password_provider: &crate::password::PasswordProvider,
+    notifier: &Notifier,
+    input_mode: crate::InputMode,
+    expected_generation: Option<auth::session::SessionGeneration>,
+    error: anyhow::Error,
+) -> anyhow::Result<auth::AuthResult> {
+    let generation = auth::two_factor_generation(&error).or(expected_generation);
+    if let Some(result) =
+        retry_persisted_session_after_two_factor(config, password_provider, input_mode, generation)
+            .await?
+    {
+        return Ok(result);
+    }
+    if !should_wait_for_2fa(config.watch.interval.is_some(), &error) {
+        notify_two_factor_required(config, notifier);
+        return Err(error);
+    }
+    notify_and_wait_for_2fa(config, password_provider, notifier, input_mode, generation).await
+}
+
+/// Re-authenticate while the cycle's Photos service and libraries keep using
+/// `shared_session`. The lock is released for the sign-in, and the
+/// authenticated session replaces the old one in place, so everything holding
+/// the shared session uses the new one.
+async fn reauthenticate_in_place(
     shared_session: &auth::SharedSession,
     config: &config::Config,
+    password_provider: &crate::password::PasswordProvider,
+    notifier: &Notifier,
+    input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !config.runtime.dry_run,
-        "Preview authentication expired; refresh authentication before retrying the preview"
-    );
-    clear_validation_cache_for_reauth(
-        &config.auth.cookie_directory,
-        &config.auth.username,
-        config.auth.domain.as_str(),
+    let generation = {
+        let session = shared_session.read().await;
+        let generation = session.generation();
+        session.release_lock()?;
+        generation
+    };
+    let replacement = reauthenticate(
+        config,
+        password_provider,
+        notifier,
+        input_mode,
+        Some(generation),
     )
-    .await;
-    shared_session.write().await.reset_http_clients()?;
+    .await?;
+    let mut session = shared_session.write().await;
+    replace_authenticated_session(&mut session, replacement)
+}
+
+fn replace_authenticated_session(
+    current: &mut auth::session::Session,
+    mut replacement: auth::AuthResult,
+) -> anyhow::Result<()> {
+    replacement
+        .session
+        .bind_principal(&replacement.data, current.principal())?;
+    *current = replacement.session;
     Ok(())
 }
 
@@ -295,7 +296,7 @@ async fn retry_persisted_session_after_two_factor(
         .await
     {
         Ok(result) => Ok(Some(result)),
-        Err(e) if classify_sync_auth_error(&e) == SyncAuthErrorClass::SessionReset => Err(e),
+        Err(e) if classify_auth_error(&e) == AuthErrorClass::SessionReset => Err(e),
         Err(e) => {
             tracing::debug!(
                 error = %e,
@@ -323,8 +324,8 @@ async fn notify_and_wait_for_2fa(
     .await
 }
 
-/// Decide whether the reauth path inside the sync loop should block on a
-/// 2FA prompt or surface the error to the caller.
+/// Decide whether session recovery should block on a 2FA prompt or surface
+/// the error to the caller.
 ///
 /// In **watch mode** a 2FA-required error is recoverable: the loop notifies
 /// the user, parks `wait_and_retry_2fa`, and resumes once a code arrives.
@@ -333,33 +334,80 @@ async fn notify_and_wait_for_2fa(
 /// a cron, the systemd unit's first start) needs the error so it can exit
 /// non-zero and the operator can run `kei login get-code`.
 ///
-/// The initial-auth, provider-session recovery, and mid-cycle reauth paths all
-/// use this predicate. Keeping the wait decision in the sync owner prevents a
-/// foreground error from being reclassified globally as service success.
-pub(crate) fn should_wait_for_2fa(is_watch_mode: bool, err: &anyhow::Error) -> bool {
-    is_watch_mode && classify_sync_auth_error(err) == SyncAuthErrorClass::TwoFactorRequired
+/// The initial-auth and re-authentication paths both use this predicate.
+/// Keeping the wait decision in the sync owner prevents a foreground error
+/// from being reclassified globally as service success.
+fn should_wait_for_2fa(is_watch_mode: bool, err: &anyhow::Error) -> bool {
+    is_watch_mode && classify_auth_error(err) == AuthErrorClass::TwoFactorRequired
+}
+
+/// Retry an auth operation on lock contention, with a brief wait.
+///
+/// Short-lived commands like `login get-code` and `login submit-code` may
+/// collide with a `sync` process that is mid-auth (SRP takes a few seconds).
+/// Instead of failing immediately, wait for the lock to be released.
+pub(crate) async fn retry_on_lock_contention<T, F, Fut>(auth_fn: F) -> anyhow::Result<T>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    const MAX_ATTEMPTS: u32 = 6;
+    const DELAY_SECS: u64 = 3;
+
+    let mut attempt = 1;
+    loop {
+        match (auth_fn)().await {
+            Err(e)
+                if attempt < MAX_ATTEMPTS
+                    && classify_auth_error(&e) == AuthErrorClass::LockContention =>
+            {
+                tracing::warn!(
+                    attempt,
+                    max_attempts = MAX_ATTEMPTS,
+                    "Another kei process is holding the session lock, retrying..."
+                );
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(DELAY_SECS)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Re-acquire the lock after idle sleep, then re-validate the session.
+///
+/// A session that no longer validates goes through [`reauthenticate`], the
+/// same path as startup and mid-cycle recovery. A failure other than a
+/// changed account leaves recovery to the cycle, which retries mid-sync.
 pub(crate) async fn reacquire_session(
     shared_session: &auth::SharedSession,
     config: &config::Config,
     password_provider: &crate::password::PasswordProvider,
+    notifier: &Notifier,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
     reacquire_session_lock_after_idle(shared_session).await?;
 
-    if let Err(e) = attempt_reauth(
-        shared_session,
-        &config.auth.cookie_directory,
-        &config.auth.username,
-        config.auth.domain.as_str(),
-        password_provider,
-        input_mode,
-    )
-    .await
-    {
-        if classify_sync_auth_error(&e) == SyncAuthErrorClass::AccountChanged {
+    let result = match revalidate_after_idle(shared_session, config).await {
+        Ok(true) => {
+            tracing::debug!("Session still valid after re-validation");
+            return Ok(());
+        }
+        Ok(false) => {
+            tracing::info!("Session invalid after idle, re-authenticating");
+            reauthenticate_in_place(
+                shared_session,
+                config,
+                password_provider,
+                notifier,
+                input_mode,
+            )
+            .await
+        }
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        if classify_auth_error(&e) == AuthErrorClass::AccountChanged {
             return Err(e);
         }
         tracing::warn!(error = %e, "Pre-cycle reauth failed, will retry mid-sync");
@@ -367,6 +415,21 @@ pub(crate) async fn reacquire_session(
     }
 
     Ok(())
+}
+
+/// Validate the session after idle. A write lock is held because validation
+/// refreshes session state; the timeout stops a hung request from holding it.
+async fn revalidate_after_idle(
+    shared_session: &auth::SharedSession,
+    config: &config::Config,
+) -> anyhow::Result<bool> {
+    let mut session = shared_session.write().await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        auth::validate_session(&mut session, config.auth.domain.as_str()),
+    )
+    .await
+    .map_err(|_e| anyhow::anyhow!("Session validation timed out after 30s"))?
 }
 
 async fn reacquire_session_lock_after_idle(
@@ -377,7 +440,7 @@ async fn reacquire_session_lock_after_idle(
         return Ok(());
     };
 
-    if classify_sync_auth_error(&e) == SyncAuthErrorClass::LockContention {
+    if classify_auth_error(&e) == AuthErrorClass::LockContention {
         tracing::error!(
             error = %e,
             "Another kei process acquired the session lock while watch mode slept; stopping before the next sync cycle"
@@ -400,24 +463,12 @@ pub(super) async fn authenticate_initial_session(
     notifier: &Notifier,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<auth::AuthResult> {
-    authenticate_before_discovery(config, password_provider, notifier, input_mode, None).await
-}
-
-async fn authenticate_before_discovery(
-    config: &config::Config,
-    password_provider: &crate::password::PasswordProvider,
-    notifier: &Notifier,
-    input_mode: crate::InputMode,
-    expected_generation: Option<auth::session::SessionGeneration>,
-) -> anyhow::Result<auth::AuthResult> {
-    match authenticate_sync_session(config, password_provider, input_mode, expected_generation)
-        .await
-    {
+    match authenticate_sync_session(config, password_provider, input_mode, None).await {
         Err(error)
             if !config.runtime.dry_run
-                && super::should_wait_for_2fa(config.watch.interval.is_some(), &error) =>
+                && should_wait_for_2fa(config.watch.interval.is_some(), &error) =>
         {
-            let generation = auth::two_factor_generation(&error).or(expected_generation);
+            let generation = auth::two_factor_generation(&error);
             notify_and_wait_for_2fa(config, password_provider, notifier, input_mode, generation)
                 .await
         }
@@ -439,10 +490,8 @@ pub(super) async fn initialize_libraries(
     Vec<crate::icloud::photos::PhotoLibrary>,
 )> {
     let is_watch_mode = config.watch.interval.is_some();
-    // CloudKit session/routing recovery: if init or the first CloudKit query
-    // surfaces a session-error signature (401 stale session, or 421 persisting
-    // after a pool reset), first retry the normal persisted-session auth path
-    // before falling back to forced SRP. A second CloudKit failure bails cleanly
+    // If init or discovery finds that iCloud refused the session, sign in
+    // again once through `reauthenticate`. A second refusal bails cleanly
     // instead of looping under Docker's restart policy.
     auth_result
         .session
@@ -459,11 +508,11 @@ pub(super) async fn initialize_libraries(
             systemd.notify_status("Discovering iCloud Photos libraries");
         }
         let this_auth = take_scoped_pending_auth(&mut pending_auth, expected_principal.as_deref())?;
-        let released_generation = this_auth.session.generation();
+        let mut released_generation = this_auth.session.generation();
         let init_result =
             init_photos_service(this_auth, api_retry_config, config.ui.personality_mode).await;
-        let (error, live) = match init_result {
-            Err(error) => (error, None),
+        let error = match init_result {
+            Err(error) => error,
             Ok((ss, mut ps)) => {
                 let discovery = async {
                     let selected =
@@ -480,35 +529,39 @@ pub(super) async fn initialize_libraries(
                         ps.retain_discovery_indexing(&discovery_indexing, &libraries);
                         return Ok((ss, ps, libraries));
                     }
-                    Err(error) => (error, Some((ss, ps))),
+                    Err(error) => {
+                        // Release the live session so recovery can take the lock.
+                        let session = ss.read().await;
+                        released_generation = session.generation();
+                        session.release_lock()?;
+                        error
+                    }
                 }
             }
         };
-        if should_retry_session_init(&error, retried_after_session_error) {
-            tracing::warn!(
-                %error,
-                "CloudKit returned stale-session signature; retrying persisted-session authentication"
-            );
-            retried_after_session_error = true;
-            pending_auth = Some(
-                reauth_after_session_error(
-                    config,
-                    password_provider,
-                    notifier,
-                    live,
-                    Some(released_generation),
-                    is_watch_mode,
-                    input_mode,
-                )
-                .await?,
-            );
-        } else {
+        if !should_retry_session_init(&error, retried_after_session_error) {
             return Err(error);
         }
+        tracing::warn!(
+            %error,
+            "iCloud refused the session during startup; re-authenticating"
+        );
+        retried_after_session_error = true;
+        pending_auth = Some(
+            reauthenticate(
+                config,
+                password_provider,
+                notifier,
+                input_mode,
+                Some(released_generation),
+            )
+            .await?,
+        );
     }
 }
 
-/// Recover an expired cycle without charging user-action 2FA waits as failures.
+/// Recover a cycle that iCloud refused, through the same [`reauthenticate`]
+/// path as startup. The caller repeats the cycle from the saved positions.
 pub(crate) async fn recover_expired_cycle(
     shared_session: &auth::SharedSession,
     config: &config::Config,
@@ -517,7 +570,6 @@ pub(crate) async fn recover_expired_cycle(
     reauth_attempts: &mut u32,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
-    let is_watch_mode = config.watch.interval.is_some();
     *reauth_attempts += 1;
     if *reauth_attempts >= MAX_REAUTH_ATTEMPTS {
         anyhow::bail!(
@@ -530,51 +582,16 @@ pub(crate) async fn recover_expired_cycle(
         max_attempts = MAX_REAUTH_ATTEMPTS,
         "Session expired, attempting re-auth"
     );
-    prepare_mid_cycle_reauth(shared_session, config).await?;
-    match attempt_reauth(
+    if let Err(e) = reauthenticate_in_place(
         shared_session,
-        &config.auth.cookie_directory,
-        &config.auth.username,
-        config.auth.domain.as_str(),
+        config,
         password_provider,
+        notifier,
         input_mode,
     )
     .await
     {
-        Ok(()) => {
-            tracing::info!("Re-auth successful, resuming download...");
-            Ok(()) // The caller restarts the entire cycle.
-        }
-        Err(e) if classify_sync_auth_error(&e) == SyncAuthErrorClass::TwoFactorRequired => {
-            // 2FA is user action, not a failed attempt -- don't
-            // burn reauth_attempts so false wakeups from get-code
-            // can't exhaust the limit.
-            *reauth_attempts -= 1;
-
-            notify_two_factor_required(config, notifier);
-            if !super::should_wait_for_2fa(is_watch_mode, &e) {
-                return Err(e);
-            }
-
-            wait_and_retry_2fa(
-                &config.auth.cookie_directory,
-                &config.auth.username,
-                || {
-                    attempt_reauth(
-                        shared_session,
-                        &config.auth.cookie_directory,
-                        &config.auth.username,
-                        config.auth.domain.as_str(),
-                        password_provider,
-                        input_mode,
-                    )
-                },
-                config.auth.domain.as_str(),
-            )
-            .await?;
-            Ok(())
-        }
-        Err(e) => {
+        if classify_auth_error(&e) != AuthErrorClass::TwoFactorRequired {
             notifier.notify(
                 notifications::Event::SessionExpired,
                 &format!("Re-authentication failed: {e}"),
@@ -582,20 +599,21 @@ pub(crate) async fn recover_expired_cycle(
                 None,
                 None,
             );
-            Err(e)
         }
+        return Err(e);
     }
+    tracing::info!("Re-auth successful, repeating the cycle from the saved positions");
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::auth;
     use crate::sync_loop::session::{
-        SyncAuthErrorClass, classify_sync_auth_error, clear_validation_cache_for_reauth,
-        is_session_error, prepare_mid_cycle_reauth, reacquire_session_lock_after_idle,
-        should_retry_session_init, take_pending_auth,
+        AuthErrorClass, classify_auth_error, clear_validation_cache_for_reauth,
+        reacquire_session_lock_after_idle, should_retry_session_init, take_pending_auth,
     };
-    use crate::sync_loop::should_wait_for_2fa;
+    use crate::sync_loop::session::should_wait_for_2fa;
 
     async fn make_shared_session_for_run_cycle() -> (tempfile::TempDir, auth::SharedSession) {
         let dir = tempfile::tempdir().expect("session tempdir");
@@ -679,9 +697,14 @@ mod tests {
         let cache = auth::validation_cache_file_path(directory.path(), username, "com");
         for dsid in ["synthetic-principal-a", "synthetic-principal-b", ""] {
             std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":chrono::Utc::now().timestamp(),"account_data":{"dsInfo":{"dsid":dsid}}})).unwrap()).unwrap();
-            let result =
-                super::reacquire_session(&shared, &config, &provider, crate::InputMode::NoInput)
-                    .await;
+            let result = super::reacquire_session(
+                &shared,
+                &config,
+                &provider,
+                &crate::notifications::Notifier::new(None),
+                crate::InputMode::NoInput,
+            )
+            .await;
             if dsid == "synthetic-principal-a" {
                 result.unwrap();
             } else {
@@ -721,9 +744,15 @@ mod tests {
             .insert("session_token".into(), "synthetic-session".into());
         std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":chrono::Utc::now().timestamp(),"account_data":data})).unwrap()).unwrap();
         let restarted = std::sync::Arc::new(tokio::sync::RwLock::new(restarted));
-        super::reacquire_session(&restarted, &config, &provider, crate::InputMode::NoInput)
-            .await
-            .unwrap();
+        super::reacquire_session(
+            &restarted,
+            &config,
+            &provider,
+            &crate::notifications::Notifier::new(None),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             reopened
                 .get_kv("pending_sync_token:epoch:PrimarySync")
@@ -840,235 +869,62 @@ mod tests {
         }
     }
 
-    // The run_sync reauth retry branch keys on whether an error from
-    // init_photos_service or resolve_libraries is a session error.
-    // Misclassifying either retries SRP on a non-session failure
-    // (burning an Apple rate-limit slot) or fails to retry on a real
-    // 401/421 (visible as an immediate Docker restart). Pin every
-    // variant so a future ICloudError refactor can't silently regress.
-
-    #[test]
-    fn is_session_error_true_for_cloudkit_401_403() {
-        let e: anyhow::Error =
-            crate::icloud::error::ICloudError::SessionExpired { status: 401 }.into();
-        assert!(is_session_error(&e), "401 must trigger reauth");
-
-        let e: anyhow::Error =
-            crate::icloud::error::ICloudError::SessionExpired { status: 403 }.into();
-        assert!(is_session_error(&e), "403 must trigger reauth");
-    }
-
-    #[test]
-    fn is_session_error_true_for_cloudkit_421() {
-        let e: anyhow::Error = crate::icloud::error::ICloudError::MisdirectedRequest.into();
-        assert!(
-            is_session_error(&e),
-            "persistent 421 must trigger persisted-session auth before forced SRP"
-        );
-    }
-
-    #[test]
-    fn is_session_error_false_for_service_not_activated() {
-        // ADP / ZONE_NOT_FOUND is a permanent failure, not a session issue.
-        // Reauth would burn an Apple rate-limit slot for nothing.
-        let e: anyhow::Error = crate::icloud::error::ICloudError::ServiceNotActivated {
-            code: "ADP".into(),
-            reason: "Advanced Data Protection".into(),
-        }
-        .into();
-        assert!(!is_session_error(&e));
-    }
-
-    #[test]
-    fn is_session_error_false_for_connection_and_io() {
-        let e: anyhow::Error =
-            crate::icloud::error::ICloudError::Connection("DNS failure".into()).into();
-        assert!(!is_session_error(&e));
-
-        let io = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "x");
-        let e: anyhow::Error = crate::icloud::error::ICloudError::from(io).into();
-        assert!(!is_session_error(&e));
-    }
-
-    #[test]
-    fn is_session_error_false_for_non_icloud_error() {
-        // Any other anyhow error (config parsing, state DB, etc.) must not
-        // be classified as a session error — that would trigger an
-        // inappropriate SRP cycle.
-        let e = anyhow::anyhow!("unrelated top-level error");
-        assert!(!is_session_error(&e));
-    }
-
-    fn classify_sync_auth_error_for(err: auth::error::AuthError) -> SyncAuthErrorClass {
+    fn classify_auth_error_for(err: auth::error::AuthError) -> AuthErrorClass {
         let err = anyhow::Error::new(err);
-        classify_sync_auth_error(&err)
+        classify_auth_error(&err)
     }
 
     #[test]
-    fn classify_sync_auth_error_detects_two_factor_required() {
+    fn classify_auth_error_detects_two_factor_required() {
         assert_eq!(
-            classify_sync_auth_error_for(auth::error::AuthError::TwoFactorRequired),
-            SyncAuthErrorClass::TwoFactorRequired
+            classify_auth_error_for(auth::error::AuthError::TwoFactorRequired),
+            AuthErrorClass::TwoFactorRequired
         );
     }
 
     #[test]
-    fn classify_sync_auth_error_detects_lock_contention() {
+    fn classify_auth_error_detects_lock_contention() {
         assert_eq!(
-            classify_sync_auth_error_for(auth::error::AuthError::LockContention(
+            classify_auth_error_for(auth::error::AuthError::LockContention(
                 "session.lock".into()
             )),
-            SyncAuthErrorClass::LockContention
+            AuthErrorClass::LockContention
         );
     }
 
     #[test]
-    fn classify_sync_auth_error_detects_session_reset() {
+    fn classify_auth_error_detects_session_reset() {
         assert_eq!(
-            classify_sync_auth_error_for(auth::error::AuthError::SessionReset),
-            SyncAuthErrorClass::SessionReset
+            classify_auth_error_for(auth::error::AuthError::SessionReset),
+            AuthErrorClass::SessionReset
         );
     }
 
     #[test]
-    fn classify_sync_auth_error_treats_failed_login_and_plain_anyhow_as_other() {
+    fn classify_auth_error_treats_failed_login_and_plain_anyhow_as_other() {
         assert_eq!(
-            classify_sync_auth_error_for(auth::error::AuthError::FailedLogin(
-                "bad password".into()
-            )),
-            SyncAuthErrorClass::Other
+            classify_auth_error_for(auth::error::AuthError::FailedLogin("bad password".into())),
+            AuthErrorClass::Other
         );
 
         let err = anyhow::anyhow!("plain failure");
-        assert_eq!(classify_sync_auth_error(&err), SyncAuthErrorClass::Other);
+        assert_eq!(classify_auth_error(&err), AuthErrorClass::Other);
     }
 
     #[test]
-    fn classify_sync_auth_error_detects_context_wrapped_auth_errors() {
+    fn classify_auth_error_detects_context_wrapped_auth_errors() {
         let two_factor =
             anyhow::Error::new(auth::error::AuthError::TwoFactorRequired).context("initial auth");
         assert_eq!(
-            classify_sync_auth_error(&two_factor),
-            SyncAuthErrorClass::TwoFactorRequired
+            classify_auth_error(&two_factor),
+            AuthErrorClass::TwoFactorRequired
         );
 
         let lock = anyhow::Error::new(auth::error::AuthError::LockContention(
             "session.lock".into(),
         ))
         .context("watch idle reacquire");
-        assert_eq!(
-            classify_sync_auth_error(&lock),
-            SyncAuthErrorClass::LockContention
-        );
-    }
-
-    #[test]
-    fn is_session_error_peers_through_context() {
-        // Real error chains are wrapped in .context() before hitting the
-        // retry branch. The classifier downcasts on the root cause, which
-        // anyhow exposes as downcast_ref — wrap here to pin the contract.
-        let root = crate::icloud::error::ICloudError::SessionExpired { status: 401 };
-        let e = anyhow::Error::from(root).context("while initializing photos service");
-        assert!(
-            is_session_error(&e),
-            "classifier must downcast through context wrappers"
-        );
-    }
-
-    /// Comprehensive classification table: every `ICloudError` variant plus
-    /// a generic anyhow error. Prevents silent regressions from future enum
-    /// additions — adding a new variant requires updating this table.
-    #[test]
-    fn is_session_error_classification_table() {
-        use crate::icloud::error::ICloudError;
-
-        // Variants that SHOULD trigger re-auth (session errors). Each entry
-        // is a (label, anyhow::Error) pair so downcast_ref inside
-        // is_session_error works correctly without needing Clone.
-        let session_errors: Vec<(&str, anyhow::Error)> = vec![
-            (
-                "SessionExpired-401",
-                ICloudError::SessionExpired { status: 401 }.into(),
-            ),
-            (
-                "SessionExpired-403",
-                ICloudError::SessionExpired { status: 403 }.into(),
-            ),
-            ("MisdirectedRequest", ICloudError::MisdirectedRequest.into()),
-        ];
-        for (label, e) in session_errors {
-            assert!(
-                is_session_error(&e),
-                "expected {label} to be a session error"
-            );
-        }
-
-        // Variants that must NOT trigger re-auth (non-session errors).
-        let non_session: Vec<(&str, anyhow::Error)> = vec![
-            (
-                "Connection",
-                ICloudError::Connection("DNS timeout".into()).into(),
-            ),
-            (
-                "ServiceNotActivated",
-                ICloudError::ServiceNotActivated {
-                    code: "ZONE_NOT_FOUND".into(),
-                    reason: "ADP".into(),
-                }
-                .into(),
-            ),
-            (
-                "Io",
-                ICloudError::from(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "denied",
-                ))
-                .into(),
-            ),
-            (
-                "Json",
-                ICloudError::from(
-                    serde_json::from_str::<serde_json::Value>("not json").unwrap_err(),
-                )
-                .into(),
-            ),
-            ("non-ICloudError", anyhow::anyhow!("config parse error")),
-        ];
-        for (label, e) in non_session {
-            assert!(
-                !is_session_error(&e),
-                "expected {label} to NOT be a session error"
-            );
-        }
-    }
-
-    // Classifier sees through `Box<dyn Error + Send + Sync>` wrappers.
-    //
-    // anyhow lets callers wrap raw boxed errors via `anyhow::Error::from`
-    // when adapting third-party error returns. The downcast walk used by
-    // `is_session_error` must conclude "not a session error" for any error
-    // chain that was never an `ICloudError` — otherwise a future refactor
-    // through a boxed-error adapter could silently flip every config /
-    // network / state error into "burn an Apple SRP slot".
-    #[test]
-    fn is_session_error_through_boxed_error_returns_false() {
-        // A boxed error of a foreign type wrapped via anyhow::Error::from.
-        let boxed: Box<dyn std::error::Error + Send + Sync> =
-            Box::new(std::io::Error::other("foreign"));
-        let e: anyhow::Error = anyhow::Error::from_boxed(boxed);
-        assert!(
-            !is_session_error(&e),
-            "boxed-error wrapper must not be classified as a session error"
-        );
-
-        // Also: anyhow::Error::msg(string) must be non-session — this is
-        // the most common path through our error pipeline (a `bail!` from
-        // a non-icloud module).
-        let plain = anyhow::anyhow!("config parse failed at line 7");
-        assert!(
-            !is_session_error(&plain),
-            "free-form anyhow::Error must not be classified as a session error"
-        );
+        assert_eq!(classify_auth_error(&lock), AuthErrorClass::LockContention);
     }
 
     // ── should_retry_session_init ──────────────────────────────────────
@@ -1100,6 +956,26 @@ mod tests {
         let err: anyhow::Error =
             crate::icloud::error::ICloudError::SessionExpired { status: 401 }.into();
         assert!(should_retry_session_init(&err, false));
+    }
+
+    /// Startup and the cycle use one classifier, so a raw CloudKit status
+    /// from discovery is handled the same way as the typed errors.
+    #[test]
+    fn should_retry_session_init_agrees_with_the_cycle_on_raw_statuses() {
+        for status in [401, 403, 421, 429, 500, 503] {
+            let err = anyhow::Error::new(crate::icloud::photos::session::HttpStatusError {
+                status,
+                url: "https://example.invalid/zones/list".into(),
+                retry_after: None,
+                body: None,
+            });
+            assert_eq!(
+                should_retry_session_init(&err, false),
+                matches!(status, 401 | 403 | 421),
+                "HTTP {status}"
+            );
+            assert!(!should_retry_session_init(&err, true), "HTTP {status}");
+        }
     }
 
     #[tokio::test]
@@ -1140,10 +1016,10 @@ mod tests {
     fn session_error_reauth_tries_persisted_session_before_stripping() {
         let source = include_str!("session.rs");
         let (_, tail) = source
-            .split_once("async fn reauth_after_session_error")
+            .split_once("async fn reauthenticate(")
             .expect("reauth helper should exist");
         let (body, _) = tail
-            .split_once("async fn clear_validation_cache_for_reauth")
+            .split_once("async fn after_two_factor_required")
             .expect("next helper should delimit reauth helper body");
 
         let clear_cache = body
@@ -1246,7 +1122,7 @@ mod tests {
         let password_provider: crate::password::PasswordProvider =
             std::sync::Arc::new(|| panic!("reauth limit must stop before password resolution"));
         let notifier = crate::notifications::Notifier::new(None);
-        let mut attempts = crate::commands::MAX_REAUTH_ATTEMPTS - 1;
+        let mut attempts = super::MAX_REAUTH_ATTEMPTS - 1;
 
         let error = super::recover_expired_cycle(
             &shared_session,
@@ -1259,12 +1135,12 @@ mod tests {
         .await
         .expect_err("exhausted recovery budget must stop the sync loop");
 
-        assert_eq!(attempts, crate::commands::MAX_REAUTH_ATTEMPTS);
+        assert_eq!(attempts, super::MAX_REAUTH_ATTEMPTS);
         assert_eq!(
             error.to_string(),
             format!(
                 "Your iCloud session expired and kei could not refresh it after {} attempts. Run `kei login` and try again.",
-                crate::commands::MAX_REAUTH_ATTEMPTS
+                super::MAX_REAUTH_ATTEMPTS
             )
         );
         let lock_error = auth::session::Session::new(
@@ -1563,28 +1439,171 @@ mod tests {
         );
     }
 
+    /// Mid-cycle expiry goes through the same `reauthenticate` path as the
+    /// startup test above: the stale validation cache is dropped, Apple
+    /// checks the saved session (`/validate`, then `/accountLogin`), no
+    /// password is read, and saved positions, owed work and media stay as
+    /// they were. The new session replaces the old one in place and holds
+    /// the account lock.
     #[tokio::test]
-    async fn mid_cycle_reauth_invalidates_cached_success_without_resetting_state() {
-        let (dir, shared_session) = make_shared_session_for_run_cycle().await;
+    async fn mid_cycle_expiry_recovers_through_the_startup_path_without_resetting_state() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let server = crate::start_wiremock_or_skip!(
+            "mid_cycle_expiry_recovers_through_the_startup_path_without_resetting_state"
+        );
+        let directory = tempfile::tempdir().expect("tempdir");
+        let username = "mid-cycle-recovery@example.invalid";
+        let mock_base = server.uri();
+        let account_data = synthetic_cloudkit_auth_account(&mock_base, "synthetic-principal-a");
+
+        tokio::fs::write(
+            auth::session_file_path(directory.path(), username, "com"),
+            serde_json::to_vec(&serde_json::json!({
+                "session_token": "synthetic-session-token",
+                "trust_token": "synthetic-trust-token",
+                "client_id": "synthetic-client",
+            }))
+            .expect("session json"),
+        )
+        .await
+        .expect("persisted session");
+        let stale_cache = auth::responses::ValidationCache {
+            validated_at: chrono::Utc::now().timestamp(),
+            account_data: synthetic_cloudkit_auth_account(&mock_base, "stale-cache-principal"),
+        };
+        let cache_path = auth::validation_cache_file_path(directory.path(), username, "com");
+        tokio::fs::write(
+            &cache_path,
+            serde_json::to_vec(&stale_cache).expect("cache json"),
+        )
+        .await
+        .expect("stale validation cache");
+
+        let owner =
+            crate::state::db::account::AccountOwner::authenticated(username, "com", &account_data)
+                .expect("account owner");
+        let db = core_state(directory.path(), username, &owner).await;
+        db.set_kv("sync_token:PrimarySync", "seeded-cursor")
+            .await
+            .expect("seed cursor");
+        db.set_kv("pending_sync_token:epoch:PrimarySync", "seeded-debt")
+            .await
+            .expect("seed debt");
+        drop(db);
+        let media = directory.path().join("seeded.jpg");
+        tokio::fs::write(&media, b"synthetic seeded media")
+            .await
+            .expect("seed media");
+
+        let mut session =
+            auth::session::Session::new(directory.path(), username, "https://www.icloud.com", None)
+                .await
+                .expect("cycle session");
+        session.bind_principal(&account_data, None).unwrap();
+        let principal = session.principal().map(str::to_owned);
+        let generation = session.generation();
+        let shared_session: auth::SharedSession =
+            std::sync::Arc::new(tokio::sync::RwLock::new(session));
+
         let mut config = make_run_cycle_config();
-        config.auth.cookie_directory = dir.path().to_path_buf();
-        let cache = auth::validation_cache_file_path(dir.path(), &config.auth.username, "com");
-        tokio::fs::write(&cache, b"cached successful validation")
-            .await
-            .unwrap();
-        let generation = shared_session.read().await.generation();
-        let state_path = dir.path().join("state-sentinel");
-        tokio::fs::write(&state_path, b"durable checkpoint")
-            .await
-            .unwrap();
-        prepare_mid_cycle_reauth(&shared_session, &config)
-            .await
-            .unwrap();
-        assert!(!cache.exists());
-        assert_eq!(shared_session.read().await.generation(), generation);
+        config.download.directory = directory.path().to_path_buf();
+        config.auth.cookie_directory = directory.path().to_path_buf();
+        config.auth.username = username.to_string();
+        config.auth.domain = crate::types::Domain::Com;
+        config.runtime.dry_run = false;
+        let password_provider: crate::password::PasswordProvider = std::sync::Arc::new(|| {
+            panic!("persisted-session recovery must not request a password")
+        });
+        let notifier = crate::notifications::Notifier::new(None);
+
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/validate"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/accountLogin"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::to_value(&account_data).expect("login body")),
+            )
+            .mount(&server)
+            .await;
+
+        let mut attempts = 0;
+        Box::pin(crate::auth::endpoints::with_test_endpoint(
+            &mock_base,
+            super::recover_expired_cycle(
+                &shared_session,
+                &config,
+                &password_provider,
+                &notifier,
+                &mut attempts,
+                crate::InputMode::NoInput,
+            ),
+        ))
+        .await
+        .expect("mid-cycle recovery");
+        assert_eq!(attempts, 1);
+
+        let requests = server.received_requests().await.expect("requests");
+        let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
         assert_eq!(
-            tokio::fs::read(&state_path).await.unwrap(),
-            b"durable checkpoint"
+            paths,
+            ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"],
+            "mid-cycle recovery must take the same persisted-session path as startup"
+        );
+        let recovered_cache: auth::responses::ValidationCache = serde_json::from_slice(
+            &tokio::fs::read(&cache_path)
+                .await
+                .expect("recovered validation cache"),
+        )
+        .expect("cache json");
+        assert_eq!(
+            recovered_cache
+                .account_data
+                .ds_info
+                .as_ref()
+                .and_then(|info| info.dsid.as_deref()),
+            Some("synthetic-principal-a"),
+        );
+
+        let recovered = shared_session.read().await;
+        assert_eq!(recovered.principal(), principal.as_deref());
+        assert_eq!(recovered.generation(), generation);
+        let lock_error =
+            auth::session::Session::new(directory.path(), username, "https://www.icloud.com", None)
+                .await
+                .expect_err("the recovered session must hold the account lock");
+        assert!(
+            lock_error
+                .downcast_ref::<auth::error::AuthError>()
+                .is_some_and(auth::error::AuthError::is_lock_contention)
+        );
+        drop(recovered);
+
+        let reopened = core_state(directory.path(), username, &owner).await;
+        assert_eq!(
+            reopened
+                .get_kv("sync_token:PrimarySync")
+                .await
+                .expect("cursor")
+                .as_deref(),
+            Some("seeded-cursor")
+        );
+        assert_eq!(
+            reopened
+                .get_kv("pending_sync_token:epoch:PrimarySync")
+                .await
+                .expect("debt")
+                .as_deref(),
+            Some("seeded-debt")
+        );
+        assert_eq!(
+            tokio::fs::read(&media).await.expect("media"),
+            b"synthetic seeded media"
         );
     }
 }

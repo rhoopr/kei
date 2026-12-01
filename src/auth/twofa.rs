@@ -12,7 +12,7 @@ use super::session::Session;
 use super::srp::get_auth_headers;
 use crate::auth::error::AuthError;
 use crate::auth::responses::AccountLoginResponse;
-use crate::retry::{RetryConfig, parse_retry_after_header};
+use crate::retry::{RetryAction, RetryConfig, parse_retry_after_header};
 
 const TWO_FA_CODE_LENGTH: usize = 6;
 
@@ -184,35 +184,35 @@ async fn retry_auth_request(
     log_label: &str,
 ) -> Result<(reqwest::StatusCode, String)> {
     let max_delay = Duration::from_secs(retry_config.max_delay_secs);
-    let total_attempts = retry_config.max_retries.saturating_add(1);
-    for attempt in 0..total_attempts {
+    let mut backoff = crate::retry::Backoff::new(retry_config);
+    loop {
         let headers = headers_fn(session)?;
         let response = match method {
             AuthMethod::Put => session.put(url, Some(headers)).await?,
             AuthMethod::Post { body } => session.post(url, Some(body), Some(headers)).await?,
         };
         let status = response.status();
-        let is_last = attempt + 1 >= total_attempts;
-        if status.is_success() || !is_transient_auth_status(status.as_u16()) || is_last {
+        let delay = if status.is_success() || !is_transient_auth_status(status.as_u16()) {
+            None
+        } else {
+            let action = parse_retry_after_header(response.headers(), max_delay)
+                .map_or(RetryAction::Retry, RetryAction::RetryAfter);
+            backoff.after_failure(action)
+        };
+        let Some(delay) = delay else {
             let text = read_response_body(response, log_label).await;
             return Ok((status, text));
-        }
-
-        let delay = parse_retry_after_header(response.headers(), max_delay)
-            .unwrap_or_else(|| retry_config.delay_for_retry(attempt));
+        };
         let _ = response.text().await;
         tracing::warn!(
-            attempt = attempt + 1,
-            total_attempts,
+            attempt = backoff.failed_attempts(),
+            total_attempts = backoff.total_attempts(),
             status = status.as_u16(),
             retry_delay_secs = delay.as_secs(),
             "{log_label}: transient failure, retrying"
         );
         tokio::time::sleep(delay).await;
     }
-    Err(anyhow::anyhow!(
-        "{log_label}: Apple did not return a usable response after all retries."
-    ))
 }
 
 /// Trigger a push notification to trusted devices for 2FA code entry.

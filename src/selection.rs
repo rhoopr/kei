@@ -8,7 +8,7 @@
 //! before we open a network connection.
 //!
 //! The four-category bundle is [`Selection`], stored on
-//! [`crate::config::Config`]. The `commands::service` resolver consumes a
+//! [`crate::config::Config`]. The `sync_loop` resolver consumes a
 //! `Selection` plus the live album/library map and emits concrete sync
 //! passes.
 //!

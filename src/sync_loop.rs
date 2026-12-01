@@ -1,6 +1,7 @@
 //! Sync command facade. Keeps command-facing paths stable.
 //!
-//! Ownership: session authentication and recovery (`session`), scoped provider
+//! Ownership: session authentication and recovery (`session`), Photos service
+//! setup and library selection (`photos`), 2FA waits (`two_factor`), scoped provider
 //! prechecks (`precheck`), library plans and notices (`planning`), local drift
 //! (`reconcile`), watch policy (`watch`), and cycle reporting (`reporting`).
 //! `runner` composes these owners without changing their safety gates.
@@ -10,12 +11,15 @@ use std::sync::Arc;
 use crate::password::SecretString;
 use crate::{cli, config};
 
+mod photos;
 mod runner;
 pub(crate) mod session;
+mod two_factor;
 mod watch;
 
+pub(crate) use photos::{init_photos_service, resolve_libraries};
 pub(crate) use runner::run_sync;
-pub(crate) use session::should_wait_for_2fa;
+pub(crate) use session::retry_on_lock_contention;
 pub(crate) use watch::{SERVICE_MODE_DEFAULT_WATCH_INTERVAL, service_mode_default_interval};
 
 /// Arguments that [`run_sync`] needs from the CLI dispatch layer.

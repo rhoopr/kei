@@ -7,7 +7,7 @@ use crate::auth;
 use crate::cli;
 use crate::config;
 
-use super::service::retry_on_lock_contention;
+use crate::sync_loop::retry_on_lock_contention;
 
 /// Run the login command: authenticate, request 2FA push, or submit a 2FA code.
 pub(crate) async fn run_login(

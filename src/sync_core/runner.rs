@@ -150,6 +150,7 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             &run.session,
             config,
             run.password,
+            run.notifier,
             run.input_mode,
         )
         .await?;
