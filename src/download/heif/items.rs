@@ -406,31 +406,6 @@ pub(super) fn write_uint(
     Ok(())
 }
 
-#[cfg(any(test, feature = "__fuzz_internals"))]
-pub(super) fn resolve_item_extents<'a>(
-    bytes: &'a [u8],
-    item: &IlocItem,
-) -> Result<Vec<&'a [u8]>, HeifError> {
-    let mut resolved = Vec::with_capacity(item.extents.len());
-    for extent in &item.extents {
-        let start = item
-            .base_offset
-            .checked_add(extent.offset)
-            .and_then(|offset| usize::try_from(offset).ok())
-            .ok_or_else(|| invalid_layout("HEIC item offset overflows"))?;
-        let length = usize::try_from(extent.length)
-            .map_err(|_| invalid_layout("HEIC item extent is too large"))?;
-        let end = start
-            .checked_add(length)
-            .ok_or_else(|| invalid_layout("HEIC item extent overflows"))?;
-        let data = bytes
-            .get(start..end)
-            .ok_or_else(|| invalid_layout("HEIC item extent is outside the file"))?;
-        resolved.push(data);
-    }
-    Ok(resolved)
-}
-
 /// Refuse insertion when a construction-method-0 item's data overlaps the
 /// `meta` box. Insertion grows `meta` and relocates everything after it, so an
 /// item whose bytes fall inside the region being rewritten cannot be preserved

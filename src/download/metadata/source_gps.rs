@@ -72,24 +72,37 @@ pub(in crate::download) fn read_source_gps_from_file(
             .metadata()
             .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?
             .len();
-        let extent = match heif::locate_exif_tiff(source, source_len) {
-            Ok(extent) => extent,
-            Err(heif::HeifExifError::Malformed) => {
+        // The probe and the writer read the same Exif item through the same
+        // layout, so all three agree on which item describes the photo. A
+        // TIFF in one extent is streamed from the file, as before.
+        let tiff = {
+            let _admission = super::prepared::admit_heif_metadata();
+            heif::FileLayout::read(source, source_len).and_then(|layout| layout.tiff_source(source))
+        };
+        let tiff = match tiff {
+            Ok(Some(tiff)) => tiff,
+            // A layout kei cannot read has no source GPS to report.
+            Ok(None)
+            | Err(heif::HeifError::InvalidLayout { .. } | heif::HeifError::ValueOverflow { .. }) => {
                 return Ok(SourceGpsMetadata::default());
             }
-            Err(heif::HeifExifError::ResourceUnsupported(error)) => {
-                return Err(error.into());
-            }
-            Err(heif::HeifExifError::Io(error)) => {
+            Err(heif::HeifError::Io(error)) => {
                 return Err(error).with_context(|| {
                     format!("Could not read {} for source GPS metadata", path.display())
                 });
             }
+            Err(error) => return Err(error.into()),
         };
-        let Some((tiff_start, tiff_len)) = extent else {
-            return Ok(SourceGpsMetadata::default());
+        let read = match tiff {
+            heif::ExifTiff::InFile(range) => {
+                read_tiff_source_gps(source, range.start, range.end - range.start)
+            }
+            heif::ExifTiff::Joined(tiff) => {
+                let len = tiff.len() as u64;
+                read_tiff_source_gps(&mut std::io::Cursor::new(tiff), 0, len)
+            }
         };
-        return match read_tiff_source_gps(source, tiff_start, tiff_len) {
+        return match read {
             Ok(metadata) => Ok(metadata),
             Err(TiffGpsError::Malformed) => Ok(SourceGpsMetadata::default()),
             Err(TiffGpsError::Io(error)) => Err(error).with_context(|| {
@@ -674,8 +687,9 @@ mod tests {
         // degrade to no source GPS rather than an error, so the sidecar is
         // still written from the CloudKit payload and no retry marker is
         // stranded. Covers a truncated JPEG, an EXIF-less PNG, an `ftyp`-only
-        // HEIC, and a DNG recognised by TIFF magic.
-        let cases: [(&str, Vec<u8>); 5] = [
+        // HEIC, a HEIC ending in a `meta` box too short for a full box
+        // header, and a DNG recognised by TIFF magic.
+        let cases: [(&str, Vec<u8>); 6] = [
             ("truncated.jpg", vec![0xFF, 0xD8, 0xFF]),
             (
                 "no-exif.png",
@@ -691,6 +705,17 @@ mod tests {
                 .concat(),
             ),
             ("ftyp-only.heic", heif_ftyp_without_meta_bytes()),
+            (
+                "short-meta-at-end.heic",
+                [
+                    heif_ftyp_without_meta_bytes().as_slice(),
+                    &16_u32.to_be_bytes(),
+                    b"meta",
+                    &8_u32.to_be_bytes(),
+                    b"hdlr",
+                ]
+                .concat(),
+            ),
             (
                 "recognised.DNG",
                 vec![b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00],

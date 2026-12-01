@@ -134,7 +134,10 @@ capability, not automatic mutation. Unsupported formats can still have sidecars.
 
 HEIC/HEIF/AVIF embedding requires enabled metadata settings. The production writer edits
 the primary image's XMP item map and preserves encoded image bytes and auxiliary
-gain-map, depth, and matte content. The old typed `mp4-atom` writer is test-only.
+gain-map, depth, and matte content. Reading source GPS, probing existing values and
+writing all use one reader, so they pick the same Exif item: the one whose `cdsc`
+names the primary image, or else the only Exif item that describes no image. Several
+candidates, or a primary item missing from `iinf`, count as unreadable.
 Tone-map scope must be proven by item relationships. Ambiguous relationships,
 conflicting XMP ownership, external item data, and unsupported layouts fail
 without replacing the media.

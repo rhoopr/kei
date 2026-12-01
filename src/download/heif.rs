@@ -1,15 +1,17 @@
 //! ISO-BMFF helpers for reading and safely updating metadata in HEIC / HEIF /
 //! AVIF files.
 //!
-//! Adobe's XMP Toolkit has no HEIF handler, so kei reads HEIF item metadata
-//! directly via [`mp4_atom`]. The writer edits only the selected metadata item
-//! and raw box headers. All other boxes and payloads are copied byte-for-byte.
+//! Adobe's XMP Toolkit has no HEIF handler, so kei parses the HEIF item map
+//! itself. The writer edits only the selected metadata item and raw box
+//! headers. All other boxes and payloads are copied byte-for-byte.
 //!
-//! Ownership stays inside this facade and its child modules. File-backed reads
-//! use `file`; in-memory layout and references use `boxes`, `items`, and
-//! `relationships`. Native Exif repair, XMP reads, XMP writes, and post-rewrite
-//! validation have separate owners. Production children do not depend on test
-//! builders or the legacy test writer.
+//! Ownership stays inside this facade and its child modules. Every file read
+//! (source GPS, the probe and the writer) goes through `stream`'s
+//! `FileLayout`, so all of them select the same XMP and Exif items. In-memory
+//! layout and references use `boxes`, `items`, and `relationships`; native
+//! Exif repair is in `exif` and XMP writes in `xmp_write`. Production
+//! children do not depend on test builders or on `oracle`, the test-only
+//! item-map decoder built on [`mp4_atom`].
 //!
 //! Tests moved from `download::heif::tests::<name>` to
 //! `download::heif::<owner>::tests::<name>`, except the error-type test here.
@@ -27,53 +29,53 @@
 
 mod boxes;
 mod exif;
-mod file;
 #[cfg(feature = "__fuzz_internals")]
 mod fuzz;
 mod items;
-#[cfg(any(test, feature = "__fuzz_internals"))]
-mod preservation;
+#[cfg(test)]
+mod oracle;
 mod relationships;
 mod stream;
 #[cfg(test)]
 mod test_support;
-#[cfg(test)]
-mod test_writer;
-#[cfg(any(test, feature = "__fuzz_internals"))]
-mod xmp_read;
 mod xmp_write;
 
-#[cfg(any(test, feature = "__fuzz_internals"))]
+#[cfg(test)]
 use mp4_atom::FourCC;
 
 pub(crate) use boxes::{is_heif_content, is_heif_path};
-pub(crate) use file::locate_exif_tiff;
 #[cfg(feature = "__fuzz_internals")]
 pub(crate) use fuzz::fuzz_rewrite_xmp_preserves;
-#[cfg(test)]
-pub(crate) use preservation::validate_rewrite_preserves_non_xmp_items;
 
-pub(crate) use stream::FileLayout;
+pub(crate) use stream::{ExifTiff, FileLayout};
 #[cfg(test)]
 pub(crate) use test_support::{
     apple_multi_exif_heic, apple_multi_xmp_heic, apple_tmap_conflicting_xmp_heic,
-    set_test_file_item_extent,
+    heic_with_exif_items, ref_box, set_test_file_item_extent,
 };
 #[cfg(test)]
-pub(crate) use test_writer::insert_xmp;
-#[cfg(feature = "__fuzz_internals")]
-pub(crate) use xmp_read::extract_xmp_bytes;
-#[cfg(test)]
 pub(crate) use xmp_write::rewrite_xmp;
+
+/// Check that `rewritten` keeps every item payload of `input` except the
+/// primary image's XMP packet, and every opaque `meta` sub-box, byte for
+/// byte. This is the check the writer runs before publication, over
+/// in-memory bytes for tests and the fuzz harness.
+#[cfg(any(test, feature = "__fuzz_internals"))]
+pub(crate) fn validate_rewrite_preserves_non_xmp_items(
+    input: &[u8],
+    rewritten: &[u8],
+) -> Result<(), HeifError> {
+    let mut source = std::io::Cursor::new(input);
+    let mut output = std::io::Cursor::new(rewritten);
+    let before = FileLayout::read(&mut source, input.len() as u64)?;
+    let after = FileLayout::read(&mut output, rewritten.len() as u64)?;
+    before.validate(&mut source, &after, &mut output, None)
+}
 
 /// Typed failures from the HEIC writer. Each variant names the precise mode
 /// so call-site logging and any future fall-back logic can distinguish
 /// "file is truncated" from "kei's own re-encoder failed" from "this isn't
 /// a HEIC at all" — instead of grepping anyhow strings.
-///
-/// `Decode`/`Encode` wrap the underlying [`mp4_atom::Error`] so the original
-/// failure detail is preserved (`UnderDecode("infe")`, `OutOfBounds`, etc.)
-/// while kei adds the byte offset / atom kind context.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HeifError {
     #[error(
@@ -85,21 +87,6 @@ pub(crate) enum HeifError {
         budget: usize,
     },
     #[cfg(test)]
-    #[error("Could not read HEIC metadata at byte {offset} of {total}: {source}")]
-    Decode {
-        offset: u64,
-        total: u64,
-        #[source]
-        source: mp4_atom::Error,
-    },
-
-    #[cfg(test)]
-    #[error(
-        "Could not read trailing HEIC bytes at byte {offset} of {total}; the file may be truncated"
-    )]
-    UnparsableTail { offset: u64, total: u64 },
-
-    #[cfg(any(test, feature = "__fuzz_internals"))]
     #[error("Could not read HEIC metadata box `{kind}`: {source}")]
     MetaSubBoxDecode {
         kind: FourCC,
@@ -112,18 +99,6 @@ pub(crate) enum HeifError {
 
     #[error("HEIC XMP rewrite value does not fit in {field}")]
     ValueOverflow { field: &'static str },
-
-    #[cfg(test)]
-    #[error("Could not find a top-level HEIC `meta` box after scanning {input_len} bytes")]
-    MissingMeta { input_len: usize },
-
-    #[cfg(test)]
-    #[error("Could not rewrite HEIC atom `{kind}`: {source}")]
-    Encode {
-        kind: FourCC,
-        #[source]
-        source: mp4_atom::Error,
-    },
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -150,19 +125,6 @@ pub(crate) fn classify_heif_layout_refusal(error: &anyhow::Error) -> bool {
 }
 
 #[derive(Debug)]
-pub(crate) enum HeifExifError {
-    Io(std::io::Error),
-    ResourceUnsupported(HeifError),
-    Malformed,
-}
-
-impl From<std::io::Error> for HeifExifError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-#[derive(Debug)]
 pub(crate) struct ExifCaptureTime {
     pub(crate) datetime_original: Option<String>,
     pub(crate) subseconds_original: Option<String>,
@@ -179,8 +141,8 @@ mod tests {
 
     #[test]
     fn heif_error_io_variant_carries_underlying_io_error() {
-        // Sanity-check the Io variant — the writer used by insert_xmp is
-        // any std::io::Write, and io::Error must convert via From.
+        // Sanity-check the Io variant — the writer streams to any
+        // std::io::Write, and io::Error must convert via From.
         let io_err = std::io::Error::other("disk full");
         let err: HeifError = io_err.into();
         assert!(matches!(err, HeifError::Io(_)));

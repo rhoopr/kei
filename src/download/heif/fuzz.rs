@@ -1,7 +1,7 @@
 //! Fuzz entry points that exercise the production writer and preservation checks.
 
 use super::boxes::{find_meta_layout, is_heif_content};
-use super::preservation::validate_rewrite_preserves_non_xmp_items;
+use super::validate_rewrite_preserves_non_xmp_items;
 use super::xmp_write::{locate_xmp, rewrite_xmp};
 
 /// Fuzz-only driver that exercises [`rewrite_xmp`] with a fixed XMP marker and
@@ -41,9 +41,9 @@ pub(crate) fn fuzz_rewrite_xmp_preserves(input: &[u8]) {
     }
 }
 
-/// Extract the XMP packet through the writer-side parser, for the fuzz safety
-/// check. Independent of the mp4-atom read path so item ids above `u16` and
-/// iloc version 2 are covered.
+/// Extract the XMP packet through the writer's own locator (`locate_xmp`),
+/// for the fuzz safety check, so item ids above `u16` and iloc version 2 are
+/// covered.
 #[cfg(feature = "__fuzz_internals")]
 fn fuzz_extract_xmp(bytes: &[u8]) -> Option<Vec<u8>> {
     let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(bytes).ok()?;

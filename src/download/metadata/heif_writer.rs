@@ -1420,3 +1420,164 @@ mod streaming_failure_tests {
         assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
     }
 }
+
+/// One Exif item selection rule for HEIF: the source GPS read, the probe and
+/// the capture-time writer all use the item that describes the primary image.
+#[cfg(test)]
+mod exif_selection_tests {
+    use super::prepare_metadata_heif;
+    use crate::download::heif::{self, heic_with_exif_items, ref_box};
+    use crate::download::metadata::MetadataWrite;
+    use crate::download::metadata::probe::{HeifNativeCaptureTime, probe_exif};
+    use crate::download::metadata::source_gps::read_source_gps;
+    use crate::test_helpers::ur64;
+    use little_exif::exif_tag::ExifTag;
+    use little_exif::filetype::FileExtension;
+    use little_exif::metadata::Metadata;
+
+    /// Item 1 is the primary image and item 4 an auxiliary image.
+    fn exif_payload(datetime: &str, offset: &str, gps_date: &str, speed: u32) -> Vec<u8> {
+        let mut metadata = Metadata::new();
+        metadata.set_tag(ExifTag::DateTimeOriginal(datetime.into()));
+        metadata.set_tag(ExifTag::OffsetTimeOriginal(offset.into()));
+        metadata.set_tag(ExifTag::GPSDateStamp(gps_date.into()));
+        metadata.set_tag(ExifTag::GPSTimeStamp(vec![
+            ur64(10, 1),
+            ur64(20, 1),
+            ur64(30, 1),
+        ]));
+        metadata.set_tag(ExifTag::GPSSpeedRef("K".into()));
+        metadata.set_tag(ExifTag::GPSSpeed(vec![ur64(speed, 1)]));
+        metadata.as_u8_vec(FileExtension::HEIF).unwrap()
+    }
+
+    fn fingerprint(path: &std::path::Path) -> crate::download::file::ExistingFileFingerprint {
+        let mut file = std::fs::File::open(path).unwrap();
+        super::super::prepared::fingerprint_open_file(&mut file, path).unwrap()
+    }
+
+    fn capture_repair() -> MetadataWrite {
+        MetadataWrite {
+            datetime: Some("2024:06:15 10:00:00".into()),
+            offset_time_original: Some("+11:00".into()),
+            require_native_heif_capture_time: true,
+            rating: Some(5),
+            ..MetadataWrite::default()
+        }
+    }
+
+    fn present_capture(probe: &crate::download::metadata::ExifProbe) -> Option<(String, String)> {
+        match &probe.native_heif_capture_time {
+            HeifNativeCaptureTime::Present {
+                datetime_original: Some(datetime),
+                offset_time_original: Some(offset),
+                ..
+            } => Some((datetime.clone(), offset.clone())),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn gps_probe_and_writer_use_the_primary_exif_item_among_several() {
+        let primary = exif_payload("2023:09:03 09:28:14", "+03:00", "2023:09:03", 42);
+        let auxiliary = exif_payload("2001:01:01 00:00:00", "+00:00", "2001:01:01", 7);
+        // The auxiliary items come first and last, so neither iinf order nor
+        // item id picks the primary one.
+        let bytes = heic_with_exif_items(
+            &[(5, &auxiliary), (6, &primary), (7, &auxiliary)],
+            vec![
+                ref_box(b"cdsc", 5, &[4]),
+                ref_box(b"cdsc", 6, &[1]),
+                ref_box(b"cdsc", 7, &[4]),
+            ],
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("multi-exif.heic");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let gps = read_source_gps(&path).unwrap();
+        assert_eq!(gps.datetime.as_deref(), Some("2023-09-03T10:20:30Z"));
+        assert_eq!(gps.speed.map(|speed| speed.numerator), Some(42));
+
+        let probe = probe_exif(&path).unwrap();
+        assert_eq!(
+            present_capture(&probe),
+            Some(("2023:09:03 09:28:14".into(), "+03:00".into()))
+        );
+
+        prepare_metadata_heif(
+            &path,
+            &capture_repair(),
+            ".meta-tmp",
+            Some(fingerprint(&path)),
+        )
+        .unwrap()
+        .publish(&path)
+        .unwrap();
+        let repaired = probe_exif(&path).unwrap();
+        assert_eq!(
+            present_capture(&repaired),
+            Some(("2024:06:15 10:00:00".into(), "+11:00".into()))
+        );
+        // The writer changed only the primary item: both auxiliary payloads
+        // are still in the file, and the GPS read still finds the primary.
+        let output = std::fs::read(&path).unwrap();
+        let tiff = &auxiliary[4..];
+        assert_eq!(
+            output
+                .windows(tiff.len())
+                .filter(|window| *window == tiff)
+                .count(),
+            2
+        );
+        let gps = read_source_gps(&path).unwrap();
+        assert_eq!(gps.speed.map(|speed| speed.numerator), Some(42));
+    }
+
+    #[test]
+    fn source_gps_streams_exif_beyond_the_retained_allowance() {
+        // The GPS read streams a one-extent TIFF from the file, so an Exif
+        // item larger than the 8 MiB the writer may hold still yields GPS.
+        let mut primary = exif_payload("2023:09:03 09:28:14", "+03:00", "2023:09:03", 42);
+        primary.resize(9 * 1024 * 1024, 0);
+        let bytes = heic_with_exif_items(&[(6, &primary)], vec![ref_box(b"cdsc", 6, &[1])]);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large-exif.heic");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (gps, heap) =
+            crate::test_helpers::allocation::measure_heap_high_water(|| read_source_gps(&path));
+        let gps = gps.unwrap();
+        assert_eq!(gps.speed.map(|speed| speed.numerator), Some(42));
+        assert!(heap.largest_allocation < 1024 * 1024, "{heap:?}");
+    }
+
+    #[test]
+    fn gps_probe_and_writer_refuse_ambiguous_primary_exif() {
+        let first = exif_payload("2023:09:03 09:28:14", "+03:00", "2023:09:03", 42);
+        let second = exif_payload("2001:01:01 00:00:00", "+00:00", "2001:01:01", 7);
+        let bytes = heic_with_exif_items(
+            &[(5, &first), (6, &second)],
+            vec![ref_box(b"cdsc", 5, &[1]), ref_box(b"cdsc", 6, &[1])],
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ambiguous-exif.heic");
+        std::fs::write(&path, &bytes).unwrap();
+
+        assert_eq!(read_source_gps(&path).unwrap(), Default::default());
+        assert!(matches!(
+            probe_exif(&path).unwrap().native_heif_capture_time,
+            HeifNativeCaptureTime::Unreadable
+        ));
+        let error = prepare_metadata_heif(
+            &path,
+            &capture_repair(),
+            ".meta-tmp",
+            Some(fingerprint(&path)),
+        )
+        .err()
+        .expect("ambiguous Exif must refuse capture repair");
+        assert!(heif::classify_heif_layout_refusal(&error), "{error:#}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+}

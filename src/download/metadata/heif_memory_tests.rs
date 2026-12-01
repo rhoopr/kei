@@ -3,8 +3,9 @@
 
 use super::heif_writer::prepare_metadata_heif;
 use super::probe::{HeifNativeCaptureTime, probe_exif};
+use super::source_gps::read_source_gps;
 use super::test_support::embed_temp_entries;
-use super::values::MetadataWrite;
+use super::values::{MetadataWrite, SourceGpsMetadata};
 use super::xmp_fields::ensure_initialized;
 use crate::download::file::ExistingFileFingerprint;
 use crate::download::heif;
@@ -464,14 +465,11 @@ fn heif_valid_avif_large_idat_and_opaque_meta_preserve_codec_with_bounded_heap()
             let unchanged = range_hash(&path, original_range);
             let properties = range_hash(&path, meta_child(&path, b"iprp").unwrap());
             let (probe, probe_heap) = measure_heap_high_water(|| probe_exif(&path).unwrap());
-            // The separate Exif/GPS locator must skip large idat and opaque
-            // payloads instead of rejecting the complete meta-box size.
-            let mut source = File::open(&path).unwrap();
-            let source_len = source.metadata().unwrap().len();
-            assert_eq!(
-                heif::locate_exif_tiff(&mut source, source_len).unwrap(),
-                None
-            );
+            // The source GPS read must skip large idat and opaque payloads
+            // instead of rejecting the complete meta-box size.
+            let (gps, gps_heap) = measure_heap_high_water(|| read_source_gps(&path).unwrap());
+            assert_eq!(gps, SourceGpsMetadata::default());
+            assert_heap_bound(&gps_heap, "valid AVIF source GPS with large meta child");
             assert!(probe.datetime_original.is_none());
             assert_heap_bound(&probe_heap, "valid AVIF probe with large meta child");
             if reserve > 8 * 1024 * 1024 {
@@ -658,9 +656,13 @@ fn heif_native_exif_near_retained_allowance_repairs_with_bounded_operational_hea
     let opaque_hash = |path: &Path| {
         let mut file = File::open(path).unwrap();
         let len = file.metadata().unwrap().len();
-        let (start, length) = heif::locate_exif_tiff(&mut file, len).unwrap().unwrap();
-        assert_eq!(length, TIFF_BYTES as u64);
-        range_hash(path, start + opaque_start as u64..start + length)
+        let tiff = heif::FileLayout::read(&mut file, len)
+            .unwrap()
+            .tiff(&mut file)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tiff.len(), TIFF_BYTES);
+        <[u8; 32]>::from(Sha256::digest(&tiff[opaque_start..]))
     };
     let original_opaque = opaque_hash(&path);
     let approved = fingerprint(&path);

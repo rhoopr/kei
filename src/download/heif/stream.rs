@@ -19,6 +19,14 @@ pub(super) struct Patch {
     pub(super) bytes: Vec<u8>,
 }
 
+/// The primary image's Exif TIFF, from [`FileLayout::tiff_source`].
+pub(crate) enum ExifTiff {
+    /// File offsets of a TIFF stored in one extent.
+    InFile(Range<u64>),
+    /// A TIFF whose item is split across extents, joined in memory.
+    Joined(Vec<u8>),
+}
+
 pub(crate) struct FileLayout {
     // Compact parser view: synthetic meta/hdlr headers and only the four
     // controls used by the existing item/relationship parsers.
@@ -141,9 +149,16 @@ impl FileLayout {
         if meta_box.header_size != 8 {
             return Err(invalid_layout("large-size meta boxes are unsupported"));
         }
+        // Read no further than the meta box: a short box at the end of the
+        // file is a layout kei cannot use, not an I/O failure.
         let mut prefix = [0; 12];
+        let prefix_len = (meta_box.end() - meta_box.body_start()).min(prefix.len());
         source.seek(SeekFrom::Start(meta_box.body_start() as u64))?;
-        source.read_exact(&mut prefix)?;
+        source.read_exact(
+            prefix
+                .get_mut(..prefix_len)
+                .ok_or_else(|| invalid_layout("meta prefix"))?,
+        )?;
         let prefix_size = if prefix.get(4..8) == Some(b"hdlr") {
             0
         } else if prefix.get(8..12) == Some(b"hdlr") {
@@ -366,6 +381,47 @@ impl FileLayout {
             .ok_or_else(|| invalid_layout("Exif TIFF offset is outside the item"))?;
         payload.drain(..start);
         Ok(Some(payload))
+    }
+
+    /// Where the primary image's Exif TIFF lies, for a reader that streams it
+    /// from the file instead of loading it: `start..end` file offsets when
+    /// the item is one extent of file bytes. An item split across extents is
+    /// joined in memory, within the retained-data allowance.
+    pub(crate) fn tiff_source<R: Read + Seek>(
+        &self,
+        source: &mut R,
+    ) -> Result<Option<ExifTiff>, HeifError> {
+        let Some(id) = self.exif_item_id()? else {
+            return Ok(None);
+        };
+        let (_, _, iloc, _, _, _) = find_meta_layout(&self.control_bytes)?;
+        let items = parse_iloc(&self.control_bytes, iloc)?;
+        let item = items
+            .items
+            .iter()
+            .find(|item| item.item_id == id)
+            .ok_or_else(|| invalid_layout("metadata item has no iloc entry"))?;
+        if item.construction_method != 0 || item.data_reference_index != 0 {
+            return Err(invalid_layout(
+                "metadata item uses an unsupported iloc layout",
+            ));
+        }
+        let extents = self.extents(item)?;
+        let [extent] = extents.as_slice() else {
+            return self.tiff(source).map(|tiff| tiff.map(ExifTiff::Joined));
+        };
+        let mut prefix = [0; 4];
+        if extent.len() < prefix.len() {
+            return Err(invalid_layout("Exif item offset is truncated"));
+        }
+        source.seek(SeekFrom::Start(extent.start as u64))?;
+        source.read_exact(&mut prefix)?;
+        let start = (u32::from_be_bytes(prefix) as usize)
+            .checked_add(4)
+            .and_then(|offset| extent.start.checked_add(offset))
+            .filter(|start| *start <= extent.end)
+            .ok_or_else(|| invalid_layout("Exif TIFF offset is outside the item"))?;
+        Ok(Some(ExifTiff::InFile(start as u64..extent.end as u64)))
     }
 
     pub(crate) fn capture_time<R: Read + Seek>(
@@ -899,5 +955,228 @@ mod tests {
             None,
         )
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod exif_tests {
+    use super::{ExifTiff, FileLayout};
+    use crate::download::heif::HeifError;
+    use crate::download::heif::test_support::{
+        HeicSpec, ItemSpec, apple_multi_exif_heic, apple_multi_xmp_spec, build_heic, exif_item,
+        heif_with_exif, heif_with_exif_options, ref_box, set_test_primary_item_id,
+    };
+    use std::io::Cursor;
+
+    struct CountingCursor {
+        inner: Cursor<Vec<u8>>,
+        bytes_read: usize,
+    }
+
+    impl std::io::Read for CountingCursor {
+        fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+            let read = std::io::Read::read(&mut self.inner, output)?;
+            self.bytes_read += read;
+            Ok(read)
+        }
+    }
+
+    impl std::io::Seek for CountingCursor {
+        fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.inner, position)
+        }
+    }
+
+    fn tiff_of(bytes: &[u8]) -> Result<Option<Vec<u8>>, HeifError> {
+        let mut source = Cursor::new(bytes);
+        FileLayout::read(&mut source, bytes.len() as u64)?.tiff(&mut source)
+    }
+
+    fn exif_spec(iloc_version: u8, exif_item_id: u32, infe_version: u8, tiff: &[u8]) -> HeicSpec {
+        let mut data = vec![0_u8; 4];
+        data.extend_from_slice(tiff);
+        HeicSpec {
+            iloc_version,
+            offset_size: 4,
+            length_size: 4,
+            base_offset_size: 4,
+            index_size: 0,
+            primary_id: 1,
+            items: vec![
+                ItemSpec {
+                    item_id: 1,
+                    item_type: *b"hvc1",
+                    infe_version: 2,
+                    construction_method: 0,
+                    data: (0u8..32).collect(),
+                    offset: 0,
+                    length: 0,
+                },
+                ItemSpec {
+                    item_id: exif_item_id,
+                    item_type: *b"Exif",
+                    infe_version,
+                    construction_method: 0,
+                    data,
+                    offset: 0,
+                    length: 0,
+                },
+            ],
+            idat: None,
+            iref_children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn tiff_honours_prefix_offset_without_reading_media() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let bytes = heif_with_exif(&tiff, 7, 1, 1024 * 1024);
+        let len = bytes.len() as u64;
+        let mut source = CountingCursor {
+            inner: Cursor::new(bytes),
+            bytes_read: 0,
+        };
+
+        let layout = FileLayout::read(&mut source, len).expect("read HEIF layout");
+        let actual = layout
+            .tiff(&mut source)
+            .expect("read HEIF Exif")
+            .expect("HEIF Exif item");
+
+        assert_eq!(actual, tiff);
+        assert!(
+            source.bytes_read < 4096,
+            "HEIF Exif lookup read {} bytes",
+            source.bytes_read
+        );
+    }
+
+    #[test]
+    fn tiff_source_locates_one_extent_and_joins_split_items() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let bytes = heif_with_exif(&tiff, 7, 1, 64);
+        let mut source = Cursor::new(&bytes);
+        let layout = FileLayout::read(&mut source, bytes.len() as u64).unwrap();
+        let Some(ExifTiff::InFile(range)) = layout.tiff_source(&mut source).unwrap() else {
+            panic!("one-extent Exif must be located in the file");
+        };
+        assert_eq!(&bytes[range.start as usize..range.end as usize], tiff);
+
+        // Two extents (here the same bytes twice) are joined, as `tiff` does.
+        let split = heif_with_exif(&tiff, 0, 2, 0);
+        let mut source = Cursor::new(&split);
+        let layout = FileLayout::read(&mut source, split.len() as u64).unwrap();
+        let Some(ExifTiff::Joined(joined)) = layout.tiff_source(&mut source).unwrap() else {
+            panic!("split Exif must be joined");
+        };
+        assert_eq!(Some(joined), layout.tiff(&mut source).unwrap());
+    }
+
+    #[test]
+    fn tiff_selects_the_primary_associated_exif_item() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        assert_eq!(
+            tiff_of(&apple_multi_exif_heic(&tiff)).expect("primary Exif"),
+            Some(tiff)
+        );
+    }
+
+    #[test]
+    fn tiff_rejects_ambiguous_and_dangling_associations() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let mut ambiguous = apple_multi_xmp_spec(
+            Vec::new(),
+            vec![ref_box(b"cdsc", 5, &[1]), ref_box(b"cdsc", 6, &[1])],
+        );
+        ambiguous
+            .items
+            .extend([exif_item(5, &tiff), exif_item(6, &tiff)]);
+        let mut unattributed = apple_multi_xmp_spec(Vec::new(), Vec::new());
+        unattributed
+            .items
+            .extend([exif_item(5, &tiff), exif_item(6, &tiff)]);
+        let mut dangling = apple_multi_xmp_spec(Vec::new(), vec![ref_box(b"cdsc", 5, &[99])]);
+        dangling.items.push(exif_item(5, &tiff));
+
+        for (name, bytes) in [
+            ("ambiguous primary Exif", build_heic(&ambiguous)),
+            ("several unattributed Exif", build_heic(&unattributed)),
+            ("dangling Exif target", build_heic(&dangling)),
+        ] {
+            assert!(
+                matches!(tiff_of(&bytes), Err(HeifError::InvalidLayout { .. })),
+                "{name}"
+            );
+        }
+
+        for (name, mut bytes) in [
+            (
+                "dangling primary without references",
+                heif_with_exif(&tiff, 0, 1, 0),
+            ),
+            (
+                "dangling primary with references",
+                apple_multi_exif_heic(&tiff),
+            ),
+        ] {
+            set_test_primary_item_id(&mut bytes, 99);
+            assert!(tiff_of(&bytes).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn tiff_ignores_references_that_do_not_come_from_exif_items() {
+        // A reference from an item absent from iinf says nothing about which
+        // Exif item describes the photo, so the attributed item still wins.
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let mut spec = apple_multi_xmp_spec(
+            Vec::new(),
+            vec![ref_box(b"cdsc", 6, &[4]), ref_box(b"cdsc", 99, &[1])],
+        );
+        spec.items
+            .extend([exif_item(5, &tiff), exif_item(6, b"MM\0*")]);
+        assert_eq!(tiff_of(&build_heic(&spec)).unwrap(), Some(tiff));
+    }
+
+    #[test]
+    fn tiff_rejects_out_of_file_extents_and_missing_primary_item() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let mut out_of_file = heif_with_exif(&tiff, 0, 1, 0);
+        let iloc_kind = out_of_file
+            .windows(4)
+            .position(|window| window == b"iloc")
+            .expect("iloc atom");
+        out_of_file[iloc_kind + 22..iloc_kind + 26].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(tiff_of(&out_of_file).is_err());
+
+        let no_primary = heif_with_exif_options(&tiff, 0, 1, 0, false);
+        assert!(tiff_of(&no_primary).is_err());
+    }
+
+    #[test]
+    fn tiff_supports_iloc_versions_and_wide_item_ids() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        for (iloc_version, item_id, infe_version) in [(0, 5, 2), (1, 5, 2), (2, 70_000, 3)] {
+            let bytes = build_heic(&exif_spec(iloc_version, item_id, infe_version, &tiff));
+            assert_eq!(
+                tiff_of(&bytes).unwrap(),
+                Some(tiff.clone()),
+                "iloc v{iloc_version}, item {item_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiff_refuses_exif_stored_in_idat() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let mut spec = exif_spec(1, 5, 2, &tiff);
+        let exif = &mut spec.items[1];
+        exif.construction_method = 1;
+        exif.length = exif.data.len() as u64;
+        spec.idat = Some(std::mem::take(&mut exif.data));
+        assert!(matches!(
+            tiff_of(&build_heic(&spec)),
+            Err(HeifError::InvalidLayout { .. })
+        ));
     }
 }

@@ -1,77 +1,8 @@
 //! Native Exif extraction and in-place TIFF capture timestamp repair.
 
-#[cfg(test)]
-use super::boxes::{extent_is_within_mdat_payload, find_meta_layout};
-#[cfg(test)]
-use super::items::{item_extent_is_shared, parse_iinf, parse_iloc, resolve_item_extents};
-#[cfg(test)]
-use super::relationships::select_exif_item_id;
 use super::{ExifCaptureTime, HeifError, invalid_layout};
 use std::collections::HashSet;
 use std::ops::Range;
-
-/// Resolve the TIFF payload from the HEIF `Exif` item associated with the
-/// primary image.
-///
-/// HEIF prefixes an Exif item with a four-byte big-endian offset from the end
-/// of that field to the TIFF header. Only construction-method-0 items are
-/// supported because their extents address file bytes directly.
-#[cfg(test)]
-pub(crate) fn extract_exif_tiff_bytes(bytes: &[u8]) -> Result<Option<Vec<u8>>, HeifError> {
-    let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(bytes)?;
-    let iinf_layout = parse_iinf(bytes, iinf)?;
-    let Some(exif_item_id) = select_exif_item_id(
-        bytes,
-        iref,
-        primary_item_id,
-        &iinf_layout.exif_item_ids,
-        &iinf_layout.item_ids,
-    )?
-    else {
-        return Ok(None);
-    };
-    let iloc_layout = parse_iloc(bytes, iloc)?;
-    let item = iloc_layout
-        .items
-        .iter()
-        .find(|item| item.item_id == exif_item_id)
-        .ok_or_else(|| invalid_layout("Exif item has no iloc entry"))?;
-    if item.construction_method != 0 {
-        return Err(invalid_layout(
-            "Exif item uses an unsupported construction method",
-        ));
-    }
-    let extents = resolve_item_extents(bytes, item)?;
-    if extents.is_empty() {
-        return Err(invalid_layout("Exif item has no extents"));
-    }
-    let payload_len = extents.iter().try_fold(0usize, |total, extent| {
-        total
-            .checked_add(extent.len())
-            .filter(|length| *length <= bytes.len())
-            .ok_or_else(|| invalid_layout("Exif item payload is too large"))
-    })?;
-    let mut payload = Vec::with_capacity(payload_len);
-    for extent in extents {
-        payload.extend_from_slice(extent);
-    }
-    let offset = payload
-        .get(..4)
-        .ok_or_else(|| invalid_layout("Exif item offset is truncated"))?;
-    let offset = usize::try_from(u32::from_be_bytes(
-        offset
-            .try_into()
-            .map_err(|_| invalid_layout("Exif item offset is invalid"))?,
-    ))
-    .map_err(|_| invalid_layout("Exif item offset is too large"))?;
-    let tiff_start = 4usize
-        .checked_add(offset)
-        .ok_or_else(|| invalid_layout("Exif TIFF offset overflows"))?;
-    let tiff = payload
-        .get(tiff_start..)
-        .ok_or_else(|| invalid_layout("Exif TIFF offset is outside the item"))?;
-    Ok(Some(tiff.to_vec()))
-}
 
 #[derive(Clone, Copy)]
 enum TiffEndian {
@@ -453,16 +384,6 @@ fn tiff_ascii_value(tiff: &[u8], entry: TiffEntry) -> Result<String, HeifError> 
     Ok(value)
 }
 
-#[cfg(test)]
-pub(crate) fn extract_exif_capture_time(
-    bytes: &[u8],
-) -> Result<Option<ExifCaptureTime>, HeifError> {
-    let Some(tiff) = extract_exif_tiff_bytes(bytes)? else {
-        return Ok(None);
-    };
-    extract_tiff_capture_time(&tiff).map(Some)
-}
-
 pub(super) fn extract_tiff_capture_time(tiff: &[u8]) -> Result<ExifCaptureTime, HeifError> {
     let (endian, _, exif_ifd_offset) = tiff_capture_ifd_offsets(tiff)?;
     let Some(exif_ifd_offset) = exif_ifd_offset else {
@@ -506,119 +427,11 @@ fn replace_tiff_ascii(tiff: &mut [u8], range: Range<usize>, value: &str) -> Resu
     Ok(())
 }
 
-/// Replace an existing native HEIF capture timestamp and offset without
-/// resizing or re-encoding the Exif item. Files without a native
-/// `DateTimeOriginal` need no native repair. A native timestamp without a
-/// safely writable paired offset or requested subsecond storage is rejected
-/// so its durable marker remains. Existing subseconds are cleared for whole seconds.
-#[cfg(test)]
-pub(crate) fn rewrite_exif_capture_time(
-    bytes: &[u8],
-    datetime: &str,
-    offset: &str,
-    subseconds: Option<&str>,
-) -> Result<Option<Vec<u8>>, HeifError> {
-    if subseconds.is_some_and(|value| {
-        value.is_empty() || value.len() > 9 || !value.bytes().all(|b| b.is_ascii_digit())
-    }) {
-        return Err(invalid_layout(
-            "replacement HEIF Exif subseconds are invalid",
-        ));
-    }
-    if datetime.len() != 19 || offset.len() != 6 {
-        return Err(invalid_layout(
-            "replacement HEIF Exif capture time has an invalid length",
-        ));
-    }
-    let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(bytes)?;
-    let iinf_layout = parse_iinf(bytes, iinf)?;
-    let Some(exif_item_id) = select_exif_item_id(
-        bytes,
-        iref,
-        primary_item_id,
-        &iinf_layout.exif_item_ids,
-        &iinf_layout.item_ids,
-    )?
-    else {
-        return Ok(None);
-    };
-    let iloc_layout = parse_iloc(bytes, iloc)?;
-    if iloc_layout
-        .items
-        .iter()
-        .any(|item| item.construction_method == 2)
-    {
-        return Err(invalid_layout(
-            "HEIF Exif repair cannot prove item-offset dependants remain unchanged",
-        ));
-    }
-    let item = iloc_layout
-        .items
-        .iter()
-        .find(|item| item.item_id == exif_item_id)
-        .ok_or_else(|| invalid_layout("Exif item has no iloc entry"))?;
-    if item.construction_method != 0 || item.data_reference_index != 0 || item.extents.len() != 1 {
-        return Err(invalid_layout(
-            "HEIF Exif item cannot be safely updated in place",
-        ));
-    }
-    let extent = item
-        .extents
-        .first()
-        .ok_or_else(|| invalid_layout("HEIF Exif item has no extent"))?;
-    let extent_start = item
-        .base_offset
-        .checked_add(extent.offset)
-        .and_then(|offset| usize::try_from(offset).ok())
-        .ok_or_else(|| invalid_layout("HEIF Exif item offset overflows"))?;
-    let extent_length = usize::try_from(extent.length)
-        .map_err(|_| invalid_layout("HEIF Exif item is too large"))?;
-    let extent_end = extent_start
-        .checked_add(extent_length)
-        .filter(|end| *end <= bytes.len())
-        .ok_or_else(|| invalid_layout("HEIF Exif item is outside the file"))?;
-    if item_extent_is_shared(
-        &iloc_layout,
-        exif_item_id,
-        u64::try_from(extent_start)
-            .map_err(|_| invalid_layout("HEIF Exif item offset overflows"))?,
-        extent.length,
-    ) || !extent_is_within_mdat_payload(bytes, extent_start, extent_length)?
-    {
-        return Err(invalid_layout(
-            "HEIF Exif item does not own a writable mdat extent",
-        ));
-    }
-    let prefix = bytes
-        .get(extent_start..extent_start.saturating_add(4))
-        .ok_or_else(|| invalid_layout("HEIF Exif item offset is truncated"))?;
-    let tiff_offset = usize::try_from(u32::from_be_bytes(
-        prefix
-            .try_into()
-            .map_err(|_| invalid_layout("HEIF Exif item offset is invalid"))?,
-    ))
-    .map_err(|_| invalid_layout("HEIF Exif TIFF offset is too large"))?;
-    let tiff_start = extent_start
-        .checked_add(4)
-        .and_then(|start| start.checked_add(tiff_offset))
-        .filter(|start| *start <= extent_end)
-        .ok_or_else(|| invalid_layout("HEIF Exif TIFF offset is outside the item"))?;
-    let mut tiff = bytes
-        .get(tiff_start..extent_end)
-        .ok_or_else(|| invalid_layout("HEIF Exif TIFF data is truncated"))?
-        .to_vec();
-    if !rewrite_tiff_capture_time(&mut tiff, datetime, offset, subseconds)? {
-        return Ok(None);
-    }
-
-    let mut output = bytes.to_vec();
-    output
-        .get_mut(tiff_start..extent_end)
-        .ok_or_else(|| invalid_layout("HEIF Exif TIFF data is truncated"))?
-        .copy_from_slice(&tiff);
-    Ok(Some(output))
-}
-
+/// Replace an existing native capture timestamp and offset in a TIFF without
+/// resizing or re-encoding it. Returns `false` when the TIFF has no native
+/// `DateTimeOriginal`. A native timestamp without a safely writable paired
+/// offset or requested subsecond storage is rejected so its durable marker
+/// remains. Existing subseconds are cleared for whole seconds.
 pub(super) fn rewrite_tiff_capture_time(
     tiff: &mut [u8],
     datetime: &str,
@@ -676,12 +489,41 @@ pub(super) fn rewrite_tiff_capture_time(
 
 #[cfg(test)]
 mod tests {
+    use super::super::ExifCaptureTime;
     use super::super::HeifError;
+    use super::super::oracle::exif_tiff_bytes;
+    use super::super::stream::FileLayout;
     use super::super::test_support::{
         HeicSpec, ItemSpec, build_heic, capture_exif_payload,
         capture_exif_payload_with_thumbnail_alias, heic_with_exif_items, ref_box,
     };
-    use super::{extract_exif_capture_time, extract_exif_tiff_bytes, rewrite_exif_capture_time};
+    use std::io::Cursor;
+
+    // The production file-backed reader and repair patch, over in-memory
+    // bytes, so these tests exercise the code that rewrites real files.
+    fn extract_exif_tiff_bytes(bytes: &[u8]) -> Result<Option<Vec<u8>>, HeifError> {
+        let mut source = Cursor::new(bytes);
+        FileLayout::read(&mut source, bytes.len() as u64)?.tiff(&mut source)
+    }
+
+    fn extract_exif_capture_time(bytes: &[u8]) -> Result<Option<ExifCaptureTime>, HeifError> {
+        let mut source = Cursor::new(bytes);
+        FileLayout::read(&mut source, bytes.len() as u64)?.capture_time(&mut source)
+    }
+
+    fn rewrite_exif_capture_time(
+        bytes: &[u8],
+        datetime: &str,
+        offset: &str,
+        subseconds: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, HeifError> {
+        let mut source = Cursor::new(bytes);
+        let layout = FileLayout::read(&mut source, bytes.len() as u64)?;
+        let patch = layout.capture_patch(&mut source, datetime, offset, subseconds)?;
+        let mut output = Vec::new();
+        layout.write(&mut source, &[patch], &mut output)?;
+        Ok(Some(output))
+    }
 
     #[test]
     fn extract_exif_tiff_bytes_resolves_sample_item() {
@@ -772,7 +614,8 @@ mod tests {
             "only DateTimeOriginal and OffsetTimeOriginal may change"
         );
 
-        let tiff = extract_exif_tiff_bytes(&output)
+        // Read the result back through the independent decoder.
+        let tiff = exif_tiff_bytes(&output)
             .expect("rewritten HEIC item map")
             .expect("rewritten native Exif item");
         let metadata = Metadata::new_from_vec(&tiff, FileExtension::TIFF).unwrap();
@@ -826,7 +669,7 @@ mod tests {
                 .unwrap();
             }
             assert_eq!(
-                extract_exif_tiff_bytes(&output).unwrap().unwrap(),
+                exif_tiff_bytes(&output).unwrap().unwrap(),
                 expected,
                 "no unrelated TIFF bytes may change"
             );

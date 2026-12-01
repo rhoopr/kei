@@ -264,21 +264,6 @@ fn parse_primary_item_id(bytes: &[u8], pitm: RawBox) -> Result<u32, HeifError> {
 }
 
 #[cfg(test)]
-pub(super) fn extent_is_within_mdat_payload(
-    bytes: &[u8],
-    extent_start: usize,
-    extent_length: usize,
-) -> Result<bool, HeifError> {
-    let extent_end = extent_start
-        .checked_add(extent_length)
-        .ok_or_else(|| invalid_layout("existing XMP extent overflows"))?;
-    Ok(scan_raw_boxes(bytes, 0, bytes.len())?
-        .into_iter()
-        .filter(|atom| atom.kind == *b"mdat")
-        .any(|atom| atom.body_start() <= extent_start && extent_end <= atom.end()))
-}
-
-#[cfg(test)]
 mod tests {
     use super::super::test_support::ftyp_prefix;
     use super::{is_heif_content, is_heif_path};

@@ -1,16 +1,28 @@
-//! Header-only XMP lookup with guarded typed metadata decoding.
+//! Test-only item-map decoder, independent of the production parser.
+//!
+//! Production reads HEIF metadata through `stream::FileLayout`, whose `iinf`
+//! and `iloc` parsing lives in `items`. This module decodes the same boxes
+//! with [`mp4_atom`] instead, so tests can read back what the writer produced
+//! without trusting the parser that planned the write. Item selection still
+//! uses the production rules in `relationships`: the point is an independent
+//! decode of the item map, not a second policy. ExifTool is the other
+//! independent reader (see `xmp_write`'s tests).
 
 use super::boxes::find_meta_layout;
-use super::relationships::select_xmp_item_id;
+use super::relationships::{select_exif_item_id, select_xmp_item_id};
 use super::{HeifError, invalid_layout};
 use mp4_atom::{Atom, Buf, DecodeMaybe, FourCC, Header, Iinf, Iloc};
+
+#[derive(Clone, Copy)]
+enum Item {
+    Xmp,
+    Exif,
+}
 
 /// Locate the primary image's embedded XMP packet, if any. Returns the raw
 /// RDF/XML payload of the `mime` item with content_type
 /// `"application/rdf+xml"` that [`select_xmp_item_id`] resolves to the primary
-/// image. Used by the write path to preserve existing XMP on rewrite
-/// (symmetric with xmp_toolkit's `file.xmp()`), so both ends of a
-/// read-merge-write agree on which packet they own.
+/// image.
 ///
 /// Walks top-level boxes by header only and descends into `meta` directly,
 /// rather than using `Any::decode_maybe` which dispatches into mp4-atom's
@@ -30,10 +42,34 @@ pub(crate) fn extract_xmp_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
 /// image has no XMP item" (`Ok(None)`) from a file that cannot be resolved:
 /// `Err(MetaSubBoxDecode)` when the iinf/iloc structure fails to decode, and
 /// `Err(InvalidLayout)` when several packets are equally plausible candidates
-/// for the primary image. Used by the metadata write path so a malformed or
-/// undecidable item map fails loudly instead of silently stripping
-/// pre-existing XMP.
+/// for the primary image.
 pub(crate) fn extract_xmp_strict(bytes: &[u8]) -> Result<Option<Vec<u8>>, HeifError> {
+    extract_item(bytes, Item::Xmp)
+}
+
+/// The TIFF inside the primary image's native Exif item, decoded through
+/// [`mp4_atom`]. HEIF prefixes the item with a four-byte offset from the end
+/// of that field to the TIFF header.
+pub(crate) fn exif_tiff_bytes(bytes: &[u8]) -> Result<Option<Vec<u8>>, HeifError> {
+    let Some(payload) = extract_item(bytes, Item::Exif)? else {
+        return Ok(None);
+    };
+    let offset = payload
+        .get(..4)
+        .and_then(|prefix| prefix.try_into().ok())
+        .map(u32::from_be_bytes)
+        .ok_or_else(|| invalid_layout("Exif item offset is truncated"))?;
+    let start = usize::try_from(offset)
+        .ok()
+        .and_then(|offset| offset.checked_add(4))
+        .ok_or_else(|| invalid_layout("Exif TIFF offset overflows"))?;
+    payload
+        .get(start..)
+        .map(|tiff| Some(tiff.to_vec()))
+        .ok_or_else(|| invalid_layout("Exif TIFF offset is outside the item"))
+}
+
+fn extract_item(bytes: &[u8], item: Item) -> Result<Option<Vec<u8>>, HeifError> {
     let mut cursor: &[u8] = bytes;
     while cursor.has_remaining() {
         let Some(header) = Header::decode_maybe(&mut cursor).ok().flatten() else {
@@ -48,24 +84,25 @@ pub(crate) fn extract_xmp_strict(bytes: &[u8]) -> Result<Option<Vec<u8>>, HeifEr
                 return Ok(None);
             };
             // HEIC has at most one top-level `meta` box; stop either way.
-            return extract_xmp_from_meta(bytes, body);
+            return extract_from_meta(bytes, body, item);
         }
         cursor.advance(body_size);
     }
     Ok(None)
 }
 
-/// Pull the iinf + iloc out of a `meta` box body and resolve the XMP extent
-/// against the original file bytes. Walks the meta sub-boxes by header only
+/// Pull the iinf + iloc out of a `meta` box body and resolve the item's
+/// extents against the original file bytes. Walks the meta sub-boxes by header only
 /// and decodes only `iinf` and `iloc`, so a hostile sub-atom (e.g. a nested
 /// `dfLa`) can't reach the unbounded-allocation parsers either.
 ///
 /// Returns `Err(MetaSubBoxDecode)` if iinf or iloc decode fails — the caller
 /// can then mark the asset as needing metadata-rewrite. Returns `Ok(None)`
 /// for legitimately-absent XMP (no iinf, no XMP item, etc).
-fn extract_xmp_from_meta(
+fn extract_from_meta(
     file_bytes: &[u8],
     meta_body: &[u8],
+    item: Item,
 ) -> Result<Option<Vec<u8>>, HeifError> {
     let mut cursor: &[u8] = meta_body;
 
@@ -135,61 +172,91 @@ fn extract_xmp_from_meta(
     let (Some(iinf), Some(iloc)) = (iinf, iloc) else {
         return Ok(None);
     };
-    let xmp_item_ids: Vec<u32> = iinf
-        .item_infos
-        .iter()
-        .filter(|e| {
-            e.item_type == Some(FourCC::new(b"mime"))
-                && e.content_type.as_deref() == Some("application/rdf+xml")
-        })
-        .map(|e| e.item_id)
-        .collect();
-    if xmp_item_ids.is_empty() {
-        return Ok(None);
-    }
-    let xmp_item_id = match find_meta_layout(file_bytes) {
-        Ok((_, _, _, iref, primary_item_id, _)) => {
-            match select_xmp_item_id(file_bytes, iref, primary_item_id, &xmp_item_ids)? {
+    let item_id = match item {
+        Item::Xmp => {
+            let xmp_item_ids: Vec<u32> = iinf
+                .item_infos
+                .iter()
+                .filter(|e| {
+                    e.item_type == Some(FourCC::new(b"mime"))
+                        && e.content_type.as_deref() == Some("application/rdf+xml")
+                })
+                .map(|e| e.item_id)
+                .collect();
+            if xmp_item_ids.is_empty() {
+                return Ok(None);
+            }
+            match find_meta_layout(file_bytes) {
+                Ok((_, _, _, iref, primary_item_id, _)) => {
+                    match select_xmp_item_id(file_bytes, iref, primary_item_id, &xmp_item_ids)? {
+                        Some(item_id) => item_id,
+                        None => return Ok(None),
+                    }
+                }
+                // Without a resolvable item graph there is no association to
+                // read, so a lone packet still answers for the primary image.
+                Err(err) => match xmp_item_ids.as_slice() {
+                    [item_id] => *item_id,
+                    _ => return Err(err),
+                },
+            }
+        }
+        Item::Exif => {
+            let known: Vec<u32> = iinf.item_infos.iter().map(|e| e.item_id).collect();
+            let exif_item_ids: Vec<u32> = iinf
+                .item_infos
+                .iter()
+                .filter(|e| e.item_type == Some(FourCC::new(b"Exif")))
+                .map(|e| e.item_id)
+                .collect();
+            if exif_item_ids.is_empty() {
+                return Ok(None);
+            }
+            let (_, _, _, iref, primary_item_id, _) = find_meta_layout(file_bytes)?;
+            match select_exif_item_id(file_bytes, iref, primary_item_id, &exif_item_ids, &known)? {
                 Some(item_id) => item_id,
                 None => return Ok(None),
             }
         }
-        // Without a resolvable item graph there is no association to read, so a
-        // lone packet still answers for the primary image.
-        Err(err) => match xmp_item_ids.as_slice() {
-            [item_id] => *item_id,
-            _ => return Err(err),
-        },
     };
-    let Some(loc) = iloc
-        .item_locations
-        .iter()
-        .find(|l| l.item_id == xmp_item_id)
-    else {
+    let Some(loc) = iloc.item_locations.iter().find(|l| l.item_id == item_id) else {
         return Ok(None);
     };
     if loc.data_reference_index != 0 {
-        return Err(invalid_layout("XMP item uses an external data reference"));
+        return Err(invalid_layout("item uses an external data reference"));
     }
     if loc.construction_method != 0 {
         return Ok(None);
     }
-    let Some(extent) = loc.extents.first() else {
-        return Ok(None);
+    let extents = match item {
+        // The XMP reader has always read the first extent only.
+        Item::Xmp => &loc.extents[..loc.extents.len().min(1)],
+        Item::Exif => &loc.extents[..],
     };
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "HEIC file byte offsets/lengths fit in usize on 64-bit; kei targets 64-bit platforms"
-    )]
-    let start = loc.base_offset.saturating_add(extent.offset) as usize;
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "HEIC extent length fits in usize on 64-bit"
-    )]
-    let Some(end) = start.checked_add(extent.length as usize) else {
+    if extents.is_empty() {
         return Ok(None);
-    };
-    Ok(file_bytes.get(start..end).map(<[u8]>::to_vec))
+    }
+    let mut payload = Vec::new();
+    for extent in extents {
+        let (Ok(base), Ok(offset), Ok(length)) = (
+            usize::try_from(loc.base_offset),
+            usize::try_from(extent.offset),
+            usize::try_from(extent.length),
+        ) else {
+            return Ok(None);
+        };
+        let Some(range) = base
+            .checked_add(offset)
+            .and_then(|start| Some(start..start.checked_add(length)?))
+        else {
+            return Ok(None);
+        };
+        let Some(bytes) = file_bytes.get(range) else {
+            return Ok(None);
+        };
+        payload.extend_from_slice(bytes);
+    }
+    Ok(Some(payload))
 }
 
 /// Decode `iinf` while shielding kei from known mp4-atom panic paths.
@@ -268,6 +335,35 @@ fn iinf_entry_count(body: &[u8], version: u8) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use super::exif_tiff_bytes;
+    use crate::download::heif::FileLayout;
+
+    #[test]
+    fn exif_oracle_agrees_with_the_production_reader() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        for (name, bytes) in [
+            (
+                "sample",
+                include_bytes!("../../../tests/data/sample.heic").to_vec(),
+            ),
+            (
+                "Apple HDR capture",
+                include_bytes!("../../../tests/data/apple-hdr-gainmap.heic").to_vec(),
+            ),
+            (
+                "several Exif items",
+                crate::download::heif::apple_multi_exif_heic(&tiff),
+            ),
+        ] {
+            let mut source = std::io::Cursor::new(&bytes);
+            let production = FileLayout::read(&mut source, bytes.len() as u64)
+                .and_then(|layout| layout.tiff(&mut source))
+                .unwrap();
+            assert!(production.is_some(), "{name}");
+            assert_eq!(exif_tiff_bytes(&bytes).unwrap(), production, "{name}");
+        }
+    }
+
     use super::super::HeifError;
     use super::super::test_support::malformed_iinf_meta_box;
     use super::{extract_xmp_bytes, extract_xmp_strict};
@@ -276,7 +372,7 @@ mod tests {
     // ── extract_xmp_bytes: malformed input must not panic, must return None ──
     //
     // The original suite only covered `is_heif_path`; the parser entry points
-    // (`extract_xmp_bytes`, `insert_xmp`) had no malformed-input regression.
+    // (`extract_xmp_bytes`) had no malformed-input regression.
     // A regression that panicked on truncated bytes would crash the metadata
     // worker on any partial download — silent data loss in the surrounding
     // sync. These pin the "return None / bail" contract for the universe of

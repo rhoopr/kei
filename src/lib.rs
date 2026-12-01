@@ -1998,18 +1998,16 @@ pub mod __fuzz {
         let _ = paths::expand_named_token(template, paths::TOKEN_ALBUM, album);
     }
 
-    /// Walk an HEIC byte buffer for the embedded XMP packet. Defense-in-depth
-    /// against the upstream mp4-atom OOM class that hit `parse_vorbis_comment`
-    /// (kixelated/mp4-atom#154, fixed upstream in #157) and any sibling
-    /// decoders that might regress in the same shape.
-    pub fn heif_extract_xmp(bytes: &[u8]) -> Option<Vec<u8>> {
-        crate::download::heif::extract_xmp_bytes(bytes)
-    }
-
-    /// Locate a HEIF EXIF TIFF range through the file-backed parser.
-    pub fn heif_locate_exif(bytes: &[u8]) {
+    /// Read a HEIF file's metadata through the production layout reader: the
+    /// control boxes, the primary image's XMP packet, its native Exif TIFF,
+    /// and the capture time in that TIFF. Returns the XMP packet.
+    pub fn heif_file_layout(bytes: &[u8]) -> Option<Vec<u8>> {
         let mut source = std::io::Cursor::new(bytes);
-        let _ = crate::download::heif::locate_exif_tiff(&mut source, bytes.len() as u64);
+        let layout =
+            crate::download::heif::FileLayout::read(&mut source, bytes.len() as u64).ok()?;
+        let _ = layout.tiff(&mut source);
+        let _ = layout.capture_time(&mut source);
+        layout.xmp(&mut source).ok().flatten()
     }
 
     /// Parse arbitrary bytes through the fixed-buffer TIFF GPS reader.
