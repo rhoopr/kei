@@ -584,6 +584,7 @@ fn full_test_source_package_uses_fresh_archive_and_preserves_shared_cache() {
         }
     }
     std::fs::write(root.join("Cargo.toml"), "version = \"0.0.0\"\n").unwrap();
+    std::fs::write(root.join("Cargo.lock"), "# workspace lockfile\n").unwrap();
     std::fs::write(source.join("kei-0.0.0/fresh-package"), "fresh bytes").unwrap();
     let archive = target.join("package/kei-0.0.0.crate");
     let sibling = target.join("package/kei-other.crate");
@@ -606,6 +607,7 @@ if [[ "$1" == package ]]; then
 else
     printf '%s\n' "$*" >> "$CALL_LOG"
     [[ "$(cat fresh-package)" == 'fresh bytes' ]]
+    [[ "$(cat Cargo.lock)" == '# workspace lockfile' ]]
     [[ "$CARGO_TARGET_DIR" == "$EXPECTED_TARGET/fixture-package" ]]
     if [[ "$1" == test ]]; then
         echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
@@ -641,7 +643,7 @@ fi
                 .lines()
                 .collect::<Vec<_>>(),
             [
-                "package --target-dir <fresh> --allow-dirty --no-verify --offline",
+                "package --target-dir <fresh> --allow-dirty --no-verify --offline --exclude-lockfile",
                 "clean --offline --release --package kei",
                 "test --offline --release --all-features --test media_fixtures",
                 "test --offline --release --all-features --lib -- download::heif download::metadata --test-threads=1",
