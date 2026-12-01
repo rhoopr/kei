@@ -303,9 +303,9 @@ fn an_undated_photo_gets_no_capture_date_even_with_repair() {
 }
 
 /// #1192: a fingerprint saved with the pre-v0.30 switch bits reads as the
-/// fingerprint of the lists those switches translate to, so the stored value
-/// can be rewritten without re-checking any copy. The bits value is what the
-/// old encoder saved for these switches.
+/// fingerprint of the lists those switches translate to, so a saved one can
+/// stay without re-checking any copy. The bits value is what the old encoder
+/// saved for these switches.
 #[test]
 fn a_v1_fingerprint_reads_as_the_lists_it_translates_to() {
     let config = crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {

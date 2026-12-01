@@ -13,9 +13,10 @@ pub(crate) const POLICY_REVISION: u8 = 4;
 
 /// `stored`, a saved settings fingerprint, in the current encoding. Before
 /// #1192, settings the nine pre-v0.30 switches could describe were saved as
-/// `{revision}:{bits}:{repair}`, one bit per switch; that value becomes the
+/// `{revision}:{bits}:{repair}`, one bit per switch; that value reads as the
 /// fingerprint of the lists those switches translate to. Any other value is
-/// returned as it is.
+/// returned as it is. The metadata pass keeps a saved value that reads as its
+/// current settings, because copy hashes were made from it.
 pub(crate) fn current_fingerprint(stored: &str) -> String {
     let mut parts = stored.splitn(3, ':');
     let (Some(revision), Some(bits), Some(repair)) = (parts.next(), parts.next(), parts.next())

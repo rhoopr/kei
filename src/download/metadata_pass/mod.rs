@@ -117,9 +117,10 @@ fn output_payload(
 }
 
 /// Build the payload for `rendition` of `asset`. `owned` are the embedded
-/// fields kei wrote into this file before; only those may be cleared.
+/// fields kei wrote into this file before; only those may be cleared. `key`
+/// is the saved settings fingerprint the payload's hash is made from.
 pub(crate) fn payload(
-    settings: &Settings,
+    (settings, key): (&Settings, &str),
     asset: &PhotoAsset,
     rendition: &str,
     albums: &[String],
@@ -153,7 +154,7 @@ pub(crate) fn payload(
     );
     let created_local = asset.created_local();
     let mut digest = Sha256::new();
-    digest.update(settings.fingerprint().as_bytes());
+    digest.update(key.as_bytes());
     digest.update(
         created_local
             .map_or_else(|| "undated".to_owned(), |created| created.to_rfc3339())

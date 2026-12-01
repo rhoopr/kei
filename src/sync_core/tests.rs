@@ -5055,32 +5055,36 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), after);
     }
 
-    /// #1192: a settings fingerprint saved in the pre-v0.30 switch encoding is
-    /// rewritten in the current one without re-checking a copy, and the next
-    /// cycle is quiet. One that names other settings still re-checks them.
+    /// #1192: a settings fingerprint the previous release saved in the switch
+    /// encoding stays the key its copy hashes were made from, so a copy due
+    /// again is not rewritten. One for other settings re-checks every copy.
     #[tokio::test]
-    async fn a_v1_settings_fingerprint_is_rewritten_without_rechecking() {
-        let h = Harness::new().await;
+    async fn a_v1_settings_fingerprint_keeps_its_copies_quiet() {
+        let (h, key) = (Harness::new().await, "metadata_config");
         *h.tweak.lock().unwrap() = Some(rating);
         let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
         h.push(m1);
         h.push(favorite("A1", "M1", true));
+        let state = h.state().await;
+        // `rating` is switch bits 0 and 1, as the previous release saved it.
+        state.set_kv(key, "4:3:Preserve").await.unwrap();
         assert_eq!(h.run().await.zones[0].metadata.written, 1);
-        let key = || async { h.state().await.get_kv("metadata_config").await.unwrap() };
-        let current = key().await;
-        // `rating` writes the capture date and rating: switch bits 0 and 1.
-        for (stored, rechecked) in [("4:3:Preserve", 0), ("4:1:Preserve", 1)] {
-            let state = h.state().await;
-            state.set_kv("metadata_config", stored).await.unwrap();
-            drop(state);
-            let report = h.run().await;
-            assert_eq!(
-                report.zones[0].metadata.unchanged, rechecked,
-                "{stored}: {report:?}"
-            );
-            assert_eq!(key().await, current, "{stored}");
-            assert_eq!(h.run().await.zones[0].metadata, Default::default());
-        }
+        let written = h.file("2023/IMG_0001.JPG").unwrap();
+        state.mark_all_metadata_dirty(false).await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.unchanged, 1);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), written);
+        assert_eq!(state.get_kv(key).await.unwrap().unwrap(), "4:3:Preserve");
+        state.set_kv(key, "4:1:Preserve").await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.written, 1);
+        assert!(
+            state
+                .get_kv(key)
+                .await
+                .unwrap()
+                .unwrap()
+                .contains(":embed=")
+        );
+        assert_eq!(h.run().await.zones[0].metadata, Default::default());
     }
 
     #[tokio::test]
