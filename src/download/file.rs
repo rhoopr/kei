@@ -28,6 +28,8 @@ pub(super) use fingerprint::ExistingFileFingerprint;
 pub(crate) use fingerprint::compute_sha256;
 pub(super) use fingerprint::fingerprint_open_file_snapshot_blocking;
 pub(super) use fingerprint::fingerprint_regular_file;
+#[cfg(all(test, feature = "xmp"))]
+pub(crate) use fingerprint::full_reads;
 pub(crate) use reconciliation::RecordedTemp;
 pub(super) use reconciliation::{remove_displaced_copies_blocking, remove_recorded_temp_blocking};
 

@@ -17,7 +17,7 @@ pub(super) fn prepare_metadata_native<'a>(
     path: &Path,
     write: &MetadataWrite,
     temp: impl Into<EmbedTemp<'a>>,
-    expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
+    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     if write.orientation.is_some() {
         anyhow::ensure!(
@@ -33,17 +33,17 @@ pub(super) fn prepare_metadata_native<'a>(
     let mut head = [0; 12];
     let count = source.read(&mut head)?;
     if crate::download::file::is_heif_content(head.get(..count).unwrap_or(&[])) {
-        if let Some(approved) = expected_fingerprint {
-            // An unreadable or changing approved source must not become an
-            // ordinary metadata failure followed by media publication.
-            if super::prepared::fingerprint_open_file(&mut source, path).ok() != Some(approved) {
-                return Err(
-                    crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                        path: path.to_path_buf(),
-                    }
-                    .into(),
-                );
-            }
+        // An unreadable or changing approved source must not become an
+        // ordinary metadata failure followed by media publication.
+        if super::prepared::fingerprint_open_file(&mut source, path).ok()
+            != Some(expected_fingerprint)
+        {
+            return Err(
+                crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
+                    path: path.to_path_buf(),
+                }
+                .into(),
+            );
         }
         anyhow::bail!(
             "Native EXIF writer does not support embedded HEIF metadata in {}",
@@ -54,7 +54,7 @@ pub(super) fn prepare_metadata_native<'a>(
     let input = std::fs::read(path)
         .with_context(|| format!("Could not read {} for native EXIF update", path.display()))?;
     let expected = fingerprint_bytes(&input)?;
-    if expected_fingerprint.is_some_and(|approved| approved != expected) {
+    if expected_fingerprint != expected {
         return Err(
             crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
                 path: path.to_path_buf(),
@@ -301,6 +301,7 @@ mod native_tests {
     use super::super::test_support::fresh_jpeg;
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::{WINDOWS_RATING_PERCENT_TAG, WINDOWS_RATING_TAG, prepare_metadata_native};
+    use crate::download::metadata::test_support::current_fingerprint;
     use little_exif::exif_tag::ExifTag;
     use little_exif::ifd::ExifTagGroup;
     use little_exif::metadata::Metadata;
@@ -389,7 +390,7 @@ mod native_tests {
                 ..MetadataWrite::default()
             },
             ".kei-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let result = prepared.publish_with(&path, |src, dst, expected, expected_replacement| {

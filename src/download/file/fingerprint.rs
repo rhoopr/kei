@@ -85,6 +85,8 @@ pub(in crate::download) fn fingerprint_open_file_snapshot_blocking(
         )]
         sha256.update(&buf[..n]);
     }
+    #[cfg(test)]
+    full_reads::record(path);
     Ok(ExistingFileSnapshot {
         fingerprint: ExistingFileFingerprint {
             size,
@@ -93,6 +95,39 @@ pub(in crate::download) fn fingerprint_open_file_snapshot_blocking(
         prefix,
         prefix_len,
     })
+}
+
+/// Test-only count of whole-file reads per path, so tests can check how many
+/// times a production cycle reads the same media file.
+#[cfg(test)]
+pub(crate) mod full_reads {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static READS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+    pub(crate) fn record(path: &Path) {
+        let mut reads = READS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *reads
+            .get_or_insert_with(HashMap::new)
+            .entry(path.to_path_buf())
+            .or_default() += 1;
+    }
+
+    /// Whole-file reads of `path` since the last call for it.
+    #[cfg(feature = "xmp")]
+    pub(crate) fn take(path: &Path) -> usize {
+        let mut reads = READS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reads
+            .get_or_insert_with(HashMap::new)
+            .remove(path)
+            .unwrap_or_default()
+    }
 }
 
 /// Fingerprint a replacement entry and reject links or special files.

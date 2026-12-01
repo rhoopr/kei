@@ -172,7 +172,7 @@ fn heif_sparse_metadata_heap_is_independent_of_media_size() {
         };
         let (expected_output, measured_prepare) = measure_heap_high_water(|| {
             let prepared =
-                prepare_metadata_heif(&path, &write, ".meta-tmp", Some(expected_input)).unwrap();
+                prepare_metadata_heif(&path, &write, ".meta-tmp", expected_input).unwrap();
             let output = prepared.output_fingerprint();
             assert_eq!(prepared.publish(&path).unwrap(), output);
             output
@@ -194,7 +194,7 @@ fn heif_sparse_metadata_heap_is_independent_of_media_size() {
             ..MetadataWrite::default()
         };
         let (_, measured_replace) = measure_heap_high_water(|| {
-            prepare_metadata_heif(&path, &replacement, ".meta-tmp", Some(expected_output))
+            prepare_metadata_heif(&path, &replacement, ".meta-tmp", expected_output)
                 .unwrap()
                 .publish(&path)
                 .unwrap();
@@ -242,7 +242,7 @@ fn heif_sparse_stale_input_preserves_media_and_cleans_temporary_files() {
             ..MetadataWrite::default()
         },
         ".meta-tmp",
-        Some(approved),
+        approved,
     )
     .err()
     .expect("stale planned source must refuse");
@@ -483,7 +483,7 @@ fn heif_valid_avif_large_idat_and_opaque_meta_preserve_codec_with_bounded_heap()
                     ..MetadataWrite::default()
                 };
                 let (output, heap) = measure_heap_high_water(|| {
-                    prepare_metadata_heif(&path, &write, ".meta-tmp", Some(approved))
+                    prepare_metadata_heif(&path, &write, ".meta-tmp", approved)
                         .unwrap()
                         .publish(&path)
                         .unwrap()
@@ -543,7 +543,7 @@ fn heif_valid_avif_many_top_level_free_boxes_remain_supported_with_bounded_heap(
         ..MetadataWrite::default()
     };
     let (output, heap) = measure_heap_high_water(|| {
-        prepare_metadata_heif(&path, &write, ".meta-tmp", Some(approved))
+        prepare_metadata_heif(&path, &write, ".meta-tmp", approved)
             .unwrap()
             .publish(&path)
             .unwrap()
@@ -585,7 +585,7 @@ fn heif_valid_avif_large_meta_validation_rejects_late_file_corruption() {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            Some(approved),
+            approved,
         )
         .unwrap();
         let error = prepared
@@ -679,7 +679,7 @@ fn heif_native_exif_near_retained_allowance_repairs_with_bounded_operational_hea
         ..MetadataWrite::default()
     };
     let (output, repair_heap) = measure_heap_high_water(|| {
-        prepare_metadata_heif(&path, &write, ".meta-tmp", Some(approved))
+        prepare_metadata_heif(&path, &write, ".meta-tmp", approved)
             .unwrap()
             .publish(&path)
             .unwrap()

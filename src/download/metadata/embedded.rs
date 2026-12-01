@@ -3,8 +3,6 @@
 #[cfg(all(test, not(feature = "xmp")))]
 use super::formats::is_embed_writable_path;
 #[cfg(feature = "xmp")]
-use super::formats::is_heif_file;
-#[cfg(feature = "xmp")]
 use super::heif_writer::prepare_metadata_heif;
 #[cfg(not(feature = "xmp"))]
 use super::native_writer::prepare_metadata_native;
@@ -30,15 +28,18 @@ use std::path::Path;
 /// concurrent edit leaves the original untouched.
 ///
 /// Dispatch is content-based: the first 12 bytes are inspected for an
-/// ISO-BMFF `ftyp` box with a HEIF-family brand. The download pipeline
-/// calls this on `.kei-tmp` part files where the path extension has been
-/// shadowed by the temp suffix; sniffing bytes makes that safe. Falls
-/// back to extension-based dispatch only when the read itself fails, so
-/// callers operating on a transient/unreadable file degrade to today's
-/// behavior rather than spuriously routing everything to XMP Toolkit.
+/// ISO-BMFF `ftyp` box with a HEIF-family brand, so part files and misleading
+/// extensions route safely.
+///
+/// Test entry point: approves the file's current bytes, as the metadata pass
+/// does from its own hash.
 #[cfg(test)]
 pub(crate) fn apply_metadata(path: &Path, write: &MetadataWrite, temp_suffix: &str) -> Result<()> {
-    apply_metadata_with_expected_fingerprint(path, write, temp_suffix, None).map(|_| ())
+    if write.is_empty() {
+        return Ok(());
+    }
+    let approved = super::test_support::current_fingerprint(path);
+    apply_metadata_with_expected_fingerprint(path, write, temp_suffix, approved).map(|_| ())
 }
 
 #[cfg(test)]
@@ -46,7 +47,7 @@ pub(in crate::download) fn apply_metadata_with_expected_fingerprint(
     path: &Path,
     write: &MetadataWrite,
     temp_suffix: &str,
-    expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
+    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<Option<crate::download::file::ExistingFileFingerprint>> {
     if write.is_empty() {
         return Ok(None);
@@ -65,14 +66,16 @@ pub(in crate::download) fn apply_metadata_with_expected_fingerprint(
     .map(Some)
 }
 
+/// Prepare a rewrite of `path`, which must still hold `expected_fingerprint`:
+/// the bytes the caller planned against. The caller settles any interrupted
+/// replacement before it hashes the file; each writer checks the fingerprint
+/// against the bytes it reads, and publication checks it again.
 pub(in crate::download) fn prepare_metadata_with_expected_fingerprint(
     path: &Path,
     write: &MetadataWrite,
     temp: EmbedTemp<'_>,
-    expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
+    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
-    #[cfg(target_os = "linux")]
-    crate::download::file::recover_file_replacement(path)?;
     #[cfg(not(feature = "xmp"))]
     {
         crate::support::observe(
@@ -84,34 +87,15 @@ pub(in crate::download) fn prepare_metadata_with_expected_fingerprint(
         prepare_metadata_native(path, write, temp, expected_fingerprint)
     }
     #[cfg(feature = "xmp")]
-    let is_heif = if let Some(expected) = expected_fingerprint {
-        let snapshot = match crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
-        {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                return Err(error).context(
-                    crate::download::file::ConditionalPublishTargetChanged::Unverifiable {
-                        path: path.to_path_buf(),
-                    },
-                );
-            }
-        };
-        if snapshot.fingerprint != expected {
-            return Err(
-                crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
+    let is_heif = match sniff_regular_heif(path) {
+        Ok(is_heif) => is_heif,
+        Err(error) => {
+            return Err(error).context(
+                crate::download::file::ConditionalPublishTargetChanged::Unverifiable {
                     path: path.to_path_buf(),
-                }
-                .into(),
+                },
             );
         }
-        heif::is_heif_content(
-            snapshot
-                .prefix
-                .get(..snapshot.prefix_len)
-                .unwrap_or_default(),
-        )
-    } else {
-        is_heif_file(path)
     };
     #[cfg(feature = "xmp")]
     if is_heif {
@@ -129,6 +113,34 @@ pub(in crate::download) fn prepare_metadata_with_expected_fingerprint(
     }
 }
 
+/// Whether `path`, which must be a regular file, starts with a HEIF-family
+/// `ftyp`. Reads 12 bytes; the writer reads and checks the whole file.
+#[cfg(feature = "xmp")]
+fn sniff_regular_heif(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let metadata = std::fs::symlink_metadata(path)
+        .with_context(|| format!("Could not inspect replacement file {}", path.display()))?;
+    anyhow::ensure!(
+        metadata.file_type().is_file(),
+        "Replacement path is not a regular file: {}",
+        path.display()
+    );
+    let mut head = [0u8; 12];
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("Could not open {} for metadata update", path.display()))?;
+    let mut count = 0;
+    while count < head.len() {
+        let read = file
+            .read(head.get_mut(count..).unwrap_or_default())
+            .with_context(|| format!("Could not read {} for metadata update", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        count += read;
+    }
+    Ok(heif::is_heif_content(head.get(..count).unwrap_or_default()))
+}
+
 #[cfg(all(test, feature = "xmp"))]
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
@@ -137,6 +149,7 @@ mod tests {
         apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg, test_tmp_dir,
     };
     use super::super::values::MetadataWrite;
+    use crate::download::metadata::test_support::current_fingerprint;
     use std::fs;
 
     /// #1048: the identity a prepared rewrite records for its temporary
@@ -160,7 +173,7 @@ mod tests {
                     ..Default::default()
                 },
                 super::EmbedTemp::Reserved(&temp),
-                None,
+                current_fingerprint(&media),
             )
             .unwrap();
             let file = fs::File::open(&temp).unwrap();
