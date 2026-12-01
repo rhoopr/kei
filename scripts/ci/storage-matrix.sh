@@ -42,6 +42,14 @@ FAULTS=(
     storage_read_only_folder_fails_the_copy_and_recovers_when_writable
     storage_lazy_unmount_between_cycles_writes_nothing_to_the_bare_mountpoint
 )
+# Image sizes in MiB. kei stops a cycle when the download folder has less
+# than 1 GiB free (MIN_FREE_BYTES in src/lib.rs), so every volume must leave
+# more than that after the filesystem's own overhead; otherwise the suites
+# test the disk-space check instead of the filesystem. The full volume is the
+# smallest that clears the floor, so filling it writes as little as possible
+# and the copy succeeds once the filler is removed.
+VOLUME_MIB=2048
+FULL_VOLUME_MIB=1280
 
 work="${KEI_STORAGE_WORK:-${RUNNER_TEMP:-/var/tmp}/kei-storage}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -227,7 +235,7 @@ tier() {
     bin="$(test_binary)"
     for fs in "$@"; do
         local mnt="$work/mnt/$fs"
-        local mount=(mount_image "$fs" 512 "$mnt")
+        local mount=(mount_image "$fs" "$VOLUME_MIB" "$mnt")
         case $fs in nfs | smb) mount=(mount_share "$fs" "$mnt") ;; esac
         if "${mount[@]}"; then
             run_suites "$fs" "$mnt" "$bin" || failed=1
@@ -266,16 +274,17 @@ faults() {
     fi
     bin="$(test_binary)"
     mkdir -p "$work/tmp"
-    # A full disk: small, with no blocks reserved for root.
-    mount_image ext4 16 "$work/mnt/full"
+    # A full disk: just above kei's free-space floor, with no blocks reserved
+    # for root.
+    mount_image ext4 "$FULL_VOLUME_MIB" "$work/mnt/full"
     KEI_TEST_STORAGE_FULL="$work/mnt/full" TMPDIR="$work/tmp" run_fault "${FAULTS[0]}" env || failed=1
     sudo umount "$work/mnt/full"
     # A folder the user may not write to.
-    mount_image ext4 64 "$work/mnt/permission"
+    mount_image ext4 "$VOLUME_MIB" "$work/mnt/permission"
     KEI_TEST_STORAGE_PERMISSION="$work/mnt/permission" TMPDIR="$work/tmp" run_fault "${FAULTS[1]}" env || failed=1
     sudo umount "$work/mnt/permission"
     # A volume that goes away between cycles; the test unmounts it.
-    mount_image ext4 64 "$work/mnt/lazy"
+    mount_image ext4 "$VOLUME_MIB" "$work/mnt/lazy"
     run_fault "${FAULTS[2]}" sudo env "PATH=$PATH" "KEI_TEST_STORAGE_UNMOUNT=$work/mnt/lazy" "TMPDIR=$work/tmp" ||
         failed=1
     if mountpoint -q "$work/mnt/lazy"; then sudo umount "$work/mnt/lazy"; fi

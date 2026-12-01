@@ -49,10 +49,12 @@ async fn assert_fault_then_recovery(h: &Harness, fault: Option<CycleReport>, cle
     }
     assert_eq!(sorted_files(&h.photos()), Vec::<String>::new());
     let state = h.state().await;
-    let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+    let row = state.file_at("2023/IMG_0001.JPG").await.unwrap();
     assert!(
-        matches!(row.state, FileState::Pending | FileState::Failed) && row.sha256.is_none(),
-        "{row:?}"
+        row.as_ref().map_or(fault.is_none(), |row| {
+            matches!(row.state, FileState::Pending | FileState::Failed) && row.sha256.is_none()
+        }),
+        "a failed copy stays owed; a cycle stopped before listing has no row yet: {row:?}"
     );
     drop(state);
 
@@ -68,7 +70,7 @@ async fn assert_fault_then_recovery(h: &Harness, fault: Option<CycleReport>, cle
 }
 
 #[tokio::test]
-#[ignore = "needs a small volume; run by scripts/ci/storage-matrix.sh faults"]
+#[ignore = "needs a volume it may fill; run by scripts/ci/storage-matrix.sh faults"]
 async fn storage_full_volume_fails_the_copy_and_recovers_when_space_returns() {
     let volume = volume("KEI_TEST_STORAGE_FULL");
     let mut h = Harness::new().await;
@@ -78,9 +80,10 @@ async fn storage_full_volume_fails_the_copy_and_recovers_when_space_returns() {
     let filler = volume.join("filler");
     fill(&filler);
 
-    // A full disk may fail the copy or stop the cycle; either way the state
-    // file, on another volume, stays consistent.
-    let fault = h.try_run(&CancellationToken::new()).await.ok();
+    // A full disk fails the copy or stops the cycle, at the free-space check or
+    // with an error; either way the state file, on another volume, stays consistent.
+    let fault = h.try_run(&CancellationToken::new()).await;
+    let fault = fault.ok().filter(|report| report.stopped.is_none());
     assert_fault_then_recovery(&h, fault, || std::fs::remove_file(&filler).unwrap()).await;
 }
 

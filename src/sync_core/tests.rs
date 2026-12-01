@@ -9211,7 +9211,9 @@ async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_durin
 
     let chmod = async {
         // The batch was prepared once its download has been requested.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while media_requests(&h).await == media {
+            assert!(tokio::time::Instant::now() < deadline, "a download starts");
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         set_mode(&path, 0o444);
