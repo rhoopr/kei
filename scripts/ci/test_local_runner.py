@@ -35,9 +35,11 @@ class LocalRunnerTests(unittest.TestCase):
                 executable(root / "bin" / name, 'printf "%s %s\\n" "$(basename "$0")" "$*" >> "$CALLS"\necho "test result: ok. 1 passed; 0 failed; 0 ignored;"\n')
             executable(scripts / "check_prereqs.sh", ":\n")
             executable(scripts / "run_shell_suites.sh", ":\n")
-            # Records the shared listing dir and fills it, so the test can see the run remove it.
+            # Records the shared listing dir and the kept-listing dir, and fills the
+            # shared one, so the test can see the run remove it.
             executable(scripts / "build_live_listing.sh",
-                       'printf "build_live_listing %s\\n" "$KEI_LIVE_LISTED_STATE_DIR" >> "$CALLS"\n'
+                       'printf "build_live_listing %s %s\\n" "$KEI_LIVE_LISTED_STATE_DIR" '
+                       '"${KEI_LIVE_LISTING_CACHE_DIR-unset}" >> "$CALLS"\n'
                        'mkdir -p "$KEI_LIVE_LISTED_STATE_DIR" && : > "$KEI_LIVE_LISTED_STATE_DIR/state"\n')
             executable(scripts / "run_live_import_rehearsal.sh", ":\n")
             executable(scripts / "run_live_smokes.sh", "\n".join(
@@ -53,8 +55,11 @@ class LocalRunnerTests(unittest.TestCase):
                    "KEI_FULLTEST_LOG_DIR": str(Path(directory) / "logs"),
                    "KEI_TEST_SCRATCH_DIR": str(Path(directory) / "shell"),
                    "KEI_FULL_TEST_TMPDIR": str(Path(directory) / "tmp"),
+                   "KEI_TEST_ROOT": str(Path(directory) / "root"),
                    "KEI_RELEASE_LOCAL_AUTHORIZED": "0", "KEI_FULL_TEST_CROSS_ZONE_ALBUM": ""}
             env.pop("KEI_DOCKER_IMAGE", None)
+            env.pop("KEI_LIVE_LISTING_CACHE_DIR", None)
+            kept = Path(directory) / "root/live-listing-cache"
             def run():
                 return subprocess.run(["bash", str(scripts / "run_local_release.sh")], cwd=root, env=env, capture_output=True, text=True, check=False)
             refused = run()
@@ -71,16 +76,18 @@ class LocalRunnerTests(unittest.TestCase):
             listed = Path(directory) / "shell/listed-state-run"
             self.assertEqual(Path(env["CALLS"]).read_text().splitlines(), [
                 "cargo build --locked --release", "docker build -t kei:local-release .",
-                f"build_live_listing {listed}", "just test live"])
+                f"build_live_listing {listed} {kept}", "just test live"])
             self.assertFalse(listed.exists(), "the run removes its shared listing")
             self.assertFalse((state / ".run-marker").exists())
             Path(env["CALLS"]).unlink()
             env["KEI_DOCKER_IMAGE"] = "fixture:explicit-release"
+            # An empty setting turns the kept listing off.
+            env["KEI_LIVE_LISTING_CACHE_DIR"] = ""
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(Path(env["CALLS"]).read_text().splitlines(), [
                 "cargo build --locked --release", "docker build -t fixture:explicit-release .",
-                f"build_live_listing {listed}", "just test live"])
+                f"build_live_listing {listed} ", "just test live"])
             self.assertFalse((state / ".run-marker").exists())
             (root / "dirty").touch()
             self.assertNotEqual(run().returncode, 0)

@@ -88,6 +88,9 @@ mkdir -p "$KEI_TEST_SCRATCH_DIR"
 # One listing of the library serves every live phase. It holds session
 # material, so the cleanup below removes it, as does a failed run's exit.
 export KEI_LIVE_LISTED_STATE_DIR="$KEI_TEST_SCRATCH_DIR/listed-state-run"
+# The listing is kept between runs without its session files and caught up
+# from its saved position. Set KEI_LIVE_LISTING_CACHE_DIR= to list from the start.
+export KEI_LIVE_LISTING_CACHE_DIR="${KEI_LIVE_LISTING_CACHE_DIR-${KEI_TEST_ROOT:-$HOME/kei-testing}/live-listing-cache}"
 rm -rf "$KEI_LIVE_LISTED_STATE_DIR"
 
 # After the scratch exports: the disk check reads where live phases write.
