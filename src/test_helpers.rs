@@ -50,7 +50,8 @@ fn owned_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner, 
 /// Whether `dir` keeps names `a` and `b`, which differ only by case or
 /// Unicode form, apart. Storage that folds names (case-folded ext4, APFS,
 /// SMB shares) opens `b` once `a` exists. Creates `dir` if needed and leaves
-/// no probe behind.
+/// no probe behind. The tests that use it are not built for macOS.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
     std::fs::create_dir_all(dir).unwrap();
     let probe = dir.join(a);
@@ -65,8 +66,9 @@ pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
 
 /// A Unix socket listening at `path`. A socket address holds at most 108
 /// bytes, which a deep `TMPDIR` exceeds, so on Linux the socket is bound
-/// through `/proc/self/fd/<parent>/<name>`, which is always short.
-#[cfg(unix)]
+/// through `/proc/self/fd/<parent>/<name>`, which is always short. Its
+/// only user is the metadata pass, which needs `xmp`.
+#[cfg(all(unix, feature = "xmp"))]
 pub(crate) fn bind_unix_socket(path: &Path) -> std::os::unix::net::UnixListener {
     #[cfg(target_os = "linux")]
     {
