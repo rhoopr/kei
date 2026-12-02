@@ -1,13 +1,14 @@
 //! Folder-template defaults and token validation.
 
 /// Default template for album passes: a flat per-album folder. Users opt
-/// into a date hierarchy by passing `--folder-structure-albums "{album}/%Y..."`.
+/// into a date hierarchy by setting
+/// `[download].folder_structure_albums = "{album}/%Y..."`.
 pub(crate) const DEFAULT_FOLDER_STRUCTURE_ALBUMS: &str = "{album}";
 
 /// Default template for smart-folder passes: a flat per-smart-folder folder.
 pub(crate) const DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS: &str = "{smart-folder}";
 
-/// Which folder-structure flag a template was supplied via. Drives the
+/// Which folder-structure config key a template was supplied via. Drives the
 /// per-template token rules: each kind allows exactly one category token
 /// (`{album}` for albums, `{smart-folder}` for smart folders, none for the
 /// unfiled base) and `{library}` is allowed in all three.
@@ -17,20 +18,20 @@ pub(crate) const DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS: &str = "{smart-folder}"
 /// different rules: `TemplateKind::Unfiled` forbids category tokens.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum TemplateKind {
-    /// `--folder-structure-albums`.
+    /// `[download].folder_structure_albums`.
     Albums,
-    /// `--folder-structure-smart-folders`.
+    /// `[download].folder_structure_smart_folders`.
     SmartFolders,
-    /// `--folder-structure` (unfiled / library-wide).
+    /// `[download].folder_structure` (unfiled / library-wide).
     Unfiled,
 }
 
 impl TemplateKind {
-    fn flag_name(self) -> &'static str {
+    fn config_key(self) -> &'static str {
         match self {
-            Self::Albums => "--folder-structure-albums",
-            Self::SmartFolders => "--folder-structure-smart-folders",
-            Self::Unfiled => "--folder-structure",
+            Self::Albums => "[download].folder_structure_albums",
+            Self::SmartFolders => "[download].folder_structure_smart_folders",
+            Self::Unfiled => "[download].folder_structure",
         }
     }
 
@@ -54,10 +55,10 @@ pub(crate) fn check_unfiled_template(template: &str) -> anyhow::Result<()> {
 
 /// Cross-template token & placement validator. Enforces:
 ///
-/// - `{album}` is only valid in `--folder-structure-albums`; same for
-///   `{smart-folder}` and `--folder-structure-smart-folders`. The opposite
-///   token in either category template, or *any* category token in the
-///   unfiled template, bails with a pointer to the right flag.
+/// - `{album}` is only valid in `[download].folder_structure_albums`; same
+///   for `{smart-folder}` and `[download].folder_structure_smart_folders`.
+///   The opposite token in either category template, or *any* category token
+///   in the unfiled template, bails with a pointer to the right key.
 /// - Single occurrence of every token ({album}, {smart-folder}, {library}).
 /// - `{library}`, when present, must be the leading path segment.
 /// - When `{library}` and the category token coexist, the category token
@@ -71,20 +72,20 @@ pub(super) fn validate_template_tokens(
     use crate::download::paths::{TOKEN_ALBUM, TOKEN_LIBRARY, TOKEN_SMART_FOLDER};
 
     let stripped = crate::download::paths::strip_python_wrapper(folder_structure);
-    let flag = kind.flag_name();
+    let key = kind.config_key();
     let category = kind.category_token();
 
     // Reject category tokens that don't belong here.
     for (token, owner) in [
-        (TOKEN_ALBUM, "--folder-structure-albums"),
-        (TOKEN_SMART_FOLDER, "--folder-structure-smart-folders"),
+        (TOKEN_ALBUM, TemplateKind::Albums.config_key()),
+        (TOKEN_SMART_FOLDER, TemplateKind::SmartFolders.config_key()),
     ] {
         if Some(token) == category {
             continue;
         }
         if stripped.contains(token) {
             anyhow::bail!(
-                "`{token}` cannot be used in {flag}. Move it to {owner}. Template: \"{folder_structure}\""
+                "`{token}` cannot be used in {key}. Move it to {owner}. Template: \"{folder_structure}\""
             );
         }
     }
@@ -96,7 +97,7 @@ pub(super) fn validate_template_tokens(
         let count = stripped.matches(token).count();
         if count > 1 {
             anyhow::bail!(
-                "`{token}` can appear only once in {flag}. Found {count} in \"{folder_structure}\"."
+                "`{token}` can appear only once in {key}. Found {count} in \"{folder_structure}\"."
             );
         }
     }
@@ -106,7 +107,7 @@ pub(super) fn validate_template_tokens(
 
     if has_library && segments.first() != Some(&TOKEN_LIBRARY) {
         anyhow::bail!(
-            "`{TOKEN_LIBRARY}` must be the first path segment in {flag}. Template: \"{folder_structure}\""
+            "`{TOKEN_LIBRARY}` must be the first path segment in {key}. Template: \"{folder_structure}\""
         );
     }
     if let Some(cat) = category.filter(|c| stripped.contains(*c)) {
@@ -117,7 +118,7 @@ pub(super) fn validate_template_tokens(
             } else {
                 "must be the first path segment"
             };
-            anyhow::bail!("`{cat}` {position} in {flag}. Template: \"{folder_structure}\"");
+            anyhow::bail!("`{cat}` {position} in {key}. Template: \"{folder_structure}\"");
         }
     }
 
@@ -160,29 +161,49 @@ mod tests {
     #[test]
     fn validate_template_tokens_rejects_album_token_outside_album_template() {
         let err = validate_template_tokens("{album}/%Y", TemplateKind::Unfiled).unwrap_err();
-        assert!(
-            err.to_string().contains("--folder-structure-albums"),
-            "{err}"
+        assert_eq!(
+            err.to_string(),
+            "`{album}` cannot be used in [download].folder_structure. Move it to \
+             [download].folder_structure_albums. Template: \"{album}/%Y\""
         );
 
         let err = validate_template_tokens("{album}", TemplateKind::SmartFolders).unwrap_err();
-        assert!(
-            err.to_string().contains("--folder-structure-albums"),
-            "{err}"
+        assert_eq!(
+            err.to_string(),
+            "`{album}` cannot be used in [download].folder_structure_smart_folders. Move it to \
+             [download].folder_structure_albums. Template: \"{album}\""
         );
     }
     #[test]
     fn validate_template_tokens_rejects_smart_folder_token_outside_smart_folders_template() {
         let err = validate_template_tokens("{smart-folder}", TemplateKind::Unfiled).unwrap_err();
-        assert!(
-            err.to_string().contains("--folder-structure-smart-folders"),
-            "{err}"
+        assert_eq!(
+            err.to_string(),
+            "`{smart-folder}` cannot be used in [download].folder_structure. Move it to \
+             [download].folder_structure_smart_folders. Template: \"{smart-folder}\""
         );
         let err = validate_template_tokens("{smart-folder}", TemplateKind::Albums).unwrap_err();
-        assert!(
-            err.to_string().contains("--folder-structure-smart-folders"),
-            "{err}"
+        assert_eq!(
+            err.to_string(),
+            "`{smart-folder}` cannot be used in [download].folder_structure_albums. Move it to \
+             [download].folder_structure_smart_folders. Template: \"{smart-folder}\""
         );
+    }
+    #[test]
+    fn validate_template_tokens_names_config_keys_not_flags() {
+        let cases = [
+            ("%Y/{library}", TemplateKind::Unfiled),
+            ("{album}/{album}", TemplateKind::Albums),
+            ("%Y/{smart-folder}", TemplateKind::SmartFolders),
+            ("{album}", TemplateKind::Unfiled),
+        ];
+        for (template, kind) in cases {
+            let msg = validate_template_tokens(template, kind)
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains(kind.config_key()), "{template}: {msg}");
+            assert!(!msg.contains("--"), "{template}: {msg}");
+        }
     }
     #[test]
     fn validate_template_tokens_rejects_duplicate_tokens() {

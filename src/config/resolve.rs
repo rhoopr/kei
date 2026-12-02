@@ -29,14 +29,16 @@ use std::path::PathBuf;
 ///
 /// Returns the parsed [`crate::selection::LibrarySelector`]; the matching
 /// against live CloudKit zones happens in
-/// `sync_loop::resolve_libraries`.
+/// `sync_loop::resolve_libraries`. Errors name `--library` when command-line
+/// values were given and `[filters].libraries` otherwise.
 pub(crate) fn resolve_library_selector(
     cli_libraries: Vec<String>,
     toml_filters: Option<&TomlFilters>,
 ) -> anyhow::Result<crate::selection::LibrarySelector> {
+    let source = crate::selection::SelectorSource::for_libraries(&cli_libraries);
     let toml_libraries = toml_filters.and_then(|f| f.libraries.clone());
     let raw = resolve_vec(cli_libraries, toml_libraries);
-    crate::selection::parse_library_selector(&raw)
+    crate::selection::parse_library_selector(&raw, source)
 }
 
 pub(crate) fn resolve_media_selection(
@@ -994,10 +996,11 @@ mod tests {
             .expect_err("`{album}` in folder_structure_smart_folders must bail");
         let msg = err.to_string();
         assert!(
-            msg.contains("--folder-structure-smart-folders")
-                && msg.contains("--folder-structure-albums"),
+            msg.contains("[download].folder_structure_smart_folders")
+                && msg.contains("[download].folder_structure_albums"),
             "error should name both settings: {msg}"
         );
+        assert!(!msg.contains("--"), "error should not name a flag: {msg}");
     }
     #[test]
     fn build_bails_when_library_token_misplaced() {
@@ -2143,7 +2146,7 @@ mod tests {
     }
     #[test]
     fn test_build_albums_empty_toml_empty_cli() {
-        // Empty `albums = []` in TOML is equivalent to "no `--album` flag",
+        // Empty `albums = []` in TOML is equivalent to no `albums` key,
         // which the v0.13 default resolves to `All`.
         let toml_str = r#"
             [filters]
@@ -2189,7 +2192,7 @@ mod tests {
         let err = build_from_toml("[filters]\nalbums = [\"all\", \"Vacation\"]\n").unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("`--album all` cannot be combined with album names"),
+            msg.contains("`all` in [filters].albums cannot be combined with album names"),
             "unexpected error: {msg}"
         );
     }
@@ -2262,7 +2265,7 @@ mod tests {
         let err = build_from_toml("[filters]\nalbums = [\"none\", \"Vacation\"]\n").unwrap_err();
         assert!(
             err.to_string()
-                .contains("`--album none` cannot be combined"),
+                .contains("`none` in [filters].albums cannot be combined"),
             "unexpected error: {err}"
         );
     }
@@ -2271,8 +2274,10 @@ mod tests {
         let err =
             build_from_toml("[download]\nfolder_structure = \"Photos/{album}/%Y\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
@@ -2281,8 +2286,10 @@ mod tests {
         let err =
             build_from_toml("[download]\nfolder_structure = \"%Y/{album}/%m\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
@@ -2291,8 +2298,10 @@ mod tests {
         let err =
             build_from_toml("[download]\nfolder_structure = \"%Y/%m/{album}\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
@@ -2301,8 +2310,10 @@ mod tests {
         let err =
             build_from_toml("[download]\nfolder_structure = \"{album}/%Y/{album}\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
@@ -2729,6 +2740,28 @@ mod tests {
         };
         let sel = resolve_library_selector(vec![], Some(&toml_filters)).unwrap();
         assert_eq!(sel.to_raw(), vec!["SharedSync-ABCD".to_string()]);
+    }
+    #[test]
+    fn resolve_library_errors_name_the_source_that_won() {
+        let toml_filters = TomlFilters {
+            libraries: Some(vec!["none".to_string()]),
+            ..Default::default()
+        };
+        let msg = resolve_library_selector(vec![], Some(&toml_filters))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.starts_with("`none` in [filters].libraries "), "{msg}");
+
+        // A valid config list does not stop a bad command-line value from
+        // being reported under the flag that supplied it.
+        let toml_filters = TomlFilters {
+            libraries: Some(vec!["primary".to_string()]),
+            ..Default::default()
+        };
+        let msg = resolve_library_selector(vec!["none".to_string()], Some(&toml_filters))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.starts_with("`none` in --library "), "{msg}");
     }
     #[test]
     fn resolve_library_all_case_insensitive() {
