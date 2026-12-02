@@ -58,6 +58,108 @@ fn password_set_headless_without_source_fails_before_prompt() {
         ));
 }
 
+/// Every command that reads a password refuses the same config file, before
+/// it signs in or writes anything. Commands that never read one still run.
+#[test]
+fn commands_that_read_a_password_refuse_the_same_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let legacy = dir.path().join("legacy.db");
+    std::fs::write(&legacy, b"").unwrap();
+    let data = dir.path().join("data");
+    let config = dir.path().join("config.toml");
+    let marker = dir.path().join("command-ran");
+    let command = || {
+        let mut cmd = clean_cmd();
+        cmd.current_dir(dir.path())
+            .env("KEI_DATA_DIR", &data)
+            .env_remove("KEI_PASSWORD_FILE")
+            .env_remove("KEI_PASSWORD_COMMAND")
+            .arg("--config")
+            .arg(&config);
+        cmd
+    };
+    let legacy_arg = legacy.to_str().unwrap();
+    let reading_commands: [&[&str]; 6] = [
+        &["sync"],
+        &["login"],
+        &["list", "albums"],
+        &["import-existing"],
+        &[
+            "migrate-state",
+            "--legacy-db",
+            legacy_arg,
+            "--confirm-ownership",
+        ],
+        &["password", "set"],
+    ];
+    for (auth, refusal) in [
+        ("password = \"plaintext\"\n", "`[auth].password`"),
+        (
+            "password_file = \"absent\"\npassword_command = \"touch command-ran\"\n",
+            "Pick one password source",
+        ),
+    ] {
+        common::write_versioned_config(
+            &config,
+            format!(
+                "[auth]\nusername = \"fixture@example.invalid\"\n{auth}\n[download]\ndirectory = {}\n",
+                common::toml_string(&photos.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        for args in reading_commands {
+            command()
+                .args(args)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains(refusal));
+        }
+        assert!(!marker.exists());
+        // A failed sync or import records the failure for `kei support`;
+        // nothing else, such as a lock, session or state file, is written.
+        for entry in std::fs::read_dir(&data).into_iter().flatten() {
+            let name = entry.unwrap().file_name();
+            assert!(
+                name.to_string_lossy().contains(".support"),
+                "a refused command wrote {name:?}"
+            );
+        }
+        command().args(["password", "backend"]).assert().success();
+    }
+}
+
+/// A password file on the command line is used in place of the config file's
+/// password command, not after it.
+#[cfg(unix)]
+#[test]
+fn password_file_argument_replaces_the_config_password_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let password_file = dir.path().join("icloud-password");
+    std::fs::write(&password_file, "file-source-secret\n").unwrap();
+    common::write_versioned_config(
+        &config,
+        "[auth]\nusername = \"fixture@example.invalid\"\npassword_command = \"touch command-ran\"\n",
+    )
+    .unwrap();
+    clean_cmd()
+        .current_dir(dir.path())
+        .env("KEI_DATA_DIR", dir.path().join("data"))
+        .env_remove("KEI_PASSWORD_FILE")
+        .env_remove("KEI_PASSWORD_COMMAND")
+        .arg("--config")
+        .arg(&config)
+        .args(["password", "--password-file"])
+        .arg(&password_file)
+        .arg("set")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Password stored in"));
+    assert!(!dir.path().join("command-ran").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn password_set_recovery_distinguishes_implicit_and_explicit_absent_config() {

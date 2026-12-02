@@ -16,7 +16,7 @@ pub(crate) fn run_password(
     toml: Option<&config::TomlConfig>,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
-    let (username, _password, domain, cookie_directory) = config::resolve_auth(globals, pw, toml)?;
+    let (username, password, domain, cookie_directory) = config::resolve_auth(globals, pw, toml)?;
 
     if username.is_empty() {
         anyhow::bail!(
@@ -28,8 +28,13 @@ pub(crate) fn run_password(
 
     match action {
         cli::PasswordAction::Set => {
-            let input =
-                password_set_input(pw, toml, input_mode, globals.config_source.recovery_path())?;
+            let sources = config::resolve_password_sources(globals, pw, toml)?;
+            let input = password_set_input(
+                password,
+                &sources,
+                input_mode,
+                globals.config_source.recovery_path(),
+            )?;
             let backend = store.store(input.expose_secret())?;
             println!("Password stored in {} backend.", backend.as_str());
         }
@@ -44,18 +49,22 @@ pub(crate) fn run_password(
     Ok(())
 }
 
+/// The password to store: a password given directly, else the password file
+/// or command, else a prompt.
 fn password_set_input(
-    pw: &cli::PasswordArgs,
-    toml: Option<&config::TomlConfig>,
+    password: Option<String>,
+    sources: &config::PasswordSources,
     input_mode: crate::InputMode,
     config_path: Option<&std::path::Path>,
 ) -> anyhow::Result<SecretString> {
-    let toml_auth = toml.and_then(|config| config.auth.as_ref());
-    if let Some(command) = config::resolve_password_command(pw, toml_auth) {
-        return password::run_password_command(&command);
+    if let Some(password) = password {
+        return Ok(SecretString::from(password));
     }
-    if let Some(path) = config::resolve_password_file(pw, toml_auth) {
-        return password::read_password_file(&path);
+    if let Some(command) = &sources.command {
+        return password::run_password_command(command);
+    }
+    if let Some(path) = &sources.file {
+        return password::read_password_file(path);
     }
 
     if !input_mode.can_prompt() {

@@ -17,6 +17,7 @@ pub(crate) async fn run_login(
     toml: Option<&config::TomlConfig>,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
+    let sources = config::resolve_password_sources(globals, pw, toml)?;
     let (username, password, domain, cookie_directory) = config::resolve_auth(globals, pw, toml)?;
 
     if username.is_empty() {
@@ -26,12 +27,11 @@ pub(crate) async fn run_login(
     }
 
     let password_provider = super::super::make_provider_from_auth(
-        pw,
         password,
+        &sources,
         &username,
         &cookie_directory,
         domain.as_str(),
-        toml,
         input_mode,
     );
 

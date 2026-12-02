@@ -548,29 +548,23 @@ fn make_password_provider(
     })
 }
 
-/// Build a password provider from CLI password args, TOML config, and resolved auth fields.
+/// Build a password provider from a direct password and the sources chosen by
+/// [`config::resolve_password_sources`].
 ///
-/// Shared by `run_login`, `run_list`, and `run_import_existing`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "shared credential resolution retains explicit account realm and input mode"
-)]
+/// Shared by `run_login`, `run_list`, `run_import_existing` and
+/// `run_migrate_state`.
 fn make_provider_from_auth(
-    pw: &cli::PasswordArgs,
     password: Option<String>,
+    sources: &config::PasswordSources,
     username: &str,
     cookie_directory: &Path,
     realm: &str,
-    toml: Option<&config::TomlConfig>,
     input_mode: InputMode,
 ) -> password::PasswordProvider {
-    let toml_auth = toml.and_then(|t| t.auth.as_ref());
-    let password_command = config::resolve_password_command(pw, toml_auth);
-    let password_file = config::resolve_password_file(pw, toml_auth);
     let source = password::build_password_source(
         password.map(SecretString::from).as_ref(),
-        password_command.as_deref(),
-        password_file.as_deref(),
+        sources.command.as_deref(),
+        sources.file.as_deref(),
         credential::CredentialStore::new(username, cookie_directory, realm),
     );
     make_password_provider(source, input_mode)

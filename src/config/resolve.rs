@@ -3,7 +3,7 @@
 use super::input::{TomlConfig, TomlFilters};
 use super::metadata::{MetadataField, MetadataFields};
 use super::paths::{
-    GlobalArgs, expand_tilde, resolve_data_dir, resolve_password_command, resolve_password_file,
+    GlobalArgs, PasswordSources, expand_tilde, resolve_data_dir, resolve_password_sources,
     validate_download_dir,
 };
 use super::runtime::{
@@ -177,6 +177,12 @@ pub(crate) const fn default_threads(bandwidth_limited: bool) -> u16 {
     if bandwidth_limited { 1 } else { 10 }
 }
 
+/// The `[download].threads` values kei accepts.
+pub(crate) const THREADS_RANGE: std::ops::RangeInclusive<u16> = 1..=64;
+
+/// The `[watch].interval` values kei accepts, in seconds.
+pub(crate) const WATCH_INTERVAL_RANGE: std::ops::RangeInclusive<u64> = 60..=86_400;
+
 /// Resolve `[watch].notify_systemd` given the explicit TOML value and
 /// whether `NOTIFY_SOCKET` is present in the environment.
 ///
@@ -281,7 +287,6 @@ impl Config {
         personality_mode: crate::personality::Mode,
         friendly_request: Option<bool>,
     ) -> anyhow::Result<Self> {
-        let toml_auth = toml.and_then(|t| t.auth.as_ref());
         anyhow::ensure!(
             !sync.repair_truncated,
             "--repair-truncated cannot distinguish damage from local edits. Use `{}` and confirm that destination's fingerprint with --confirm-damage, then run `{}`.",
@@ -292,38 +297,14 @@ impl Config {
             crate::cli::command_for_config("sync", globals.config_source.recovery_path())
         );
 
-        // `[auth].password` is no longer accepted. Plaintext passwords in config
-        // files are a standing security risk; kei ships a credential store
-        // (`kei password set`), password files, and shell-command sources.
-        if toml_auth.and_then(|a| a.password.as_ref()).is_some() {
-            anyhow::bail!(
-                "The config file sets `[auth].password`, which kei no longer accepts. \
-                 Plaintext passwords in config files are a security risk. \
-                 Use one of: `{}` (OS keyring or encrypted file), \
-                 `[auth] password_file`, or `[auth] password_command` instead.",
-                crate::cli::command_for_config(
-                    "password set",
-                    globals.config_source.recovery_path()
-                )
-            );
-        }
-
+        // The same password-source checks as every command that reads a
+        // password.
+        let PasswordSources {
+            file: password_file,
+            command: password_command,
+        } = resolve_password_sources(globals, pw, toml)?;
         let (username, password_str, domain, cookie_directory) = resolve_auth(globals, pw, toml)?;
-        let password_file = resolve_password_file(pw, toml_auth);
-        let password_command = resolve_password_command(pw, toml_auth);
         let save_password = sync.save_password;
-
-        // `--password-command` / `[auth] password_command` is Unix-only: the
-        // command runs via `sh -c`, which isn't on a stock Windows PATH. Fail
-        // at startup with a clear message instead of a cryptic "No such file
-        // or directory" from the first auth attempt.
-        #[cfg(windows)]
-        if password_command.is_some() {
-            anyhow::bail!(
-                "`--password-command` and `[auth].password_command` are not supported on Windows because kei runs commands through `sh -c`, which is not on the default Windows PATH. \
-                 Use `--password-file` / `[auth] password_file`, or run kei under WSL."
-            );
-        }
 
         // Reject explicitly provided empty username/password (CLI value_parser
         // catches the CLI case; this catches empty strings from TOML).
@@ -336,15 +317,6 @@ impl Config {
         }
         if let Some(pw_str) = &password_str {
             anyhow::ensure!(!pw_str.is_empty(), "The iCloud password cannot be empty.");
-        }
-
-        // Reject both `password_file` and `password_command` in the same TOML
-        // (CLI enforces this via `conflicts_with`, TOML has no such mechanism).
-        if let Some(toml_a) = toml_auth {
-            anyhow::ensure!(
-                !(toml_a.password_file.is_some() && toml_a.password_command.is_some()),
-                "The config file sets both `[auth].password_file` and `[auth].password_command`. Pick one password source."
-            );
         }
 
         // Convert plain password string to SecretString
@@ -397,8 +369,10 @@ impl Config {
             .and_then(|d| d.threads)
             .unwrap_or(default_threads(bandwidth_limit.is_some()));
         anyhow::ensure!(
-            (1..=64).contains(&threads_num),
-            "[download].threads must be between 1 and 64, got {threads_num}."
+            THREADS_RANGE.contains(&threads_num),
+            "[download].threads must be between {} and {}, got {threads_num}.",
+            THREADS_RANGE.start(),
+            THREADS_RANGE.end()
         );
         let PathDerivationFields {
             folder_structure,
@@ -475,8 +449,10 @@ impl Config {
         let watch_with_interval = toml_watch.and_then(|w| w.interval);
         if let Some(n) = watch_with_interval {
             anyhow::ensure!(
-                (60..=86400).contains(&n),
-                "watch interval must be in 60..=86400 seconds, got {n}"
+                WATCH_INTERVAL_RANGE.contains(&n),
+                "watch interval must be in {}..={} seconds, got {n}",
+                WATCH_INTERVAL_RANGE.start(),
+                WATCH_INTERVAL_RANGE.end()
             );
         }
         // Auto-detect systemd via `NOTIFY_SOCKET` when TOML does not set the

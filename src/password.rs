@@ -144,9 +144,8 @@ impl PasswordSource {
 /// direct password > password_command > password_file > credential store > interactive
 ///
 /// Direct password can come from `--password` or `ICLOUD_PASSWORD`. The command
-/// and file sources can come from CLI flags or their TOML counterparts; CLI
-/// wins per-field. `[auth] password` in TOML is rejected upstream in
-/// `Config::build()`.
+/// and file come from `config::password_sources`, which chooses at most one
+/// and refuses `[auth] password` in TOML.
 pub fn build_password_source(
     password: Option<&SecretString>,
     password_command: Option<&str>,
