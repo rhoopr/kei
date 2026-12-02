@@ -286,7 +286,7 @@ pub(crate) fn run_setup(
             Ok(text)
         })
     })
-    .context("Setup built a config kei would refuse, so nothing was written. Please report this")?;
+    .context("kei would refuse this config, so nothing was written. Run setup again with a different answer")?;
     check("All done.");
     println!();
 
@@ -610,6 +610,13 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     let data_dir: String = Input::new()
         .with_prompt("App data directory (leave blank to use automatic discovery)")
         .allow_empty(true)
+        .validate_with(|dir: &String| {
+            if dir.is_empty() {
+                return Ok(());
+            }
+            crate::config::check_data_dir(&crate::config::expand_tilde(dir))
+                .map_err(|e| e.to_string())
+        })
         .interact_text()?;
     if !data_dir.is_empty() {
         answers.config.data_dir = Some(data_dir);
@@ -1291,20 +1298,14 @@ mod tests {
 
     /// Answers for every path through the wizard.
     fn scenarios() -> Vec<(&'static str, SetupAnswers)> {
-        vec![
+        #[cfg_attr(windows, expect(unused_mut, reason = "no password command on Windows"))]
+        let mut scenarios = vec![
             ("defaults", answers()),
             (
                 "password file",
                 with(|a| {
                     a.secret_source =
                         SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string());
-                }),
-            ),
-            (
-                "password command",
-                with(|a| {
-                    a.secret_source =
-                        SetupSecretSource::PasswordCommand("op read item kei".to_string());
                 }),
             ),
             (
@@ -1385,7 +1386,17 @@ mod tests {
                     apply_library_scoped_templates_for_all_libraries(a);
                 }),
             ),
-        ]
+        ];
+        // Setup offers a password command only where kei can run one.
+        #[cfg(not(windows))]
+        scenarios.push((
+            "password command",
+            with(|a| {
+                a.secret_source =
+                    SetupSecretSource::PasswordCommand("op read item kei".to_string());
+            }),
+        ));
+        scenarios
     }
 
     /// Every path through the wizard writes a config file that kei loads and

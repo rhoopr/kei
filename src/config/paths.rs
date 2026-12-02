@@ -133,6 +133,19 @@ pub(crate) fn resolve_data_dir(
     Ok(kei_data_dir()?.join("cookies"))
 }
 
+/// Refuse a data folder whose nearest existing part is a file, so kei could
+/// never create it.
+pub(crate) fn check_data_dir(path: &Path) -> Result<()> {
+    if let Some(existing) = path.ancestors().find(|a| a.exists()) {
+        anyhow::ensure!(
+            existing.is_dir(),
+            "The cookie directory path contains a file where a directory is needed: {}",
+            existing.display()
+        );
+    }
+    Ok(())
+}
+
 /// The password file or command kei reads the iCloud password from. Both
 /// are `None` when a password was given directly or neither is configured;
 /// kei then uses that password, the credential store, or a prompt.
@@ -469,5 +482,16 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn data_dir_through_a_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(super::check_data_dir(&dir.path().join("new/kei")).is_ok());
+        assert!(super::check_data_dir(dir.path()).is_ok());
+        let error = super::check_data_dir(&file.join("kei")).unwrap_err();
+        assert!(error.to_string().contains("contains a file"), "{error}");
     }
 }

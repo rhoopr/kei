@@ -422,18 +422,26 @@ fn setting_line(name: &str, value: toml::Value) -> Result<String, toml::ser::Err
 }
 
 fn render_annotated(config: &TomlConfig) -> Result<String, toml::ser::Error> {
-    let mut table = toml::Table::try_from(config)?;
+    render_annotated_table(toml::Table::try_from(config)?)
+}
+
+fn render_annotated_table(mut table: toml::Table) -> Result<String, toml::ser::Error> {
     let mut out = String::new();
     for section in annotated_sections() {
         let mut values = match section.name {
             None => {
-                let mut top = toml::Table::new();
-                for key in &section.keys {
-                    if let Some(value) = table.remove(key.name) {
-                        top.insert(key.name.to_owned(), value);
-                    }
-                }
-                top
+                // Every top-level value that is not a section, so none is
+                // written after a section header, where it would belong to
+                // that section.
+                let names: Vec<String> = table
+                    .iter()
+                    .filter(|(_, value)| !value.is_table())
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                names
+                    .into_iter()
+                    .filter_map(|name| table.remove(&name).map(|value| (name, value)))
+                    .collect()
             }
             Some(name) => {
                 if !out.is_empty() {
@@ -1685,5 +1693,20 @@ mod tests {
         assert!(empty.contains("# threads = 10\n"), "{empty}");
         assert!(empty.contains("[metadata]\n# A listed field"), "{empty}");
         assert!(toml::from_str::<TomlConfig>(&empty).is_ok(), "{empty}");
+    }
+
+    #[test]
+    fn annotated_layout_keeps_unlisted_settings_where_they_belong() {
+        let mut table = toml::Table::try_from(every_setting()).unwrap();
+        table.insert("future_top".to_owned(), toml::Value::Integer(1));
+        let ui = table.get_mut("ui").unwrap().as_table_mut().unwrap();
+        ui.insert("future_ui".to_owned(), toml::Value::Boolean(true));
+        let mut extra = toml::Table::new();
+        extra.insert("key".to_owned(), toml::Value::Integer(2));
+        table.insert("future_section".to_owned(), toml::Value::Table(extra));
+
+        let text = super::render_annotated_table(table.clone()).unwrap();
+        let parsed: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(parsed, table, "{text}");
     }
 }

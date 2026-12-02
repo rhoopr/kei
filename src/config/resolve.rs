@@ -375,13 +375,7 @@ impl Config {
 
         // Check the cookie directory early: a file where a folder is needed
         // fails here with a clear message rather than deep in auth setup.
-        if let Some(existing) = cookie_directory.ancestors().find(|a| a.exists()) {
-            anyhow::ensure!(
-                existing.is_dir(),
-                "The cookie directory path contains a file where a directory is needed: {}",
-                existing.display()
-            );
-        }
+        super::paths::check_data_dir(&cookie_directory)?;
         let toml_dl = toml.and_then(|t| t.download.as_ref());
         let toml_filters = toml.and_then(|t| t.filters.as_ref());
         let toml_metadata = toml.and_then(|t| t.metadata.as_ref());
