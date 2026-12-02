@@ -11,28 +11,51 @@ pub(crate) use crate::config::MetadataFields as MetadataFlags;
 /// Standard-field policy; version 1 bundled provider fields and groupings.
 pub(crate) const POLICY_REVISION: u8 = 4;
 
-/// The fingerprint bits the nine pre-v0.30 switches produced, kept for output that
-/// a set of switches describes so upgrading does not re-check every copy.
-pub(super) fn legacy_flag_bits(metadata: crate::config::MetadataConfig) -> Option<u16> {
-    if !metadata.has_switch_form() {
-        return None;
-    }
-    let switches = metadata.switches();
-    let bits = [
-        (switches.set_exif_datetime, 1 << 0),
-        (switches.set_exif_rating, 1 << 1),
-        (switches.set_exif_gps, 1 << 2),
-        (switches.set_exif_description, 1 << 3),
-        (switches.embed_xmp, 1 << 4),
-        (switches.xmp_sidecar, 1 << 5),
-        (switches.include_albums, 1 << 6),
-        (switches.include_people, 1 << 7),
-        (switches.set_exif_orientation, 1 << 8),
-    ];
-    Some(
-        bits.into_iter()
-            .filter(|(on, _)| *on)
-            .fold(0, |all, (_, bit)| all | bit),
+/// `stored`, a saved settings fingerprint, in the current encoding. Before
+/// #1192, settings the nine pre-v0.30 switches could describe were saved as
+/// `{revision}:{bits}:{repair}`, one bit per switch; that value reads as the
+/// fingerprint of the lists those switches translate to. Any other value is
+/// returned as it is. The metadata pass keeps a saved value that reads as its
+/// current settings, because copy hashes were made from it.
+pub(crate) fn current_fingerprint(stored: &str) -> String {
+    let mut parts = stored.splitn(3, ':');
+    let (Some(revision), Some(bits), Some(repair)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return stored.to_owned();
+    };
+    let Some(bits) = Some(bits)
+        .filter(|bits| !bits.is_empty() && bits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|bits| bits.parse::<u16>().ok())
+        .filter(|bits| *bits < 1 << 9)
+    else {
+        return stored.to_owned();
+    };
+    let on = |bit: u16| bits & (1 << bit) != 0;
+    let config = crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
+        set_exif_datetime: on(0),
+        set_exif_rating: on(1),
+        set_exif_gps: on(2),
+        set_exif_description: on(3),
+        embed_xmp: on(4),
+        xmp_sidecar: on(5),
+        include_albums: on(6),
+        include_people: on(7),
+        set_exif_orientation: on(8),
+    });
+    fingerprint_of(revision, config, repair)
+}
+
+/// The settings fingerprint: the policy revision, the fields each output
+/// writes, and the capture-time repair mode.
+pub(super) fn fingerprint_of(
+    revision: impl std::fmt::Display,
+    config: crate::config::MetadataConfig,
+    repair: impl std::fmt::Display,
+) -> String {
+    format!(
+        "{revision}:embed={}:sidecar={}:{repair}",
+        config.embed.bits(),
+        config.sidecar.bits()
     )
 }
 

@@ -9,8 +9,8 @@
 //! is running), matching Prometheus conventions.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, LazyLock};
 
 use chrono::Utc;
 
@@ -30,27 +30,6 @@ use tokio_util::sync::CancellationToken;
 use crate::download::SyncStats;
 use crate::health::HealthStatus;
 
-/// Cumulative count of `mark_downloaded` calls that matched 0 rows in the
-/// `assets` table — i.e. a download was promoted without a matching
-/// `upsert_seen` row, or the row was deleted between upsert and download.
-///
-/// State-DB code can't depend on `MetricsHandle` (which is built only in
-/// watch / metrics-port mode), so the counter lives here as a static and is
-/// registered from `MetricsHandle::new`. Increments from `SqliteStateDb`
-/// are no-ops without a registered handle; once the registry exists the
-/// /metrics scrape exposes the cumulative count under the
-/// `kei_state_mark_downloaded_zero_rows_total` series.
-pub(crate) static MARK_DOWNLOADED_ZERO_ROWS: LazyLock<Counter> = LazyLock::new(Counter::default);
-
-/// Cumulative count of `mark_failed` calls that matched 0 rows in the
-/// `assets` table — i.e. a failure was recorded against an asset that
-/// was never `upsert_seen`d. The producer-dispatch invariant promises
-/// the upsert always runs first, so a non-zero count here is an actionable
-/// invariant violation that needs investigation: the failure isn't
-/// persisted, so the asset will re-enumerate and re-fail next sync until
-/// the buggy call site is found. Mirrors `MARK_DOWNLOADED_ZERO_ROWS`.
-pub(crate) static MARK_FAILED_ZERO_ROWS: LazyLock<Counter> = LazyLock::new(Counter::default);
-
 const UNHEALTHY_CONSECUTIVE_FAILURES: u32 = 1;
 const STARTING_HEALTH_BODY: &str = r#"{"status":"no sync cycle completed yet"}"#;
 
@@ -61,23 +40,6 @@ const STARTING_HEALTH_BODY: &str = r#"{"status":"no sync cycle completed yet"}"#
 struct FullEnumerationLabels {
     reason: &'static str,
 }
-
-#[derive(Debug, Clone, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
-struct CheckpointDecisionLabels {
-    decision: &'static str,
-    reason: &'static str,
-}
-
-#[derive(Debug, Clone, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
-struct RecordLookupLabels {
-    outcome: &'static str,
-}
-
-static CHECKPOINT_DECISIONS: LazyLock<Family<CheckpointDecisionLabels, Counter>> =
-    LazyLock::new(Family::default);
-static TARGETED_RECORD_LOOKUPS: LazyLock<Family<RecordLookupLabels, Counter>> =
-    LazyLock::new(Family::default);
-static TRANSFERS_DEFERRED_AFTER_CHECKPOINT: LazyLock<Counter> = LazyLock::new(Counter::default);
 
 /// Label set for the `kei_db_assets_total` and `kei_db_assets_size_bytes` gauge families.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, prometheus_client::encoding::EncodeLabelSet)]
@@ -173,22 +135,6 @@ impl MetricsHandle {
             "Total number of full-enumeration sync cycles, by bounded reason",
             full_enumeration_reasons.clone(),
         );
-        registry.register(
-            "kei_sync_checkpoint_decisions",
-            "Total provider checkpoint decisions by outcome and bounded reason",
-            CHECKPOINT_DECISIONS.clone(),
-        );
-        registry.register(
-            "kei_sync_targeted_record_lookups",
-            "Total targeted provider record lookup results by outcome",
-            TARGETED_RECORD_LOOKUPS.clone(),
-        );
-        registry.register(
-            "kei_sync_transfers_deferred_after_checkpoint",
-            "Total local transfers deferred after provider checkpoint advancement",
-            TRANSFERS_DEFERRED_AFTER_CHECKPOINT.clone(),
-        );
-
         let session_expirations = Counter::default();
         registry.register(
             "kei_sync_session_expirations",
@@ -250,23 +196,6 @@ impl MetricsHandle {
             "kei_db_summary_read_failures",
             "Total number of failed attempts to read the DB summary for metrics",
             db_summary_read_failures.clone(),
-        );
-
-        registry.register(
-            "kei_state_mark_downloaded_zero_rows",
-            "Total number of mark_downloaded calls that matched 0 rows in the assets table — \
-             a downloaded file with no matching upsert_seen row (asset deleted between upsert \
-             and download, or producer-dispatch invariant violated)",
-            MARK_DOWNLOADED_ZERO_ROWS.clone(),
-        );
-
-        registry.register(
-            "kei_state_mark_failed_zero_rows",
-            "Total number of mark_failed calls that matched 0 rows in the assets table — \
-             a failure recorded for an asset that was never upsert_seen'd \
-             (producer-dispatch invariant violated; failure not persisted so the \
-             asset will re-enumerate and re-fail next sync)",
-            MARK_FAILED_ZERO_ROWS.clone(),
         );
 
         Self {
@@ -699,21 +628,6 @@ mod tests {
         );
     }
 
-    /// The `mark_downloaded_zero_rows` counter is registered into the global
-    /// registry by `MetricsHandle::new`, so a /metrics scrape should
-    /// surface the series even before the state DB has incremented it.
-    /// Pinning the rendered name guards the registration call (which is
-    /// easy to drop on a future refactor of `new`).
-    #[tokio::test]
-    async fn mark_downloaded_zero_rows_counter_is_registered() {
-        let handle = MetricsHandle::new(None);
-        let output = render_metrics(&handle).await;
-        assert!(
-            output.contains("kei_state_mark_downloaded_zero_rows"),
-            "mark_downloaded_zero_rows series missing from /metrics:\n{output}"
-        );
-    }
-
     // ── health gauges ─────────────────────────────────────────────────────────
 
     #[tokio::test]
@@ -1053,10 +967,6 @@ mod tests {
         assert!(
             body.contains("kei_sync_assets_seen_total"),
             "expected kei_sync_* counters in body:\n{body}"
-        );
-        assert!(
-            body.contains("kei_state_mark_downloaded_zero_rows"),
-            "expected mark_downloaded_zero_rows series in body:\n{body}"
         );
 
         let healthz_resp = client

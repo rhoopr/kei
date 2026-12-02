@@ -133,25 +133,124 @@ pub(crate) fn resolve_data_dir(
     Ok(kei_data_dir()?.join("cookies"))
 }
 
-/// Resolve `password_file` from CLI + TOML.
-pub(crate) fn resolve_password_file(
-    pw: &crate::cli::PasswordArgs,
-    toml_auth: Option<&TomlAuth>,
-) -> Option<PathBuf> {
-    pw.password_file
-        .as_deref()
-        .or_else(|| toml_auth.and_then(|a| a.password_file.as_deref()))
-        .map(expand_tilde)
+/// Refuse a data folder whose nearest existing part is a file, so kei could
+/// never create it.
+pub(crate) fn check_data_dir(path: &Path) -> Result<()> {
+    if let Some(existing) = path.ancestors().find(|a| a.exists()) {
+        anyhow::ensure!(
+            existing.is_dir(),
+            "The cookie directory path contains a file where a directory is needed: {}",
+            existing.display()
+        );
+    }
+    Ok(())
 }
 
-/// Resolve `password_command` from CLI + TOML.
-pub(crate) fn resolve_password_command(
+/// The password file or command kei reads the iCloud password from. Both
+/// are `None` when a password was given directly or neither is configured;
+/// kei then uses that password, the credential store, or a prompt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PasswordSources {
+    pub file: Option<PathBuf>,
+    pub command: Option<String>,
+}
+
+/// Why kei refuses the password sources it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PasswordSourceProblem {
+    /// The config file sets `[auth].password`.
+    PasswordInConfig,
+    /// The config file sets both `[auth].password_file` and
+    /// `[auth].password_command`.
+    FileAndCommandInConfig,
+    /// The command line or environment sets both a password file and a
+    /// password command.
+    FileAndCommandInArgs,
+    /// The chosen source is a password command, and this is Windows.
+    CommandOnWindows,
+}
+
+impl PasswordSourceProblem {
+    /// The refusal a command prints. `config_path` is the config file to name
+    /// in the suggested command.
+    pub(crate) fn message(self, config_path: Option<&Path>) -> String {
+        match self {
+            Self::PasswordInConfig => format!(
+                "The config file sets `[auth].password`, which kei no longer accepts. \
+                 Plaintext passwords in config files are a security risk. \
+                 Use one of: `{}` (OS keyring or encrypted file), \
+                 `[auth] password_file`, or `[auth] password_command` instead.",
+                crate::cli::command_for_config("password set", config_path)
+            ),
+            Self::FileAndCommandInConfig => "The config file sets both `[auth].password_file` and `[auth].password_command`. Pick one password source.".to_string(),
+            Self::FileAndCommandInArgs => "Both a password file (--password-file or KEI_PASSWORD_FILE) and a password command (--password-command or KEI_PASSWORD_COMMAND) are set. Pick one password source.".to_string(),
+            Self::CommandOnWindows => "`--password-command` and `[auth].password_command` are not supported on Windows because kei runs commands through `sh -c`, which is not on the default Windows PATH. \
+                 Use `--password-file` / `[auth] password_file`, or run kei under WSL.".to_string(),
+        }
+    }
+
+    /// The short form `kei doctor` reports.
+    pub(crate) const fn summary(self) -> &'static str {
+        match self {
+            Self::PasswordInConfig => "kei does not accept a plaintext password in the config",
+            Self::FileAndCommandInConfig | Self::FileAndCommandInArgs => {
+                "conflicting password file and command; select one source"
+            }
+            Self::CommandOnWindows => "password commands are not supported on Windows",
+        }
+    }
+}
+
+/// Choose the password file or command, or refuse the sources given.
+///
+/// A password, password file or password command from the command line or
+/// environment replaces every source in the config file. Otherwise the config
+/// file's `password_file` or `password_command` applies.
+///
+/// The config file is refused when it sets `[auth].password`, or both
+/// `password_file` and `password_command`, even when the command line
+/// replaces its sources, so every command reads a config file the same way.
+/// A password command is refused on Windows only when it is the chosen source.
+pub(crate) fn password_sources(
     pw: &crate::cli::PasswordArgs,
     toml_auth: Option<&TomlAuth>,
-) -> Option<String> {
-    pw.password_command
-        .clone()
-        .or_else(|| toml_auth.and_then(|a| a.password_command.clone()))
+) -> std::result::Result<PasswordSources, PasswordSourceProblem> {
+    if toml_auth.is_some_and(|a| a.password.is_some()) {
+        return Err(PasswordSourceProblem::PasswordInConfig);
+    }
+    if toml_auth.is_some_and(|a| a.password_file.is_some() && a.password_command.is_some()) {
+        return Err(PasswordSourceProblem::FileAndCommandInConfig);
+    }
+    if pw.password_file.is_some() && pw.password_command.is_some() {
+        return Err(PasswordSourceProblem::FileAndCommandInArgs);
+    }
+    let (file, command) =
+        if pw.password.is_some() || pw.password_file.is_some() || pw.password_command.is_some() {
+            (pw.password_file.as_deref(), pw.password_command.as_deref())
+        } else {
+            (
+                toml_auth.and_then(|a| a.password_file.as_deref()),
+                toml_auth.and_then(|a| a.password_command.as_deref()),
+            )
+        };
+    if cfg!(windows) && command.is_some() {
+        return Err(PasswordSourceProblem::CommandOnWindows);
+    }
+    Ok(PasswordSources {
+        file: file.map(expand_tilde),
+        command: command.map(str::to_owned),
+    })
+}
+
+/// [`password_sources`] for a command that reads the password, with the
+/// refusal naming the config file this run loaded.
+pub(crate) fn resolve_password_sources(
+    globals: &GlobalArgs,
+    pw: &crate::cli::PasswordArgs,
+    toml: Option<&super::TomlConfig>,
+) -> Result<PasswordSources> {
+    password_sources(pw, toml.and_then(|t| t.auth.as_ref()))
+        .map_err(|problem| anyhow::anyhow!(problem.message(globals.config_source.recovery_path())))
 }
 
 #[cfg(test)]
@@ -261,5 +360,138 @@ mod tests {
         assert!(validate_download_dir(Path::new("/home/user/photos")).is_ok());
         assert!(validate_download_dir(Path::new("/mnt/photos")).is_ok());
         assert!(validate_download_dir(Path::new("/data/sync")).is_ok());
+    }
+
+    fn args(password: bool, file: Option<&str>, command: Option<&str>) -> crate::cli::PasswordArgs {
+        crate::cli::PasswordArgs {
+            password: password.then(|| "direct".to_owned()),
+            password_file: file.map(str::to_owned),
+            password_command: command.map(str::to_owned),
+        }
+    }
+
+    fn auth(
+        password: bool,
+        file: Option<&str>,
+        command: Option<&str>,
+    ) -> crate::config::input::TomlAuth {
+        crate::config::input::TomlAuth {
+            username: None,
+            password: password.then(|| "plaintext".to_owned()),
+            password_file: file.map(str::to_owned),
+            password_command: command.map(str::to_owned),
+            domain: None,
+        }
+    }
+
+    #[test]
+    fn password_sources_refuse_the_config_whatever_the_command_line_gives() {
+        use super::{PasswordSourceProblem as P, password_sources};
+        for given in [
+            args(false, None, None),
+            args(true, None, None),
+            args(false, Some("/cli/file"), None),
+        ] {
+            assert_eq!(
+                password_sources(&given, Some(&auth(true, None, None))),
+                Err(P::PasswordInConfig)
+            );
+            assert_eq!(
+                password_sources(&given, Some(&auth(false, Some("/f"), Some("cmd")))),
+                Err(P::FileAndCommandInConfig)
+            );
+        }
+        assert_eq!(
+            password_sources(&args(false, Some("/f"), Some("cmd")), None),
+            Err(P::FileAndCommandInArgs)
+        );
+    }
+
+    #[test]
+    fn password_sources_from_the_command_line_replace_the_config_file() {
+        use super::{PasswordSources, password_sources};
+        let file = |path: &str| PasswordSources {
+            file: Some(PathBuf::from(path)),
+            command: None,
+        };
+        let toml_file = auth(false, Some("/toml/file"), None);
+        assert_eq!(
+            password_sources(&args(false, None, None), Some(&toml_file)),
+            Ok(file("/toml/file"))
+        );
+        assert_eq!(
+            password_sources(&args(true, None, None), Some(&toml_file)),
+            Ok(PasswordSources::default())
+        );
+        // A file on the command line is used, not the config file's command.
+        let toml_command = auth(false, None, Some("toml-cmd"));
+        assert_eq!(
+            password_sources(&args(false, Some("/cli/file"), None), Some(&toml_command)),
+            Ok(file("/cli/file"))
+        );
+        assert_eq!(
+            password_sources(&args(true, None, None), Some(&toml_command)),
+            Ok(PasswordSources::default())
+        );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                password_sources(&args(false, None, Some("cli-cmd")), Some(&toml_file)),
+                Ok(PasswordSources {
+                    file: None,
+                    command: Some("cli-cmd".to_owned()),
+                })
+            );
+            assert_eq!(
+                password_sources(&args(false, None, None), Some(&toml_command)),
+                Ok(PasswordSources {
+                    file: None,
+                    command: Some("toml-cmd".to_owned()),
+                })
+            );
+        }
+        assert_eq!(
+            password_sources(&args(false, Some("~/pw"), None), None),
+            Ok(PasswordSources {
+                file: Some(expand_tilde("~/pw")),
+                command: None,
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn password_sources_refuse_a_chosen_command_on_windows() {
+        use super::{PasswordSourceProblem as P, password_sources};
+        assert_eq!(
+            password_sources(&args(false, None, Some("cmd")), None),
+            Err(P::CommandOnWindows)
+        );
+        assert_eq!(
+            password_sources(
+                &args(false, None, None),
+                Some(&auth(false, None, Some("cmd")))
+            ),
+            Err(P::CommandOnWindows)
+        );
+        // A file on the command line replaces the config file's command.
+        assert!(
+            password_sources(
+                &args(false, Some("C:\\pw"), None),
+                Some(&auth(false, None, Some("cmd")))
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn data_dir_through_a_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(super::check_data_dir(&dir.path().join("new/kei")).is_ok());
+        assert!(super::check_data_dir(dir.path()).is_ok());
+        let error = super::check_data_dir(&file.join("kei")).unwrap_err();
+        assert!(error.to_string().contains("contains a file"), "{error}");
     }
 }

@@ -5,7 +5,6 @@ pub(crate) mod asset;
 pub mod cloudkit;
 pub(crate) mod enc;
 pub(crate) mod feed;
-mod hydration_progress;
 mod library;
 pub(crate) mod metadata;
 pub mod queries;

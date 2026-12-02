@@ -301,3 +301,50 @@ fn an_undated_photo_gets_no_capture_date_even_with_repair() {
         assert_eq!(write.rating, Some(5), "other fields are still written");
     }
 }
+
+/// #1192: a fingerprint saved with the pre-v0.30 switch bits reads as the
+/// fingerprint of the lists those switches translate to, so a saved one can
+/// stay without re-checking any copy. The bits value is what the old encoder
+/// saved for these switches.
+#[test]
+fn a_v1_fingerprint_reads_as_the_lists_it_translates_to() {
+    let config = crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
+        set_exif_datetime: true,
+        set_exif_rating: true,
+        embed_xmp: true,
+        xmp_sidecar: true,
+        include_albums: true,
+        ..crate::config::MetadataSwitches::default()
+    });
+    let settings = |repair| {
+        crate::download::metadata_pass::Settings::from_config(&config, repair, ".kei-part")
+            .unwrap()
+            .fingerprint()
+    };
+    // DATETIME | RATING | EMBED_XMP | XMP_SIDECAR | INCLUDE_ALBUMS.
+    assert_eq!(
+        super::current_fingerprint("4:115:Preserve"),
+        settings(CaptureTimestampRepair::Preserve)
+    );
+    assert_eq!(
+        super::current_fingerprint("4:115:ReplaceWithCaptureLocal"),
+        settings(CaptureTimestampRepair::ReplaceWithCaptureLocal)
+    );
+    // Each switch bit changes the output. Albums and people only show with
+    // an XMP output, so every bit is read beside the sidecar switch (bit 5).
+    let decoded: std::collections::HashSet<_> = (0..9)
+        .map(|bit| super::current_fingerprint(&format!("4:{}:Preserve", (1 << bit) | (1 << 5))))
+        .collect();
+    assert_eq!(decoded.len(), 9);
+    // Values in the current encoding, and anything else, are left alone.
+    for stored in [
+        settings(CaptureTimestampRepair::Preserve).as_str(),
+        "4:512:Preserve",
+        "4:+3:Preserve",
+        "4::Preserve",
+        "4:3",
+        "",
+    ] {
+        assert_eq!(super::current_fingerprint(stored), stored);
+    }
+}

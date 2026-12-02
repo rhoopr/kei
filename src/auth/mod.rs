@@ -190,7 +190,8 @@ fn classify_auth_flow_error(err: &anyhow::Error) -> AuthFlowErrorClass {
     }
 }
 
-/// Top-level authentication orchestrator.
+/// Top-level authentication orchestrator, using the process input mode
+/// captured at startup.
 ///
 /// 1. Tries to validate the existing session token.
 /// 2. If invalid, obtains a password and performs SRP authentication.
@@ -201,36 +202,6 @@ fn classify_auth_flow_error(err: &anyhow::Error) -> AuthFlowErrorClass {
 ///
 /// When `code` is `None` and the captured input mode disallows prompts,
 /// returns `AuthError::TwoFactorRequired` so the caller can handle it.
-#[allow(
-    dead_code,
-    reason = "kept as the default-input wrapper for internal auth integrations; CLI owners use the startup snapshot"
-)]
-pub async fn authenticate(
-    cookie_dir: &Path,
-    apple_id: &str,
-    password_provider: &crate::password::PasswordProvider,
-    domain: &str,
-    client_id: Option<String>,
-    timeout_secs: Option<u64>,
-    code: Option<&str>,
-) -> Result<AuthResult> {
-    authenticate_with_modes(
-        cookie_dir,
-        apple_id,
-        password_provider,
-        domain,
-        client_id,
-        timeout_secs,
-        code,
-        crate::personality::Mode::Off,
-        crate::InputMode::detect(),
-        None,
-        AuthPersistence::Writable,
-    )
-    .await
-}
-
-/// Authenticate using the process input mode captured at startup.
 pub(crate) async fn authenticate_in_input_mode(
     cookie_dir: &Path,
     apple_id: &str,
@@ -279,43 +250,6 @@ pub(crate) async fn authenticate_fresh_for_adoption(
         code,
         crate::personality::Mode::Off,
         input_mode,
-    )
-    .await
-}
-
-/// Like `authenticate`, but threads the friendly-mode flag through so the
-/// 2FA prompt can print a contextual line above the bare prompt. Off-mode
-/// behaviour is identical to `authenticate`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mode is a UX gate that doesn't fit any existing struct param without muddying its semantics"
-)]
-#[allow(
-    dead_code,
-    reason = "kept as the output-mode wrapper for internal auth integrations; CLI owners also pass the startup input snapshot"
-)]
-pub async fn authenticate_with_mode(
-    cookie_dir: &Path,
-    apple_id: &str,
-    password_provider: &crate::password::PasswordProvider,
-    domain: &str,
-    client_id: Option<String>,
-    timeout_secs: Option<u64>,
-    code: Option<&str>,
-    mode: crate::personality::Mode,
-) -> Result<AuthResult> {
-    authenticate_with_modes(
-        cookie_dir,
-        apple_id,
-        password_provider,
-        domain,
-        client_id,
-        timeout_secs,
-        code,
-        mode,
-        crate::InputMode::detect(),
-        None,
-        AuthPersistence::Writable,
     )
     .await
 }
@@ -1364,7 +1298,7 @@ mod tests {
             Some(SecretString::from("should-not-be-read"))
         });
 
-        let err = authenticate(
+        let err = authenticate_in_input_mode(
             cookies.path(),
             "user@example.com",
             &provider,
@@ -1372,6 +1306,7 @@ mod tests {
             None,
             None,
             None,
+            crate::InputMode::NoInput,
         )
         .await
         .expect_err("unsupported domain should fail before session auth");

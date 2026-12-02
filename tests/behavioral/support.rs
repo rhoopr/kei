@@ -751,7 +751,7 @@ CREATE INDEX IF NOT EXISTS primary_layout_binding_owner ON primary_layout_bindin
 CREATE INDEX IF NOT EXISTS primary_layout_claim_owner ON primary_layout_claims(library,child);
 CREATE INDEX IF NOT EXISTS primary_layout_pending_library ON primary_layout_operations(source_library,phase);
 ").unwrap();
-    conn.execute_batch(include_str!("../../src/state/historical_deletion.sql"))
+    conn.execute_batch(include_str!("../data/historical_deletion.sql"))
         .unwrap();
     conn.pragma_update(None, "user_version", HELPER_SCHEMA_VERSION)
         .unwrap();

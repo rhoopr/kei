@@ -515,8 +515,12 @@ pub(super) async fn initialize_libraries(
             Err(error) => (error, None),
             Ok((ss, mut ps)) => {
                 let discovery = async {
-                    let selected =
-                        resolve_libraries(&config.filters.selection.libraries, &mut ps).await?;
+                    let selected = resolve_libraries(
+                        &config.filters.selection.libraries,
+                        crate::selection::SelectorSource::Libraries,
+                        &mut ps,
+                    )
+                    .await?;
                     // Planning needs the complete map. Qualify it before any
                     // state writes so failed discovery can be retried as a unit.
                     ps.all_libraries().await?;

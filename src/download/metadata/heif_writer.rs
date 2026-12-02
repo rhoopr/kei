@@ -24,7 +24,7 @@ pub(super) fn prepare_metadata_heif<'a>(
     path: &Path,
     write: &MetadataWrite,
     temp: impl Into<EmbedTemp<'a>>,
-    expected_fingerprint: Option<crate::download::file::ExistingFileFingerprint>,
+    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     let temp = temp.into();
     let _admission = super::prepared::admit_heif_metadata();
@@ -38,7 +38,7 @@ pub(super) fn prepare_metadata_heif<'a>(
         .with_context(|| format!("Could not inspect permissions of {}", path.display()))?
         .permissions();
     let expected = super::prepared::fingerprint_open_file(&mut source, path)?;
-    if expected_fingerprint.is_some_and(|approved| approved != expected) {
+    if expected_fingerprint != expected {
         return Err(
             crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
                 path: path.to_path_buf(),
@@ -246,7 +246,7 @@ fn validate_heif_post_rewrite(file: &mut std::fs::File, tmp_path: &Path) -> Resu
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
     #[cfg(test)]
-    use super::super::apply_metadata_with_expected_fingerprint;
+    use super::super::embedded::apply_metadata_with_expected_fingerprint;
     use super::super::prepared::fingerprint_bytes;
     #[cfg(test)]
     use super::super::test_support::temp_path_for;
@@ -260,6 +260,7 @@ mod tests {
     use super::super::xmp_fields::build_xmp_packet;
     use super::{prepare_metadata_heif, validate_heif_post_rewrite};
     use crate::download::heif;
+    use crate::download::metadata::test_support::current_fingerprint;
     use crate::test_helpers::heif_ftyp_without_meta_bytes;
     use std::fs;
     use xmp_toolkit::{XmpMeta, xmp_ns};
@@ -675,7 +676,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let result = prepared.publish_with(&path, |src, _dst, _expected, _expected_replacement| {
@@ -717,7 +718,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let result = prepared.publish_with(&path, |src, dst, expected, expected_replacement| {
@@ -761,7 +762,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let error = prepared
@@ -806,7 +807,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            Some(approved),
+            approved,
         )
         .expect_err("bytes changed after retry approval must not be rewritten");
 
@@ -830,7 +831,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            Some(approved),
+            approved,
         )
         .expect_err("a format change after retry approval must not be rewritten");
 
@@ -853,7 +854,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            Some(approved),
+            approved,
         )
         .expect("HEIC metadata write")
         .expect("HEIC writes return their installed fingerprint");
@@ -880,7 +881,7 @@ mod tests {
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
-            None,
+            current_fingerprint(&path),
         )
         .unwrap();
         let result = prepared.publish_with(&path, |src, _dst, _expected, _expected_replacement| {
@@ -1281,6 +1282,7 @@ mod tests {
 mod streaming_failure_tests {
     use super::{AFTER_STREAM_WRITE, prepare_metadata_heif};
     use crate::download::metadata::MetadataWrite;
+    use crate::download::metadata::test_support::current_fingerprint;
     use crate::download::metadata::test_support::embed_temp_entries;
     use std::io::{Seek, SeekFrom, Write};
 
@@ -1316,7 +1318,7 @@ mod streaming_failure_tests {
                     ..MetadataWrite::default()
                 },
                 ".meta-tmp",
-                None,
+                current_fingerprint(&path),
             )
             .err()
             .expect("source drift must refuse preparation");
@@ -1359,7 +1361,7 @@ mod streaming_failure_tests {
                     ..MetadataWrite::default()
                 },
                 ".meta-tmp",
-                None
+                current_fingerprint(&path)
             )
             .is_err()
         );
@@ -1374,7 +1376,7 @@ mod streaming_failure_tests {
                     ..MetadataWrite::default()
                 },
                 ".meta-tmp",
-                None,
+                current_fingerprint(&path),
             )
             .unwrap(),
         );
@@ -1399,7 +1401,7 @@ mod streaming_failure_tests {
                     ..MetadataWrite::default()
                 },
                 ".meta-tmp",
-                None,
+                current_fingerprint(&path),
             );
         });
         assert!(panicked.is_err());
@@ -1413,7 +1415,7 @@ mod streaming_failure_tests {
                     ..MetadataWrite::default()
                 },
                 ".meta-tmp",
-                None,
+                current_fingerprint(&path),
             )
             .unwrap(),
         );
@@ -1505,15 +1507,10 @@ mod exif_selection_tests {
             Some(("2023:09:03 09:28:14".into(), "+03:00".into()))
         );
 
-        prepare_metadata_heif(
-            &path,
-            &capture_repair(),
-            ".meta-tmp",
-            Some(fingerprint(&path)),
-        )
-        .unwrap()
-        .publish(&path)
-        .unwrap();
+        prepare_metadata_heif(&path, &capture_repair(), ".meta-tmp", fingerprint(&path))
+            .unwrap()
+            .publish(&path)
+            .unwrap();
         let repaired = probe_exif(&path).unwrap();
         assert_eq!(
             present_capture(&repaired),
@@ -1569,14 +1566,10 @@ mod exif_selection_tests {
             probe_exif(&path).unwrap().native_heif_capture_time,
             HeifNativeCaptureTime::Unreadable
         ));
-        let error = prepare_metadata_heif(
-            &path,
-            &capture_repair(),
-            ".meta-tmp",
-            Some(fingerprint(&path)),
-        )
-        .err()
-        .expect("ambiguous Exif must refuse capture repair");
+        let error =
+            prepare_metadata_heif(&path, &capture_repair(), ".meta-tmp", fingerprint(&path))
+                .err()
+                .expect("ambiguous Exif must refuse capture repair");
         assert!(heif::classify_heif_layout_refusal(&error), "{error:#}");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }

@@ -412,8 +412,10 @@ fn sync_bails_on_album_token_in_smart_folders_template() {
     sync_cmd_for_config_body("folder_structure_smart_folders = \"{album}/%Y\"\n")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("{album}"))
-        .stderr(predicate::str::contains("--folder-structure-albums"));
+        .stderr(predicate::str::contains(
+            "`{album}` cannot be used in [download].folder_structure_smart_folders. \
+             Move it to [download].folder_structure_albums.",
+        ));
 }
 
 #[test]
@@ -421,8 +423,10 @@ fn sync_bails_on_smart_folder_token_in_albums_template() {
     sync_cmd_for_config_body("folder_structure_albums = \"{smart-folder}/foo\"\n")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("{smart-folder}"))
-        .stderr(predicate::str::contains("--folder-structure-smart-folders"));
+        .stderr(predicate::str::contains(
+            "`{smart-folder}` cannot be used in [download].folder_structure_albums. \
+             Move it to [download].folder_structure_smart_folders.",
+        ));
 }
 
 #[test]
@@ -448,8 +452,9 @@ fn sync_bails_on_within_album_contradiction() {
     sync_cmd_for_config_body("\n[filters]\nalbums = [\"Family\", \"!Family\"]\n")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("includes and excludes"))
-        .stderr(predicate::str::contains("Family"));
+        .stderr(predicate::str::contains(
+            "[filters].albums both includes and excludes `Family`.",
+        ));
 }
 
 #[test]
@@ -457,7 +462,9 @@ fn sync_bails_on_library_none() {
     sync_cmd_for_config_body("\n[filters]\nlibraries = [\"none\"]\n")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("library none"));
+        .stderr(predicate::str::contains(
+            "`none` in [filters].libraries is not allowed",
+        ));
 }
 
 // ── Removed v0.20 selection aliases ───────────────────────────────

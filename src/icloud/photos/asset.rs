@@ -139,7 +139,6 @@ pub struct PhotoAsset {
     record_name: Arc<str>,
     asset_record_name: Arc<str>,
     state_record_name: Option<Arc<str>>,
-    source_zone: Option<Arc<str>>,
     filename: Option<Box<str>>,
     // Metadata behind Arc so downstream consumers (AssetRecord, the
     // pipeline's metadata-hash comparisons) can share the same
@@ -456,7 +455,6 @@ impl PhotoAsset {
             record_name,
             asset_record_name,
             state_record_name: None,
-            source_zone: None,
             filename,
             asset_metadata,
             item_type_val,
@@ -467,16 +465,7 @@ impl PhotoAsset {
 
     /// Construct from typed `Record` structs (used by album pagination).
     pub fn from_records(master: super::cloudkit::Record, asset: &super::cloudkit::Record) -> Self {
-        Self::from_records_in_zone(master, asset, None)
-    }
-
-    /// Construct from typed `Record` structs and pin the CloudKit source zone.
-    pub(crate) fn from_records_in_zone(
-        master: super::cloudkit::Record,
-        asset: &super::cloudkit::Record,
-        source_zone: Option<Arc<str>>,
-    ) -> Self {
-        Self::build(master, asset, source_zone, true)
+        Self::build(master, asset, true)
     }
 
     /// Rebuild an asset from catalog records stored without download URLs.
@@ -485,13 +474,12 @@ impl PhotoAsset {
         master: super::cloudkit::Record,
         asset: &super::cloudkit::Record,
     ) -> Self {
-        Self::build(master, asset, None, false)
+        Self::build(master, asset, false)
     }
 
     fn build(
         master: super::cloudkit::Record,
         asset: &super::cloudkit::Record,
-        source_zone: Option<Arc<str>>,
         require_url: bool,
     ) -> Self {
         let filename = decode_filename(&master.fields).map(String::into_boxed_str);
@@ -513,7 +501,6 @@ impl PhotoAsset {
             record_name: Arc::from(master.record_name),
             asset_record_name: Arc::from(asset.record_name.as_str()),
             state_record_name: None,
-            source_zone,
             filename,
             asset_metadata,
             item_type_val,
@@ -535,11 +522,6 @@ impl PhotoAsset {
     /// value via `CPLContainerRelation.itemId`.
     pub(crate) fn asset_record_name(&self) -> &str {
         &self.asset_record_name
-    }
-
-    /// Return the CloudKit zone that produced this asset when known.
-    pub(crate) fn source_zone(&self) -> Option<&str> {
-        self.source_zone.as_deref()
     }
 
     /// True when the CloudKit record carried a usable recordName.

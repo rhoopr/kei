@@ -1,6 +1,6 @@
 use super::{
-    Fingerprint, Journal, Manifest, Stage, confined, directory_path, publish, publish_journal,
-    recover_target,
+    Fingerprint, Journal, Manifest, Stage, confined, directory_path, publish_journal_with_mtime,
+    publish_with_mtime, recover_target,
 };
 use crate::download::file::fingerprint::fingerprint_regular_file_blocking;
 use std::fs;
@@ -137,7 +137,7 @@ fn manifest_round_trip_preserves_non_utf8_target_and_fingerprints() {
 fn concurrent_edit_before_displacement_is_restored_and_retained() {
     let dir = TempDir::new().unwrap();
     let (target, part, mut journal) = prepare(dir.path());
-    let error = publish_journal(&journal, |stage| {
+    let error = publish_journal_with_mtime(&journal, None, |stage| {
         if stage == Stage::Prepared {
             fs::write(&target, b"user edit")?;
         }
@@ -157,7 +157,7 @@ fn concurrent_creation_never_gets_overwritten_by_publication_or_recovery() {
     let dir = TempDir::new().unwrap();
     let (target, part, mut journal) = prepare(dir.path());
     assert!(
-        publish_journal(&journal, |stage| {
+        publish_journal_with_mtime(&journal, None, |stage| {
             if stage == Stage::Displaced {
                 fs::write(&target, b"new user file")?;
             }
@@ -177,7 +177,7 @@ fn changed_prepared_bytes_and_second_edit_are_preserved() {
         let dir = TempDir::new().unwrap();
         let (target, part, mut journal) = prepare(dir.path());
         assert!(
-            publish_journal(&journal, |stage| {
+            publish_journal_with_mtime(&journal, None, |stage| {
                 if change_prepared && stage == Stage::Prepared {
                     fs::write(&part, b"changed preparation")?;
                 }
@@ -369,7 +369,7 @@ fn fallback_refuses_using_the_target_as_its_prepared_file() {
     let target = dir.path().join("photo.jpg");
     fs::write(&target, b"user media").unwrap();
     let expected = fingerprint_regular_file_blocking(&target).unwrap();
-    assert!(publish(&target, &target, expected, expected).is_err());
+    assert!(publish_with_mtime(&target, &target, expected, expected, None).is_err());
     assert_eq!(fs::read(&target).unwrap(), b"user media");
     assert!(!directory_path(&target).unwrap().exists());
 }
@@ -378,7 +378,7 @@ fn fallback_refuses_using_the_target_as_its_prepared_file() {
 fn cleanup_failure_retains_unknown_bytes_and_the_prepared_path_for_callers() {
     let dir = TempDir::new().unwrap();
     let (target, part, mut journal) = prepare(dir.path());
-    publish_journal(&journal, |_| Ok(())).unwrap();
+    publish_journal_with_mtime(&journal, None, |_| Ok(())).unwrap();
     fs::write(journal.original.path(), b"late user edit").unwrap();
     let error = super::finish_publication(&mut journal, &part).unwrap_err();
     let error = super::retain_recovery_error(error, &journal, &part);
@@ -444,7 +444,7 @@ fn terminal_cleanup_worker() {
     };
     let root = std::path::PathBuf::from(root);
     let (target, part, mut journal) = prepare(&root);
-    publish_journal(&journal, |_| Ok(())).unwrap();
+    publish_journal_with_mtime(&journal, None, |_| Ok(())).unwrap();
     let mode = std::env::var("KEI_TEST_TERMINAL_MODE").unwrap();
     let result = super::finish_publication(&mut journal, &part);
     if ["unknown", "namespace", "target", "eio", "fsync"].contains(&mode.as_str()) {
@@ -477,7 +477,7 @@ fn terminal_cleanup_worker() {
     let restart = root.join("restart");
     fs::create_dir(&restart).unwrap();
     let (restarted_target, restarted_part, restarted_journal) = prepare(&restart);
-    publish_journal(&restarted_journal, |_| Ok(())).unwrap();
+    publish_journal_with_mtime(&restarted_journal, None, |_| Ok(())).unwrap();
     drop(restarted_journal);
     recover_target(&restarted_target).unwrap();
     assert_eq!(fs::read(&restarted_target).unwrap(), b"replacement");

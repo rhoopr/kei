@@ -14,6 +14,7 @@ pub(crate) async fn run_migrate_state(
         args.confirm_ownership,
         "Legacy adoption requires --confirm-ownership; a filename cannot prove ownership."
     );
+    let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let (username, password, domain, directory) =
         config::resolve_auth(globals, &args.password, toml)?;
     anyhow::ensure!(
@@ -57,12 +58,11 @@ pub(crate) async fn run_migrate_state(
         None
     };
     let password_provider = super::super::make_provider_from_auth(
-        &args.password,
         password,
+        &sources,
         &username,
         &directory,
         domain.as_str(),
-        toml,
         input_mode,
     );
     let authenticated = auth::authenticate_fresh_for_adoption(

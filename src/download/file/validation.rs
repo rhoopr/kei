@@ -1,11 +1,6 @@
-//! Response, provider-size, checksum-format, and media validation.
+//! Response, provider-size, and media validation.
 
 use std::path::Path;
-
-#[cfg(test)]
-use anyhow::Context;
-#[cfg(test)]
-use base64::Engine;
 
 use crate::download::error::DownloadError;
 
@@ -42,40 +37,6 @@ pub(crate) fn is_heif_content(bytes: &[u8]) -> bool {
             | b"avif"
             | b"avis"
     )
-}
-
-/// Decoded iCloud API checksum with its hash algorithm.
-///
-/// Note: Apple's `fileChecksum` is an MMCS compound signature, not a
-/// content hash. This decoder is retained for test coverage of the
-/// base64/length classification logic.
-#[cfg(test)]
-#[derive(Debug)]
-struct DecodedChecksum {
-    hex: String,
-    is_sha1: bool,
-}
-
-#[cfg(test)]
-fn decode_api_checksum(base64_checksum: &str) -> anyhow::Result<DecodedChecksum> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_checksum)
-        .context("Could not decode API checksum from base64")?;
-    let (hash_bytes, is_sha1) = match bytes.len() {
-        20 => (&bytes[..], true),
-        21 => (&bytes[1..], true),
-        32 => (&bytes[..], false),
-        33 => (&bytes[1..], false),
-        other => anyhow::bail!(
-            "Apple returned an unsupported checksum length: {other} bytes (expected 20, 21, 32, or 33)."
-        ),
-    };
-    let mut hex = String::with_capacity(hash_bytes.len() * 2);
-    for b in hash_bytes {
-        use std::fmt::Write;
-        let _ = write!(hex, "{b:02x}");
-    }
-    Ok(DecodedChecksum { hex, is_sha1 })
 }
 
 pub(super) fn rejecting_content_type_reason(content_type: &str) -> Option<&'static str> {
@@ -349,15 +310,6 @@ fn is_mov_top_atom(atom: &[u8]) -> bool {
 /// planned; validation never rewrites extensions. Unknown extensions remain
 /// permissive so provider-side sidecars or new formats are not silently blocked
 /// before kei has a type-specific policy for them.
-#[cfg(test)]
-pub(super) fn validate_downloaded_content(
-    part_path: &Path,
-    download_path: &Path,
-) -> Result<(), DownloadError> {
-    let mut file = std::fs::File::open(part_path).map_err(|e| DownloadError::Disk(Box::new(e)))?;
-    validate_downloaded_file(&mut file, download_path)
-}
-
 pub(super) fn validate_downloaded_file(
     file: &mut std::fs::File,
     download_path: &Path,

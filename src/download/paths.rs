@@ -13,13 +13,12 @@ use rustc_hash::FxHashMap;
 /// Matched case-insensitively.
 pub(crate) const NO_DATE_STRUCTURE: &str = "none";
 
-/// Token replaced with an album name in `--folder-structure-albums`
-/// templates (also accepted in legacy `--folder-structure` for backward
-/// compatibility; auto-migrated at config load).
+/// Token replaced with an album name in `[download].folder_structure_albums`
+/// templates. `[download].folder_structure` rejects it.
 pub(crate) const TOKEN_ALBUM: &str = "{album}";
 
 /// Token replaced with a smart-folder name in
-/// `--folder-structure-smart-folders` templates.
+/// `[download].folder_structure_smart_folders` templates.
 pub(crate) const TOKEN_SMART_FOLDER: &str = "{smart-folder}";
 
 /// Token replaced with the path-friendly zone name (see
@@ -81,7 +80,7 @@ pub(crate) fn expand_album_components(folder_structure: &str, components: &[Stri
 ///
 /// The 8-char suffix is the leading hex group of the UUID, which CloudKit
 /// emits deterministically — a copy-paste from the on-disk path back into
-/// `--library` resolves to the same zone.
+/// `[filters].libraries` resolves to the same zone.
 ///
 /// Output is NOT sanitized — callers that stitch the return value into a
 /// filesystem path must run it through [`sanitize_path_component`] (or
@@ -705,7 +704,7 @@ mod tests {
     }
 
     /// Pin the positive case of `expand_named_token` for the `{album}`
-    /// token: a typical `--folder-structure-albums "{album}/%Y/%m/%d"`
+    /// token: a typical `[download].folder_structure_albums = "{album}/%Y/%m/%d"`
     /// template plus a real album name must place the sanitized name in
     /// the leading segment with the chrono format string preserved
     /// verbatim. The renderer composes `expand_named_token` with chrono's
@@ -726,7 +725,7 @@ mod tests {
     }
 
     /// Symmetric pin for `{smart-folder}`: the
-    /// `--folder-structure-smart-folders` template renders through the
+    /// `[download].folder_structure_smart_folders` template renders through the
     /// same `expand_named_token` helper. A regression that hard-coded
     /// the helper to the album token alone would silently break every
     /// smart-folder pass.

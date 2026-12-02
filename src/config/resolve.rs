@@ -3,7 +3,7 @@
 use super::input::{TomlConfig, TomlFilters};
 use super::metadata::{MetadataField, MetadataFields};
 use super::paths::{
-    GlobalArgs, expand_tilde, resolve_data_dir, resolve_password_command, resolve_password_file,
+    GlobalArgs, PasswordSources, expand_tilde, resolve_data_dir, resolve_password_sources,
     validate_download_dir,
 };
 use super::runtime::{
@@ -16,68 +16,35 @@ use super::templates::{
     validate_template_tokens,
 };
 use crate::password::SecretString;
-use crate::types::{
-    Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, LivePhotoResolution,
-    PhotoResolution, RawPolicy,
-};
+use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// Programmatic durable sync overrides.
-///
-/// Public CLI/env no longer expose these fields in v0.20. Tests and internal
-/// call sites that need to exercise the resolver can still pass explicit
-/// overrides without re-growing [`crate::cli::SyncArgs`].
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SyncConfigOverrides {
-    pub download_dir: Option<String>,
-    pub albums: Vec<String>,
-    pub smart_folders: Vec<String>,
-    pub unfiled: Option<bool>,
-    pub libraries: Vec<String>,
-    pub threads: Option<u16>,
-    pub bandwidth_limit: Option<u64>,
-    pub skip_videos: Option<bool>,
-    pub skip_photos: Option<bool>,
-    pub folder_structure: Option<String>,
-    pub folder_structure_albums: Option<String>,
-    pub folder_structure_smart_folders: Option<String>,
-    pub watch_with_interval: Option<u64>,
-    pub keep_unicode_in_filenames: Option<bool>,
-    pub live_photo_mov_filename_policy: Option<LivePhotoMovFilenamePolicy>,
-    pub file_match_policy: Option<FileMatchPolicy>,
-    pub notify_systemd: Option<bool>,
-    pub notification_script: Option<String>,
-    pub report_json: Option<PathBuf>,
-    pub http_port: Option<u16>,
-    pub http_bind: Option<std::net::IpAddr>,
-}
-
 // ── Application Config ──────────────────────────────────────────────
 
-/// Resolve library selection from the programmatic override, TOML, or the
-/// default (`primary`). The override and TOML `[filters].libraries` array share
-/// the selector grammar
+/// Resolve library selection from the command line, TOML, or the default
+/// (`primary`). `import --library` and TOML `[filters].libraries` share the
+/// selector grammar
 /// (`primary` / `shared` / `all` / `none` / `!name` / raw zone names);
 ///
 /// Returns the parsed [`crate::selection::LibrarySelector`]; the matching
 /// against live CloudKit zones happens in
-/// `sync_loop::resolve_libraries`.
+/// `sync_loop::resolve_libraries`. Errors name `--library` when command-line
+/// values were given and `[filters].libraries` otherwise.
 pub(crate) fn resolve_library_selector(
     cli_libraries: Vec<String>,
     toml_filters: Option<&TomlFilters>,
 ) -> anyhow::Result<crate::selection::LibrarySelector> {
+    let source = crate::selection::SelectorSource::for_libraries(&cli_libraries);
     let toml_libraries = toml_filters.and_then(|f| f.libraries.clone());
     let raw = resolve_vec(cli_libraries, toml_libraries);
-    crate::selection::parse_library_selector(&raw)
+    crate::selection::parse_library_selector(&raw, source)
 }
 
 pub(crate) fn resolve_media_selection(
     toml_filters: Option<&TomlFilters>,
-    skip_videos_override: Option<bool>,
-    skip_photos_override: Option<bool>,
 ) -> anyhow::Result<MediaSelection> {
-    let mut selection = if let Some(kinds) = toml_filters.and_then(|f| f.exclude.as_ref()) {
+    let selection = if let Some(kinds) = toml_filters.and_then(|f| f.exclude.as_ref()) {
         let mut seen = BTreeSet::new();
         let mut selection = MediaSelection::all();
         for kind in kinds {
@@ -98,13 +65,6 @@ pub(crate) fn resolve_media_selection(
         MediaSelection::all()
     };
 
-    if let Some(skip_videos) = skip_videos_override {
-        selection.videos = !skip_videos;
-    }
-    if let Some(skip_photos) = skip_photos_override {
-        selection.photos = !skip_photos;
-    }
-
     anyhow::ensure!(
         selection.photos || selection.videos || selection.live_photos,
         "[filters].exclude must leave at least one media component selected."
@@ -113,11 +73,10 @@ pub(crate) fn resolve_media_selection(
     Ok(selection)
 }
 
-/// Default for `Selection.unfiled` when the user did not pass `--unfiled`
-/// explicitly: always `true` in v0.13. The unfiled pass is independent of
-/// `--album`: `kei sync --album Vacation` runs the Vacation pass *and* the
-/// unfiled pass unless the user explicitly disables it with
-/// `--unfiled false`. `--unfiled` always wins when supplied.
+/// Default for `Selection.unfiled` when `[filters].unfiled` is not set:
+/// always `true`. The unfiled pass is independent of `[filters].albums`: a
+/// named album selection runs the album passes *and* the unfiled pass unless
+/// the config sets `unfiled = false`.
 pub(crate) const fn unfiled_default() -> bool {
     true
 }
@@ -135,13 +94,6 @@ fn resolve_ref<T: Clone>(cli: Option<&T>, toml: Option<&T>, default: T) -> T {
     cli.or(toml).cloned().unwrap_or(default)
 }
 
-/// For boolean flags: CLI explicit value wins, then TOML, then false.
-/// `Option<bool>` allows the CLI to explicitly pass `--flag false` to
-/// override a TOML `true`.
-fn resolve_flag(cli_flag: Option<bool>, toml_val: Option<bool>) -> bool {
-    cli_flag.or(toml_val).unwrap_or(false)
-}
-
 /// For repeatable Vec flags where empty CLI input means "no override":
 /// CLI value wins iff non-empty, else TOML, else empty. Mirrors how
 /// `clap` represents an absent repeatable flag (`Vec::new()`).
@@ -153,33 +105,6 @@ fn resolve_vec(cli: Vec<String>, toml: Option<Vec<String>>) -> Vec<String> {
     }
 }
 
-/// CLI inputs for [`resolve_path_derivation_fields`].
-///
-/// Each field is `Option<T>`; `Some` means the CLI (or env var) supplied
-/// the value, `None` means fall through to TOML and then to the default.
-#[derive(Debug, Default)]
-pub(crate) struct PathDerivationCliArgs {
-    pub folder_structure: Option<String>,
-    pub folder_structure_albums: Option<String>,
-    pub folder_structure_smart_folders: Option<String>,
-    pub live_photo_mov_filename_policy: Option<LivePhotoMovFilenamePolicy>,
-    pub file_match_policy: Option<FileMatchPolicy>,
-    pub keep_unicode_in_filenames: Option<bool>,
-}
-
-impl PathDerivationCliArgs {
-    fn from_overrides(overrides: &SyncConfigOverrides) -> Self {
-        Self {
-            folder_structure: overrides.folder_structure.clone(),
-            folder_structure_albums: overrides.folder_structure_albums.clone(),
-            folder_structure_smart_folders: overrides.folder_structure_smart_folders.clone(),
-            live_photo_mov_filename_policy: overrides.live_photo_mov_filename_policy,
-            file_match_policy: overrides.file_match_policy,
-            keep_unicode_in_filenames: overrides.keep_unicode_in_filenames,
-        }
-    }
-}
-
 /// Resolved path-derivation fields used by both `Config::build` (sync) and
 /// `build_import_path_config` (import-existing) so the two code paths
 /// derive identical expected file paths for the same inputs.
@@ -188,56 +113,38 @@ pub(crate) struct PathDerivationFields {
     pub folder_structure: String,
     pub folder_structure_albums: String,
     pub folder_structure_smart_folders: String,
-    pub resolution: PhotoResolution,
     pub live_photo_mode: LivePhotoMode,
-    pub live_resolution: LivePhotoResolution,
     pub live_photo_mov_filename_policy: LivePhotoMovFilenamePolicy,
-    pub edited: bool,
     pub edited_naming: crate::types::EditedNaming,
-    pub alternative: bool,
-    pub raw_policy: RawPolicy,
     pub file_match_policy: FileMatchPolicy,
-    pub force_resolution: bool,
     pub keep_unicode_in_filenames: bool,
 }
 
-/// Resolve the CLI > TOML > default chain for every field that affects
-/// path derivation, shared by sync and import.
+/// Resolve the TOML > default chain for every field that affects path
+/// derivation, shared by sync and import.
 pub(crate) fn resolve_path_derivation_fields(
-    cli: PathDerivationCliArgs,
     toml: Option<&TomlConfig>,
 ) -> anyhow::Result<PathDerivationFields> {
     let toml_dl = toml.and_then(|t| t.download.as_ref());
     let toml_photos = toml.and_then(|t| t.photos.as_ref());
 
-    let folder_structure = resolve_ref(
-        cli.folder_structure.as_ref(),
-        toml_dl.and_then(|d| d.folder_structure.as_ref()),
-        "%Y/%m/%d".to_string(),
-    );
-    let folder_structure_albums = resolve_ref(
-        cli.folder_structure_albums.as_ref(),
-        toml_dl.and_then(|d| d.folder_structure_albums.as_ref()),
-        DEFAULT_FOLDER_STRUCTURE_ALBUMS.to_string(),
-    );
-    let folder_structure_smart_folders = resolve_ref(
-        cli.folder_structure_smart_folders.as_ref(),
-        toml_dl.and_then(|d| d.folder_structure_smart_folders.as_ref()),
-        DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS.to_string(),
-    );
-    let resolution = PhotoResolution::Original;
-    let live_resolution = LivePhotoResolution::Original;
+    let folder_structure = toml_dl
+        .and_then(|d| d.folder_structure.clone())
+        .unwrap_or_else(|| "%Y/%m/%d".to_string());
+    let folder_structure_albums = toml_dl
+        .and_then(|d| d.folder_structure_albums.clone())
+        .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE_ALBUMS.to_string());
+    let folder_structure_smart_folders = toml_dl
+        .and_then(|d| d.folder_structure_smart_folders.clone())
+        .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS.to_string());
     let exclusions = toml
         .and_then(|t| t.filters.as_ref())
         .and_then(|f| f.exclude.as_deref())
         .unwrap_or_default();
     let live_photo_mode = MediaExclusion::live_mode(exclusions);
-    let live_photo_mov_filename_policy = resolve(
-        cli.live_photo_mov_filename_policy,
-        toml_photos.and_then(|p| p.live_photo_mov_filename_policy),
-        LivePhotoMovFilenamePolicy::Suffix,
-    );
-    let edited = true;
+    let live_photo_mov_filename_policy = toml_photos
+        .and_then(|p| p.live_photo_mov_filename_policy)
+        .unwrap_or(LivePhotoMovFilenamePolicy::Suffix);
     let edited_naming = if toml_photos
         .and_then(|p| p.edited_as_primary)
         .unwrap_or(false)
@@ -246,62 +153,51 @@ pub(crate) fn resolve_path_derivation_fields(
     } else {
         crate::types::EditedNaming::Suffix
     };
-    let alternative = true;
-    let raw_policy = RawPolicy::AsIs;
-    let file_match_policy = resolve(
-        cli.file_match_policy,
-        toml_photos.and_then(|p| p.file_match_policy),
-        FileMatchPolicy::NameSizeDedupWithSuffix,
-    );
-    let force_resolution = true;
-    let keep_unicode_in_filenames = resolve_flag(
-        cli.keep_unicode_in_filenames,
-        toml_photos.and_then(|p| p.keep_unicode_in_filenames),
-    );
+    let file_match_policy = toml_photos
+        .and_then(|p| p.file_match_policy)
+        .unwrap_or(FileMatchPolicy::NameSizeDedupWithSuffix);
+    let keep_unicode_in_filenames = toml_photos
+        .and_then(|p| p.keep_unicode_in_filenames)
+        .unwrap_or(false);
 
     Ok(PathDerivationFields {
         folder_structure,
         folder_structure_albums,
         folder_structure_smart_folders,
-        resolution,
         live_photo_mode,
-        live_resolution,
         live_photo_mov_filename_policy,
-        edited,
         edited_naming,
-        alternative,
-        raw_policy,
         file_match_policy,
-        force_resolution,
         keep_unicode_in_filenames,
     })
 }
 
-/// Download concurrency when neither the command line nor the config file
-/// sets it. When a bandwidth limit is set, the default is 1: many connections
-/// starving for a capped total budget just fragment downloads and add
-/// connection overhead.
+/// Download concurrency when the config file does not set it. When a
+/// bandwidth limit is set, the default is 1: many connections starving for a
+/// capped total budget just fragment downloads and add connection overhead.
 pub(crate) const fn default_threads(bandwidth_limited: bool) -> u16 {
     if bandwidth_limited { 1 } else { 10 }
 }
 
-/// Resolve `--notify-systemd` given the explicit CLI / TOML values and
+/// The `[download].threads` values kei accepts.
+pub(crate) const THREADS_RANGE: std::ops::RangeInclusive<u16> = 1..=64;
+
+/// The `[watch].interval` values kei accepts, in seconds.
+pub(crate) const WATCH_INTERVAL_RANGE: std::ops::RangeInclusive<u64> = 60..=86_400;
+
+/// Resolve `[watch].notify_systemd` given the explicit TOML value and
 /// whether `NOTIFY_SOCKET` is present in the environment.
 ///
-/// Explicit settings (CLI or TOML) take precedence in that order. When
-/// nothing is set, auto-detect: `NOTIFY_SOCKET` is the env var systemd's
-/// `Type=notify` units publish, so its presence is a reliable signal that
-/// the sd_notify messages will have a listener. No other launcher sets it,
-/// so false positives are effectively zero.
+/// An explicit setting takes precedence. When it is not set, auto-detect:
+/// `NOTIFY_SOCKET` is the env var systemd's `Type=notify` units publish, so
+/// its presence is a reliable signal that the sd_notify messages will have a
+/// listener. No other launcher sets it, so false positives are effectively
+/// zero.
 ///
 /// Pure policy function so the truth table is testable without touching
 /// process environment state.
-pub(crate) fn resolve_notify_systemd(
-    cli: Option<bool>,
-    toml: Option<bool>,
-    notify_socket_present: bool,
-) -> bool {
-    cli.or(toml).unwrap_or(notify_socket_present)
+pub(crate) fn resolve_notify_systemd(toml: Option<bool>, notify_socket_present: bool) -> bool {
+    toml.unwrap_or(notify_socket_present)
 }
 
 /// The metadata outputs a config asks for, from `[metadata].embed` and
@@ -361,40 +257,30 @@ pub(crate) fn resolve_auth(
     Ok((username, password, domain, cookie_directory))
 }
 
-#[cfg(test)]
-fn take_sync_config_overrides(sync: &mut crate::cli::SyncArgs) -> SyncConfigOverrides {
-    std::mem::take(&mut sync.config_overrides)
-}
-
-#[cfg(not(test))]
-fn take_sync_config_overrides(_sync: &mut crate::cli::SyncArgs) -> SyncConfigOverrides {
-    SyncConfigOverrides::default()
-}
-
 impl Config {
-    /// Build a Config by merging CLI args with optional TOML config.
-    /// Runtime CLI flags override TOML where they remain public. Durable sync
-    /// settings come from TOML and then hardcoded defaults.
+    /// Build a Config from the command line and optional TOML config, with
+    /// friendly output off. Runtime CLI flags override TOML where they remain
+    /// public. Durable sync settings come from TOML and then hardcoded
+    /// defaults.
     pub fn build(
         globals: &GlobalArgs,
         pw: &crate::cli::PasswordArgs,
         sync: crate::cli::SyncArgs,
         toml: Option<&TomlConfig>,
     ) -> anyhow::Result<Self> {
-        let mut sync = sync;
-        let overrides = take_sync_config_overrides(&mut sync);
         let friendly_request = toml.and_then(|t| t.ui.as_ref()).and_then(|u| u.friendly);
-        Self::build_inner_impl(
+        Self::build_inner(
             globals,
             pw,
             sync,
-            overrides,
             toml,
             crate::personality::Mode::Off,
             friendly_request,
         )
     }
 
+    /// Like [`Config::build`], with the personality mode resolved by the
+    /// caller.
     pub(crate) fn build_inner(
         globals: &GlobalArgs,
         pw: &crate::cli::PasswordArgs,
@@ -403,27 +289,57 @@ impl Config {
         personality_mode: crate::personality::Mode,
         friendly_request: Option<bool>,
     ) -> anyhow::Result<Self> {
-        Self::build_inner_impl(
-            globals,
-            pw,
-            sync,
-            SyncConfigOverrides::default(),
-            toml,
-            personality_mode,
-            friendly_request,
-        )
+        let config = Self::resolve(globals, pw, sync, toml, personality_mode, friendly_request)?;
+        config.prepare_folders()?;
+        Ok(config)
     }
 
-    fn build_inner_impl(
+    /// Check a config file the way a sync would read it, with nothing from
+    /// the command line or environment and without creating any folder.
+    pub(crate) fn check_file(toml: &TomlConfig) -> anyhow::Result<()> {
+        let globals = GlobalArgs {
+            config_source: super::ConfigSource::Unavailable,
+            username: None,
+            domain: None,
+            data_dir: None,
+        };
+        Self::resolve(
+            &globals,
+            &crate::cli::PasswordArgs::default(),
+            crate::cli::SyncArgs::default(),
+            Some(toml),
+            crate::personality::Mode::Off,
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Create the cookie folder and register the download folder, which
+    /// [`Config::resolve`] only checks.
+    fn prepare_folders(&self) -> anyhow::Result<()> {
+        let cookie_directory = &self.auth.cookie_directory;
+        std::fs::create_dir_all(cookie_directory).map_err(|e| {
+            anyhow::anyhow!(
+                "Could not create cookie directory {}: {e}",
+                cookie_directory.display()
+            )
+        })?;
+        if !self.download.directory.as_os_str().is_empty() {
+            crate::fs_util::trust_download_folder(&self.download.directory);
+        }
+        Ok(())
+    }
+
+    /// Resolve and check every setting. Reads the filesystem but changes
+    /// nothing.
+    fn resolve(
         globals: &GlobalArgs,
         pw: &crate::cli::PasswordArgs,
         sync: crate::cli::SyncArgs,
-        overrides: SyncConfigOverrides,
         toml: Option<&TomlConfig>,
         personality_mode: crate::personality::Mode,
         friendly_request: Option<bool>,
     ) -> anyhow::Result<Self> {
-        let toml_auth = toml.and_then(|t| t.auth.as_ref());
         anyhow::ensure!(
             !sync.repair_truncated,
             "--repair-truncated cannot distinguish damage from local edits. Use `{}` and confirm that destination's fingerprint with --confirm-damage, then run `{}`.",
@@ -434,38 +350,14 @@ impl Config {
             crate::cli::command_for_config("sync", globals.config_source.recovery_path())
         );
 
-        // `[auth].password` is no longer accepted. Plaintext passwords in config
-        // files are a standing security risk; kei ships a credential store
-        // (`kei password set`), password files, and shell-command sources.
-        if toml_auth.and_then(|a| a.password.as_ref()).is_some() {
-            anyhow::bail!(
-                "The config file sets `[auth].password`, which kei no longer accepts. \
-                 Plaintext passwords in config files are a security risk. \
-                 Use one of: `{}` (OS keyring or encrypted file), \
-                 `[auth] password_file`, or `[auth] password_command` instead.",
-                crate::cli::command_for_config(
-                    "password set",
-                    globals.config_source.recovery_path()
-                )
-            );
-        }
-
+        // The same password-source checks as every command that reads a
+        // password.
+        let PasswordSources {
+            file: password_file,
+            command: password_command,
+        } = resolve_password_sources(globals, pw, toml)?;
         let (username, password_str, domain, cookie_directory) = resolve_auth(globals, pw, toml)?;
-        let password_file = resolve_password_file(pw, toml_auth);
-        let password_command = resolve_password_command(pw, toml_auth);
         let save_password = sync.save_password;
-
-        // `--password-command` / `[auth] password_command` is Unix-only: the
-        // command runs via `sh -c`, which isn't on a stock Windows PATH. Fail
-        // at startup with a clear message instead of a cryptic "No such file
-        // or directory" from the first auth attempt.
-        #[cfg(windows)]
-        if password_command.is_some() {
-            anyhow::bail!(
-                "`--password-command` and `[auth].password_command` are not supported on Windows because kei runs commands through `sh -c`, which is not on the default Windows PATH. \
-                 Use `--password-file` / `[auth] password_file`, or run kei under WSL."
-            );
-        }
 
         // Reject explicitly provided empty username/password (CLI value_parser
         // catches the CLI case; this catches empty strings from TOML).
@@ -480,97 +372,65 @@ impl Config {
             anyhow::ensure!(!pw_str.is_empty(), "The iCloud password cannot be empty.");
         }
 
-        // Reject both `password_file` and `password_command` in the same TOML
-        // (CLI enforces this via `conflicts_with`, TOML has no such mechanism).
-        if let Some(toml_a) = toml_auth {
-            anyhow::ensure!(
-                !(toml_a.password_file.is_some() && toml_a.password_command.is_some()),
-                "The config file sets both `[auth].password_file` and `[auth].password_command`. Pick one password source."
-            );
-        }
-
         // Convert plain password string to SecretString
         let password = password_str.map(SecretString::from);
 
-        // Validate cookie directory early: check that the path is usable
-        // (exists or can be created) so we fail with a clear message rather
-        // than erroring deep in auth setup.
-        if let Some(existing) = cookie_directory.ancestors().find(|a| a.exists()) {
-            anyhow::ensure!(
-                existing.is_dir(),
-                "The cookie directory path contains a file where a directory is needed: {}",
-                existing.display()
-            );
-        }
-        std::fs::create_dir_all(&cookie_directory).map_err(|e| {
-            anyhow::anyhow!(
-                "Could not create cookie directory {}: {e}",
-                cookie_directory.display()
-            )
-        })?;
-
+        // Check the cookie directory early: a file where a folder is needed
+        // fails here with a clear message rather than deep in auth setup.
+        super::paths::check_data_dir(&cookie_directory)?;
         let toml_dl = toml.and_then(|t| t.download.as_ref());
         let toml_filters = toml.and_then(|t| t.filters.as_ref());
         let toml_metadata = toml.and_then(|t| t.metadata.as_ref());
         let toml_ui = toml.and_then(|t| t.ui.as_ref());
         let toml_watch = toml.and_then(|t| t.watch.as_ref());
         let toml_server = toml.and_then(|t| t.server.as_ref());
-        let path_derivation_args = PathDerivationCliArgs::from_overrides(&overrides);
 
         // Download
-        let directory = overrides
-            .download_dir
-            .or_else(|| toml_dl.and_then(|d| d.directory.clone()))
-            .map(|d| expand_tilde(&d))
+        let directory = toml_dl
+            .and_then(|d| d.directory.as_deref())
+            .map(expand_tilde)
             .unwrap_or_default();
         if !directory.as_os_str().is_empty() {
             validate_download_dir(&directory)?;
-            crate::fs_util::trust_download_folder(&directory);
         }
-        // Resolve bandwidth limit (CLI bytes/sec > TOML human-readable string > None).
-        let bandwidth_limit: Option<u64> = if let Some(n) = overrides.bandwidth_limit {
-            Some(n)
-        } else if let Some(s) = toml_dl.and_then(|d| d.bandwidth_limit.as_ref()) {
-            Some(crate::cli::parse_bandwidth_limit(s).map_err(|e| {
-                anyhow::anyhow!("Invalid [download].bandwidth_limit in config: {e}")
-            })?)
-        } else {
-            None
-        };
+        // Resolve bandwidth limit (TOML human-readable string > None).
+        let bandwidth_limit: Option<u64> = toml_dl
+            .and_then(|d| d.bandwidth_limit.as_deref())
+            .map(|s| {
+                super::bandwidth::parse_bandwidth_limit(s).map_err(|e| {
+                    anyhow::anyhow!("Invalid [download].bandwidth_limit in config: {e}")
+                })
+            })
+            .transpose()?;
 
-        let toml_threads = toml_dl.and_then(|d| d.threads);
-        let threads_num = overrides
-            .threads
-            .or(toml_threads)
+        let threads_num = toml_dl
+            .and_then(|d| d.threads)
             .unwrap_or(default_threads(bandwidth_limit.is_some()));
         anyhow::ensure!(
-            (1..=64).contains(&threads_num),
-            "[download].threads must be between 1 and 64, got {threads_num}."
+            THREADS_RANGE.contains(&threads_num),
+            "[download].threads must be between {} and {}, got {threads_num}.",
+            THREADS_RANGE.start(),
+            THREADS_RANGE.end()
         );
         let PathDerivationFields {
             folder_structure,
             folder_structure_albums,
             folder_structure_smart_folders,
-            resolution,
             live_photo_mode,
-            live_resolution,
             live_photo_mov_filename_policy,
-            edited,
             edited_naming,
-            alternative,
-            raw_policy,
             file_match_policy,
-            force_resolution,
             keep_unicode_in_filenames,
-        } = resolve_path_derivation_fields(path_derivation_args, toml)?;
+        } = resolve_path_derivation_fields(toml)?;
         let metadata = resolve_metadata(toml_metadata)?;
         let no_progress_bar =
             sync.no_progress_bar || !toml_ui.and_then(|u| u.progress_bar).unwrap_or(true);
 
         // Filters
-        let library_selector = resolve_library_selector(overrides.libraries, toml_filters)?;
-        let toml_albums = toml_filters.and_then(|f| f.albums.clone());
-        let raw_albums = resolve_vec(overrides.albums, toml_albums);
+        let library_selector = resolve_library_selector(Vec::new(), toml_filters)?;
+        let raw_albums = toml_filters
+            .and_then(|f| f.albums.clone())
+            .unwrap_or_default();
 
         // The base template is for unfiled/library-only paths. Album-specific
         // paths must use `folder_structure_albums`.
@@ -578,18 +438,12 @@ impl Config {
         validate_template_tokens(&folder_structure_albums, TemplateKind::Albums)?;
         validate_template_tokens(&folder_structure_smart_folders, TemplateKind::SmartFolders)?;
 
-        let media =
-            resolve_media_selection(toml_filters, overrides.skip_videos, overrides.skip_photos)?;
-        let skip_videos = media.skip_videos();
-        let skip_photos = media.skip_photos();
-        let raw_smart_folders = resolve_vec(
-            overrides.smart_folders,
-            toml_filters.and_then(|f| f.smart_folders.clone()),
-        );
+        let media = resolve_media_selection(toml_filters)?;
+        let raw_smart_folders = toml_filters
+            .and_then(|f| f.smart_folders.clone())
+            .unwrap_or_default();
 
-        let unfiled_override = overrides
-            .unfiled
-            .or_else(|| toml_filters.and_then(|f| f.unfiled));
+        let unfiled_override = toml_filters.and_then(|f| f.unfiled);
 
         let selection = crate::selection::Selection {
             albums: crate::selection::parse_album_selector(&raw_albums, true)?,
@@ -630,59 +484,51 @@ impl Config {
             );
         }
 
-        let watch_with_interval = overrides
-            .watch_with_interval
-            .or_else(|| toml_watch.and_then(|w| w.interval));
+        let watch_with_interval = toml_watch.and_then(|w| w.interval);
         if let Some(n) = watch_with_interval {
             anyhow::ensure!(
-                (60..=86400).contains(&n),
-                "watch interval must be in 60..=86400 seconds, got {n}"
+                WATCH_INTERVAL_RANGE.contains(&n),
+                "watch interval must be in {}..={} seconds, got {n}",
+                WATCH_INTERVAL_RANGE.start(),
+                WATCH_INTERVAL_RANGE.end()
             );
         }
-        // Auto-detect systemd via `NOTIFY_SOCKET` when neither CLI nor TOML
-        // sets the flag explicitly. See `resolve_notify_systemd`.
+        // Auto-detect systemd via `NOTIFY_SOCKET` when TOML does not set the
+        // flag explicitly. See `resolve_notify_systemd`.
         let notify_systemd = resolve_notify_systemd(
-            overrides.notify_systemd,
             toml_watch.and_then(|w| w.notify_systemd),
             std::env::var_os("NOTIFY_SOCKET").is_some(),
         );
 
         // Notifications
         let toml_notif = toml.and_then(|t| t.notifications.as_ref());
-        let notification_script = overrides
-            .notification_script
-            .or_else(|| toml_notif.and_then(|n| n.script.clone()))
-            .map(|s| expand_tilde(&s));
+        let notification_script = toml_notif
+            .and_then(|n| n.script.as_deref())
+            .map(expand_tilde);
 
-        // JSON report: CLI > [report] json TOML > none.
+        // JSON report: [report] json TOML > none.
         let toml_report = toml.and_then(|t| t.report.as_ref());
-        let report_json = overrides.report_json.or_else(|| {
-            toml_report
-                .and_then(|r| r.json.as_deref())
-                .map(expand_tilde)
-        });
+        let report_json = toml_report
+            .and_then(|r| r.json.as_deref())
+            .map(expand_tilde);
 
-        // HTTP server port - CLI > [server] TOML > default 9090.
+        // HTTP server port - [server] TOML > default 9090.
         const DEFAULT_HTTP_PORT: u16 = 9090;
-        let http_port = overrides
-            .http_port
-            .or_else(|| toml_server.and_then(|s| s.port))
+        let http_port = toml_server
+            .and_then(|s| s.port)
             .unwrap_or(DEFAULT_HTTP_PORT);
 
-        // HTTP server bind address — CLI > [server] bind TOML > default 0.0.0.0.
+        // HTTP server bind address — [server] bind TOML > default 0.0.0.0.
         // 0.0.0.0 preserves the historical behavior and keeps Docker's `-p 9090:9090`
         // working out of the box; desktop users can set 127.0.0.1 to restrict
         // /healthz and /metrics to loopback.
         const DEFAULT_HTTP_BIND: std::net::IpAddr =
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0));
-        let http_bind = match overrides.http_bind {
-            Some(addr) => addr,
-            None => match toml_server.and_then(|s| s.bind.as_deref()) {
-                Some(raw) => raw.parse::<std::net::IpAddr>().map_err(|e| {
-                    anyhow::anyhow!("[server].bind must be an IP address, but got {raw:?}: {e}")
-                })?,
-                None => DEFAULT_HTTP_BIND,
-            },
+        let http_bind = match toml_server.and_then(|s| s.bind.as_deref()) {
+            Some(raw) => raw.parse::<std::net::IpAddr>().map_err(|e| {
+                anyhow::anyhow!("[server].bind must be an IP address, but got {raw:?}: {e}")
+            })?,
+            None => DEFAULT_HTTP_BIND,
         };
 
         Ok(Self {
@@ -711,20 +557,12 @@ impl Config {
                 skip_created_after,
                 persistent_skip_created_before,
                 persistent_skip_created_after,
-                skip_videos,
-                skip_photos,
             },
             photos: PhotoConfig {
-                resolution,
-                live_resolution,
                 live_photo_mode,
                 live_photo_mov_filename_policy,
-                edited,
                 edited_naming,
-                alternative,
-                raw_policy,
                 file_match_policy,
-                force_resolution,
                 keep_unicode_in_filenames,
             },
             watch: WatchConfig {
@@ -763,7 +601,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::{
-        PathDerivationCliArgs, resolve_auth, resolve_library_selector, resolve_notify_systemd,
+        resolve_auth, resolve_library_selector, resolve_notify_systemd,
         resolve_path_derivation_fields,
     };
     use crate::config::input::{TomlConfig, TomlFilters, TomlUi};
@@ -773,12 +611,9 @@ mod tests {
         DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS,
     };
     use crate::config::test_support::{
-        assert_album_raw, default_globals, default_password, default_sync, strings,
+        assert_album_raw, build_from_toml, default_globals, default_password, default_sync, strings,
     };
-    use crate::types::{
-        Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, LivePhotoResolution,
-        PhotoResolution, RawPolicy,
-    };
+    use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
     use chrono::NaiveDate;
     use std::path::PathBuf;
 
@@ -825,9 +660,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(cfg.photos.edited_naming, expected, "input: {input}");
-            let fields =
-                resolve_path_derivation_fields(PathDerivationCliArgs::default(), Some(&toml))
-                    .unwrap();
+            let fields = resolve_path_derivation_fields(Some(&toml)).unwrap();
             assert_eq!(fields.edited_naming, expected, "input: {input}");
         }
         let cfg = Config::build(
@@ -856,7 +689,6 @@ mod tests {
             cfg.filters.selection.libraries.to_raw(),
             vec!["primary".to_string()]
         );
-        assert!(matches!(cfg.photos.resolution, PhotoResolution::Original));
         assert!(matches!(cfg.auth.domain, Domain::Com));
     }
     #[test]
@@ -885,43 +717,8 @@ mod tests {
         );
     }
     #[test]
-    fn test_build_cli_overrides_toml() {
-        let toml_str = r#"
-            [download]
-            threads = 4
-
-            [filters]
-            libraries = ["SharedSync-ABC"]
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-
-        let mut sync = default_sync();
-        sync.config_overrides.threads = Some(8);
-        sync.config_overrides.libraries = vec!["PrimarySync".to_string()];
-
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.download.threads_num, 8);
-        assert_eq!(
-            cfg.filters.selection.libraries.to_raw(),
-            vec!["PrimarySync".to_string()]
-        );
-    }
-    #[test]
-    fn test_library_all_value() {
-        let mut sync = default_sync();
-        sync.config_overrides.libraries = vec!["all".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(
-            cfg.filters.selection.libraries.to_raw(),
-            vec!["all".to_string()]
-        );
-    }
-    #[test]
     fn test_library_all_case_insensitive() {
-        let mut sync = default_sync();
-        sync.config_overrides.libraries = vec!["ALL".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nlibraries = [\"ALL\"]\n").unwrap();
         assert_eq!(
             cfg.filters.selection.libraries.to_raw(),
             vec!["all".to_string()]
@@ -946,84 +743,32 @@ mod tests {
             vec!["all".to_string()]
         );
     }
-    #[test]
-    fn config_build_unfiled_bare_flag_resolves_to_true() {
-        let mut sync = default_sync();
-        sync.config_overrides.unfiled = Some(true);
-        let mut globals = default_globals();
-        globals.username = Some("u@example.com".to_string());
-        let cfg = Config::build(&globals, &default_password(), sync, None).unwrap();
-        assert!(
-            cfg.filters.selection.unfiled,
-            "bare --unfiled must resolve Selection.unfiled = true"
-        );
-    }
-    #[test]
-    fn config_build_unfiled_explicit_false_resolves_to_false() {
-        let mut sync = default_sync();
-        sync.config_overrides.unfiled = Some(false);
-        let mut globals = default_globals();
-        globals.username = Some("u@example.com".to_string());
-        let cfg = Config::build(&globals, &default_password(), sync, None).unwrap();
-        assert!(
-            !cfg.filters.selection.unfiled,
-            "explicit `--unfiled false` must resolve Selection.unfiled = false"
-        );
-    }
     //
-    // Each new CLI flag introduced on this branch (--smart-folder, repeatable
-    // --library, --folder-structure-albums, --folder-structure-smart-folders,
-    // --unfiled) had a parse test in tests/cli.rs but no test asserting the
-    // *runtime effect* through `Config::build`. The tests below drive every
-    // flag through `Cli::try_parse_from` -> `Cli::command` ->
-    // `Config::build` so a regression in the resolution chain surfaces here
-    // before anything reaches CloudKit.
+    // The selection and per-category template keys (`[filters].smart_folders`,
+    // `[filters].libraries`, `[download].folder_structure_albums`,
+    // `[download].folder_structure_smart_folders`) must have a *runtime
+    // effect* through `Config::build`, not just parse. The tests below drive
+    // each key through `Config::build` so a regression in the resolution
+    // chain surfaces here before anything reaches CloudKit.
 
     #[test]
     fn config_build_smart_folder_resolves_to_named_selector() {
-        let mut sync = default_sync();
-        sync.config_overrides.smart_folders = vec!["Favorites".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nsmart_folders = [\"Favorites\"]\n").unwrap();
         assert_eq!(
             cfg.filters.selection.smart_folders.to_raw(),
             vec!["Favorites".to_string()]
         );
     }
     #[test]
-    fn config_build_smart_folder_all_with_sensitive_resolves() {
-        let mut sync = default_sync();
-        sync.config_overrides.smart_folders =
-            vec!["all-with-sensitive".to_string(), "!Hidden".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        match cfg.filters.selection.smart_folders {
-            crate::selection::SmartFolderSelector::All {
-                include_sensitive,
-                ref excluded,
-            } => {
-                assert!(
-                    include_sensitive,
-                    "all-with-sensitive must set include_sensitive = true"
-                );
-                assert!(
-                    excluded.contains("Hidden"),
-                    "!Hidden must land in excluded set"
-                );
-            }
-            other => panic!("expected All variant, got {other:?}"),
-        }
-    }
-    #[test]
     fn config_build_library_repeatable_primary_plus_shared() {
-        let mut sync = default_sync();
-        sync.config_overrides.libraries = vec!["primary".to_string(), "shared".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nlibraries = [\"primary\", \"shared\"]\n").unwrap();
         assert!(
             cfg.filters.selection.libraries.primary,
-            "--library primary must set primary = true"
+            "`primary` must set primary = true"
         );
         assert!(
             cfg.filters.selection.libraries.shared_all,
-            "--library shared must set shared_all = true"
+            "`shared` must set shared_all = true"
         );
         // Both sentinels collapse to "all" in `to_raw()`.
         assert_eq!(
@@ -1034,10 +779,9 @@ mod tests {
     }
     #[test]
     fn config_build_library_repeatable_named_zone_with_primary() {
-        let mut sync = default_sync();
-        sync.config_overrides.libraries =
-            vec!["primary".to_string(), "SharedSync-A1B2C3D4".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg =
+            build_from_toml("[filters]\nlibraries = [\"primary\", \"SharedSync-A1B2C3D4\"]\n")
+                .unwrap();
         let lib = &cfg.filters.selection.libraries;
         assert!(lib.primary, "primary must remain set");
         assert!(!lib.shared_all, "no `shared` sentinel was passed");
@@ -1048,10 +792,9 @@ mod tests {
         );
     }
     #[test]
-    fn config_build_folder_structure_albums_resolves_through_cli() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/%Y/%m/%d".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+    fn config_build_folder_structure_albums_keeps_smart_folder_default() {
+        let cfg = build_from_toml("[download]\nfolder_structure_albums = \"{album}/%Y/%m/%d\"\n")
+            .unwrap();
         assert_eq!(cfg.download.folder_structure_albums, "{album}/%Y/%m/%d");
         // Default unfiled / smart-folder templates are untouched.
         assert_eq!(
@@ -1060,11 +803,10 @@ mod tests {
         );
     }
     #[test]
-    fn config_build_folder_structure_smart_folders_resolves_through_cli() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_smart_folders =
-            Some("{smart-folder}/%Y".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+    fn config_build_folder_structure_smart_folders_keeps_album_default() {
+        let cfg =
+            build_from_toml("[download]\nfolder_structure_smart_folders = \"{smart-folder}/%Y\"\n")
+                .unwrap();
         assert_eq!(
             cfg.download.folder_structure_smart_folders,
             "{smart-folder}/%Y"
@@ -1075,7 +817,7 @@ mod tests {
     fn config_build_folder_structure_albums_default_is_documented_value() {
         // Per `feedback_default_value_change_test`: pin the *documented*
         // default, not the value Config::build happens to return. The
-        // documentation in cli.rs / wiki claims the default is `{album}`;
+        // documentation claims the default is `{album}`;
         // a regression that ships any other default must fail this test.
         let cfg = Config::build(
             &default_globals(),
@@ -1086,11 +828,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             cfg.download.folder_structure_albums, DEFAULT_FOLDER_STRUCTURE_ALBUMS,
-            "documented default for --folder-structure-albums is `{{album}}`"
+            "documented default for folder_structure_albums is `{{album}}`"
         );
         assert_eq!(
             cfg.download.folder_structure_smart_folders, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS,
-            "documented default for --folder-structure-smart-folders is `{{smart-folder}}`"
+            "documented default for folder_structure_smart_folders is `{{smart-folder}}`"
         );
     }
     #[test]
@@ -1169,28 +911,6 @@ mod tests {
         );
     }
     #[test]
-    fn config_build_cli_overrides_toml_folder_structure_keys() {
-        // CLI > TOML precedence on the new per-category template keys.
-        let toml_str = r#"
-            [download]
-            folder_structure_albums = "{album}/from-toml"
-            folder_structure_smart_folders = "{smart-folder}/from-toml"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/from-cli".to_string());
-        sync.config_overrides.folder_structure_smart_folders =
-            Some("{smart-folder}/from-cli".to_string());
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.download.folder_structure_albums, "{album}/from-cli");
-        assert_eq!(
-            cfg.download.folder_structure_smart_folders,
-            "{smart-folder}/from-cli"
-        );
-    }
-    #[test]
     fn test_build_hardcoded_default_when_both_absent() {
         let cfg = Config::build(
             &default_globals(),
@@ -1200,14 +920,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.download.threads_num, 10);
-        assert!(matches!(cfg.photos.raw_policy, RawPolicy::AsIs));
     }
     #[test]
     fn test_build_bandwidth_limit_resolution() {
         struct Case {
             name: &'static str,
-            cli: Option<u64>,
-            toml_cli_threads: Option<u16>,
             toml: Option<&'static str>,
             toml_threads: Option<u16>,
             want_limit: Option<u64>,
@@ -1215,45 +932,21 @@ mod tests {
         }
         let cases = [
             Case {
-                name: "cli sets limit, threads defaults to 1",
-                cli: Some(5_000_000),
-                toml_cli_threads: None,
-                toml: None,
+                name: "plain bytes set limit, threads defaults to 1",
+                toml: Some("5000000"),
                 toml_threads: None,
                 want_limit: Some(5_000_000),
                 want_threads: 1,
             },
             Case {
                 name: "toml string parses into u64",
-                cli: None,
-                toml_cli_threads: None,
                 toml: Some("2M"),
                 toml_threads: None,
                 want_limit: Some(2_000_000),
                 want_threads: 1,
             },
             Case {
-                name: "cli overrides toml",
-                cli: Some(10_000_000),
-                toml_cli_threads: None,
-                toml: Some("1M"),
-                toml_threads: None,
-                want_limit: Some(10_000_000),
-                want_threads: 1,
-            },
-            Case {
-                name: "explicit cli threads overrides auto-1",
-                cli: Some(500_000),
-                toml_cli_threads: Some(4),
-                toml: None,
-                toml_threads: None,
-                want_limit: Some(500_000),
-                want_threads: 4,
-            },
-            Case {
                 name: "toml threads overrides auto-1",
-                cli: None,
-                toml_cli_threads: None,
                 toml: Some("1M"),
                 toml_threads: Some(3),
                 want_limit: Some(1_000_000),
@@ -1261,8 +954,6 @@ mod tests {
             },
             Case {
                 name: "no limit keeps default 10 threads",
-                cli: None,
-                toml_cli_threads: None,
                 toml: None,
                 toml_threads: None,
                 want_limit: None,
@@ -1284,11 +975,13 @@ mod tests {
                     Some(toml::from_str::<TomlConfig>(&body).unwrap())
                 }
             };
-            let mut sync = default_sync();
-            sync.config_overrides.bandwidth_limit = case.cli;
-            sync.config_overrides.threads = case.toml_cli_threads;
-            let cfg = Config::build(&default_globals(), &default_password(), sync, toml.as_ref())
-                .unwrap_or_else(|e| panic!("{}: build failed: {e}", case.name));
+            let cfg = Config::build(
+                &default_globals(),
+                &default_password(),
+                default_sync(),
+                toml.as_ref(),
+            )
+            .unwrap_or_else(|e| panic!("{}: build failed: {e}", case.name));
             assert_eq!(
                 cfg.download.bandwidth_limit, case.want_limit,
                 "{}",
@@ -1299,22 +992,19 @@ mod tests {
     }
     #[test]
     fn build_bails_when_album_token_appears_in_smart_folders_template() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_smart_folders = Some("{album}/%Y".to_string());
-        let err = Config::build(&default_globals(), &default_password(), sync, None)
-            .expect_err("`{album}` in --folder-structure-smart-folders must bail");
+        let err = build_from_toml("[download]\nfolder_structure_smart_folders = \"{album}/%Y\"\n")
+            .expect_err("`{album}` in folder_structure_smart_folders must bail");
         let msg = err.to_string();
         assert!(
-            msg.contains("--folder-structure-smart-folders")
-                && msg.contains("--folder-structure-albums"),
-            "error should name both flags: {msg}"
+            msg.contains("[download].folder_structure_smart_folders")
+                && msg.contains("[download].folder_structure_albums"),
+            "error should name both settings: {msg}"
         );
+        assert!(!msg.contains("--"), "error should not name a flag: {msg}");
     }
     #[test]
     fn build_bails_when_library_token_misplaced() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/{library}".to_string());
-        let err = Config::build(&default_globals(), &default_password(), sync, None)
+        let err = build_from_toml("[download]\nfolder_structure_albums = \"{album}/{library}\"\n")
             .expect_err("`{library}` not as first segment must bail");
         assert!(
             err.to_string().contains("`{library}` must be the first"),
@@ -1323,10 +1013,9 @@ mod tests {
     }
     #[test]
     fn build_accepts_library_album_pair_in_albums_template() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{library}/{album}/%Y".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None)
-            .expect("`{library}/{album}/...` is a valid albums template");
+        let cfg =
+            build_from_toml("[download]\nfolder_structure_albums = \"{library}/{album}/%Y\"\n")
+                .expect("`{library}/{album}/...` is a valid albums template");
         assert_eq!(cfg.download.folder_structure_albums, "{library}/{album}/%Y");
     }
     #[test]
@@ -1366,7 +1055,7 @@ mod tests {
         )
         .unwrap();
         assert!(cfg.metadata.switches().set_exif_datetime);
-        assert!(cfg.filters.skip_videos);
+        assert!(cfg.filters.media.skip_videos());
     }
     #[cfg(feature = "xmp")]
     #[test]
@@ -1399,35 +1088,6 @@ mod tests {
         .unwrap();
         assert!(!cfg.metadata.switches().embed_xmp);
         assert!(!cfg.metadata.switches().xmp_sidecar);
-    }
-    #[test]
-    fn test_build_cli_flag_overrides_toml_false() {
-        let toml_str = r#"
-            [filters]
-            exclude = []
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.skip_videos = Some(true);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(cfg.filters.skip_videos);
-    }
-    #[test]
-    fn test_build_cli_false_overrides_toml_true() {
-        let toml_str = r#"
-            [filters]
-            exclude = ["videos"]
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.skip_videos = Some(false);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(
-            !cfg.filters.skip_videos,
-            "CLI --skip-videos false should override TOML true"
-        );
     }
     #[test]
     fn test_build_watch_interval_above_upper_bound_from_toml_rejected() {
@@ -1492,19 +1152,6 @@ mod tests {
         )
         .unwrap();
         assert_album_raw(&cfg, &["Favorites", "Vacation"]);
-    }
-    #[test]
-    fn test_build_cli_albums_override_toml() {
-        let toml_str = r#"
-            [filters]
-            albums = ["Favorites"]
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["Screenshots".to_string()];
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_album_raw(&cfg, &["Screenshots"]);
     }
     #[test]
     fn test_build_watch_from_toml() {
@@ -1653,29 +1300,8 @@ mod tests {
         assert!(err.contains("not supported on Windows"), "{err}");
     }
     #[test]
-    fn test_build_download_dir_from_cli() {
-        let mut sync = default_sync();
-        sync.config_overrides.download_dir = Some("/photos/new".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(cfg.download.directory, PathBuf::from("/photos/new"));
-    }
-    #[test]
-    fn test_build_download_dir_cli_beats_toml() {
-        let toml_str = r#"
-            [download]
-            directory = "/photos/toml"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.download_dir = Some("/photos/cli".to_string());
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.download.directory, PathBuf::from("/photos/cli"));
-    }
-    #[test]
     fn test_build_toml_directory_unchanged() {
-        // The TOML key stays `[download].directory` - we didn't rename it,
-        // only the CLI flag. Make sure nothing else broke.
+        // `[download].directory` sets the download folder.
         let toml_str = r#"
             [download]
             directory = "/photos/via-toml"
@@ -1761,23 +1387,6 @@ mod tests {
         assert_eq!(config.server.port, 0);
     }
     #[test]
-    fn test_cli_http_port_overrides_toml() {
-        let toml_str = r#"
-            [auth]
-            username = "user@example.com"
-            [download]
-            directory = "/photos"
-            [server]
-            port = 9090
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.http_port = Some(8080);
-        let config =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(config.server.port, 8080);
-    }
-    #[test]
     fn test_default_http_port() {
         // Without any explicit config, http_port should be 9090.
         let config = Config::build(
@@ -1819,22 +1428,6 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert_eq!(
-            config.server.bind,
-            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-        );
-    }
-    #[test]
-    fn test_http_bind_cli_overrides_toml() {
-        let toml_str = r#"
-            [server]
-            bind = "0.0.0.0"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.http_bind = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-        let config =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
         assert_eq!(
             config.server.bind,
             std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
@@ -1906,27 +1499,20 @@ mod tests {
             cfg.filters.selection.unfiled,
             "v0.13 default: unfiled = true"
         );
-        assert!(!cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
+        assert!(!cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Both);
         assert!(cfg.filters.skip_created_before.is_none());
         assert!(cfg.filters.skip_created_after.is_none());
         // Photos
-        assert!(matches!(cfg.photos.resolution, PhotoResolution::Original));
-        assert!(matches!(
-            cfg.photos.live_resolution,
-            LivePhotoResolution::Original
-        ));
         assert!(matches!(
             cfg.photos.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Suffix
         ));
-        assert!(matches!(cfg.photos.raw_policy, RawPolicy::AsIs));
         assert!(matches!(
             cfg.photos.file_match_policy,
             FileMatchPolicy::NameSizeDedupWithSuffix
         ));
-        assert!(cfg.photos.force_resolution);
         assert!(!cfg.photos.keep_unicode_in_filenames);
         // Watch
         assert!(cfg.watch.interval.is_none());
@@ -1998,19 +1584,6 @@ mod tests {
         }
     }
     #[test]
-    fn test_build_folder_structure_cli_overrides_toml() {
-        let toml_str = r#"
-            [download]
-            folder_structure = "%Y-%m"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/%m/%d".to_string());
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.download.folder_structure, "%Y/%m/%d");
-    }
-    #[test]
     fn retired_lifetime_retry_config_refuses_before_resolution() {
         for value in ["0", "10", "25", "\"invalid\""] {
             let error =
@@ -2018,23 +1591,6 @@ mod tests {
                     .unwrap_err();
             assert!(error.to_string().contains("unknown field `retry`"));
         }
-    }
-    #[test]
-    fn test_build_mov_filename_policy_cli_overrides_toml() {
-        let toml_str = r#"
-            [photos]
-            live_photo_mov_filename_policy = "original"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.live_photo_mov_filename_policy =
-            Some(LivePhotoMovFilenamePolicy::Suffix);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(matches!(
-            cfg.photos.live_photo_mov_filename_policy,
-            LivePhotoMovFilenamePolicy::Suffix
-        ));
     }
     #[test]
     fn test_build_mov_filename_policy_from_toml() {
@@ -2056,22 +1612,6 @@ mod tests {
         ));
     }
     #[test]
-    fn test_build_file_match_policy_cli_overrides_toml() {
-        let toml_str = r#"
-            [photos]
-            file_match_policy = "name-id7"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.file_match_policy = Some(FileMatchPolicy::NameSizeDedupWithSuffix);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(matches!(
-            cfg.photos.file_match_policy,
-            FileMatchPolicy::NameSizeDedupWithSuffix
-        ));
-    }
-    #[test]
     fn test_build_file_match_policy_from_toml() {
         let toml_str = r#"
             [photos]
@@ -2090,102 +1630,28 @@ mod tests {
             FileMatchPolicy::NameId7
         ));
     }
-    /// Defaults are wired so a caller passing all-`None` CLI args and no
-    /// TOML lands on the documented defaults — this is the no-flags path
-    /// both `sync` and `import-existing` follow when invoked bare.
+    /// Defaults are wired so a caller passing no TOML lands on the
+    /// documented defaults — this is the path both `sync` and
+    /// `import-existing` follow without a config file.
     #[test]
     fn resolve_path_derivation_all_defaults() {
-        let pd = resolve_path_derivation_fields(PathDerivationCliArgs::default(), None).unwrap();
+        let pd = resolve_path_derivation_fields(None).unwrap();
         assert_eq!(pd.folder_structure, "%Y/%m/%d");
-        assert_eq!(pd.resolution, PhotoResolution::Original);
         assert_eq!(pd.live_photo_mode, LivePhotoMode::Both);
-        assert_eq!(pd.live_resolution, LivePhotoResolution::Original);
         assert_eq!(
             pd.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Suffix
         );
-        assert_eq!(pd.raw_policy, RawPolicy::AsIs);
         assert_eq!(
             pd.file_match_policy,
             FileMatchPolicy::NameSizeDedupWithSuffix
         );
-        assert!(pd.force_resolution);
         assert!(!pd.keep_unicode_in_filenames);
     }
+    /// TOML values reach the path-derivation fields. Pin this so anyone
+    /// refactoring the resolver doesn't accidentally swallow TOML settings.
     #[test]
-    fn resolve_path_derivation_includes_full_resolution_renditions() {
-        let pd = resolve_path_derivation_fields(PathDerivationCliArgs::default(), None).unwrap();
-        assert!(pd.edited && pd.alternative && pd.force_resolution);
-        assert_eq!(pd.resolution, PhotoResolution::Original);
-        assert_eq!(
-            pd.live_resolution,
-            LivePhotoResolution::Original,
-            "edited extras must not rewrite live_resolution"
-        );
-    }
-    /// CLI > TOML > default. The resolver short-circuits on the first
-    /// `Some`; this confirms we don't double-resolve and accidentally
-    /// fall through to the TOML value when the CLI already chose.
-    #[test]
-    fn resolve_path_derivation_cli_beats_toml() {
-        let toml: TomlConfig = toml::from_str(
-            r#"
-            [photos]
-            file_match_policy = "name-id7"
-            keep_unicode_in_filenames = true
-            "#,
-        )
-        .unwrap();
-        let cli = PathDerivationCliArgs {
-            file_match_policy: Some(FileMatchPolicy::NameSizeDedupWithSuffix),
-            keep_unicode_in_filenames: Some(false),
-            ..Default::default()
-        };
-        let pd = resolve_path_derivation_fields(cli, Some(&toml)).unwrap();
-        assert_eq!(pd.resolution, PhotoResolution::Original);
-        assert_eq!(
-            pd.file_match_policy,
-            FileMatchPolicy::NameSizeDedupWithSuffix
-        );
-        assert!(pd.force_resolution);
-        assert!(!pd.keep_unicode_in_filenames);
-        assert_eq!(pd.raw_policy, RawPolicy::AsIs);
-    }
-    #[test]
-    fn config_build_uses_path_derivation_overlay_once() {
-        let toml: TomlConfig = toml::from_str(
-            r#"
-            [download]
-            folder_structure = "%Y/%m"
-            folder_structure_albums = "{album}/toml"
-            folder_structure_smart_folders = "{smart-folder}/toml"
-
-            [filters]
-            exclude = ["live-photo-videos"]
-            "#,
-        )
-        .unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/cli".to_string());
-
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-
-        assert_eq!(cfg.download.folder_structure, "%Y/%m");
-        assert_eq!(cfg.download.folder_structure_albums, "{album}/cli");
-        assert_eq!(
-            cfg.download.folder_structure_smart_folders,
-            "{smart-folder}/toml"
-        );
-        assert_eq!(cfg.photos.resolution, PhotoResolution::Original);
-        assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::ImageOnly);
-        assert_eq!(cfg.photos.live_resolution, LivePhotoResolution::Original);
-        assert_eq!(cfg.photos.raw_policy, RawPolicy::AsIs);
-    }
-    /// TOML wins when the CLI is silent. Pin this so anyone refactoring
-    /// the resolver doesn't accidentally swallow TOML defaults.
-    #[test]
-    fn resolve_path_derivation_toml_when_cli_absent() {
+    fn resolve_path_derivation_reads_toml() {
         let toml: TomlConfig = toml::from_str(
             r#"
             [download]
@@ -2198,14 +1664,10 @@ mod tests {
             "#,
         )
         .unwrap();
-        let pd =
-            resolve_path_derivation_fields(PathDerivationCliArgs::default(), Some(&toml)).unwrap();
+        let pd = resolve_path_derivation_fields(Some(&toml)).unwrap();
         assert_eq!(pd.folder_structure, "%Y/%m");
-        assert_eq!(pd.resolution, PhotoResolution::Original);
         assert_eq!(pd.live_photo_mode, LivePhotoMode::Skip);
         assert_eq!(pd.file_match_policy, FileMatchPolicy::NameId7);
-        // Edited extras do not rewrite the live-photo resolution.
-        assert_eq!(pd.live_resolution, LivePhotoResolution::Original);
     }
     #[test]
     fn resolve_path_derivation_rejects_resolution_none_without_extras() {
@@ -2249,28 +1711,18 @@ mod tests {
         .unwrap();
         assert!(cfg.metadata.switches().set_exif_datetime);
         assert!(cfg.download.no_progress_bar);
-        assert!(cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
+        assert!(cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Skip);
-        assert!(cfg.photos.force_resolution);
         assert!(cfg.photos.keep_unicode_in_filenames);
         assert!(cfg.watch.notify_systemd);
-    }
-    fn build_metadata(text: &str) -> anyhow::Result<Config> {
-        let input: TomlConfig = toml::from_str(text)?;
-        Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&input),
-        )
     }
 
     #[cfg(feature = "xmp")]
     #[test]
     fn version_2_lists_choose_each_output() {
         use crate::config::MetadataFields as F;
-        let config = build_metadata(
+        let config = build_from_toml(
             "config_version = 2\n[metadata]\nembed = [\"rating\"]\nsidecar = [\"capture-date\", \"rating\", \"location\", \"albums\"]\n",
         )
         .unwrap();
@@ -2279,17 +1731,17 @@ mod tests {
             config.metadata.sidecar,
             F::CAPTURE_DATE | F::RATING | F::LOCATION | F::ALBUMS
         );
-        let none = build_metadata("config_version = 2\n").unwrap();
+        let none = build_from_toml("config_version = 2\n").unwrap();
         assert!(!none.metadata.writes_anything());
         let empty =
-            build_metadata("config_version = 2\n[metadata]\nembed = []\nsidecar = []\n").unwrap();
+            build_from_toml("config_version = 2\n[metadata]\nembed = []\nsidecar = []\n").unwrap();
         assert!(!empty.metadata.writes_anything());
     }
 
     #[cfg(feature = "xmp")]
     #[test]
     fn switches_are_refused_with_the_lines_that_replace_them() {
-        let error = build_metadata(
+        let error = build_from_toml(
             "config_version = 2\n[metadata]\nset_exif_rating = true\nxmp_sidecar = true\n",
         )
         .unwrap_err()
@@ -2313,7 +1765,7 @@ mod tests {
                 xmp_sidecar: true,
                 ..crate::config::MetadataSwitches::default()
             });
-        let lines = build_metadata(&format!(
+        let lines = build_from_toml(&format!(
             "config_version = 2\n[metadata]\n{}\n",
             switches.as_toml_lines()
         ))
@@ -2324,9 +1776,10 @@ mod tests {
 
     #[test]
     fn invalid_lists_are_refused() {
-        let error = build_metadata("config_version = 2\n[metadata]\nsidecar = [\"orientation\"]\n")
-            .unwrap_err()
-            .to_string();
+        let error =
+            build_from_toml("config_version = 2\n[metadata]\nsidecar = [\"orientation\"]\n")
+                .unwrap_err()
+                .to_string();
         assert!(error.contains("orientation"), "{error}");
         assert!(
             toml::from_str::<TomlConfig>("[metadata]\nembed = [\"gps\"]\n").is_err(),
@@ -2341,10 +1794,10 @@ mod tests {
             "config_version = 2\n[metadata]\nsidecar = [\"rating\"]\n",
             "config_version = 2\n[metadata]\nembed = [\"title\"]\n",
         ] {
-            let error = build_metadata(text).unwrap_err().to_string();
+            let error = build_from_toml(text).unwrap_err().to_string();
             assert!(error.contains("XMP support"), "{error}");
         }
-        let native = build_metadata(
+        let native = build_from_toml(
             "config_version = 2\n[metadata]\nembed = [\"capture-date\", \"orientation\", \"rating\", \"location\", \"description\"]\n",
         )
         .unwrap();
@@ -2354,7 +1807,7 @@ mod tests {
     #[test]
     fn config_show_writes_version_2_with_both_lists() {
         let config =
-            build_metadata("config_version = 2\n[metadata]\nembed = [\"rating\", \"location\"]\n")
+            build_from_toml("config_version = 2\n[metadata]\nembed = [\"rating\", \"location\"]\n")
                 .unwrap();
         let saved = toml::to_string(&config.to_toml()).unwrap();
         let parsed: TomlConfig = toml::from_str(&saved).unwrap();
@@ -2403,27 +1856,6 @@ mod tests {
         assert!(!config.metadata.switches().set_exif_orientation);
     }
     #[test]
-    fn test_build_all_boolean_flags_cli_overrides() {
-        // Programmatic skip overrides still feed the same media owner type
-        // for tests and internal call sites.
-        let mut sync = default_sync();
-        sync.no_progress_bar = true;
-        sync.config_overrides.skip_videos = Some(true);
-        sync.config_overrides.keep_unicode_in_filenames = Some(true);
-        sync.config_overrides.notify_systemd = Some(true);
-        let toml: TomlConfig =
-            toml::from_str("[filters]\nexclude=['live-photo-stills','live-photo-videos']").unwrap();
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(cfg.download.no_progress_bar);
-        assert!(cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
-        assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Skip);
-        assert!(cfg.photos.force_resolution);
-        assert!(cfg.photos.keep_unicode_in_filenames);
-        assert!(cfg.watch.notify_systemd);
-    }
-    #[test]
     fn test_build_boolean_flags_false_in_toml_stays_false() {
         let toml_str = r#"
             [filters]
@@ -2437,36 +1869,15 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(!cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
+        assert!(!cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
     }
     #[test]
-    fn test_build_watch_interval_cli_overrides_toml() {
-        let toml_str = r#"
-            [watch]
-            interval = 1800
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.watch_with_interval = Some(600);
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.watch.interval, Some(600));
-    }
-    #[test]
-    fn test_build_notification_script_cli_overrides_toml() {
-        let toml_str = r#"
-            [notifications]
-            script = "/toml/notify.sh"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.notification_script = Some("/cli/notify.sh".to_string());
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
+    fn test_build_notification_script_from_toml() {
+        let cfg = build_from_toml("[notifications]\nscript = \"/toml/notify.sh\"\n").unwrap();
         assert_eq!(
             cfg.notifications.script,
-            Some(PathBuf::from("/cli/notify.sh"))
+            Some(PathBuf::from("/toml/notify.sh"))
         );
     }
     #[test]
@@ -2495,19 +1906,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.report.json, Some(PathBuf::from("/toml/run.json")));
-    }
-    #[test]
-    fn test_build_report_json_cli_overrides_toml() {
-        let toml_str = r#"
-            [report]
-            json = "/toml/run.json"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.report_json = Some(PathBuf::from("/cli/run.json"));
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.report.json, Some(PathBuf::from("/cli/run.json")));
     }
     #[test]
     fn test_build_report_json_none_by_default() {
@@ -2648,22 +2046,15 @@ mod tests {
             vec!["SharedSync-FULL".to_string()]
         );
         assert_album_raw(&cfg, &["Album1"]);
-        assert!(cfg.filters.skip_videos);
-        assert!(matches!(cfg.photos.resolution, PhotoResolution::Original));
-        assert!(matches!(
-            cfg.photos.live_resolution,
-            LivePhotoResolution::Original
-        ));
+        assert!(cfg.filters.media.skip_videos());
         assert!(matches!(
             cfg.photos.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Original
         ));
-        assert!(matches!(cfg.photos.raw_policy, RawPolicy::AsIs));
         assert!(matches!(
             cfg.photos.file_match_policy,
             FileMatchPolicy::NameId7
         ));
-        assert!(cfg.photos.force_resolution);
         assert_eq!(cfg.watch.interval, Some(900));
     }
     #[test]
@@ -2755,7 +2146,7 @@ mod tests {
     }
     #[test]
     fn test_build_albums_empty_toml_empty_cli() {
-        // Empty `albums = []` in TOML is equivalent to "no `--album` flag",
+        // Empty `albums = []` in TOML is equivalent to no `albums` key,
         // which the v0.13 default resolves to `All`.
         let toml_str = r#"
             [filters]
@@ -2786,18 +2177,9 @@ mod tests {
         assert!(cfg.filters.selection.unfiled);
     }
     #[test]
-    fn test_build_album_all_maps_to_all_variant() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["all".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_album_raw(&cfg, &["all"]);
-    }
-    #[test]
     fn test_build_album_all_is_case_insensitive() {
         for raw in ["all", "ALL", "All", "aLL"] {
-            let mut sync = default_sync();
-            sync.config_overrides.albums = vec![raw.to_string()];
-            let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+            let cfg = build_from_toml(&format!("[filters]\nalbums = [\"{raw}\"]\n")).unwrap();
             assert_eq!(
                 cfg.filters.selection.albums.to_raw(),
                 strings(&["all"]),
@@ -2807,12 +2189,10 @@ mod tests {
     }
     #[test]
     fn test_build_album_all_mixed_with_names_errors() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["all".to_string(), "Vacation".to_string()];
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err = build_from_toml("[filters]\nalbums = [\"all\", \"Vacation\"]\n").unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("`--album all` cannot be combined with album names"),
+            msg.contains("`all` in [filters].albums cannot be combined with album names"),
             "unexpected error: {msg}"
         );
     }
@@ -2834,60 +2214,38 @@ mod tests {
     }
     #[test]
     fn test_build_default_is_all_with_album_template() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/%Y/%m".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg =
+            build_from_toml("[download]\nfolder_structure_albums = \"{album}/%Y/%m\"\n").unwrap();
         assert_album_raw(&cfg, &["all"]);
-    }
-    #[test]
-    fn test_build_no_flag_default_is_all() {
-        // v0.13: no `-a`, default `--folder-structure` -> `All`. The legacy
-        // pre-v0.13 default was `LibraryOnly`; this test pins the new
-        // contract so a regression flips it back.
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/%m/%d".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_album_raw(&cfg, &["all"]);
-        assert!(cfg.filters.selection.unfiled);
     }
     #[test]
     fn test_build_album_named_preserved() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["Vacation".to_string(), "Trip".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nalbums = [\"Vacation\", \"Trip\"]\n").unwrap();
         // Names are normalised through the v0.13 selector grammar, which uses
         // a BTreeSet for deterministic ordering — alphabetical, regardless of
-        // CLI input order.
+        // input order.
         assert_album_raw(&cfg, &["Trip", "Vacation"]);
     }
     #[test]
     fn test_build_album_inline_exclude_only_implies_all() {
-        // `--album '!Family'` with no positive value resolves to "all minus
-        // Family" via the new grammar; no `--album all` needed.
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["!Family".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        // `albums = ["!Family"]` with no positive value resolves to "all minus
+        // Family" via the selector grammar; no explicit `all` needed.
+        let cfg = build_from_toml("[filters]\nalbums = [\"!Family\"]\n").unwrap();
         assert_album_raw(&cfg, &["all", "!Family"]);
     }
     #[test]
     fn test_build_album_all_with_inline_exclude() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["all".to_string(), "!Family".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nalbums = [\"all\", \"!Family\"]\n").unwrap();
         assert_album_raw(&cfg, &["all", "!Family"]);
     }
     #[test]
     fn test_build_album_named_with_inline_exclude() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["Vacation".to_string(), "!Family".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nalbums = [\"Vacation\", \"!Family\"]\n").unwrap();
         assert_album_raw(&cfg, &["Vacation", "!Family"]);
     }
     #[test]
     fn test_build_album_none_sentinel_maps_to_library_only() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["none".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nalbums = [\"none\"]\n").unwrap();
         assert_eq!(
             cfg.filters.selection.albums,
             crate::selection::AlbumSelector::None
@@ -2895,9 +2253,8 @@ mod tests {
     }
     #[test]
     fn test_build_album_contradiction_bails() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["Vacation".to_string(), "!Vacation".to_string()];
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err =
+            build_from_toml("[filters]\nalbums = [\"Vacation\", \"!Vacation\"]\n").unwrap_err();
         assert!(
             err.to_string().contains("includes and excludes"),
             "unexpected error: {err}"
@@ -2905,56 +2262,58 @@ mod tests {
     }
     #[test]
     fn test_build_album_none_mixed_with_names_bails() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["none".to_string(), "Vacation".to_string()];
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err = build_from_toml("[filters]\nalbums = [\"none\", \"Vacation\"]\n").unwrap_err();
         assert!(
             err.to_string()
-                .contains("`--album none` cannot be combined"),
+                .contains("`none` in [filters].albums cannot be combined"),
             "unexpected error: {err}"
         );
     }
     #[test]
     fn test_build_album_token_rejected_mid_path() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("Photos/{album}/%Y".to_string());
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err =
+            build_from_toml("[download]\nfolder_structure = \"Photos/{album}/%Y\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
     #[test]
     fn test_build_album_token_rejected_after_date() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/{album}/%m".to_string());
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err =
+            build_from_toml("[download]\nfolder_structure = \"%Y/{album}/%m\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
     #[test]
     fn test_build_album_token_rejected_as_trailing() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/%m/{album}".to_string());
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err =
+            build_from_toml("[download]\nfolder_structure = \"%Y/%m/{album}\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
     #[test]
     fn test_build_album_token_rejected_duplicate() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("{album}/%Y/{album}".to_string());
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err =
+            build_from_toml("[download]\nfolder_structure = \"{album}/%Y/{album}\"\n").unwrap_err();
         assert!(
-            err.to_string()
-                .contains("`{album}` cannot be used in --folder-structure"),
+            err.to_string().contains(
+                "`{album}` cannot be used in [download].folder_structure. \
+                 Move it to [download].folder_structure_albums."
+            ),
             "unexpected error: {err}"
         );
     }
@@ -2962,24 +2321,9 @@ mod tests {
     fn test_build_no_album_token_no_migration() {
         // Without `{album}` in the template there is nothing to migrate;
         // both fields keep their resolved values.
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/%m".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[download]\nfolder_structure = \"%Y/%m\"\n").unwrap();
         assert_eq!(cfg.download.folder_structure, "%Y/%m");
         assert_eq!(cfg.download.folder_structure_albums, "{album}");
-    }
-    #[test]
-    fn test_build_directory_cli_overrides_toml() {
-        let toml_str = r#"
-            [download]
-            directory = "/toml/photos"
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let mut sync = default_sync();
-        sync.config_overrides.download_dir = Some("/cli/photos".to_string());
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.download.directory, PathBuf::from("/cli/photos"));
     }
     #[test]
     fn test_build_passthrough_flags() {
@@ -2990,38 +2334,29 @@ mod tests {
     }
     #[test]
     fn test_folder_structure_valid_tokens_accepted() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/%m/%d".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[download]\nfolder_structure = \"%Y/%m/%d\"\n").unwrap();
         assert_eq!(cfg.download.folder_structure, "%Y/%m/%d");
     }
     #[test]
     fn test_folder_structure_all_tokens_accepted() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/%m/%d/%H/%M/%S".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg =
+            build_from_toml("[download]\nfolder_structure = \"%Y/%m/%d/%H/%M/%S\"\n").unwrap();
         assert_eq!(cfg.download.folder_structure, "%Y/%m/%d/%H/%M/%S");
     }
     #[test]
     fn test_folder_structure_none_bypasses_validation() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("none".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[download]\nfolder_structure = \"none\"\n").unwrap();
         assert_eq!(cfg.download.folder_structure, "none");
     }
     #[test]
     fn test_folder_structure_strftime_tokens_accepted() {
         // Full strftime support: %B (month name), %X (locale time), etc. are valid
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("%Y/%B/%d".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[download]\nfolder_structure = \"%Y/%B/%d\"\n").unwrap();
         assert_eq!(cfg.download.folder_structure, "%Y/%B/%d");
     }
     #[test]
     fn test_folder_structure_wrapped_format_accepted() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure = Some("{:%Y/%m/%d}".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[download]\nfolder_structure = \"{:%Y/%m/%d}\"\n").unwrap();
         assert_eq!(cfg.download.folder_structure, "{:%Y/%m/%d}");
     }
     #[test]
@@ -3208,12 +2543,6 @@ mod tests {
             assert!(excluded.contains(*n), "missing exclude {n}");
         }
     }
-    fn build_with_smart_folders(cli: Vec<&str>, toml_str: Option<&str>) -> Config {
-        let mut sync = default_sync();
-        sync.config_overrides.smart_folders = cli.iter().map(|s| (*s).to_string()).collect();
-        let toml = toml_str.map(|s| toml::from_str::<TomlConfig>(s).unwrap());
-        Config::build(&default_globals(), &default_password(), sync, toml.as_ref()).unwrap()
-    }
     #[test]
     fn test_smart_folders_default_is_none() {
         let cfg = Config::build(
@@ -3229,8 +2558,9 @@ mod tests {
         );
     }
     #[test]
-    fn test_smart_folders_from_cli() {
-        let cfg = build_with_smart_folders(vec!["Favorites", "!Hidden"], None);
+    fn test_smart_folders_named_with_exclusion() {
+        let cfg =
+            build_from_toml("[filters]\nsmart_folders = [\"Favorites\", \"!Hidden\"]\n").unwrap();
         assert_sf_named(
             &cfg.filters.selection.smart_folders,
             &["Favorites"],
@@ -3239,15 +2569,15 @@ mod tests {
     }
     #[test]
     fn test_smart_folders_all_sentinel() {
-        let cfg = build_with_smart_folders(vec!["all"], None);
+        let cfg = build_from_toml("[filters]\nsmart_folders = [\"all\"]\n").unwrap();
         assert_sf_all(&cfg.filters.selection.smart_folders, false, &[]);
     }
     #[test]
     fn test_smart_folders_from_toml() {
-        let cfg = build_with_smart_folders(
-            vec![],
-            Some("[filters]\nsmart_folders = [\"all-with-sensitive\", \"!Recently Deleted\"]\n"),
-        );
+        let cfg = build_from_toml(
+            "[filters]\nsmart_folders = [\"all-with-sensitive\", \"!Recently Deleted\"]\n",
+        )
+        .unwrap();
         assert_sf_all(
             &cfg.filters.selection.smart_folders,
             true,
@@ -3255,39 +2585,20 @@ mod tests {
         );
     }
     #[test]
-    fn test_smart_folders_cli_overrides_toml() {
-        let cfg = build_with_smart_folders(
-            vec!["Favorites"],
-            Some("[filters]\nsmart_folders = [\"Videos\"]\n"),
-        );
-        let crate::selection::SmartFolderSelector::Named { included, .. } =
-            &cfg.filters.selection.smart_folders
-        else {
-            panic!(
-                "expected Named, got {:?}",
-                cfg.filters.selection.smart_folders
-            );
-        };
-        assert!(included.contains("Favorites"));
-        assert!(!included.contains("Videos"));
-    }
-    #[test]
     fn test_smart_folders_invalid_combination_bails() {
-        let mut sync = default_sync();
-        sync.config_overrides.smart_folders =
-            vec!["all".to_string(), "all-with-sensitive".to_string()];
-        let err = Config::build(&default_globals(), &default_password(), sync, None).unwrap_err();
+        let err = build_from_toml("[filters]\nsmart_folders = [\"all\", \"all-with-sensitive\"]\n")
+            .unwrap_err();
         assert!(err.to_string().contains("cannot be used together"));
-    }
-    fn build_with_unfiled(cli: Option<bool>, toml_str: Option<&str>) -> Config {
-        let mut sync = default_sync();
-        sync.config_overrides.unfiled = cli;
-        let toml = toml_str.map(|s| toml::from_str::<TomlConfig>(s).unwrap());
-        Config::build(&default_globals(), &default_password(), sync, toml.as_ref()).unwrap()
     }
     #[test]
     fn test_unfiled_default_no_flags_is_true() {
-        let cfg = build_with_unfiled(None, None);
+        let cfg = Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            None,
+        )
+        .unwrap();
         assert!(
             cfg.filters.selection.unfiled,
             "v0.13 default: unfiled = true"
@@ -3295,48 +2606,33 @@ mod tests {
     }
     #[test]
     fn test_unfiled_default_with_named_albums_is_true() {
-        // v0.13: --unfiled defaults to true regardless of --album. Named
-        // albums get their own passes AND the unfiled pass runs alongside.
-        // Pre-v0.13 behaviour was unfiled=false for named-album syncs; this
-        // test pins the new contract.
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["Vacation".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        // v0.13: unfiled defaults to true regardless of `[filters].albums`.
+        // Named albums get their own passes AND the unfiled pass runs
+        // alongside. Pre-v0.13 behaviour was unfiled=false for named-album
+        // syncs; this test pins the new contract.
+        let cfg = build_from_toml("[filters]\nalbums = [\"Vacation\"]\n").unwrap();
         assert!(
             cfg.filters.selection.unfiled,
-            "v0.13: --album Vacation alone should still default unfiled = true",
+            "v0.13: albums = [\"Vacation\"] alone should still default unfiled = true",
         );
     }
     #[test]
-    fn test_unfiled_cli_true_explicit() {
-        let cfg = build_with_unfiled(Some(true), None);
+    fn test_unfiled_true_from_toml() {
+        let cfg = build_from_toml("[filters]\nunfiled = true\n").unwrap();
         assert!(cfg.filters.selection.unfiled);
-    }
-    #[test]
-    fn test_unfiled_cli_false_explicit() {
-        let cfg = build_with_unfiled(Some(false), None);
-        assert!(!cfg.filters.selection.unfiled);
     }
     #[test]
     fn test_unfiled_false_disables_named_album_unfiled_pass() {
         // The user explicitly opts out of the unfiled pass when running a
         // named-album sync. Without this opt-out, v0.13's default would
         // run the Vacation pass AND the unfiled pass.
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["Vacation".to_string()];
-        sync.config_overrides.unfiled = Some(false);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nalbums = [\"Vacation\"]\nunfiled = false\n").unwrap();
         assert!(!cfg.filters.selection.unfiled);
     }
     #[test]
     fn test_unfiled_from_toml() {
-        let cfg = build_with_unfiled(None, Some("[filters]\nunfiled = false\n"));
+        let cfg = build_from_toml("[filters]\nunfiled = false\n").unwrap();
         assert!(!cfg.filters.selection.unfiled);
-    }
-    #[test]
-    fn test_unfiled_cli_overrides_toml() {
-        let cfg = build_with_unfiled(Some(true), Some("[filters]\nunfiled = false\n"));
-        assert!(cfg.filters.selection.unfiled);
     }
     #[test]
     fn test_folder_structure_albums_default_is_album_token() {
@@ -3367,24 +2663,6 @@ mod tests {
         );
     }
     #[test]
-    fn test_folder_structure_albums_from_cli() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/%Y/%m".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(cfg.download.folder_structure_albums, "{album}/%Y/%m");
-    }
-    #[test]
-    fn test_folder_structure_smart_folders_from_cli() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_smart_folders =
-            Some("{smart-folder}/%Y".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(
-            cfg.download.folder_structure_smart_folders,
-            "{smart-folder}/%Y"
-        );
-    }
-    #[test]
     fn test_folder_structure_albums_from_toml() {
         let toml_str = "[download]\nfolder_structure_albums = \"{album}/%Y\"\n";
         let toml: TomlConfig = toml::from_str(toml_str).unwrap();
@@ -3412,16 +2690,6 @@ mod tests {
             cfg.download.folder_structure_smart_folders,
             "{smart-folder}/%Y"
         );
-    }
-    #[test]
-    fn test_folder_structure_albums_cli_overrides_toml() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/cli".to_string());
-        let toml_str = "[download]\nfolder_structure_albums = \"{album}/toml\"\n";
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert_eq!(cfg.download.folder_structure_albums, "{album}/cli");
     }
     #[test]
     fn test_contradictory_date_filter_succeeds() {
@@ -3474,6 +2742,28 @@ mod tests {
         assert_eq!(sel.to_raw(), vec!["SharedSync-ABCD".to_string()]);
     }
     #[test]
+    fn resolve_library_errors_name_the_source_that_won() {
+        let toml_filters = TomlFilters {
+            libraries: Some(vec!["none".to_string()]),
+            ..Default::default()
+        };
+        let msg = resolve_library_selector(vec![], Some(&toml_filters))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.starts_with("`none` in [filters].libraries "), "{msg}");
+
+        // A valid config list does not stop a bad command-line value from
+        // being reported under the flag that supplied it.
+        let toml_filters = TomlFilters {
+            libraries: Some(vec!["primary".to_string()]),
+            ..Default::default()
+        };
+        let msg = resolve_library_selector(vec!["none".to_string()], Some(&toml_filters))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.starts_with("`none` in --library "), "{msg}");
+    }
+    #[test]
     fn resolve_library_all_case_insensitive() {
         for sentinel in ["ALL", "All", "all"] {
             let sel = resolve_library_selector(vec![sentinel.to_string()], None).unwrap();
@@ -3518,36 +2808,20 @@ mod tests {
     // under parallel test execution).
 
     #[test]
-    fn resolve_notify_systemd_cli_true_wins() {
-        // CLI true: enabled regardless of socket presence.
-        assert!(resolve_notify_systemd(Some(true), None, false));
-        assert!(resolve_notify_systemd(Some(true), None, true));
-        assert!(resolve_notify_systemd(Some(true), Some(false), true));
-    }
-    #[test]
-    fn resolve_notify_systemd_cli_false_wins_even_under_systemd() {
-        // Explicit CLI false is the escape hatch: user is under systemd
-        // (NOTIFY_SOCKET set) but wants kei to stay silent.
-        assert!(!resolve_notify_systemd(Some(false), None, true));
-        assert!(!resolve_notify_systemd(Some(false), Some(true), true));
-    }
-    #[test]
-    fn resolve_notify_systemd_toml_used_when_cli_absent() {
-        assert!(resolve_notify_systemd(None, Some(true), false));
-        assert!(!resolve_notify_systemd(None, Some(false), true));
+    fn resolve_notify_systemd_explicit_toml_wins() {
+        // An explicit setting beats socket detection in both directions;
+        // `false` is the escape hatch for a unit that sets NOTIFY_SOCKET but
+        // wants kei to stay silent.
+        assert!(resolve_notify_systemd(Some(true), false));
+        assert!(resolve_notify_systemd(Some(true), true));
+        assert!(!resolve_notify_systemd(Some(false), true));
+        assert!(!resolve_notify_systemd(Some(false), false));
     }
     #[test]
     fn resolve_notify_systemd_auto_detect_when_nothing_set() {
         // No explicit setting: follow the NOTIFY_SOCKET signal.
-        assert!(resolve_notify_systemd(None, None, true));
-        assert!(!resolve_notify_systemd(None, None, false));
-    }
-    #[test]
-    fn test_build_threads_cli_canonical() {
-        let mut sync = default_sync();
-        sync.config_overrides.threads = Some(7);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert_eq!(cfg.download.threads_num, 7);
+        assert!(resolve_notify_systemd(None, true));
+        assert!(!resolve_notify_systemd(None, false));
     }
     #[test]
     fn test_build_toml_threads_canonical() {
@@ -3723,76 +2997,38 @@ mod tests {
         }
     }
     #[test]
-    fn test_build_skip_videos_and_photos_with_live_skip_rejected() {
-        let mut sync = default_sync();
-        sync.config_overrides.skip_videos = Some(true);
-        sync.config_overrides.skip_photos = Some(true);
-        let toml: TomlConfig =
-            toml::from_str("[filters]\nexclude=['live-photo-stills','live-photo-videos']").unwrap();
-        let err = Config::build(&default_globals(), &default_password(), sync, Some(&toml))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("at least one media component"),
-            "error should explain the outcome; got: {err}"
-        );
-        assert!(
-            err.contains("exclude"),
-            "error should name the conflicting field; got: {err}"
-        );
-    }
-    #[test]
     fn test_build_skip_videos_and_photos_with_image_only_allowed() {
-        let mut sync = default_sync();
-        sync.config_overrides.skip_videos = Some(true);
-        sync.config_overrides.skip_photos = Some(true);
-        let toml: TomlConfig = toml::from_str("[filters]\nexclude=['live-photo-videos']").unwrap();
         let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
+            build_from_toml("[filters]\nexclude = ['photos', 'videos', 'live-photo-videos']\n")
+                .unwrap();
         assert_eq!(cfg.filters.media.to_kinds(), vec![MediaKind::LivePhotos]);
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::ImageOnly);
     }
     #[test]
     fn test_build_skip_videos_and_photos_with_video_only_allowed() {
         // Obscure but legitimate: user wants only Live Photo MOV
-        // companions. video-only mode keeps the MOV while both skip flags
-        // drop everything else. Must not error.
-        let mut sync = default_sync();
-        sync.config_overrides.skip_videos = Some(true);
-        sync.config_overrides.skip_photos = Some(true);
-        let toml: TomlConfig = toml::from_str("[filters]\nexclude=['live-photo-stills']").unwrap();
+        // companions. video-only mode keeps the MOV while excluding photos
+        // and videos drops everything else. Must not error.
         let cfg =
-            Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
-        assert!(cfg.filters.skip_videos);
-        assert!(cfg.filters.skip_photos);
+            build_from_toml("[filters]\nexclude = ['photos', 'videos', 'live-photo-stills']\n")
+                .unwrap();
+        assert!(cfg.filters.media.skip_videos());
+        assert!(cfg.filters.media.skip_photos());
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::VideoOnly);
     }
     #[test]
     fn test_build_skip_videos_and_photos_with_both_allowed() {
-        // Default live-photo-mode is Both. With both skip flags set, Live
-        // Photo MOVs still download (skip_videos targets pure videos, not
+        // Default live-photo-mode is Both. With photos and videos excluded,
+        // Live Photo MOVs still download (`videos` targets pure videos, not
         // Live Photo video companions). Must not error.
-        let mut sync = default_sync();
-        sync.config_overrides.skip_videos = Some(true);
-        sync.config_overrides.skip_photos = Some(true);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nexclude = ['photos', 'videos']\n").unwrap();
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Both);
     }
     #[test]
     fn test_build_skip_videos_alone_ok() {
-        let mut sync = default_sync();
-        sync.config_overrides.skip_videos = Some(true);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert!(cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
-    }
-    #[test]
-    fn test_build_skip_photos_alone_ok() {
-        let mut sync = default_sync();
-        sync.config_overrides.skip_photos = Some(true);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-        assert!(cfg.filters.skip_photos);
-        assert!(!cfg.filters.skip_videos);
+        let cfg = build_from_toml("[filters]\nexclude = ['videos']\n").unwrap();
+        assert!(cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
     }
     #[test]
     fn test_build_media_from_toml() {
@@ -3812,7 +3048,7 @@ mod tests {
             cfg.filters.media.to_kinds(),
             vec![MediaKind::Videos, MediaKind::LivePhotos]
         );
-        assert!(cfg.filters.skip_photos);
-        assert!(!cfg.filters.skip_videos);
+        assert!(cfg.filters.media.skip_photos());
+        assert!(!cfg.filters.media.skip_videos());
     }
 }

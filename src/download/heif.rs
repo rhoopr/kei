@@ -12,11 +12,6 @@
 //! Exif repair is in `exif` and XMP writes in `xmp_write`. Production
 //! children do not depend on test builders or on `oracle`, the test-only
 //! item-map decoder built on [`mp4_atom`].
-//!
-//! Tests moved from `download::heif::tests::<name>` to
-//! `download::heif::<owner>::tests::<name>`, except the error-type test here.
-//! Names and assertions are unchanged. The `download::heif::` filter still
-//! selects the complete HEIF suite.
 
 #![allow(
     clippy::map_err_ignore,

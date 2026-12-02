@@ -22,7 +22,7 @@ use crate::state::types::{EmbeddedMetadataFields, VersionSizeKey};
 
 #[cfg(feature = "xmp")]
 use planning::gps_from_payload;
-pub(crate) use planning::{CaptureTimestampRepair, MetadataFlags};
+pub(crate) use planning::{CaptureTimestampRepair, MetadataFlags, current_fingerprint};
 use planning::{offset_time_original, plan_metadata_write_with_repair};
 
 /// Which metadata the user enabled, and how to write it.
@@ -55,25 +55,18 @@ impl Settings {
     }
 
     /// Changes here make every saved copy's metadata worth checking again.
-    ///
-    /// Output that the pre-v0.30 switches describe keeps the fingerprint those
-    /// switches gave, so moving between the switches and the lists that
-    /// write the same output does not re-check every copy.
+    /// A fingerprint saved in the pre-v0.30 switch encoding is read through
+    /// [`planning::current_fingerprint`].
     pub(crate) fn fingerprint(&self) -> String {
         let config = crate::config::MetadataConfig {
             embed: self.embed,
             sidecar: self.sidecar,
         };
-        match planning::legacy_flag_bits(config) {
-            Some(bits) => format!("{}:{bits}:{:?}", planning::POLICY_REVISION, self.repair),
-            None => format!(
-                "{}:embed={}:sidecar={}:{:?}",
-                planning::POLICY_REVISION,
-                self.embed.bits(),
-                self.sidecar.bits(),
-                self.repair
-            ),
-        }
+        planning::fingerprint_of(
+            planning::POLICY_REVISION,
+            config,
+            format!("{:?}", self.repair),
+        )
     }
 
     fn embeds(&self) -> bool {
@@ -124,9 +117,10 @@ fn output_payload(
 }
 
 /// Build the payload for `rendition` of `asset`. `owned` are the embedded
-/// fields kei wrote into this file before; only those may be cleared.
+/// fields kei wrote into this file before; only those may be cleared. `key`
+/// is the saved settings fingerprint the payload's hash is made from.
 pub(crate) fn payload(
-    settings: &Settings,
+    (settings, key): (&Settings, &str),
     asset: &PhotoAsset,
     rendition: &str,
     albums: &[String],
@@ -160,7 +154,7 @@ pub(crate) fn payload(
     );
     let created_local = asset.created_local();
     let mut digest = Sha256::new();
-    digest.update(settings.fingerprint().as_bytes());
+    digest.update(key.as_bytes());
     digest.update(
         created_local
             .map_or_else(|| "undated".to_owned(), |created| created.to_rfc3339())
@@ -203,7 +197,7 @@ impl PreparedEmbed {
     /// SHA-256 of the bytes publication installs, which are the bytes of
     /// the temporary file.
     pub(crate) fn output_sha256(&self) -> String {
-        super::core_io::hex(&self.prepared.output_fingerprint().sha256)
+        data_encoding::HEXLOWER.encode(&self.prepared.output_fingerprint().sha256)
     }
 
     /// Size of the bytes publication installs.
@@ -345,8 +339,8 @@ fn embed_request(
         size: expected.0,
         sha256: expected.1,
     };
-    let original_bytes =
-        source_sha256.is_some_and(|source| super::core_io::hex(&expected.sha256) == source);
+    let original_bytes = source_sha256
+        .is_some_and(|source| data_encoding::HEXLOWER.encode(&expected.sha256) == source);
     EmbedRequest {
         expected,
         original_bytes,
@@ -444,16 +438,49 @@ fn plan_embed_blocking(
     Outcome::Written(write)
 }
 
+#[cfg(test)]
+pub(crate) type BeforePrepareHook = Box<dyn FnOnce(&Path) + Send>;
+/// Test hooks keyed by media path. Each runs once, after the visit planned an
+/// embedded rewrite and before the writer reads the file, so sync-level tests
+/// can change the copy in that window.
+#[cfg(test)]
+static BEFORE_PREPARE: std::sync::Mutex<Vec<(std::path::PathBuf, BeforePrepareHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Run `hook(path)` before the next embedded rewrite of `path` is prepared.
+#[cfg(all(test, feature = "xmp"))]
+pub(crate) fn before_prepare(path: &Path, hook: BeforePrepareHook) {
+    BEFORE_PREPARE
+        .lock()
+        .unwrap()
+        .push((path.to_path_buf(), hook));
+}
+
 fn prepare_embed_blocking(
     path: &Path,
     planned: PlannedEmbed,
     temp: &Path,
 ) -> Outcome<PreparedEmbed> {
+    #[cfg(test)]
+    {
+        let hook = {
+            let mut hooks = BEFORE_PREPARE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            hooks
+                .iter()
+                .position(|(hooked, _)| hooked == path)
+                .map(|index| hooks.remove(index).1)
+        };
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
     let prepared = match super::metadata::prepare_metadata_with_expected_fingerprint(
         path,
         &planned.write,
         super::metadata::EmbedTemp::Reserved(temp),
-        Some(planned.expected),
+        planned.expected,
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -493,7 +520,7 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
                 return Outcome::Failed;
             }
             crate::kill_point::reached("embedded-published-before-recorded");
-            Outcome::Written(super::core_io::hex(&output.sha256))
+            Outcome::Written(data_encoding::HEXLOWER.encode(&output.sha256))
         }
         Ok(Err(error)) => {
             crate::support::metadata_error(path, "metadata_publish", &error, None);
@@ -627,7 +654,9 @@ fn plan_sidecar_write(
         && source_gps.horizontal_positioning_error.is_some()
         && source_sha256.is_some_and(|expected| {
             match super::file::fingerprint_regular_file_snapshot_blocking(path) {
-                Ok(actual) => super::core_io::hex(&actual.fingerprint.sha256) == expected,
+                Ok(actual) => {
+                    data_encoding::HEXLOWER.encode(&actual.fingerprint.sha256) == expected
+                }
                 Err(error) => {
                     source_error = Some(error);
                     false
@@ -764,9 +793,9 @@ mod tests {
         let path = dir.path().join("photo.jpg");
         let bytes = jpeg_with_location();
         std::fs::write(&path, &bytes).unwrap();
-        let downloaded = super::super::core_io::hex(&{
+        let downloaded = data_encoding::HEXLOWER.encode(&{
             use sha2::Digest;
-            Sha256::digest(&bytes).into()
+            Sha256::digest(&bytes)
         });
         let source = super::super::metadata::read_source_gps(&path).unwrap();
         let payload = |latitude, longitude| MetadataPayload {

@@ -435,8 +435,9 @@ mod native_tests {
     }
 }
 
-// Probe and preparation execute in blocking tasks. One process-wide lane bounds
-// control-data/parser allocations independently of up to 64 download workers.
+// Probe, source GPS reads and preparation execute in blocking tasks. One
+// process-wide lane bounds control-data/parser allocations independently of
+// the metadata pass's concurrency (`[download].threads`, up to 64).
 // No media-sized allocations remain; oversized metadata is refused before read.
 #[cfg(feature = "xmp")]
 static HEIF_METADATA_ADMISSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -524,6 +525,8 @@ pub(super) fn copy_fingerprinted(
         size += read as u64;
     }
     regular("recheck")?;
+    #[cfg(test)]
+    crate::download::file::full_reads::record(source);
     dest.set_permissions(metadata.permissions())
         .with_context(|| format!("Could not copy permissions to {}", dest_path.display()))?;
     Ok(crate::download::file::ExistingFileFingerprint {
@@ -586,6 +589,7 @@ mod heif_admission_tests {
     use crate::download::metadata::MetadataWrite;
     use crate::download::metadata::heif_writer::prepare_metadata_heif;
     use crate::download::metadata::probe::probe_exif;
+    use crate::download::metadata::test_support::current_fingerprint;
     use crate::download::metadata::test_support::embed_temp_entries;
     use std::sync::atomic::Ordering;
 
@@ -614,7 +618,7 @@ mod heif_admission_tests {
                                 missing,
                                 &MetadataWrite::default(),
                                 ".meta-tmp",
-                                None
+                                current_fingerprint(source)
                             )
                             .is_err()
                         );
@@ -625,7 +629,7 @@ mod heif_admission_tests {
                                 ..MetadataWrite::default()
                             },
                             ".meta-tmp",
-                            None,
+                            current_fingerprint(source),
                         )
                         .unwrap();
                         // Cancellation after preparation owns and cleans its temp.
@@ -661,7 +665,7 @@ mod heif_admission_tests {
                     ..MetadataWrite::default()
                 },
                 ".meta-tmp",
-                None,
+                current_fingerprint(&worker_source),
             );
             let succeeded = result.is_ok();
             drop(result);

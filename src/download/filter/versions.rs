@@ -2,9 +2,9 @@
 
 use crate::icloud::photos::VersionsMap;
 use crate::icloud::photos::types::AssetVersion;
-use crate::types::{AssetItemType, AssetVersionSize, LivePhotoMode, RawPolicy};
+use crate::types::{AssetItemType, AssetVersionSize, LivePhotoMode};
 
-use super::config::PathDerivationSource;
+use super::config::PathDerivationConfig;
 
 /// Borrowed provider renditions with their original keys intact.
 #[derive(Debug, Clone, Copy)]
@@ -13,7 +13,7 @@ pub(in crate::download) struct VersionsView<'a> {
 }
 
 impl<'a> VersionsView<'a> {
-    fn borrowed(versions: &'a VersionsMap) -> Self {
+    pub(super) fn borrowed(versions: &'a VersionsMap) -> Self {
         Self { versions }
     }
 
@@ -28,22 +28,17 @@ impl<'a> VersionsView<'a> {
     }
 }
 
-/// Legacy in-memory preferences cannot relabel newly selected resources.
-pub(super) fn apply_raw_policy(versions: &VersionsMap, _policy: RawPolicy) -> VersionsView<'_> {
-    VersionsView::borrowed(versions)
-}
-
 fn url_seen(version: &AssetVersion, seen_urls: &[&str]) -> bool {
     seen_urls.iter().any(|seen| *seen == version.url.as_ref())
 }
 
 pub(super) fn select_primary<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if matches!(
-        config.live_photo_mode(),
+        config.live_photo_mode,
         LivePhotoMode::Skip | LivePhotoMode::VideoOnly
     ) && asset.is_live_photo()
     {
@@ -55,13 +50,13 @@ pub(super) fn select_primary<'a>(
 
 pub(super) fn select_edited_extra<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
     seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if asset.is_live_photo()
         && matches!(
-            config.live_photo_mode(),
+            config.live_photo_mode,
             LivePhotoMode::Skip | LivePhotoMode::VideoOnly
         )
     {
@@ -74,12 +69,12 @@ pub(super) fn select_edited_extra<'a>(
 
 pub(super) fn select_live_edited_extra<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
     seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if !matches!(
-        config.live_photo_mode(),
+        config.live_photo_mode,
         LivePhotoMode::Both | LivePhotoMode::VideoOnly
     ) || !asset.is_live_photo()
         || asset.item_type() != Some(AssetItemType::Image)
@@ -93,13 +88,13 @@ pub(super) fn select_live_edited_extra<'a>(
 
 pub(super) fn select_alternative_extra<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
     seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if asset.is_live_photo()
         && matches!(
-            config.live_photo_mode(),
+            config.live_photo_mode,
             LivePhotoMode::Skip | LivePhotoMode::VideoOnly
         )
     {
@@ -111,12 +106,12 @@ pub(super) fn select_alternative_extra<'a>(
 
 pub(super) fn select_mov_companion<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
     seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if !matches!(
-        config.live_photo_mode(),
+        config.live_photo_mode,
         LivePhotoMode::Both | LivePhotoMode::VideoOnly
     ) {
         return None;

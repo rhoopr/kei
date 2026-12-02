@@ -108,21 +108,12 @@ pub fn decide_save_password_action(source: &PasswordSource) -> SavePasswordActio
 }
 
 impl PasswordSource {
-    /// Evaluate the source, returning the password.
+    /// Evaluate the source using the input mode captured at process startup.
     ///
     /// Called once per auth attempt — the result is not cached between attempts.
     /// For [`Command`](Self::Command) and [`File`](Self::File) sources, this
     /// re-executes the command or re-reads the file each time, supporting
     /// password rotation and external secret managers.
-    #[allow(
-        dead_code,
-        reason = "kept as the default-input wrapper; CLI providers use the startup input snapshot"
-    )]
-    pub fn resolve(&self) -> anyhow::Result<Option<SecretString>> {
-        self.resolve_in_mode(crate::InputMode::detect())
-    }
-
-    /// Evaluate the source using the input mode captured at process startup.
     pub(crate) fn resolve_in_mode(
         &self,
         input_mode: crate::InputMode,
@@ -153,9 +144,8 @@ impl PasswordSource {
 /// direct password > password_command > password_file > credential store > interactive
 ///
 /// Direct password can come from `--password` or `ICLOUD_PASSWORD`. The command
-/// and file sources can come from CLI flags or their TOML counterparts; CLI
-/// wins per-field. `[auth] password` in TOML is rejected upstream in
-/// `Config::build()`.
+/// and file come from `config::password_sources`, which chooses at most one
+/// and refuses `[auth] password` in TOML.
 pub fn build_password_source(
     password: Option<&SecretString>,
     password_command: Option<&str>,
@@ -551,13 +541,17 @@ mod tests {
         assert!(msg.contains("--password-file"), "{msg}");
     }
 
-    // ── PasswordSource::resolve ─────────────────────────────────────
+    // ── PasswordSource::resolve_in_mode ─────────────────────────────────────
 
     #[test]
     fn password_source_direct_resolve() {
         let source = PasswordSource::Direct(Arc::new(SecretString::from("direct_pw")));
         assert_eq!(
-            source.resolve().unwrap().unwrap().expose_secret(),
+            source
+                .resolve_in_mode(crate::InputMode::NoInput)
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
             "direct_pw"
         );
     }
@@ -567,7 +561,14 @@ mod tests {
     #[test]
     fn password_source_command_resolve() {
         let source = PasswordSource::Command("echo cmd_pw".to_string());
-        assert_eq!(source.resolve().unwrap().unwrap().expose_secret(), "cmd_pw");
+        assert_eq!(
+            source
+                .resolve_in_mode(crate::InputMode::NoInput)
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
+            "cmd_pw"
+        );
     }
 
     #[test]
@@ -576,7 +577,11 @@ mod tests {
         let path = write_test_file(dir.path(), "pw_source.txt", "file_pw\n");
         let source = PasswordSource::File(path);
         assert_eq!(
-            source.resolve().unwrap().unwrap().expose_secret(),
+            source
+                .resolve_in_mode(crate::InputMode::NoInput)
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
             "file_pw"
         );
     }

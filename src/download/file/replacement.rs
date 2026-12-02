@@ -74,10 +74,9 @@ pub(in crate::download) enum FinalPublication {
     /// Preserve the global no-overwrite contract.
     #[default]
     NoReplace,
-    /// Replace one selected local copy after its byte and time policy was checked.
+    /// Replace one selected local copy only while it still holds these bytes.
     ReplaceLocal {
         fingerprint: ExistingFileFingerprint,
-        modified: Option<std::time::SystemTime>,
     },
 }
 
@@ -113,31 +112,17 @@ pub(in crate::download) async fn publish_file_if_unchanged(
     }
 }
 
-#[cfg(feature = "xmp")]
+/// Replace `final_path` with `part_path` only while it still holds exactly
+/// `fingerprint`.
 pub(super) async fn replace_file_if_unchanged(
     part_path: &Path,
     final_path: &Path,
-    expected: ExistingFileFingerprint,
-) -> anyhow::Result<()> {
-    let part_path = part_path.to_path_buf();
-    let final_path = final_path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        replace_file_if_unchanged_blocking(&part_path, &final_path, expected, None, None)
-    })
-    .await
-    .map_err(std::io::Error::other)?
-}
-
-pub(super) async fn replace_local_file_if_unchanged(
-    part_path: &Path,
-    final_path: &Path,
     fingerprint: ExistingFileFingerprint,
-    modified: Option<std::time::SystemTime>,
 ) -> anyhow::Result<()> {
     let part_path = part_path.to_path_buf();
     let final_path = final_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, None, modified)
+        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, None, None)
     })
     .await?
 }

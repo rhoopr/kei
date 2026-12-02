@@ -188,18 +188,15 @@ impl Shape {
                 .unwrap_or(crate::config::unfiled_default());
             Some(Selection::new(&albums, &smart_folders, &libraries, unfiled))
         })();
-        let naming = crate::config::resolve_path_derivation_fields(
-            crate::config::PathDerivationCliArgs::default(),
-            toml,
-        )
-        .ok()
-        .map(|fields| Naming {
-            live_photo_mode: fields.live_photo_mode,
-            live_photo_mov_filename_policy: fields.live_photo_mov_filename_policy,
-            edited_naming: fields.edited_naming,
-            file_match_policy: fields.file_match_policy,
-            keep_unicode_in_filenames: fields.keep_unicode_in_filenames,
-        });
+        let naming = crate::config::resolve_path_derivation_fields(toml)
+            .ok()
+            .map(|fields| Naming {
+                live_photo_mode: fields.live_photo_mode,
+                live_photo_mov_filename_policy: fields.live_photo_mov_filename_policy,
+                edited_naming: fields.edited_naming,
+                file_match_policy: fields.file_match_policy,
+                keep_unicode_in_filenames: fields.keep_unicode_in_filenames,
+            });
         Self {
             threads: Some(download.and_then(|d| d.threads).unwrap_or_else(|| {
                 crate::config::default_threads(
@@ -217,7 +214,7 @@ impl Shape {
                 .is_some_and(|n| n.script.is_some()),
             xmp_feature: cfg!(feature = "xmp"),
             selection,
-            media: crate::config::resolve_media_selection(filters, None, None)
+            media: crate::config::resolve_media_selection(filters)
                 .ok()
                 .map(crate::config::MediaSelection::to_kinds),
             naming,
@@ -366,11 +363,20 @@ mod tests {
 
     #[test]
     fn both_views_agree_on_every_setting_they_share() {
+        // Builds without XMP reject any sidecar list, so only list one when
+        // this build can write it.
+        let sidecar = if cfg!(feature = "xmp") {
+            "sidecar=[\"location\"]\n"
+        } else {
+            ""
+        };
         for input in [
-            "",
-            "[filters]\nalbums=[\"PRIVATE_A\",\"PRIVATE_B\",\"!PRIVATE_C\"]\nsmart_folders=[\"all-with-sensitive\",\"!PRIVATE_D\"]\nlibraries=[\"primary\",\"shared\",\"!PRIVATE_E\"]\nunfiled=false\nexclude=[\"videos\",\"live-photo-videos\"]\nskip_created_before=\"2020-01-01\"\n[photos]\nfile_match_policy=\"name-id7\"\nlive_photo_mov_filename_policy=\"original\"\nedited_as_primary=true\nkeep_unicode_in_filenames=true\n[metadata]\nembed=[\"capture-date\",\"rating\"]\nsidecar=[\"location\"]\n[watch]\ninterval=3600",
+            String::new(),
+            format!(
+                "[filters]\nalbums=[\"PRIVATE_A\",\"PRIVATE_B\",\"!PRIVATE_C\"]\nsmart_folders=[\"all-with-sensitive\",\"!PRIVATE_D\"]\nlibraries=[\"primary\",\"shared\",\"!PRIVATE_E\"]\nunfiled=false\nexclude=[\"videos\",\"live-photo-videos\"]\nskip_created_before=\"2020-01-01\"\n[photos]\nfile_match_policy=\"name-id7\"\nlive_photo_mov_filename_policy=\"original\"\nedited_as_primary=true\nkeep_unicode_in_filenames=true\n[metadata]\nembed=[\"capture-date\",\"rating\"]\n{sidecar}[watch]\ninterval=3600"
+            ),
         ] {
-            let (config, toml, _dir) = config(input);
+            let (config, toml, _dir) = config(&input);
             let run = Shape::from_config(&config).to_value();
             let file = Shape::from_file(Some(&toml), true).to_value();
             let (run, file) = (run.as_object().unwrap(), file.as_object().unwrap());

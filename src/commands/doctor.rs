@@ -289,61 +289,54 @@ pub(crate) async fn run_doctor(
 }
 
 async fn check_password_source(direct: bool, toml: Option<&config::TomlConfig>) -> DoctorCheck {
-    let auth = toml.and_then(|t| t.auth.as_ref());
+    let password_file = std::env::var("KEI_PASSWORD_FILE").ok();
+    let password_command = std::env::var("KEI_PASSWORD_COMMAND").ok();
+    // Commands take ICLOUD_PASSWORD only when no password file or command is
+    // set (`Command::inject_env_password`), so doctor does too.
+    let direct = direct && password_file.is_none() && password_command.is_none();
     let env = cli::PasswordArgs {
-        password_file: std::env::var("KEI_PASSWORD_FILE").ok(),
-        password_command: std::env::var("KEI_PASSWORD_COMMAND").ok(),
-        ..Default::default()
+        // Only whether a password was given matters here.
+        password: direct.then(String::new),
+        password_file,
+        password_command,
     };
-    let (status, message) = if auth.is_some_and(|a| a.password.is_some()) {
-        (
-            CheckStatus::Error,
-            "sync does not accept a plaintext password in the config",
-        )
-    } else if auth.is_some_and(|a| a.password_file.is_some() && a.password_command.is_some())
-        || (env.password_file.is_some() && env.password_command.is_some())
+    let (status, message) = match config::password_sources(&env, toml.and_then(|t| t.auth.as_ref()))
     {
-        (
-            CheckStatus::Error,
-            "conflicting password file and command; select one source",
-        )
-    } else if cfg!(windows) && config::resolve_password_command(&env, auth).is_some() {
-        (
-            CheckStatus::Error,
-            "password commands are not supported on Windows",
-        )
-    } else if direct {
-        (
+        Err(problem) => (CheckStatus::Error, problem.summary()),
+        Ok(_) if direct => (
             CheckStatus::Skipped,
             "direct password supplied; authentication not tested",
-        )
-    } else if config::resolve_password_command(&env, auth).is_some() {
-        (
+        ),
+        Ok(config::PasswordSources {
+            command: Some(_), ..
+        }) => (
             CheckStatus::Skipped,
             "password command configured; execution deferred",
-        )
-    } else if let Some(path) = config::resolve_password_file(&env, auth) {
-        let mut options = tokio::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        options.custom_flags(libc::O_NONBLOCK);
-        let metadata = async { options.open(path).await?.metadata().await }.await;
-        if metadata.is_ok_and(|m| m.is_file()) {
-            (
-                CheckStatus::Ok,
-                "password file accessible; contents not checked",
-            )
-        } else {
-            (
-                CheckStatus::Error,
-                "password file missing, unreadable, or not a regular file",
-            )
+        ),
+        Ok(config::PasswordSources {
+            file: Some(path), ..
+        }) => {
+            let mut options = tokio::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NONBLOCK);
+            let metadata = async { options.open(path).await?.metadata().await }.await;
+            if metadata.is_ok_and(|m| m.is_file()) {
+                (
+                    CheckStatus::Ok,
+                    "password file accessible; contents not checked",
+                )
+            } else {
+                (
+                    CheckStatus::Error,
+                    "password file missing, unreadable, or not a regular file",
+                )
+            }
         }
-    } else {
-        (
+        Ok(_) => (
             CheckStatus::Skipped,
             "credential store and interactive input not checked",
-        )
+        ),
     };
     DoctorCheck {
         name: "password_source",

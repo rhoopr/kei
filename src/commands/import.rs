@@ -26,6 +26,7 @@ pub(crate) async fn run_import_existing(
         args.recent.is_none(),
         "`--recent` is no longer supported: import-existing now checks the whole selected library in one listing."
     );
+    let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let shutdown_token = crate::shutdown::install_signal_handler(
         SystemdNotifier::new(false),
         crate::personality::Mode::Off,
@@ -53,12 +54,11 @@ pub(crate) async fn run_import_existing(
     )
     .await?;
     let password_provider = super::super::make_provider_from_auth(
-        &args.password,
         password,
+        &sources,
         &username,
         &cookie_directory,
         domain.as_str(),
-        toml,
         input_mode,
     );
     let auth_result = auth::authenticate_in_input_mode(
@@ -84,8 +84,9 @@ pub(crate) async fn run_import_existing(
     )
     .await?;
     let toml_filters = toml.and_then(|t| t.filters.as_ref());
+    let library_source = crate::selection::SelectorSource::for_libraries(&args.libraries);
     let selector = config::resolve_library_selector(args.libraries.clone(), toml_filters)?;
-    let libraries = resolve_libraries(&selector, &mut photos_service).await?;
+    let libraries = resolve_libraries(&selector, library_source, &mut photos_service).await?;
     let selection = build_import_selection(toml_filters, &selector)?;
 
     // A preview plans into a throwaway state file and transfers nothing.
@@ -318,9 +319,8 @@ fn build_import_path_config(
     config::validate_download_dir(&directory_path)?;
     let directory: std::sync::Arc<std::path::Path> = std::sync::Arc::from(directory_path.as_path());
 
-    let path_fields =
-        config::resolve_path_derivation_fields(config::PathDerivationCliArgs::default(), toml)?;
-    let media = config::resolve_media_selection(toml.and_then(|t| t.filters.as_ref()), None, None)?;
+    let path_fields = config::resolve_path_derivation_fields(toml)?;
+    let media = config::resolve_media_selection(toml.and_then(|t| t.filters.as_ref()))?;
 
     let config = PathDerivationConfig::from_path_fields(directory, path_fields, media);
     Ok(config)
@@ -392,7 +392,7 @@ mod build_config_tests {
     //! parse path that production uses.
     use super::build_import_path_config;
     use crate::config::{Config, GlobalArgs, TomlConfig};
-    use crate::types::{FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, RawPolicy};
+    use crate::types::{FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 
     fn toml_with_download(body: &str) -> TomlConfig {
         toml::from_str(&format!(
@@ -433,7 +433,6 @@ mod build_config_tests {
             cfg.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Original
         );
-        assert_eq!(cfg.raw_policy, RawPolicy::AsIs);
         assert!(cfg.keep_unicode_in_filenames);
         assert!(cfg.media.photos);
         assert!(!cfg.media.videos);
@@ -455,7 +454,6 @@ mod build_config_tests {
             cfg.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Suffix
         );
-        assert_eq!(cfg.raw_policy, RawPolicy::AsIs);
         assert!(!cfg.keep_unicode_in_filenames);
         assert_eq!(cfg.folder_structure, "%Y/%m/%d");
     }
@@ -515,7 +513,6 @@ mod build_config_tests {
             import_cfg.live_photo_mov_filename_policy,
             sync_cfg.photos.live_photo_mov_filename_policy
         );
-        assert_eq!(import_cfg.raw_policy, sync_cfg.photos.raw_policy);
         assert_eq!(
             import_cfg.file_match_policy,
             sync_cfg.photos.file_match_policy

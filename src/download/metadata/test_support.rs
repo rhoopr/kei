@@ -21,6 +21,12 @@ use std::path::PathBuf;
 #[cfg(feature = "xmp")]
 use xmp_toolkit::{OpenFileOptions, XmpFile, XmpMeta};
 
+/// The fingerprint a planner would approve for `path`: its current bytes.
+pub(super) fn current_fingerprint(path: &Path) -> crate::download::file::ExistingFileFingerprint {
+    let mut file = std::fs::File::open(path).expect("open media to approve its bytes");
+    super::prepared::fingerprint_open_file(&mut file, path).expect("fingerprint media")
+}
+
 #[cfg(all(test, feature = "xmp"))]
 pub(super) fn temp_path_for(path: &Path, temp_suffix: &str) -> PathBuf {
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();

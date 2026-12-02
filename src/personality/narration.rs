@@ -1,22 +1,19 @@
-//! Friendly narration lines printed above the active progress bar.
+//! Friendly narration lines printed to stderr.
 //!
 //! Tracing in friendly mode is filtered to WARN+, so successful sync events
 //! never reach the user via logging. This module fills that gap with
-//! short lines printed to stderr (the same stream the bar uses).
+//! short lines printed to stderr.
 //!
 //! Off mode is a strict no-op: nothing is written, no allocation, no lock
 //! contention.
 
-#[cfg(test)]
 use std::io::Write;
 
 use crate::personality::Mode;
 
 /// Write a single narration line to `w`, appending a newline. In off mode
 /// this is a no-op and `w` is not touched. Test-only surface that mirrors
-/// the off-vs-friendly gate used by `line_to_stderr`; production callers
-/// go through `line_to_stderr` (which routes through indicatif's
-/// `MultiProgress::println` to coexist with an active bar).
+/// the off-vs-friendly gate used by `line_to_stderr`.
 #[cfg(test)]
 fn line<W: Write>(w: &mut W, mode: Mode, text: &str) -> std::io::Result<()> {
     if !mode.is_friendly() {
@@ -25,22 +22,13 @@ fn line<W: Write>(w: &mut W, mode: Mode, text: &str) -> std::io::Result<()> {
     writeln!(w, "{text}")
 }
 
-/// Print a narration line above any active progress bar.
-///
-/// Routes through `MultiProgress::println` rather than `suspend(...) +
-/// eprintln!`: println is a single atomic draw that combines the new line
-/// with the bars, so indicatif's cursor tracking stays consistent. The
-/// suspend path has a window between clear and redraw where caller writes
-/// don't update indicatif's line count - on a bar whose last row reaches
-/// the terminal's right edge, the cursor wraps to a new line and the
-/// next redraw lands off-by-one, leaving a stale row above the bar.
-///
-/// Cheap when no bar is registered (indicatif's println short-circuits).
+/// Print a narration line to stderr in friendly mode.
 pub fn line_to_stderr(mode: Mode, text: &str) {
     if !mode.is_friendly() {
         return;
     }
-    crate::personality::active_bar::println_above_bars(text);
+    // A closed or failing stderr must not abort the sync.
+    let _ = writeln!(std::io::stderr().lock(), "{text}");
 }
 
 /// Post-auth narration: confirms the account that just authenticated.
@@ -73,27 +61,11 @@ pub fn stop_signal_to_stderr(mode: Mode) {
     );
 }
 
-/// Pre-sleep narration before a retry. The existing `tracing::warn!` in
-/// `retry_with_backoff` carries the structured fields (attempt, delay,
-/// error) for journals; this is the human-shaped reminder that the pause
-/// is intentional. Off mode is silent.
-pub fn retry_pause_to_stderr(mode: Mode, delay: std::time::Duration) {
-    line_to_stderr(mode, &render_retry_pause(delay));
-}
-
-/// Confirms a visible retry recovered so the prior warning or retry pause
-/// doesn't sit in scrollback as the last thing the user saw before downloads
+/// Confirms a visible retry recovered so the prior warning doesn't sit in
+/// scrollback as the last thing the user saw before downloads
 /// resumed. Off mode is silent.
 pub fn back_on_track_to_stderr(mode: Mode) {
     line_to_stderr(mode, BACK_ON_TRACK_LINE);
-}
-
-/// Final-attempt narration when retries are exhausted. Tells the user the
-/// failure is recorded and the next sync will pick the asset back up,
-/// rather than letting the surfaced error stand alone. Only fires after
-/// at least one `retry_pause_to_stderr`; one-shot failures are silent.
-pub fn giving_up_to_stderr(mode: Mode) {
-    line_to_stderr(mode, GIVING_UP_LINE);
 }
 
 /// Friendly framing for the 2FA prompt. Printed once before
@@ -105,22 +77,12 @@ pub fn two_fa_prompt_to_stderr(mode: Mode) {
 }
 
 const BACK_ON_TRACK_LINE: &str = "Back on track.";
-const GIVING_UP_LINE: &str = "Skipping this item; it will retry on the next sync.";
 const TWO_FA_PROMPT_LINE: &str =
     "Sent a code to your trusted devices. Approve the push and enter the 6-digit code below.";
-
-fn render_retry_pause(delay: std::time::Duration) -> String {
-    // Sub-second delays still surface as "1s" so the user has a concrete
-    // number rather than "0s" (which reads as "no pause" and undermines
-    // the friendly framing).
-    let secs = delay.as_secs().max(1);
-    format!("Retrying after iCloud error in {secs}s.")
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn capture(mode: Mode, f: impl FnOnce(&mut Vec<u8>, Mode)) -> String {
         let mut buf = Vec::new();
@@ -184,13 +146,9 @@ mod tests {
     }
 
     #[test]
-    fn retry_recovery_and_giving_up_lines_are_stable_text() {
+    fn retry_recovery_line_is_stable_text() {
         // Pin user-visible strings; reword behind a deliberate diff.
         assert_eq!(BACK_ON_TRACK_LINE, "Back on track.");
-        assert_eq!(
-            GIVING_UP_LINE,
-            "Skipping this item; it will retry on the next sync.",
-        );
     }
 
     #[test]
@@ -217,8 +175,7 @@ mod tests {
             (3, "✓ Listed 3 libraries\n"),
         ] {
             // Reproduce the body of libraries_resolved_to_stderr inline so
-            // the test exercises the wording table without depending on
-            // active_bar / indicatif state.
+            // the test exercises the wording table without writing to stderr.
             let text = match n {
                 0 => "No libraries available; nothing to sync.".to_string(),
                 1 => "✓ Listed 1 library".to_string(),
@@ -235,32 +192,6 @@ mod tests {
         assert_eq!(
             TWO_FA_PROMPT_LINE,
             "Sent a code to your trusted devices. Approve the push and enter the 6-digit code below.",
-        );
-    }
-
-    #[test]
-    fn render_retry_pause_with_seconds() {
-        assert_eq!(
-            render_retry_pause(Duration::from_secs(4)),
-            "Retrying after iCloud error in 4s.",
-        );
-        assert_eq!(
-            render_retry_pause(Duration::from_secs(60)),
-            "Retrying after iCloud error in 60s.",
-        );
-    }
-
-    #[test]
-    fn render_retry_pause_subsecond_floors_to_one_second() {
-        // Duration::from_millis(500).as_secs() == 0; render must promote to "1s"
-        // so the user gets a concrete number rather than "0s".
-        assert_eq!(
-            render_retry_pause(Duration::from_millis(500)),
-            "Retrying after iCloud error in 1s.",
-        );
-        assert_eq!(
-            render_retry_pause(Duration::from_secs(0)),
-            "Retrying after iCloud error in 1s.",
         );
     }
 }

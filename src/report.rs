@@ -132,12 +132,12 @@ const fn is_zero_usize(n: &usize) -> bool {
 /// no Apple ID: schema 7 dropped `username`.
 ///
 /// `live_photo_mode` and `file_match_policy` are serialized as the config
-/// file spells them. `resolution` and `live_resolution` are serialized as
-/// lowercased `{:?}` of the underlying enum (e.g. `VersionSize::Original` →
-/// `"original"`). Those spellings are part of the `sync_report.json` wire
-/// format: renaming a variant will silently change the emitted JSON. When a
-/// rename is needed, either keep the old string here explicitly or bump the
-/// report schema version.
+/// file spells them. `resolution`, `live_resolution`, `edited`,
+/// `alternative`, `raw_policy` and `force_resolution` describe rendition
+/// choices kei no longer offers; they always hold the fixed values
+/// [`RunOptions::from_config`] sets, kept so the report schema does not
+/// change. `skip_videos` and `skip_photos` repeat
+/// what `media` says.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunOptions {
     pub download_dir: PathBuf,
@@ -183,24 +183,20 @@ impl RunOptions {
         Self {
             download_dir: config.download.directory.clone(),
             folder_structure: config.download.folder_structure.clone(),
-            resolution: format!("{:?}", config.photos.resolution).to_lowercase(),
+            resolution: "original".to_string(),
             live_photo_mode: config.photos.live_photo_mode,
-            live_resolution: format!("{:?}", config.photos.live_resolution).to_lowercase(),
-            edited: config.photos.edited,
+            live_resolution: "original".to_string(),
+            edited: true,
             edited_naming: config.photos.edited_naming,
-            alternative: config.photos.alternative,
-            raw_policy: match config.photos.raw_policy {
-                crate::types::RawPolicy::AsIs => "as-is".to_string(),
-                crate::types::RawPolicy::PreferRaw => "prefer-raw".to_string(),
-                crate::types::RawPolicy::PreferJpeg => "prefer-jpeg".to_string(),
-            },
+            alternative: true,
+            raw_policy: "as-is".to_string(),
             file_match_policy: config.photos.file_match_policy,
-            force_resolution: config.photos.force_resolution,
+            force_resolution: true,
             albums: config.filters.selection.albums.to_raw(),
             library: config.filters.selection.libraries.to_raw().join(","),
             media: config.filters.media.to_kinds(),
-            skip_videos: config.filters.skip_videos,
-            skip_photos: config.filters.skip_photos,
+            skip_videos: config.filters.media.skip_videos(),
+            skip_photos: config.filters.media.skip_photos(),
             set_exif_datetime: switches.set_exif_datetime,
             set_exif_orientation: switches.set_exif_orientation,
             set_exif_rating: switches.set_exif_rating,
@@ -435,19 +431,16 @@ mod tests {
             domain: None,
             data_dir: None,
         };
-        let sync = crate::cli::SyncArgs {
-            config_overrides: crate::config::SyncConfigOverrides {
-                download_dir: Some(download_dir.path().display().to_string()),
-                threads: Some(6),
-                ..Default::default()
-            },
-            ..crate::cli::SyncArgs::default()
-        };
+        let toml: crate::config::TomlConfig = toml::from_str(&format!(
+            "[download]\ndirectory = '{}'\nthreads = 6\n",
+            download_dir.path().display()
+        ))
+        .expect("parse download config");
         let config = crate::config::Config::build(
             &globals,
             &crate::cli::PasswordArgs::default(),
-            sync,
-            None,
+            crate::cli::SyncArgs::default(),
+            Some(&toml),
         )
         .expect("build config");
 
@@ -486,20 +479,15 @@ mod tests {
             domain: None,
             data_dir: None,
         };
-        let sync = crate::cli::SyncArgs {
-            config_overrides: crate::config::SyncConfigOverrides {
-                download_dir: Some(download_dir.path().display().to_string()),
-                ..Default::default()
-            },
-            ..crate::cli::SyncArgs::default()
-        };
-        let toml: crate::config::TomlConfig =
-            toml::from_str("[filters]\nexclude = ['live-photo-stills', 'live-photo-videos']\n")
-                .expect("parse media config");
+        let toml: crate::config::TomlConfig = toml::from_str(&format!(
+            "[download]\ndirectory = '{}'\n\n[filters]\nexclude = ['live-photo-stills', 'live-photo-videos']\n",
+            download_dir.path().display()
+        ))
+        .expect("parse media config");
         let config = crate::config::Config::build(
             &globals,
             &crate::cli::PasswordArgs::default(),
-            sync,
+            crate::cli::SyncArgs::default(),
             Some(&toml),
         )
         .expect("build config");

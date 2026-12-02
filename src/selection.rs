@@ -74,8 +74,8 @@ pub enum SmartFolderSelector {
 /// Library selection. Different shape from the other two because the
 /// `primary` and `shared` sentinels carve out disjoint subsets.
 ///
-/// Default: `primary = true`, everything else empty (today's `--library
-/// PrimarySync` behaviour).
+/// Default: `primary = true`, everything else empty (the same as
+/// `libraries = ["primary"]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibrarySelector {
     /// Sentinel `primary`: include the PrimarySync zone.
@@ -142,8 +142,8 @@ pub struct Selection {
     pub smart_folders: SmartFolderSelector,
     pub libraries: LibrarySelector,
     /// Run the unfiled (no-album) pass. Default `true` — orthogonal to
-    /// `albums`, so `--album Vacation` still produces an unfiled pass unless
-    /// `--unfiled false` is also passed.
+    /// `albums`, so `albums = ["Vacation"]` still produces an unfiled pass
+    /// unless `unfiled = false` is also set.
     pub unfiled: bool,
 }
 
@@ -160,6 +160,48 @@ impl Default for Selection {
 
 // ── Parsing ─────────────────────────────────────────────────────────────────
 
+/// Where a selector's raw values came from. Parse and match errors name it,
+/// so a value from the config file is reported under its key and a value
+/// from `kei import-existing --library` under the flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectorSource {
+    /// `[filters].albums`.
+    Albums,
+    /// `[filters].smart_folders`.
+    SmartFolders,
+    /// `[filters].libraries`.
+    Libraries,
+    /// `kei import-existing --library`.
+    LibraryFlag,
+}
+
+impl SelectorSource {
+    /// The source of a library selection. Command-line values replace the
+    /// config file's list when any are given (see `resolve_vec`).
+    pub(crate) fn for_libraries(cli_libraries: &[String]) -> Self {
+        if cli_libraries.is_empty() {
+            Self::Libraries
+        } else {
+            Self::LibraryFlag
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Albums => "[filters].albums",
+            Self::SmartFolders => "[filters].smart_folders",
+            Self::Libraries => "[filters].libraries",
+            Self::LibraryFlag => "--library",
+        }
+    }
+}
+
+impl std::fmt::Display for SelectorSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SelectorToken<'a> {
     name: &'a str,
@@ -169,11 +211,11 @@ struct SelectorToken<'a> {
 
 /// Parse a raw selector entry. A leading `=` escapes sentinel grammar so
 /// names like `all`, `none`, or `!Drafts` can be selected literally.
-fn selector_token<'a>(raw: &'a str, flag: &str) -> anyhow::Result<SelectorToken<'a>> {
+fn selector_token(raw: &str, source: SelectorSource) -> anyhow::Result<SelectorToken<'_>> {
     if let Some(literal) = raw.strip_prefix('=') {
         anyhow::ensure!(
             !literal.is_empty(),
-            "`--{flag}` literal value cannot be empty."
+            "{source} has a literal value (`=`) with no name after it."
         );
         return Ok(SelectorToken {
             name: literal,
@@ -183,10 +225,13 @@ fn selector_token<'a>(raw: &'a str, flag: &str) -> anyhow::Result<SelectorToken<
     }
 
     let (name, exclude) = raw.strip_prefix('!').map_or((raw, false), |r| (r, true));
-    anyhow::ensure!(!name.is_empty(), "`--{flag}` needs a value.");
+    anyhow::ensure!(
+        !name.is_empty(),
+        "{source} has an exclusion (`!`) with no name after it."
+    );
     anyhow::ensure!(
         !name.starts_with('='),
-        "`!=value` is not valid for `--{flag}`. Use `=value` for a literal value or `!value` for an exclusion."
+        "`!=value` is not valid in {source}. Use `=value` for a literal value or `!value` for an exclusion."
     );
     Ok(SelectorToken {
         name,
@@ -214,22 +259,23 @@ fn escape_if_needed(name: &str, sentinels: &[&str]) -> String {
 fn insert_unique(
     set: &mut BTreeSet<String>,
     value: String,
-    flag: &str,
+    source: SelectorSource,
     display_name: impl FnOnce() -> String,
 ) -> anyhow::Result<()> {
     if !set.insert(value) {
-        anyhow::bail!("`--{flag} {}` was provided more than once.", display_name());
+        anyhow::bail!("`{}` appears more than once in {source}.", display_name());
     }
     Ok(())
 }
 
-/// Parse `--album` raw values into an [`AlbumSelector`]. `default_to_all` is
-/// true when the user passed no `--album` flag at all (so the bare `!Foo`
-/// exclusion case still resolves to "all minus Foo").
+/// Parse `[filters].albums` raw values into an [`AlbumSelector`].
+/// `default_to_all` picks the result for an empty list: every album, or none.
+/// A list of only `!Foo` exclusions always resolves to "all minus Foo".
 pub(crate) fn parse_album_selector(
     raw: &[String],
     default_to_all: bool,
 ) -> anyhow::Result<AlbumSelector> {
+    const SOURCE: SelectorSource = SelectorSource::Albums;
     if raw.is_empty() {
         return Ok(if default_to_all {
             AlbumSelector::default()
@@ -245,45 +291,43 @@ pub(crate) fn parse_album_selector(
 
     for entry in raw {
         let trimmed = entry.trim();
-        anyhow::ensure!(!trimmed.is_empty(), "`--album` needs a value.");
-        let token = selector_token(trimmed, "album")?;
+        anyhow::ensure!(!trimmed.is_empty(), "{SOURCE} has an empty value.");
+        let token = selector_token(trimmed, SOURCE)?;
         let name = token.name;
         if name.eq_ignore_ascii_case("all") && !token.escaped {
             anyhow::ensure!(
                 !token.exclude,
-                "`--album !all` is not valid. Use `--album none` instead."
+                "`!all` is not valid in {SOURCE}. Use `none` instead."
             );
             has_all = true;
         } else if name.eq_ignore_ascii_case("none") && !token.escaped {
             anyhow::ensure!(
                 !token.exclude,
-                "`--album !none` is not valid. Omit that value instead."
+                "`!none` is not valid in {SOURCE}. Remove that value instead."
             );
             has_none = true;
         } else if token.exclude {
-            insert_unique(&mut excluded, name.to_string(), "album", || {
+            insert_unique(&mut excluded, name.to_string(), SOURCE, || {
                 format!("!{name}")
             })?;
         } else {
-            insert_unique(&mut included, name.to_string(), "album", || {
-                name.to_string()
-            })?;
+            insert_unique(&mut included, name.to_string(), SOURCE, || name.to_string())?;
         }
     }
 
-    contradiction_check("album", &included, &excluded)?;
+    contradiction_check(SOURCE, &included, &excluded)?;
 
     if has_none {
         anyhow::ensure!(
             !has_all && included.is_empty() && excluded.is_empty(),
-            "`--album none` cannot be combined with other `--album` values."
+            "`none` in {SOURCE} cannot be combined with other values."
         );
         return Ok(AlbumSelector::None);
     }
     if has_all {
         anyhow::ensure!(
             included.is_empty(),
-            "`--album all` cannot be combined with album names. Use `--album !name` to exclude one."
+            "`all` in {SOURCE} cannot be combined with album names. Use `!name` to exclude one."
         );
         return Ok(AlbumSelector::All { excluded });
     }
@@ -294,9 +338,10 @@ pub(crate) fn parse_album_selector(
     Ok(AlbumSelector::All { excluded })
 }
 
-/// Parse `--smart-folder` raw values. Default is `None` — smart folders are
-/// off unless the user opts in.
+/// Parse `[filters].smart_folders` raw values. Default is `None` — smart
+/// folders are off unless the user opts in.
 pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<SmartFolderSelector> {
+    const SOURCE: SelectorSource = SelectorSource::SmartFolders;
     if raw.is_empty() {
         return Ok(SmartFolderSelector::None);
     }
@@ -309,49 +354,47 @@ pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<Smar
 
     for entry in raw {
         let trimmed = entry.trim();
-        anyhow::ensure!(!trimmed.is_empty(), "`--smart-folder` needs a value.");
-        let token = selector_token(trimmed, "smart-folder")?;
+        anyhow::ensure!(!trimmed.is_empty(), "{SOURCE} has an empty value.");
+        let token = selector_token(trimmed, SOURCE)?;
         let name = token.name;
         if name.eq_ignore_ascii_case("all") && !token.escaped {
-            anyhow::ensure!(!token.exclude, "`--smart-folder !all` is not valid.");
+            anyhow::ensure!(!token.exclude, "`!all` is not valid in {SOURCE}.");
             has_all = true;
         } else if name.eq_ignore_ascii_case("all-with-sensitive") && !token.escaped {
             anyhow::ensure!(
                 !token.exclude,
-                "`--smart-folder !all-with-sensitive` is not valid."
+                "`!all-with-sensitive` is not valid in {SOURCE}."
             );
             has_all_sensitive = true;
         } else if name.eq_ignore_ascii_case("none") && !token.escaped {
-            anyhow::ensure!(!token.exclude, "`--smart-folder !none` is not valid.");
+            anyhow::ensure!(!token.exclude, "`!none` is not valid in {SOURCE}.");
             has_none = true;
         } else if token.exclude {
-            insert_unique(&mut excluded, name.to_string(), "smart-folder", || {
+            insert_unique(&mut excluded, name.to_string(), SOURCE, || {
                 format!("!{name}")
             })?;
         } else {
-            insert_unique(&mut included, name.to_string(), "smart-folder", || {
-                name.to_string()
-            })?;
+            insert_unique(&mut included, name.to_string(), SOURCE, || name.to_string())?;
         }
     }
 
-    contradiction_check("smart-folder", &included, &excluded)?;
+    contradiction_check(SOURCE, &included, &excluded)?;
 
     if has_none {
         anyhow::ensure!(
             !has_all && !has_all_sensitive && included.is_empty() && excluded.is_empty(),
-            "`--smart-folder none` cannot be combined with other `--smart-folder` values."
+            "`none` in {SOURCE} cannot be combined with other values."
         );
         return Ok(SmartFolderSelector::None);
     }
     if has_all || has_all_sensitive {
         anyhow::ensure!(
             !(has_all && has_all_sensitive),
-            "`--smart-folder all` and `--smart-folder all-with-sensitive` cannot be used together."
+            "`all` and `all-with-sensitive` in {SOURCE} cannot be used together."
         );
         anyhow::ensure!(
             included.is_empty(),
-            "`--smart-folder all` cannot be combined with smart folder names. Use `--smart-folder !name` to exclude one."
+            "`all` in {SOURCE} cannot be combined with smart folder names. Use `!name` to exclude one."
         );
         return Ok(SmartFolderSelector::All {
             include_sensitive: has_all_sensitive,
@@ -369,14 +412,18 @@ pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<Smar
     })
 }
 
-/// Parse `--library` raw values into a [`LibrarySelector`].
+/// Parse `[filters].libraries` or `kei import-existing --library` raw values
+/// into a [`LibrarySelector`]. `source` says which, for error messages.
 ///
 /// Default (empty input) = `primary = true` only. Accepted: bare sentinels
 /// (`primary`, `shared`, `all`, `none`) and zone names (`PrimarySync`,
 /// `SharedSync-A1B2C3D4` truncated, or the full UUID form), each with an
 /// optional `!` prefix for exclusions. `shared:Owner`-style friendly forms
 /// bail at parse time.
-pub(crate) fn parse_library_selector(raw: &[String]) -> anyhow::Result<LibrarySelector> {
+pub(crate) fn parse_library_selector(
+    raw: &[String],
+    source: SelectorSource,
+) -> anyhow::Result<LibrarySelector> {
     if raw.is_empty() {
         return Ok(LibrarySelector::default());
     }
@@ -392,8 +439,8 @@ pub(crate) fn parse_library_selector(raw: &[String]) -> anyhow::Result<LibrarySe
 
     for entry in raw {
         let trimmed = entry.trim();
-        anyhow::ensure!(!trimmed.is_empty(), "`--library` needs a value.");
-        let token = selector_token(trimmed, "library")?;
+        anyhow::ensure!(!trimmed.is_empty(), "{source} has an empty value.");
+        let token = selector_token(trimmed, source)?;
         let name = token.name;
         // CloudKit zone names use `-`, never `:`. The `:` forms are an old
         // friendly-alias surface ("shared:Owner Name") that kei does not
@@ -401,19 +448,19 @@ pub(crate) fn parse_library_selector(raw: &[String]) -> anyhow::Result<LibrarySe
         // users don't get a "not found" surprise after a network round-trip.
         if name.contains(':') {
             anyhow::bail!(
-                "`--library` accepts `primary`, `shared`, `all`, or zone names like `PrimarySync` and `SharedSync-XYZ`. \
+                "{source} accepts `primary`, `shared`, `all`, or zone names like `PrimarySync` and `SharedSync-XYZ`. \
                  `{name}` is not supported. Run `kei list libraries` to see the available zone names."
             );
         }
         if name.eq_ignore_ascii_case("all") && !token.escaped {
-            anyhow::ensure!(!token.exclude, "`--library !all` is not valid.");
+            anyhow::ensure!(!token.exclude, "`!all` is not valid in {source}.");
             has_all = true;
         } else if name.eq_ignore_ascii_case("none") && !token.escaped {
-            anyhow::ensure!(!token.exclude, "`--library !none` is not valid.");
+            anyhow::ensure!(!token.exclude, "`!none` is not valid in {source}.");
             has_none = true;
         } else if name.eq_ignore_ascii_case("primary") && !token.escaped {
             if token.exclude {
-                insert_unique(&mut sel.excluded, "primary".to_string(), "library", || {
+                insert_unique(&mut sel.excluded, "primary".to_string(), source, || {
                     "!primary".to_string()
                 })?;
             } else {
@@ -421,18 +468,18 @@ pub(crate) fn parse_library_selector(raw: &[String]) -> anyhow::Result<LibrarySe
             }
         } else if name.eq_ignore_ascii_case("shared") && !token.escaped {
             if token.exclude {
-                insert_unique(&mut sel.excluded, "shared".to_string(), "library", || {
+                insert_unique(&mut sel.excluded, "shared".to_string(), source, || {
                     "!shared".to_string()
                 })?;
             } else {
                 sel.shared_all = true;
             }
         } else if token.exclude {
-            insert_unique(&mut sel.excluded, name.to_string(), "library", || {
+            insert_unique(&mut sel.excluded, name.to_string(), source, || {
                 format!("!{name}")
             })?;
         } else {
-            insert_unique(&mut sel.named, name.to_string(), "library", || {
+            insert_unique(&mut sel.named, name.to_string(), source, || {
                 name.to_string()
             })?;
         }
@@ -440,7 +487,7 @@ pub(crate) fn parse_library_selector(raw: &[String]) -> anyhow::Result<LibrarySe
 
     if has_none {
         anyhow::bail!(
-            "`--library none` is not allowed because kei needs at least one iCloud library to sync."
+            "`none` in {source} is not allowed because kei needs at least one iCloud library to sync."
         );
     }
     if has_all {
@@ -455,11 +502,11 @@ pub(crate) fn parse_library_selector(raw: &[String]) -> anyhow::Result<LibrarySe
         sel.primary = true;
     }
 
-    contradiction_check("library", &sel.named, &sel.excluded)?;
+    contradiction_check(source, &sel.named, &sel.excluded)?;
 
     if sel.is_empty() {
         anyhow::bail!(
-            "`--library` did not select any libraries. Choose `primary`, `shared`, or a zone name."
+            "{source} did not select any libraries. Choose `primary`, `shared`, or a zone name."
         );
     }
     Ok(sel)
@@ -469,12 +516,12 @@ pub(crate) fn parse_library_selector(raw: &[String]) -> anyhow::Result<LibrarySe
 /// Spec: "Mixing positive and exclusion of the same name in any order: bail
 /// at parse time."
 fn contradiction_check(
-    category: &str,
+    source: SelectorSource,
     included: &BTreeSet<String>,
     excluded: &BTreeSet<String>,
 ) -> anyhow::Result<()> {
     if let Some(name) = included.intersection(excluded).next() {
-        anyhow::bail!("`--{category}` includes and excludes `{name}`. Pick one.");
+        anyhow::bail!("{source} both includes and excludes `{name}`. Pick one.");
     }
     Ok(())
 }
@@ -491,7 +538,7 @@ pub(crate) fn build_selection(
     Ok(Selection {
         albums: parse_album_selector(raw_albums, true)?,
         smart_folders: parse_smart_folder_selector(raw_smart_folders)?,
-        libraries: parse_library_selector(raw_libraries)?,
+        libraries: parse_library_selector(raw_libraries, SelectorSource::Libraries)?,
         unfiled: unfiled_explicit.unwrap_or(true),
     })
 }
@@ -692,13 +739,19 @@ mod tests {
     #[test]
     fn album_all_plus_named_bails() {
         let err = parse_album_selector(&s(&["all", "Vacation"]), false).unwrap_err();
-        assert!(err.to_string().contains("`--album all`"));
+        assert_eq!(
+            err.to_string(),
+            "`all` in [filters].albums cannot be combined with album names. Use `!name` to exclude one."
+        );
     }
 
     #[test]
     fn album_none_plus_other_bails() {
         let err = parse_album_selector(&s(&["none", "Vacation"]), false).unwrap_err();
-        assert!(err.to_string().contains("`--album none`"));
+        assert_eq!(
+            err.to_string(),
+            "`none` in [filters].albums cannot be combined with other values."
+        );
     }
 
     #[test]
@@ -710,13 +763,16 @@ mod tests {
     #[test]
     fn album_empty_string_bails() {
         let err = parse_album_selector(&s(&[""]), false).unwrap_err();
-        assert!(err.to_string().contains("needs a value"));
+        assert_eq!(err.to_string(), "[filters].albums has an empty value.");
     }
 
     #[test]
     fn album_bang_sentinel_bails() {
         let err = parse_album_selector(&s(&["!all"]), false).unwrap_err();
-        assert!(err.to_string().contains("`--album !all`"));
+        assert_eq!(
+            err.to_string(),
+            "`!all` is not valid in [filters].albums. Use `none` instead."
+        );
     }
 
     #[test]
@@ -735,7 +791,8 @@ mod tests {
     }
 
     /// CG-8 (2026-05-03 test review): cross-category sentinel collision.
-    /// `primary` and `shared` are sentinels in `--library`, not `--album`.
+    /// `primary` and `shared` are sentinels in `[filters].libraries`, not
+    /// `[filters].albums`.
     /// A user with an iCloud album literally named `Primary` (or `primary`,
     /// or `shared`) must have it parsed as a literal album, not silently
     /// hijacked into a library sentinel. Similarly, `all-with-sensitive`
@@ -861,7 +918,10 @@ mod tests {
     #[test]
     fn smart_folder_none_plus_other_bails() {
         let err = parse_smart_folder_selector(&s(&["none", "Favorites"])).unwrap_err();
-        assert!(err.to_string().contains("`--smart-folder none`"));
+        assert_eq!(
+            err.to_string(),
+            "`none` in [filters].smart_folders cannot be combined with other values."
+        );
     }
 
     #[test]
@@ -896,41 +956,43 @@ mod tests {
 
     #[test]
     fn library_empty_input_is_primary() {
-        let r = parse_library_selector(&[]).unwrap();
+        let r = parse_library_selector(&[], SelectorSource::Libraries).unwrap();
         assert_eq!(r, LibrarySelector::default());
     }
 
     #[test]
     fn library_primary_sentinel() {
-        let r = parse_library_selector(&s(&["primary"])).unwrap();
+        let r = parse_library_selector(&s(&["primary"]), SelectorSource::Libraries).unwrap();
         assert!(r.primary);
         assert!(!r.shared_all);
     }
 
     #[test]
     fn library_shared_sentinel() {
-        let r = parse_library_selector(&s(&["shared"])).unwrap();
+        let r = parse_library_selector(&s(&["shared"]), SelectorSource::Libraries).unwrap();
         assert!(!r.primary);
         assert!(r.shared_all);
     }
 
     #[test]
     fn library_all_sentinel() {
-        let r = parse_library_selector(&s(&["all"])).unwrap();
+        let r = parse_library_selector(&s(&["all"]), SelectorSource::Libraries).unwrap();
         assert!(r.primary);
         assert!(r.shared_all);
     }
 
     #[test]
     fn library_primary_plus_shared() {
-        let r = parse_library_selector(&s(&["primary", "shared"])).unwrap();
+        let r =
+            parse_library_selector(&s(&["primary", "shared"]), SelectorSource::Libraries).unwrap();
         assert!(r.primary);
         assert!(r.shared_all);
     }
 
     #[test]
     fn library_named_zones() {
-        let r = parse_library_selector(&s(&["SharedSync-A1B2C3D4"])).unwrap();
+        let r = parse_library_selector(&s(&["SharedSync-A1B2C3D4"]), SelectorSource::Libraries)
+            .unwrap();
         assert!(!r.primary);
         assert_eq!(r.named, set(&["SharedSync-A1B2C3D4"]));
     }
@@ -943,7 +1005,7 @@ mod tests {
             ("=all", "all"),
             ("=none", "none"),
         ] {
-            let r = parse_library_selector(&s(&[raw])).unwrap();
+            let r = parse_library_selector(&s(&[raw]), SelectorSource::Libraries).unwrap();
             assert_eq!(
                 r.named,
                 set(&[expected]),
@@ -956,7 +1018,8 @@ mod tests {
 
     #[test]
     fn bang_equals_escape_form_is_rejected() {
-        let err = parse_library_selector(&s(&["!=primary"])).unwrap_err();
+        let err =
+            parse_library_selector(&s(&["!=primary"]), SelectorSource::Libraries).unwrap_err();
         assert!(err.to_string().contains("not valid"));
     }
 
@@ -965,7 +1028,8 @@ mod tests {
         // Friendly forms ("shared:Owner Name", "primary:something") aren't
         // supported. Bailing at parse beats a "not found" surprise after a
         // CloudKit round-trip.
-        let err = parse_library_selector(&s(&["shared:Owner Name"])).unwrap_err();
+        let err = parse_library_selector(&s(&["shared:Owner Name"]), SelectorSource::Libraries)
+            .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("not supported"), "msg: {msg}");
         assert!(msg.contains("shared:Owner Name"), "msg: {msg}");
@@ -974,29 +1038,148 @@ mod tests {
     #[test]
     fn library_friendly_alias_bails_inside_exclusion() {
         // Same rule applies to `!shared:Owner` exclusions.
-        let err = parse_library_selector(&s(&["!shared:Owner"])).unwrap_err();
+        let err =
+            parse_library_selector(&s(&["!shared:Owner"]), SelectorSource::Libraries).unwrap_err();
         assert!(err.to_string().contains("not supported"));
     }
 
     #[test]
     fn library_none_bails() {
-        let err = parse_library_selector(&s(&["none"])).unwrap_err();
-        assert!(err.to_string().contains("`--library none`"));
+        let err = parse_library_selector(&s(&["none"]), SelectorSource::Libraries).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "`none` in [filters].libraries is not allowed because kei needs at least one iCloud library to sync."
+        );
     }
 
     #[test]
     fn library_only_exclusion_implies_primary() {
-        // `--library !shared` resolves to primary minus shared (which has no
+        // `libraries = ["!shared"]` resolves to primary minus shared (which has no
         // effect since primary doesn't include shared) — still a valid setup.
-        let r = parse_library_selector(&s(&["!Foo"])).unwrap();
+        let r = parse_library_selector(&s(&["!Foo"]), SelectorSource::Libraries).unwrap();
         assert!(r.primary);
         assert_eq!(r.excluded, set(&["Foo"]));
     }
 
     #[test]
     fn library_excluded_named_collision_bails() {
-        let err = parse_library_selector(&s(&["Foo", "!Foo"])).unwrap_err();
+        let err =
+            parse_library_selector(&s(&["Foo", "!Foo"]), SelectorSource::Libraries).unwrap_err();
         assert!(err.to_string().contains("Foo"));
+    }
+
+    /// Config-file values only reach the parsers from `[filters]`, so every
+    /// album and smart-folder error names that key, never a sync flag.
+    #[test]
+    fn album_and_smart_folder_errors_name_the_config_key() {
+        let album_inputs: &[&[&str]] = &[
+            &[""],
+            &["!"],
+            &["="],
+            &["!=Foo"],
+            &["!all"],
+            &["!none"],
+            &["Foo", "Foo"],
+            &["Foo", "!Foo"],
+            &["none", "Foo"],
+            &["all", "Foo"],
+        ];
+        for raw in album_inputs {
+            let msg = parse_album_selector(&s(raw), false)
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("[filters].albums"), "{raw:?}: {msg}");
+            assert!(!msg.contains("--"), "{raw:?}: {msg}");
+        }
+
+        let smart_folder_inputs: &[&[&str]] = &[
+            &[""],
+            &["!"],
+            &["="],
+            &["!=Foo"],
+            &["!all"],
+            &["!all-with-sensitive"],
+            &["!none"],
+            &["Foo", "Foo"],
+            &["Foo", "!Foo"],
+            &["none", "Foo"],
+            &["all", "all-with-sensitive"],
+            &["all", "Foo"],
+        ];
+        for raw in smart_folder_inputs {
+            let msg = parse_smart_folder_selector(&s(raw))
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("[filters].smart_folders"), "{raw:?}: {msg}");
+            assert!(!msg.contains("--"), "{raw:?}: {msg}");
+        }
+    }
+
+    #[test]
+    fn selector_duplicate_and_contradiction_messages() {
+        let err = parse_album_selector(&s(&["Vacation", "Vacation"]), false).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "`Vacation` appears more than once in [filters].albums."
+        );
+        let err = parse_smart_folder_selector(&s(&["!Hidden", "!Hidden"])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "`!Hidden` appears more than once in [filters].smart_folders."
+        );
+        let err = parse_album_selector(&s(&["Vacation", "!Vacation"]), false).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "[filters].albums both includes and excludes `Vacation`. Pick one."
+        );
+    }
+
+    /// `parse_library_selector` serves `[filters].libraries` and
+    /// `kei import-existing --library`; each error names the one it got.
+    #[test]
+    fn library_errors_name_their_source() {
+        let inputs: &[&[&str]] = &[
+            &[""],
+            &["!"],
+            &["="],
+            &["!=primary"],
+            &["shared:Owner"],
+            &["!all"],
+            &["!none"],
+            &["none"],
+            &["Foo", "Foo"],
+            &["Foo", "!Foo"],
+        ];
+        for raw in inputs {
+            let msg = parse_library_selector(&s(raw), SelectorSource::Libraries)
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("[filters].libraries"), "{raw:?}: {msg}");
+            assert!(!msg.contains("--"), "{raw:?}: {msg}");
+
+            let msg = parse_library_selector(&s(raw), SelectorSource::LibraryFlag)
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("--library"), "{raw:?}: {msg}");
+            assert!(!msg.contains("[filters]"), "{raw:?}: {msg}");
+        }
+        let err = parse_library_selector(&s(&["none"]), SelectorSource::LibraryFlag).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "`none` in --library is not allowed because kei needs at least one iCloud library to sync."
+        );
+    }
+
+    #[test]
+    fn library_source_follows_command_line_precedence() {
+        assert_eq!(
+            SelectorSource::for_libraries(&[]),
+            SelectorSource::Libraries
+        );
+        assert_eq!(
+            SelectorSource::for_libraries(&s(&["shared"])),
+            SelectorSource::LibraryFlag
+        );
     }
 
     // ── Selection ─────────────────────────────────────────────────────
@@ -1167,7 +1350,7 @@ mod tests {
             excluded: set(&["Foo"]),
         };
         let raw = original.to_raw();
-        let parsed = parse_library_selector(&raw).unwrap();
+        let parsed = parse_library_selector(&raw, SelectorSource::Libraries).unwrap();
         assert_eq!(parsed, original);
         assert!(raw.iter().any(|r| r == "!Foo"));
     }
@@ -1185,7 +1368,7 @@ mod tests {
             excluded: set(&["Foo"]),
         };
         let raw = original.to_raw();
-        let parsed = parse_library_selector(&raw).unwrap();
+        let parsed = parse_library_selector(&raw, SelectorSource::Libraries).unwrap();
         assert_eq!(parsed, original);
         // Pin the wire shape so the `["all", "!Foo"]` collapsing branch
         // can't silently drop the `all` sentinel or reorder.
@@ -1201,7 +1384,7 @@ mod tests {
             excluded: BTreeSet::new(),
         };
         let raw = original.to_raw();
-        let parsed = parse_library_selector(&raw).unwrap();
+        let parsed = parse_library_selector(&raw, SelectorSource::Libraries).unwrap();
         assert_eq!(parsed, original);
         assert!(raw.iter().any(|r| r == "=primary"), "raw: {raw:?}");
         assert!(raw.iter().any(|r| r == "=shared"), "raw: {raw:?}");
@@ -1273,14 +1456,14 @@ mod tests {
     #[test]
     fn parse_library_selector_rejects_unicode_whitespace_only_entry() {
         // U+00A0 (NBSP) — a single-codepoint non-ASCII whitespace entry.
-        let r = parse_library_selector(&s(&["\u{00A0}"]));
+        let r = parse_library_selector(&s(&["\u{00A0}"]), SelectorSource::Libraries);
         assert!(
             r.is_err(),
             "single-NBSP entry must bail at parse time, got: {r:?}"
         );
         let msg = r.unwrap_err().to_string();
         assert!(
-            msg.contains("needs a value"),
+            msg.contains("has an empty value"),
             "error must name the empty-input cause; got: {msg}"
         );
     }

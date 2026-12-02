@@ -1,8 +1,4 @@
 //! Types for the state tracking module.
-#![allow(
-    dead_code,
-    reason = "previous-engine code kept compiled for its remaining callers and tests until that engine is removed (docs/sync-core.md, delivery step 6)"
-)]
 
 use std::sync::Arc;
 
@@ -38,18 +34,6 @@ pub struct EmbeddedMetadataFields {
     pub title: Option<String>,
     pub keywords: Option<Vec<String>>,
     pub people: Option<Vec<String>>,
-}
-
-/// Measured field ownership tied to exact input/output bytes. Rewrites freeze
-/// it before publication; initial downloads commit it with downloaded state.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EmbeddedMetadataReceipt {
-    pub published: bool,
-    pub input_checksum: String,
-    pub output_checksum: String,
-    pub previous: EmbeddedMetadataFields,
-    pub written: EmbeddedMetadataFields,
 }
 
 impl EmbeddedMetadataFields {
@@ -108,11 +92,6 @@ impl EmbeddedMetadataFields {
     }
 }
 
-/// Revision of the catalogue metadata semantics produced by the current
-/// binary. Bump this when decoder or capture behavior changes in a way that
-/// requires existing catalogue rows to be hydrated again.
-pub(crate) const METADATA_CAPTURE_REVISION: i64 = 1;
-
 /// Version size key for state tracking.
 ///
 /// This is a 1-byte enum representing the version size, saving ~23 bytes
@@ -147,19 +126,6 @@ impl VersionSizeKey {
         }
     }
 
-    /// Return true for the still/video version that owns the local filename stem.
-    pub(crate) const fn is_primary_media(self) -> bool {
-        matches!(self, Self::Original | Self::Medium | Self::Thumb)
-    }
-
-    /// Return true for Live Photo motion versions derived from the primary stem.
-    pub(crate) const fn is_live_photo_motion(self) -> bool {
-        matches!(
-            self,
-            Self::LiveOriginal | Self::LiveMedium | Self::LiveThumb
-        )
-    }
-
     /// Parse from the string stored in the database.
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
@@ -190,88 +156,6 @@ impl From<AssetVersionSize> for VersionSizeKey {
             AssetVersionSize::LiveThumb => Self::LiveThumb,
             AssetVersionSize::LiveAdjusted => Self::LiveAdjusted,
         }
-    }
-}
-
-/// Status of an asset in the state database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum AssetStatus {
-    /// Asset has been seen but not yet downloaded.
-    Pending,
-    /// Asset is live at the provider but excluded by the active download policy.
-    PolicyExcluded,
-    /// Asset has been successfully downloaded.
-    Downloaded,
-    /// Asset download failed (will be retried).
-    Failed,
-}
-
-impl AssetStatus {
-    /// Convert to the string stored in the database.
-    #[cfg(test)]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::PolicyExcluded => "policy_excluded",
-            Self::Downloaded => "downloaded",
-            Self::Failed => "failed",
-        }
-    }
-
-    /// Parse from the string stored in the database.
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "pending" => Some(Self::Pending),
-            "policy_excluded" => Some(Self::PolicyExcluded),
-            "downloaded" => Some(Self::Downloaded),
-            "failed" => Some(Self::Failed),
-            _ => None,
-        }
-    }
-}
-
-/// Media type of an asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum MediaType {
-    Photo,
-    Video,
-    LivePhotoImage,
-    LivePhotoVideo,
-}
-
-impl MediaType {
-    /// Convert to the string stored in the database.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Photo => "photo",
-            Self::Video => "video",
-            Self::LivePhotoImage => "live_photo_image",
-            Self::LivePhotoVideo => "live_photo_video",
-        }
-    }
-
-    /// Parse from the string stored in the database.
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "photo" => Some(Self::Photo),
-            "video" => Some(Self::Video),
-            "live_photo_image" => Some(Self::LivePhotoImage),
-            "live_photo_video" => Some(Self::LivePhotoVideo),
-            _ => None,
-        }
-    }
-
-    /// True for `Photo` and the still-image side of a Live Photo. Used by
-    /// sync stats to bucket the cycle's downloads as "photos" vs "videos"
-    /// without each call site re-spelling the match.
-    pub fn is_photo_like(self) -> bool {
-        matches!(self, Self::Photo | Self::LivePhotoImage)
-    }
-
-    /// True for `Video` and the moving side of a Live Photo. Mirrors
-    /// `is_photo_like`; the two are exhaustive over `MediaType`.
-    pub fn is_video_like(self) -> bool {
-        matches!(self, Self::Video | Self::LivePhotoVideo)
     }
 }
 
@@ -329,37 +213,6 @@ pub struct AssetMetadata {
 }
 
 impl AssetMetadata {
-    /// Exact comparison for transient duplicate admission, not the rounded
-    /// persisted metadata hash. Non-finite floats are never duplicate evidence.
-    pub(crate) fn same_observation(&self, other: &Self) -> bool {
-        fn same_float(a: Option<f64>, b: Option<f64>) -> bool {
-            match (a, b) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.is_finite() && b.is_finite() && a.to_bits() == b.to_bits(),
-                _ => false,
-            }
-        }
-        self.source == other.source
-            && self.is_favorite == other.is_favorite
-            && self.rating == other.rating
-            && same_float(self.latitude, other.latitude)
-            && same_float(self.longitude, other.longitude)
-            && same_float(self.altitude, other.altitude)
-            && self.timezone_offset == other.timezone_offset
-            && self.title == other.title
-            && self.keywords == other.keywords
-            && self.description == other.description
-            && self.media_subtype == other.media_subtype
-            && self.burst_id == other.burst_id
-            && self.is_hidden == other.is_hidden
-            && self.is_archived == other.is_archived
-            && self.modified_at == other.modified_at
-            && self.is_deleted == other.is_deleted
-            && self.deleted_at == other.deleted_at
-            && self.provider_data == other.provider_data
-            && self.metadata_hash == other.metadata_hash
-    }
-
     /// Compute a stable SHA-256 hash of metadata fields for change detection.
     ///
     /// Does not include `source` (immutable per record) or `metadata_hash`
@@ -517,59 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn test_asset_status_round_trip() {
-        for status in [
-            AssetStatus::Pending,
-            AssetStatus::PolicyExcluded,
-            AssetStatus::Downloaded,
-            AssetStatus::Failed,
-        ] {
-            assert_eq!(AssetStatus::from_str(status.as_str()), Some(status));
-        }
-    }
-
-    #[test]
-    fn test_asset_status_from_invalid() {
-        assert_eq!(AssetStatus::from_str("invalid"), None);
-    }
-
-    #[test]
-    fn test_media_type_round_trip() {
-        for media_type in [
-            MediaType::Photo,
-            MediaType::Video,
-            MediaType::LivePhotoImage,
-            MediaType::LivePhotoVideo,
-        ] {
-            assert_eq!(MediaType::from_str(media_type.as_str()), Some(media_type));
-        }
-    }
-
-    #[test]
-    fn test_media_type_from_invalid() {
-        assert_eq!(MediaType::from_str("invalid"), None);
-    }
-
-    #[test]
-    fn duplicate_observation_compares_metadata_beyond_rounded_hash() {
-        let mut a = AssetMetadata {
-            latitude: Some(1.000_000_000_1),
-            ..AssetMetadata::default()
-        };
-        let mut b = AssetMetadata {
-            latitude: Some(1.000_000_000_2),
-            ..AssetMetadata::default()
-        };
-        a.refresh_hash();
-        b.refresh_hash();
-        assert_eq!(a.metadata_hash, b.metadata_hash);
-        assert!(!a.same_observation(&b));
-        assert!(a.same_observation(&a));
-        a.latitude = Some(f64::NAN);
-        assert!(!a.same_observation(&a));
-    }
-
-    #[test]
     fn test_asset_metadata_hash_stable_for_empty() {
         let a = AssetMetadata::default().compute_hash();
         let b = AssetMetadata::default().compute_hash();
@@ -666,16 +466,6 @@ mod tests {
         }
         .compute_hash();
         assert_ne!(none_title, empty_title);
-    }
-
-    #[test]
-    fn test_asset_status_is_one_byte() {
-        assert_eq!(size_of::<AssetStatus>(), 1);
-    }
-
-    #[test]
-    fn test_media_type_is_one_byte() {
-        assert_eq!(size_of::<MediaType>(), 1);
     }
 
     #[test]

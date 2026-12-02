@@ -29,7 +29,7 @@ use super::validation::{
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// HTTP response from a download request.
-pub(in crate::download) struct DownloadResponse {
+pub(crate) struct DownloadResponse {
     pub status: u16,
     pub content_length: Option<u64>,
     pub content_range: Option<String>,
@@ -42,7 +42,7 @@ pub(in crate::download) struct DownloadResponse {
 /// Implemented by `reqwest::Client` for production use and by test stubs
 /// for exercising the full download-to-disk flow without a network.
 #[async_trait::async_trait]
-pub(in crate::download) trait DownloadClient: Send + Sync {
+pub(crate) trait DownloadClient: Send + Sync {
     async fn fetch(
         &self,
         url: &str,
@@ -106,14 +106,6 @@ pub(in crate::download) fn temp_download_path(
     super::staging::staging_path(download_path, &decoded, temp_suffix)
 }
 
-/// Download a file from URL using .part temp files.
-///
-/// Resumes partial downloads via HTTP Range requests when a .part file
-/// already exists. Falls back to a full download if the server ignores the
-/// Range header. When `skip_rename` is false, the .part file is renamed to
-/// the final destination on success. When true, the .part file is left in
-/// place so the caller can modify it before performing the rename.
-/// Retries with exponential backoff on transient failures.
 /// Download options that control post-download behavior and verification.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::download) struct DownloadOpts<'a> {
@@ -122,38 +114,29 @@ pub(in crate::download) struct DownloadOpts<'a> {
     /// file is opened and again before it is published; the download folder
     /// itself may be a link. `None` checks only the file's own folder.
     pub root: Option<&'a Path>,
-    /// Keep the `.part` file instead of renaming to the final path.
-    pub skip_rename: bool,
     /// API-reported file size. When set, verifies total bytes written match,
     /// catching truncation even when the CDN omits `Content-Length`.
     pub expected_size: Option<u64>,
-    /// Final-path publication policy selected by retry planning.
-    pub publication: FinalPublication,
 }
 
-/// Side-channel observers / throttles that ride along with a download call
-/// without bloating the direct argument list.
-///
-/// `rate_limit_counter`, when set, is incremented by 1 for every observed
-/// HTTP 429 / 503 error (each retry attempt that hits rate-limiting counts
-/// once). The total is aggregated at the sync level so operators see when
-/// Apple is back-pressuring the run.
+/// Throttles that ride along with a download call without bloating the
+/// direct argument list.
 ///
 /// `bandwidth_limiter`, when set, caps throughput on the response body read.
 #[derive(Debug, Default, Clone, Copy)]
 pub(in crate::download) struct DownloadLimits<'a> {
-    pub rate_limit_counter: Option<&'a std::sync::atomic::AtomicUsize>,
     pub bandwidth_limiter: Option<&'a BandwidthLimiter>,
     pub shutdown_token: Option<&'a CancellationToken>,
 }
 
-/// Friendly-mode variant of `download_file`. Identical except `mode`
-/// controls retry-pause and retry-recovery narration.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mode is a UX gate, not a behavior knob, so folding it into DownloadOpts/DownloadLimits would muddy those types' semantics"
-)]
-pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
+/// Download a file from URL into its verified `.part` staging file.
+///
+/// Resumes partial downloads via HTTP Range requests when a .part file
+/// already exists. Falls back to a full download if the server ignores the
+/// Range header. Retries with exponential backoff on transient failures.
+/// The returned file stays at its staging path; the caller fingerprints and
+/// publishes it.
+pub(in crate::download) async fn download_file<C: DownloadClient>(
     client: &C,
     url: &str,
     download_path: &Path,
@@ -162,7 +145,6 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
     temp_suffix: &str,
     opts: DownloadOpts<'_>,
     limits: DownloadLimits<'_>,
-    mode: crate::personality::Mode,
 ) -> Result<DownloadedFile, DownloadError> {
     let part_path =
         temp_download_path(download_path, checksum, temp_suffix).map_err(DownloadError::Other)?;
@@ -172,33 +154,21 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
     let total_attempts = retry_config.max_retries.saturating_add(1);
     let mut attempt = 0;
     loop {
-        let result = Box::pin(attempt_download_with_publication(
+        let result = Box::pin(attempt_download(
             client,
             url,
             download_path,
             &part_path,
             opts.root,
-            opts.skip_rename,
             opts.expected_size,
             limits.bandwidth_limiter,
             limits.shutdown_token,
-            opts.publication,
         ))
         .await;
         let error = match result {
-            Ok(download) => {
-                if attempt > 0 {
-                    crate::personality::narration::back_on_track_to_stderr(mode);
-                }
-                return Ok(download);
-            }
+            Ok(download) => return Ok(download),
             Err(error) => error,
         };
-        if error.is_rate_limited()
-            && let Some(counter) = limits.rate_limit_counter
-        {
-            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
         crate::support::observe(
             "support_task_error_v1",
             crate::support::download_error_fields("download", &error),
@@ -207,9 +177,6 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
             return Err(error);
         }
         if attempt + 1 >= total_attempts {
-            if attempt > 0 {
-                crate::personality::narration::giving_up_to_stderr(mode);
-            }
             return Err(error);
         }
         let delay = retry_config.delay_for_retry(attempt);
@@ -220,7 +187,6 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
             error = %error,
             "Retryable error, retrying"
         );
-        crate::personality::narration::retry_pause_to_stderr(mode, delay);
         if let Some(token) = limits.shutdown_token {
             tokio::select! {
                 biased;
@@ -243,8 +209,6 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
     }
 }
 
-/// Single download attempt with resume support.
-///
 /// .part files older than this are considered stale (crashed runs) and
 /// restarted. Tightened from the original 24h: a longer resume window
 /// without server-side ETag/Last-Modified validation means bytes from a
@@ -253,36 +217,6 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
 /// same total size. 1h keeps resume useful for typical interrupt/retry
 /// patterns (which complete within minutes) without the long exposure.
 const STALE_PART_FILE_SECS: u64 = 3600;
-
-/// If a .part file already exists, sends a Range request to resume from where
-/// it left off. Falls back to a fresh download if the server doesn't support
-/// Range or returns an unexpected status.
-#[cfg(test)]
-async fn attempt_download<C: DownloadClient>(
-    client: &C,
-    url: &str,
-    download_path: &Path,
-    part_path: &Path,
-    skip_rename: bool,
-    expected_size: Option<u64>,
-    bandwidth_limiter: Option<&BandwidthLimiter>,
-    shutdown_token: Option<&CancellationToken>,
-) -> Result<u64, DownloadError> {
-    attempt_download_with_publication(
-        client,
-        url,
-        download_path,
-        part_path,
-        None,
-        skip_rename,
-        expected_size,
-        bandwidth_limiter,
-        shutdown_token,
-        FinalPublication::NoReplace,
-    )
-    .await
-    .map(|download| download.bytes_written)
-}
 
 /// Name the linked folder when opening the `.part` file failed because a
 /// folder between `root` and it is a link; the error from the open alone
@@ -307,21 +241,20 @@ fn linked_folder_context(error: std::io::Error, root: &Path, part: &Path) -> std
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "publication is a safety policy kept explicit at the file landing boundary"
-)]
-async fn attempt_download_with_publication<C: DownloadClient>(
+/// Single download attempt with resume support.
+///
+/// If a .part file already exists, sends a Range request to resume from where
+/// it left off. Falls back to a fresh download if the server doesn't support
+/// Range or returns an unexpected status.
+async fn attempt_download<C: DownloadClient>(
     client: &C,
     url: &str,
     download_path: &Path,
     part_path: &Path,
     root: Option<&Path>,
-    skip_rename: bool,
     expected_size: Option<u64>,
     bandwidth_limiter: Option<&BandwidthLimiter>,
     shutdown_token: Option<&CancellationToken>,
-    publication: FinalPublication,
 ) -> Result<DownloadedFile, DownloadError> {
     let path_str = download_path.display().to_string();
 
@@ -639,18 +572,10 @@ async fn attempt_download_with_publication<C: DownloadClient>(
         return Err(e);
     }
 
-    let mut downloaded = DownloadedFile {
-        bytes_written,
+    Ok(DownloadedFile {
+        bytes_fetched: bytes_written - effective_offset,
         retained,
-    };
-    if !skip_rename {
-        // Embedded writers defer publication and consume its outcome themselves.
-        let _publication = downloaded
-            .publish(download_path, publication)
-            .await
-            .map_err(DownloadError::Other)?;
-    }
-    Ok(downloaded)
+    })
 }
 
 /// Retains the transferred inode across validation, metadata, and publication.
@@ -663,7 +588,9 @@ struct RetainedDownload {
 #[derive(Debug)]
 #[must_use = "retain the downloaded file until metadata and publication complete"]
 pub(in crate::download) struct DownloadedFile {
-    pub(in crate::download) bytes_written: u64,
+    /// Bytes this attempt received from the server. A resumed download
+    /// leaves out the bytes an earlier attempt kept in the staging file.
+    pub(in crate::download) bytes_fetched: u64,
     retained: Arc<RetainedDownload>,
 }
 

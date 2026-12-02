@@ -593,10 +593,6 @@ fn config_toml_password_field_rejected() {
         )));
 }
 
-// On Windows, `--password-command` / `[auth] password_command` is rejected
-// at config::build before the "pick one" check runs, so the assertion on
-// "pick one" doesn't hold. Unix covers the path this test is guarding.
-#[cfg(unix)]
 #[test]
 fn config_multiple_password_sources_in_toml() {
     // Both `password_file` and `password_command` set in the same TOML is
@@ -1197,8 +1193,10 @@ fn assert_removed_env_config_hint(stderr: &str) {
 fn removed_legacy_album_in_toml_errors() {
     let stderr = run_config_show_error("folder_structure = \"{album}/%B\"\n");
     assert!(
-        stderr.contains("`{album}` cannot be used in --folder-structure")
-            && stderr.contains("--folder-structure-albums"),
+        stderr.contains(
+            "`{album}` cannot be used in [download].folder_structure. \
+             Move it to [download].folder_structure_albums."
+        ),
         "stderr: {stderr}"
     );
 }
@@ -1210,7 +1208,7 @@ fn removed_legacy_album_env_is_ignored() {
         .arg("--only-print-filenames")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("`{album}` cannot be used in --folder-structure").not());
+        .stderr(predicate::str::contains("`{album}` cannot be used in").not());
 }
 
 #[test]
@@ -1219,8 +1217,10 @@ fn removed_legacy_album_errors_even_with_user_set_albums_template() {
         "folder_structure = \"{album}/%Y\"\nfolder_structure_albums = \"{album}/custom\"\n",
     );
     assert!(
-        stderr.contains("`{album}` cannot be used in --folder-structure")
-            && stderr.contains("--folder-structure-albums"),
+        stderr.contains(
+            "`{album}` cannot be used in [download].folder_structure. \
+             Move it to [download].folder_structure_albums."
+        ),
         "stderr: {stderr}"
     );
 }

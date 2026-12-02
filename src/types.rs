@@ -24,18 +24,6 @@ pub enum AssetVersionSize {
     LiveAdjusted = 8,
 }
 
-impl From<VersionSize> for AssetVersionSize {
-    fn from(v: VersionSize) -> Self {
-        match v {
-            VersionSize::Original => Self::Original,
-            VersionSize::Medium => Self::Medium,
-            VersionSize::Thumb => Self::Thumb,
-            VersionSize::Adjusted => Self::Adjusted,
-            VersionSize::Alternative => Self::Alternative,
-        }
-    }
-}
-
 /// Reason for a record change in a delta/incremental sync response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeReason {
@@ -47,67 +35,6 @@ pub enum ChangeReason {
     HardDeleted,
     /// Hidden from the main library view.
     Hidden,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum VersionSize {
-    Original,
-    Medium,
-    Thumb,
-    Adjusted,
-    Alternative,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LivePhotoSize {
-    Original,
-    Medium,
-    Thumb,
-    Adjusted,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum, Serialize, Deserialize)]
-#[repr(u8)]
-#[serde(rename_all = "lowercase")]
-pub enum PhotoResolution {
-    None = 0,
-    Original = 1,
-    Medium = 2,
-    Thumb = 3,
-}
-
-impl From<VersionSize> for PhotoResolution {
-    fn from(value: VersionSize) -> Self {
-        match value {
-            VersionSize::Original | VersionSize::Adjusted | VersionSize::Alternative => {
-                Self::Original
-            }
-            VersionSize::Medium => Self::Medium,
-            VersionSize::Thumb => Self::Thumb,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum, Serialize, Deserialize)]
-#[repr(u8)]
-#[serde(rename_all = "lowercase")]
-pub enum LivePhotoResolution {
-    Original = 0,
-    Medium = 1,
-    Thumb = 2,
-}
-
-impl From<LivePhotoSize> for LivePhotoResolution {
-    fn from(value: LivePhotoSize) -> Self {
-        match value.to_asset_version_size() {
-            AssetVersionSize::LiveOriginal | AssetVersionSize::LiveAdjusted => Self::Original,
-            AssetVersionSize::LiveMedium => Self::Medium,
-            AssetVersionSize::LiveThumb => Self::Thumb,
-            _ => Self::Original,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
@@ -148,44 +75,6 @@ pub enum FileMatchPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
 #[repr(u8)]
-pub enum RawTreatmentPolicy {
-    #[value(name = "as-is")]
-    #[serde(rename = "as-is")]
-    Unchanged = 0,
-    #[value(name = "original")]
-    #[serde(rename = "original")]
-    PreferOriginal = 1,
-    #[value(name = "alternative")]
-    #[serde(rename = "alternative")]
-    PreferAlternative = 2,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, clap::ValueEnum, Serialize, Deserialize)]
-#[repr(u8)]
-pub enum RawPolicy {
-    #[value(name = "as-is")]
-    #[serde(rename = "as-is")]
-    AsIs = 0,
-    #[value(name = "prefer-raw")]
-    #[serde(rename = "prefer-raw")]
-    PreferRaw = 1,
-    #[value(name = "prefer-jpeg")]
-    #[serde(rename = "prefer-jpeg")]
-    PreferJpeg = 2,
-}
-
-impl From<RawTreatmentPolicy> for RawPolicy {
-    fn from(value: RawTreatmentPolicy) -> Self {
-        match value {
-            RawTreatmentPolicy::Unchanged => Self::AsIs,
-            RawTreatmentPolicy::PreferOriginal => Self::PreferRaw,
-            RawTreatmentPolicy::PreferAlternative => Self::PreferJpeg,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
-#[repr(u8)]
 #[serde(rename_all = "lowercase")]
 pub enum LivePhotoMovFilenamePolicy {
     Suffix = 0,
@@ -210,17 +99,6 @@ pub enum LivePhotoMode {
     Skip,
 }
 
-impl LivePhotoSize {
-    pub fn to_asset_version_size(self) -> AssetVersionSize {
-        match self {
-            Self::Original => AssetVersionSize::LiveOriginal,
-            Self::Medium => AssetVersionSize::LiveMedium,
-            Self::Thumb => AssetVersionSize::LiveThumb,
-            Self::Adjusted => AssetVersionSize::LiveAdjusted,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,61 +106,9 @@ mod tests {
     use std::fmt::Debug;
 
     #[test]
-    fn test_live_photo_size_to_asset_version_size() {
-        assert_eq!(
-            LivePhotoSize::Original.to_asset_version_size(),
-            AssetVersionSize::LiveOriginal
-        );
-        assert_eq!(
-            LivePhotoSize::Medium.to_asset_version_size(),
-            AssetVersionSize::LiveMedium
-        );
-        assert_eq!(
-            LivePhotoSize::Thumb.to_asset_version_size(),
-            AssetVersionSize::LiveThumb
-        );
-        assert_eq!(
-            LivePhotoSize::Adjusted.to_asset_version_size(),
-            AssetVersionSize::LiveAdjusted
-        );
-    }
-
-    #[test]
     fn test_domain_as_str() {
         assert_eq!(Domain::Com.as_str(), "com");
         assert_eq!(Domain::Cn.as_str(), "cn");
-    }
-
-    #[test]
-    fn version_size_serde_round_trip() {
-        for (variant, expected) in [
-            (VersionSize::Original, "\"original\""),
-            (VersionSize::Medium, "\"medium\""),
-            (VersionSize::Thumb, "\"thumb\""),
-            (VersionSize::Adjusted, "\"adjusted\""),
-            (VersionSize::Alternative, "\"alternative\""),
-        ] {
-            let json = serde_json::to_string(&variant).expect("serialize VersionSize");
-            assert_eq!(json, expected);
-            let parsed: VersionSize = serde_json::from_str(&json).expect("deserialize VersionSize");
-            assert_eq!(parsed, variant);
-        }
-    }
-
-    #[test]
-    fn live_photo_size_serde_round_trip() {
-        for (variant, expected) in [
-            (LivePhotoSize::Original, "\"original\""),
-            (LivePhotoSize::Medium, "\"medium\""),
-            (LivePhotoSize::Thumb, "\"thumb\""),
-            (LivePhotoSize::Adjusted, "\"adjusted\""),
-        ] {
-            let json = serde_json::to_string(&variant).expect("serialize LivePhotoSize");
-            assert_eq!(json, expected);
-            let parsed: LivePhotoSize =
-                serde_json::from_str(&json).expect("deserialize LivePhotoSize");
-            assert_eq!(parsed, variant);
-        }
     }
 
     #[test]
@@ -328,21 +154,6 @@ mod tests {
     }
 
     #[test]
-    fn raw_treatment_policy_serde_round_trip() {
-        for (variant, expected) in [
-            (RawTreatmentPolicy::Unchanged, "\"as-is\""),
-            (RawTreatmentPolicy::PreferOriginal, "\"original\""),
-            (RawTreatmentPolicy::PreferAlternative, "\"alternative\""),
-        ] {
-            let json = serde_json::to_string(&variant).expect("serialize RawTreatmentPolicy");
-            assert_eq!(json, expected);
-            let parsed: RawTreatmentPolicy =
-                serde_json::from_str(&json).expect("deserialize RawTreatmentPolicy");
-            assert_eq!(parsed, variant);
-        }
-    }
-
-    #[test]
     fn live_photo_mode_serde_round_trip() {
         for (variant, expected) in [
             (LivePhotoMode::Both, "\"both\""),
@@ -383,30 +194,11 @@ mod tests {
 
     #[test]
     fn durable_config_enums_reject_unknown_serde_strings() {
-        assert_serde_string_rejected::<VersionSize>("full");
-        assert_serde_string_rejected::<LivePhotoSize>("live-original");
-        assert_serde_string_rejected::<PhotoResolution>("adjusted");
-        assert_serde_string_rejected::<LivePhotoResolution>("adjusted");
         assert_serde_string_rejected::<Domain>("icloud.com");
         assert_serde_string_rejected::<LogLevel>("warning");
         assert_serde_string_rejected::<FileMatchPolicy>("name-size");
-        assert_serde_string_rejected::<RawTreatmentPolicy>("prefer-raw");
-        assert_serde_string_rejected::<RawPolicy>("original");
         assert_serde_string_rejected::<LivePhotoMovFilenamePolicy>("mov");
         assert_serde_string_rejected::<LivePhotoMode>("video_only");
-    }
-
-    #[test]
-    fn from_version_size_all_variants() {
-        for (input, expected) in [
-            (VersionSize::Original, AssetVersionSize::Original),
-            (VersionSize::Medium, AssetVersionSize::Medium),
-            (VersionSize::Thumb, AssetVersionSize::Thumb),
-            (VersionSize::Adjusted, AssetVersionSize::Adjusted),
-            (VersionSize::Alternative, AssetVersionSize::Alternative),
-        ] {
-            assert_eq!(AssetVersionSize::from(input), expected, "from {input:?}");
-        }
     }
 
     #[test]

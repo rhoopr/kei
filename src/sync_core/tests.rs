@@ -12,7 +12,7 @@ use wiremock::matchers::path as url_path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::config::{PathDerivationCliArgs, resolve_path_derivation_fields};
+use crate::config::resolve_path_derivation_fields;
 use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 
 #[cfg(target_os = "linux")]
@@ -284,8 +284,7 @@ impl Harness {
 
     fn config(&self) -> CoreConfig {
         let directory = self.photos();
-        let fields =
-            resolve_path_derivation_fields(PathDerivationCliArgs::default(), None).unwrap();
+        let fields = resolve_path_derivation_fields(None).unwrap();
         let mut paths = PathDerivationConfig::from_path_fields(
             Arc::from(directory.as_path()),
             fields,
@@ -4323,6 +4322,79 @@ mod metadata_pass {
         );
     }
 
+    /// #1192: a visit reads a copy whole once before the embedded writer, for
+    /// its hash; the writer's checks (one read for XMP, two for HEIF) and
+    /// publication's two follow. Only the writer then proves the copy still
+    /// holds those bytes: an edit after the hash leaves the copy as edited,
+    /// counted as changed locally with no temporary file, and the next cycle
+    /// leaves it alone.
+    #[tokio::test]
+    async fn an_embedded_write_reads_once_before_the_writer_which_catches_edits() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        let heic = include_bytes!("../../tests/data/sample.heic").to_vec();
+        for (m, a, name, bytes) in [
+            ("M1", "A1", "1.JPG", small_jpeg()),
+            ("M2", "A2", "2.HEIC", heic),
+        ] {
+            let record = h.master(m, name, &bytes).await;
+            h.push(record);
+            h.push(favorite(a, m, true));
+        }
+        assert_eq!(h.run().await.zones[0].metadata.written, 2);
+        let files = h.state().await.list_files(&[]).await.unwrap();
+        let copies: Vec<_> = files
+            .iter()
+            .map(|file| h.photos().join(&file.path))
+            .collect();
+        copies
+            .iter()
+            .for_each(|path| _ = crate::download::file::full_reads::take(path));
+        let set = |on| {
+            ["A1", "A2"]
+                .into_iter()
+                .zip(["M1", "M2"])
+                .for_each(|(a, m)| h.push(favorite(a, m, on)))
+        };
+        set(false);
+        assert_eq!(h.run().await.zones[0].metadata.written, 2);
+        for path in &copies {
+            let heif = crate::download::heif::is_heif_content(&std::fs::read(path).unwrap()[..12]);
+            let reads = crate::download::file::full_reads::take(path);
+            assert_eq!(
+                reads,
+                1 + if heif { 2 } else { 1 } + 2,
+                "{}",
+                path.display()
+            );
+        }
+
+        let mut edited = Vec::new();
+        for path in &copies {
+            let bytes = [std::fs::read(path).unwrap(), b"edited".to_vec()].concat();
+            let write = bytes.clone();
+            let hook = Box::new(move |path: &Path| std::fs::write(path, write).unwrap());
+            crate::download::metadata_pass::before_prepare(path, hook);
+            edited.push(bytes);
+        }
+        let names: Vec<_> = snapshot(&h.photos()).into_keys().collect();
+        set(true);
+        let report = h.run().await;
+        assert_eq!(
+            (
+                report.zones[0].metadata.modified,
+                report.zones[0].metadata.written
+            ),
+            (2, 0)
+        );
+        assert_eq!(snapshot(&h.photos()).into_keys().collect::<Vec<_>>(), names);
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata.written, 0, "{quiet:?}");
+        for (path, bytes) in copies.iter().zip(&edited) {
+            assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}", path.display());
+        }
+    }
+
     /// #942, #941: a catalog an earlier build wrote holds fields kei no
     /// longer requests and lacks the importer fields. An unchanged cycle
     /// fills nothing in; after `kei reset sync-token` the listing stores the
@@ -4982,32 +5054,36 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), after);
     }
 
-    /// The v1 switches and the lists that translate them give one
-    /// fingerprint, so moving a config from one to the other re-checks no
-    /// copy. Lists the switches cannot describe get their own.
-    #[test]
-    fn translated_lists_keep_the_v1_fingerprint() {
-        let settings = |metadata: crate::config::MetadataConfig| {
-            Settings::from_config(&metadata, CaptureTimestampRepair::Preserve, ".kei-part")
+    /// #1192: a settings fingerprint the previous release saved in the switch
+    /// encoding stays the key its copy hashes were made from, so a copy due
+    /// again is not rewritten. One for other settings re-checks every copy.
+    #[tokio::test]
+    async fn a_v1_settings_fingerprint_keeps_its_copies_quiet() {
+        let (h, key) = (Harness::new().await, "metadata_config");
+        *h.tweak.lock().unwrap() = Some(rating);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        let state = h.state().await;
+        // `rating` is switch bits 0 and 1, as the previous release saved it.
+        state.set_kv(key, "4:3:Preserve").await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.written, 1);
+        let written = h.file("2023/IMG_0001.JPG").unwrap();
+        state.mark_all_metadata_dirty(false).await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.unchanged, 1);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), written);
+        assert_eq!(state.get_kv(key).await.unwrap().unwrap(), "4:3:Preserve");
+        state.set_kv(key, "4:1:Preserve").await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.written, 1);
+        assert!(
+            state
+                .get_kv(key)
+                .await
                 .unwrap()
-                .fingerprint()
-        };
-        let legacy =
-            crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
-                set_exif_datetime: true,
-                set_exif_rating: true,
-                embed_xmp: true,
-                xmp_sidecar: true,
-                include_albums: true,
-                ..crate::config::MetadataSwitches::default()
-            });
-        // DATETIME | RATING | EMBED_XMP | XMP_SIDECAR | INCLUDE_ALBUMS.
-        assert_eq!(settings(legacy), "4:115:Preserve");
-        let no_sidecar_gps = crate::config::MetadataConfig {
-            sidecar: legacy.sidecar.difference(MetadataFlags::LOCATION),
-            ..legacy
-        };
-        assert_ne!(settings(no_sidecar_gps), settings(legacy));
+                .unwrap()
+                .contains(":embed=")
+        );
+        assert_eq!(h.run().await.zones[0].metadata, Default::default());
     }
 
     #[tokio::test]
@@ -5257,7 +5333,7 @@ mod metadata_pass {
         // A socket cannot be opened, so the recorded path cannot be checked.
         use std::os::unix::fs::FileTypeExt as _;
         std::fs::remove_file(&temp).unwrap();
-        let socket = std::os::unix::net::UnixListener::bind(&temp).unwrap();
+        let socket = crate::test_helpers::bind_unix_socket(&temp);
         let receipt = temp_receipt(&h).await;
 
         *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
@@ -6173,11 +6249,16 @@ async fn contract_new_paths_never_share_a_folded_name_across_case_and_unicode_fo
 ///
 /// Not built for macOS and Windows: their default volumes ignore case, so
 /// renaming `img_0001-6.JPG` to `img_0001.JPG` replaces `IMG_0001.JPG` and
-/// the two saved paths this test needs cannot both exist there.
+/// the two saved paths this test needs cannot both exist there. For the same
+/// reason it does nothing on other storage that ignores case, such as
+/// case-folded ext4 and SMB shares.
 #[cfg(not(any(windows, target_os = "macos")))]
 #[tokio::test]
 async fn saved_paths_that_already_share_a_folded_name_keep_them() {
     let h = Harness::new().await;
+    if !crate::test_helpers::keeps_spellings_apart(&h.photos(), "IMG_0001.JPG", "img_0001.JPG") {
+        return;
+    }
     for (asset_name, master, filename) in
         [("A1", "M1", "IMG_0001.JPG"), ("A2", "M2", "img_0001.jpg")]
     {
@@ -6414,11 +6495,16 @@ async fn an_upgrade_does_not_take_over_a_copy_beyond_any_time_zone() {
 /// folder lists both spellings, so they are separate on this storage.
 ///
 /// Not built for macOS: APFS ignores Unicode form, so both spellings open
-/// one folder there and the two folders this test needs cannot exist.
+/// one folder there and the two folders this test needs cannot exist. For
+/// the same reason it does nothing on other storage that ignores Unicode
+/// form, such as case-folded ext4.
 #[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn an_upgrade_keeps_albums_whose_folders_differ_only_by_unicode_form_apart() {
     let h = Harness::new().await;
+    if !crate::test_helpers::keeps_spellings_apart(&h.photos(), "Caf\u{e9}", "Cafe\u{301}") {
+        return;
+    }
     h.push(album("AL1", "Caf\u{e9}"));
     h.push(album("AL2", "Cafe\u{301}"));
     let recorded = saved_album_photos(

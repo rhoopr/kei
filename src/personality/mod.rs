@@ -9,7 +9,6 @@
 //! `resolve_mode` once at startup and pass the resulting `Mode` down rather
 //! than re-detecting at each call site.
 
-pub mod active_bar;
 pub mod narration;
 pub mod tracing;
 
