@@ -5333,7 +5333,7 @@ mod metadata_pass {
         // A socket cannot be opened, so the recorded path cannot be checked.
         use std::os::unix::fs::FileTypeExt as _;
         std::fs::remove_file(&temp).unwrap();
-        let socket = std::os::unix::net::UnixListener::bind(&temp).unwrap();
+        let socket = crate::test_helpers::bind_unix_socket(&temp);
         let receipt = temp_receipt(&h).await;
 
         *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
@@ -6249,11 +6249,16 @@ async fn contract_new_paths_never_share_a_folded_name_across_case_and_unicode_fo
 ///
 /// Not built for macOS and Windows: their default volumes ignore case, so
 /// renaming `img_0001-6.JPG` to `img_0001.JPG` replaces `IMG_0001.JPG` and
-/// the two saved paths this test needs cannot both exist there.
+/// the two saved paths this test needs cannot both exist there. For the same
+/// reason it does nothing on other storage that ignores case, such as
+/// case-folded ext4 and SMB shares.
 #[cfg(not(any(windows, target_os = "macos")))]
 #[tokio::test]
 async fn saved_paths_that_already_share_a_folded_name_keep_them() {
     let h = Harness::new().await;
+    if !crate::test_helpers::keeps_spellings_apart(&h.photos(), "IMG_0001.JPG", "img_0001.JPG") {
+        return;
+    }
     for (asset_name, master, filename) in
         [("A1", "M1", "IMG_0001.JPG"), ("A2", "M2", "img_0001.jpg")]
     {
@@ -6490,11 +6495,16 @@ async fn an_upgrade_does_not_take_over_a_copy_beyond_any_time_zone() {
 /// folder lists both spellings, so they are separate on this storage.
 ///
 /// Not built for macOS: APFS ignores Unicode form, so both spellings open
-/// one folder there and the two folders this test needs cannot exist.
+/// one folder there and the two folders this test needs cannot exist. For
+/// the same reason it does nothing on other storage that ignores Unicode
+/// form, such as case-folded ext4.
 #[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn an_upgrade_keeps_albums_whose_folders_differ_only_by_unicode_form_apart() {
     let h = Harness::new().await;
+    if !crate::test_helpers::keeps_spellings_apart(&h.photos(), "Caf\u{e9}", "Cafe\u{301}") {
+        return;
+    }
     h.push(album("AL1", "Caf\u{e9}"));
     h.push(album("AL2", "Cafe\u{301}"));
     let recorded = saved_album_photos(
