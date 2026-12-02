@@ -47,6 +47,39 @@ fn owned_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner, 
     .unwrap();
 }
 
+/// Whether `dir` keeps names `a` and `b`, which differ only by case or
+/// Unicode form, apart. Storage that folds names (case-folded ext4, APFS,
+/// SMB shares) opens `b` once `a` exists. Creates `dir` if needed and leaves
+/// no probe behind.
+pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
+    std::fs::create_dir_all(dir).unwrap();
+    let probe = dir.join(a);
+    std::fs::write(&probe, b"").unwrap();
+    let apart = !dir.join(b).exists();
+    std::fs::remove_file(&probe).unwrap();
+    if !apart {
+        eprintln!("{} folds {a:?} and {b:?} into one name", dir.display());
+    }
+    apart
+}
+
+/// A Unix socket listening at `path`. A socket address holds at most 108
+/// bytes, which a deep `TMPDIR` exceeds, so on Linux the socket is bound
+/// through `/proc/self/fd/<parent>/<name>`, which is always short.
+#[cfg(unix)]
+pub(crate) fn bind_unix_socket(path: &Path) -> std::os::unix::net::UnixListener {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let parent = std::fs::File::open(path.parent().unwrap()).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let short = format!("/proc/self/fd/{}/{name}", parent.as_raw_fd());
+        std::os::unix::net::UnixListener::bind(short).unwrap()
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::os::unix::net::UnixListener::bind(path).unwrap()
+}
+
 /// Synthetic QuickTime track metadata without an ISO FullBox prefix.
 #[cfg(feature = "xmp")]
 pub(crate) fn bare_track_meta_movie() -> Vec<u8> {
