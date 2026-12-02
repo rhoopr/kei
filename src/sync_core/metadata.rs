@@ -47,18 +47,23 @@ pub(crate) struct MetadataStats {
 
 /// Visit copies whose metadata may be stale when the settings changed since
 /// the last pass; `refresh` also forgets what was written, so every copy is
-/// planned again.
+/// planned again. Returns the key copies' hashes are made from.
 pub(crate) async fn prepare(
     state: &State,
     settings: &Settings,
     refresh: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let fingerprint = settings.fingerprint();
-    if refresh || state.get_kv(METADATA_CONFIG_KEY).await?.as_deref() != Some(&fingerprint) {
-        state.mark_all_metadata_dirty(refresh).await?;
-        state.set_kv(METADATA_CONFIG_KEY, &fingerprint).await?;
+    // A switch-encoded value for these settings stays: hashes use it (#1192).
+    let stored = state.get_kv(METADATA_CONFIG_KEY).await?;
+    if let Some(stored) =
+        stored.filter(|stored| !refresh && writers::current_fingerprint(stored) == fingerprint)
+    {
+        return Ok(stored);
     }
-    Ok(())
+    state.mark_all_metadata_dirty(refresh).await?;
+    state.set_kv(METADATA_CONFIG_KEY, &fingerprint).await?;
+    Ok(fingerprint)
 }
 
 /// Run the pass over one zone's copies, up to `concurrency` at a time.
@@ -68,7 +73,7 @@ pub(crate) async fn run_zone(
     state: &State,
     zone: &str,
     directory: &std::path::Path,
-    settings: &Settings,
+    (settings, key): (&Settings, &str),
     concurrency: usize,
     cancel: &CancellationToken,
     stats: &mut MetadataStats,
@@ -86,7 +91,7 @@ pub(crate) async fn run_zone(
         after = last.id;
         let mut visits = futures_util::stream::iter(rows)
             .take_while(|_| std::future::ready(!cancel.is_cancelled()))
-            .map(|row| visit(state, directory, settings, row))
+            .map(|row| visit(state, directory, (settings, key), row))
             .buffer_unordered(concurrency.max(1));
         while let Some(outcome) = visits.next().await {
             match outcome? {
@@ -142,7 +147,7 @@ enum Visit {
 async fn visit(
     state: &State,
     directory: &std::path::Path,
-    settings: &Settings,
+    (settings, key): (&Settings, &str),
     mut row: MetadataRow,
 ) -> anyhow::Result<Visit> {
     let path = directory.join(&row.path);
@@ -188,7 +193,7 @@ async fn visit(
         Some(json) => serde_json::from_str(json).unwrap_or_default(),
         None => EmbeddedMetadataFields::default(),
     };
-    let payload = writers::payload(settings, &asset, &row.rendition, &row.albums, owned)?;
+    let payload = writers::payload((settings, key), &asset, &row.rendition, &row.albums, owned)?;
     if row.meta_hash.as_deref() == Some(payload.hash.as_str()) {
         state.metadata_written(row.id, &payload.hash, None).await?;
         return Ok(Visit::Unchanged);

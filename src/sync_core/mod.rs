@@ -595,7 +595,7 @@ pub(crate) async fn run_cycle(
         && !cancel.is_cancelled()
         && report.stopped.is_none()
     {
-        metadata::prepare(state, settings, config.refresh_metadata).await?;
+        let key = metadata::prepare(state, settings, config.refresh_metadata).await?;
         for (library, zone_report) in libraries.iter().zip(report.zones.iter_mut()) {
             if cancel.is_cancelled() {
                 break;
@@ -604,7 +604,7 @@ pub(crate) async fn run_cycle(
                 state,
                 library.zone_name(),
                 &config.directory,
-                settings,
+                (settings, &key),
                 config.concurrency,
                 cancel,
                 &mut zone_report.metadata,

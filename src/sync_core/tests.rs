@@ -5054,32 +5054,36 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), after);
     }
 
-    /// The v1 switches and the lists that translate them give one
-    /// fingerprint, so moving a config from one to the other re-checks no
-    /// copy. Lists the switches cannot describe get their own.
-    #[test]
-    fn translated_lists_keep_the_v1_fingerprint() {
-        let settings = |metadata: crate::config::MetadataConfig| {
-            Settings::from_config(&metadata, CaptureTimestampRepair::Preserve, ".kei-part")
+    /// #1192: a settings fingerprint the previous release saved in the switch
+    /// encoding stays the key its copy hashes were made from, so a copy due
+    /// again is not rewritten. One for other settings re-checks every copy.
+    #[tokio::test]
+    async fn a_v1_settings_fingerprint_keeps_its_copies_quiet() {
+        let (h, key) = (Harness::new().await, "metadata_config");
+        *h.tweak.lock().unwrap() = Some(rating);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        let state = h.state().await;
+        // `rating` is switch bits 0 and 1, as the previous release saved it.
+        state.set_kv(key, "4:3:Preserve").await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.written, 1);
+        let written = h.file("2023/IMG_0001.JPG").unwrap();
+        state.mark_all_metadata_dirty(false).await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.unchanged, 1);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), written);
+        assert_eq!(state.get_kv(key).await.unwrap().unwrap(), "4:3:Preserve");
+        state.set_kv(key, "4:1:Preserve").await.unwrap();
+        assert_eq!(h.run().await.zones[0].metadata.written, 1);
+        assert!(
+            state
+                .get_kv(key)
+                .await
                 .unwrap()
-                .fingerprint()
-        };
-        let legacy =
-            crate::config::MetadataConfig::from_switches(crate::config::MetadataSwitches {
-                set_exif_datetime: true,
-                set_exif_rating: true,
-                embed_xmp: true,
-                xmp_sidecar: true,
-                include_albums: true,
-                ..crate::config::MetadataSwitches::default()
-            });
-        // DATETIME | RATING | EMBED_XMP | XMP_SIDECAR | INCLUDE_ALBUMS.
-        assert_eq!(settings(legacy), "4:115:Preserve");
-        let no_sidecar_gps = crate::config::MetadataConfig {
-            sidecar: legacy.sidecar.difference(MetadataFlags::LOCATION),
-            ..legacy
-        };
-        assert_ne!(settings(no_sidecar_gps), settings(legacy));
+                .unwrap()
+                .contains(":embed=")
+        );
+        assert_eq!(h.run().await.zones[0].metadata, Default::default());
     }
 
     #[tokio::test]
