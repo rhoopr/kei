@@ -3,12 +3,9 @@
 //! Transfer owns HTTP retries and temporary-file writes. Validation owns media
 //! and response checks; fingerprinting supplies same-read byte evidence.
 //! Publication handles no-overwrite collisions. Replacement owns stable-input
-//! checks and restoration. Reconciliation retains confined file capabilities.
-//! Platform primitives stay below these policies. Child dependencies are one-way.
-//!
-//! Existing tests keep their names under `<owner>::tests`; HTTP wiremock tests
-//! move to `transfer::tests::wiremock_tests`. Shared media bytes live in
-//! `test_support`. The external facade paths and visibility stay unchanged.
+//! checks and restoration. Reconciliation removes temporary files and displaced
+//! copies only when durable state records them. Platform primitives stay below
+//! these policies. Child dependencies are one-way.
 
 mod fingerprint;
 mod platform;
@@ -28,6 +25,8 @@ pub(super) use fingerprint::ExistingFileFingerprint;
 pub(crate) use fingerprint::compute_sha256;
 pub(super) use fingerprint::fingerprint_open_file_snapshot_blocking;
 pub(super) use fingerprint::fingerprint_regular_file;
+#[cfg(feature = "xmp")]
+pub(super) use fingerprint::fingerprint_regular_file_snapshot_blocking;
 #[cfg(all(test, feature = "xmp"))]
 pub(crate) use fingerprint::full_reads;
 pub(crate) use reconciliation::RecordedTemp;
@@ -58,18 +57,6 @@ pub(super) use transfer::download_file_with_mode;
 #[cfg(test)]
 pub(super) use transfer::temp_download_path;
 pub(crate) use validation::is_heif_content;
-
-// These paths remain available even when current sibling callers infer their types.
-#[allow(
-    unused_imports,
-    reason = "Preserve the existing file facade API and visibility"
-)]
-pub(super) use self::{
-    fingerprint::ExistingFileSnapshot, fingerprint::fingerprint_file,
-    fingerprint::fingerprint_regular_file_snapshot_blocking, platform::PublishResult,
-    publication::FinalPathCollision, publication::publish_part_to_final,
-    replacement::ConditionalPublishErrorDisposition, transfer::DownloadResponse,
-};
 
 #[cfg(all(target_os = "linux", feature = "xmp"))]
 pub(super) fn cleanup_prepared_sidecar(

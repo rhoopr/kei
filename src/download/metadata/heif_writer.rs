@@ -246,7 +246,7 @@ fn validate_heif_post_rewrite(file: &mut std::fs::File, tmp_path: &Path) -> Resu
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
     #[cfg(test)]
-    use super::super::apply_metadata_with_expected_fingerprint;
+    use super::super::embedded::apply_metadata_with_expected_fingerprint;
     use super::super::prepared::fingerprint_bytes;
     #[cfg(test)]
     use super::super::test_support::temp_path_for;

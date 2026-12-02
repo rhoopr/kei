@@ -5,6 +5,7 @@
 //! owns bootstrap and credential paths, `templates` validates folder tokens,
 //! and `persistence` writes the supported TOML projection.
 
+mod bandwidth;
 mod input;
 mod metadata;
 mod paths;
@@ -14,6 +15,7 @@ mod runtime;
 mod source;
 mod templates;
 
+pub(crate) use bandwidth::parse_bandwidth_limit;
 pub(crate) use input::load_toml_config_with_source;
 pub(crate) use source::ConfigSource;
 
@@ -42,9 +44,9 @@ pub(crate) use persistence::persist_first_run_config;
     reason = "preserve existing config facade paths and visibility"
 )]
 pub(crate) use resolve::{
-    PathDerivationCliArgs, PathDerivationFields, SyncConfigOverrides, default_threads,
-    resolve_account, resolve_auth, resolve_library_selector, resolve_media_selection,
-    resolve_metadata, resolve_notify_systemd, resolve_path_derivation_fields, unfiled_default,
+    PathDerivationFields, default_threads, resolve_account, resolve_auth, resolve_library_selector,
+    resolve_media_selection, resolve_metadata, resolve_notify_systemd,
+    resolve_path_derivation_fields, unfiled_default,
 };
 #[cfg(test)]
 pub(crate) use runtime::ScopeReason;

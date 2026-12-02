@@ -1,5 +1,5 @@
-//! Types shared by the provider adapter and the sync core, and ownership
-//! checks for previous-engine state files.
+//! Types shared by the provider adapter and the sync core, and the
+//! account-ownership checks for state files.
 
 pub mod db;
 pub mod error;

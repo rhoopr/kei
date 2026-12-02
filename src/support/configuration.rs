@@ -188,18 +188,15 @@ impl Shape {
                 .unwrap_or(crate::config::unfiled_default());
             Some(Selection::new(&albums, &smart_folders, &libraries, unfiled))
         })();
-        let naming = crate::config::resolve_path_derivation_fields(
-            crate::config::PathDerivationCliArgs::default(),
-            toml,
-        )
-        .ok()
-        .map(|fields| Naming {
-            live_photo_mode: fields.live_photo_mode,
-            live_photo_mov_filename_policy: fields.live_photo_mov_filename_policy,
-            edited_naming: fields.edited_naming,
-            file_match_policy: fields.file_match_policy,
-            keep_unicode_in_filenames: fields.keep_unicode_in_filenames,
-        });
+        let naming = crate::config::resolve_path_derivation_fields(toml)
+            .ok()
+            .map(|fields| Naming {
+                live_photo_mode: fields.live_photo_mode,
+                live_photo_mov_filename_policy: fields.live_photo_mov_filename_policy,
+                edited_naming: fields.edited_naming,
+                file_match_policy: fields.file_match_policy,
+                keep_unicode_in_filenames: fields.keep_unicode_in_filenames,
+            });
         Self {
             threads: Some(download.and_then(|d| d.threads).unwrap_or_else(|| {
                 crate::config::default_threads(
@@ -217,7 +214,7 @@ impl Shape {
                 .is_some_and(|n| n.script.is_some()),
             xmp_feature: cfg!(feature = "xmp"),
             selection,
-            media: crate::config::resolve_media_selection(filters, None, None)
+            media: crate::config::resolve_media_selection(filters)
                 .ok()
                 .map(crate::config::MediaSelection::to_kinds),
             naming,

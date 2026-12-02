@@ -12,7 +12,7 @@ use wiremock::matchers::path as url_path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::config::{PathDerivationCliArgs, resolve_path_derivation_fields};
+use crate::config::resolve_path_derivation_fields;
 use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 
 #[cfg(target_os = "linux")]
@@ -284,8 +284,7 @@ impl Harness {
 
     fn config(&self) -> CoreConfig {
         let directory = self.photos();
-        let fields =
-            resolve_path_derivation_fields(PathDerivationCliArgs::default(), None).unwrap();
+        let fields = resolve_path_derivation_fields(None).unwrap();
         let mut paths = PathDerivationConfig::from_path_fields(
             Arc::from(directory.as_path()),
             fields,

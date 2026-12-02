@@ -106,14 +106,6 @@ pub(in crate::download) fn temp_download_path(
     super::staging::staging_path(download_path, &decoded, temp_suffix)
 }
 
-/// Download a file from URL using .part temp files.
-///
-/// Resumes partial downloads via HTTP Range requests when a .part file
-/// already exists. Falls back to a full download if the server ignores the
-/// Range header. When `skip_rename` is false, the .part file is renamed to
-/// the final destination on success. When true, the .part file is left in
-/// place so the caller can modify it before performing the rename.
-/// Retries with exponential backoff on transient failures.
 /// Download options that control post-download behavior and verification.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::download) struct DownloadOpts<'a> {
@@ -127,7 +119,7 @@ pub(in crate::download) struct DownloadOpts<'a> {
     /// API-reported file size. When set, verifies total bytes written match,
     /// catching truncation even when the CDN omits `Content-Length`.
     pub expected_size: Option<u64>,
-    /// Final-path publication policy selected by retry planning.
+    /// Final-path publication policy chosen by the caller.
     pub publication: FinalPublication,
 }
 
@@ -136,8 +128,7 @@ pub(in crate::download) struct DownloadOpts<'a> {
 ///
 /// `rate_limit_counter`, when set, is incremented by 1 for every observed
 /// HTTP 429 / 503 error (each retry attempt that hits rate-limiting counts
-/// once). The total is aggregated at the sync level so operators see when
-/// Apple is back-pressuring the run.
+/// once).
 ///
 /// `bandwidth_limiter`, when set, caps throughput on the response body read.
 #[derive(Debug, Default, Clone, Copy)]
@@ -147,8 +138,15 @@ pub(in crate::download) struct DownloadLimits<'a> {
     pub shutdown_token: Option<&'a CancellationToken>,
 }
 
-/// Friendly-mode variant of `download_file`. Identical except `mode`
-/// controls retry-pause and retry-recovery narration.
+/// Download a file from URL using .part temp files.
+///
+/// Resumes partial downloads via HTTP Range requests when a .part file
+/// already exists. Falls back to a full download if the server ignores the
+/// Range header. When `skip_rename` is false, the .part file is renamed to
+/// the final destination on success. When true, the .part file is left in
+/// place so the caller can modify it before performing the rename.
+/// Retries with exponential backoff on transient failures. `mode` controls
+/// retry-pause and retry-recovery narration.
 #[allow(
     clippy::too_many_arguments,
     reason = "mode is a UX gate, not a behavior knob, so folding it into DownloadOpts/DownloadLimits would muddy those types' semantics"
@@ -243,8 +241,6 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
     }
 }
 
-/// Single download attempt with resume support.
-///
 /// .part files older than this are considered stale (crashed runs) and
 /// restarted. Tightened from the original 24h: a longer resume window
 /// without server-side ETag/Last-Modified validation means bytes from a
@@ -254,6 +250,8 @@ pub(in crate::download) async fn download_file_with_mode<C: DownloadClient>(
 /// patterns (which complete within minutes) without the long exposure.
 const STALE_PART_FILE_SECS: u64 = 3600;
 
+/// Single download attempt with resume support.
+///
 /// If a .part file already exists, sends a Range request to resume from where
 /// it left off. Falls back to a fresh download if the server doesn't support
 /// Range or returns an unexpected status.
@@ -644,7 +642,7 @@ async fn attempt_download_with_publication<C: DownloadClient>(
         retained,
     };
     if !skip_rename {
-        // Embedded writers defer publication and consume its outcome themselves.
+        // Callers that set `skip_rename` publish the file themselves.
         let _publication = downloaded
             .publish(download_path, publication)
             .await

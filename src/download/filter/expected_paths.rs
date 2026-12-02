@@ -572,13 +572,12 @@ mod tests {
     use serde_json::json;
 
     use super::other_day_dirs;
-    use crate::config::{PathDerivationCliArgs, resolve_path_derivation_fields};
+    use crate::config::resolve_path_derivation_fields;
     use crate::download::filter::PathDerivationConfig;
     use crate::icloud::photos::PhotoAsset;
 
     fn config(folder_structure: &str, album: Option<&str>) -> PathDerivationConfig {
-        let fields =
-            resolve_path_derivation_fields(PathDerivationCliArgs::default(), None).unwrap();
+        let fields = resolve_path_derivation_fields(None).unwrap();
         let mut config = PathDerivationConfig::from_path_fields(
             Arc::from(Path::new("/photos")),
             fields,

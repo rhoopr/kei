@@ -235,28 +235,6 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RedactingMakeWriter {
     }
 }
 
-/// `Write` impl that funnels stderr through `MultiProgress::suspend` so a
-/// tracing event mid-redraw doesn't trample the active progress bar's ANSI
-/// cursor positioning. Cheap when no bars are registered (suspend is a
-/// passthrough); essential when a multi-line friendly bar is on screen.
-///
-/// Stays on `suspend` (rather than `println`) because the pipeline calls
-/// `pb.suspend(|| tracing::warn!(...))` while already holding indicatif's
-/// `MultiProgress` write lock - a `println` call from inside the closure
-/// would re-enter that same `RwLock` and deadlock. Narration outside that
-/// context (greeting, final summary, stop-signal) routes through `println`
-/// directly via `personality::active_bar::println_above_bars`.
-pub(crate) struct BarSuspendingStderr;
-
-impl std::io::Write for BarSuspendingStderr {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        personality::active_bar::with_suspended(|| std::io::stderr().write(buf))
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        personality::active_bar::with_suspended(|| std::io::stderr().flush())
-    }
-}
-
 /// Build the redacting log-writer pipeline `run` installs.
 ///
 /// `lossy(true)` so producers never park on the background writer; the
@@ -731,8 +709,7 @@ async fn run(
     let output = resolve_startup_output(&cli, config.toml.as_ref());
 
     // Keep the guard until dispatch returns so fast commands drain their logs.
-    // BarSuspendingStderr pauses progress rendering around each log write.
-    let (make_writer, _writer_guard, redact_password) = build_redacting_writer(BarSuspendingStderr);
+    let (make_writer, _writer_guard, redact_password) = build_redacting_writer(std::io::stderr());
     let mut globals = config::GlobalArgs::from_bootstrap_env();
     globals.config_source = config.source.clone();
     let preview = match &cli.command {
@@ -2028,12 +2005,9 @@ pub mod __fuzz {
         crate::download::heif::fuzz_rewrite_xmp_preserves(bytes);
     }
 
-    /// Run the three `state` enum string parsers on the same input. They're
-    /// inherent `from_str` methods, not the `FromStr` trait, returning
-    /// `Option<Self>`.
+    /// Run the `VersionSizeKey` string parser. It is an inherent `from_str`
+    /// method, not the `FromStr` trait, returning `Option<Self>`.
     pub fn state_enums_from_str(s: &str) {
         let _ = crate::state::VersionSizeKey::from_str(s);
-        let _ = crate::state::types::AssetStatus::from_str(s);
-        let _ = crate::state::types::MediaType::from_str(s);
     }
 }

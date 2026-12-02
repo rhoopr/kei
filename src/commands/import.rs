@@ -318,9 +318,8 @@ fn build_import_path_config(
     config::validate_download_dir(&directory_path)?;
     let directory: std::sync::Arc<std::path::Path> = std::sync::Arc::from(directory_path.as_path());
 
-    let path_fields =
-        config::resolve_path_derivation_fields(config::PathDerivationCliArgs::default(), toml)?;
-    let media = config::resolve_media_selection(toml.and_then(|t| t.filters.as_ref()), None, None)?;
+    let path_fields = config::resolve_path_derivation_fields(toml)?;
+    let media = config::resolve_media_selection(toml.and_then(|t| t.filters.as_ref()))?;
 
     let config = PathDerivationConfig::from_path_fields(directory, path_fields, media);
     Ok(config)

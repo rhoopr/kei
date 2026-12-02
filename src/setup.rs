@@ -936,7 +936,7 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .interact()?;
 
     if mode == 1 {
-        // Range mirrors the runtime parser at `src/cli.rs::SyncArgs::watch_with_interval`.
+        // Range mirrors the `[watch].interval` check in `config::resolve`.
         let interval: u64 = Input::new()
             .with_prompt("Re-sync every how many seconds (60..=86400)")
             .default(3600u64)
@@ -1065,7 +1065,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     if !bandwidth.trim().is_empty() {
         // Validate at the same place the runtime config does, so a typo here
         // surfaces immediately instead of on the next sync.
-        match crate::cli::parse_bandwidth_limit(bandwidth.trim()) {
+        match crate::config::parse_bandwidth_limit(bandwidth.trim()) {
             Ok(_) => answers.bandwidth_limit = Some(bandwidth.trim().to_string()),
             Err(e) => println!("  Invalid bandwidth limit ({e}), skipping."),
         }

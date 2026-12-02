@@ -1,9 +1,9 @@
 #![no_main]
 
-// Drives the inherent `from_str` parsers on the three state-DB enums
-// (VersionSizeKey, AssetStatus, MediaType). Inputs come from a sqlite
-// state DB on disk that could be replayed, hand-edited, or corrupted; a
-// panic here would crash any kei subcommand that loads state.
+// Drives the inherent `from_str` parser on the state enum VersionSizeKey.
+// Inputs come from a sqlite state DB on disk that could be replayed,
+// hand-edited, or corrupted; a panic here would crash any kei subcommand
+// that loads state.
 
 use libfuzzer_sys::fuzz_target;
 
