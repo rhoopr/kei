@@ -191,9 +191,9 @@ pub(crate) fn resolve_path_derivation_fields(
     })
 }
 
-/// Download concurrency when the config file does not set it. When a bandwidth limit is set, the default is 1: many connections
-/// starving for a capped total budget just fragment downloads and add
-/// connection overhead.
+/// Download concurrency when the config file does not set it. When a
+/// bandwidth limit is set, the default is 1: many connections starving for a
+/// capped total budget just fragment downloads and add connection overhead.
 pub(crate) const fn default_threads(bandwidth_limited: bool) -> u16 {
     if bandwidth_limited { 1 } else { 10 }
 }
@@ -201,10 +201,11 @@ pub(crate) const fn default_threads(bandwidth_limited: bool) -> u16 {
 /// Resolve `[watch].notify_systemd` given the explicit TOML value and
 /// whether `NOTIFY_SOCKET` is present in the environment.
 ///
-/// An explicit setting takes precedence. When it is not set, auto-detect: `NOTIFY_SOCKET` is the env var systemd's
-/// `Type=notify` units publish, so its presence is a reliable signal that
-/// the sd_notify messages will have a listener. No other launcher sets it,
-/// so false positives are effectively zero.
+/// An explicit setting takes precedence. When it is not set, auto-detect:
+/// `NOTIFY_SOCKET` is the env var systemd's `Type=notify` units publish, so
+/// its presence is a reliable signal that the sd_notify messages will have a
+/// listener. No other launcher sets it, so false positives are effectively
+/// zero.
 ///
 /// Pure policy function so the truth table is testable without touching
 /// process environment state.
