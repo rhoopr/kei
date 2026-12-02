@@ -25,34 +25,17 @@ pub(in crate::download) enum PublicationOutcome {
     IdenticalExisting,
 }
 
-/// Rename a `.part` file to its final destination, handling the case where
-/// a concurrent download already placed identical bytes at the final path.
-#[cfg(test)]
-pub(in crate::download) async fn rename_part_to_final(
-    part_path: &Path,
-    final_path: &Path,
-) -> anyhow::Result<()> {
-    publish_part_to_final(part_path, final_path, FinalPublication::NoReplace)
-        .await
-        .map(|_| ())
-}
-
 /// Publish a verified `.part` file according to the task's explicit policy.
 pub(in crate::download) async fn publish_part_to_final(
     part_path: &Path,
     final_path: &Path,
     publication: FinalPublication,
 ) -> anyhow::Result<PublicationOutcome> {
-    if let FinalPublication::ReplaceLocal {
-        fingerprint,
-        modified,
-    } = publication
-    {
+    if let FinalPublication::ReplaceLocal { fingerprint } = publication {
         return super::replacement::replace_local_file_if_unchanged(
             part_path,
             final_path,
             fingerprint,
-            modified,
         )
         .await
         .map(|()| PublicationOutcome::Installed);
@@ -359,14 +342,13 @@ fn probe_fault_for_tests(path: &Path) -> Option<std::io::Result<()>> {
 mod tests {
     use tempfile::TempDir;
 
-    use super::super::rename_part_to_final;
     use super::{
         FinalPathCollision, FinalPublication, FolderPublication, PublicationOutcome,
         publish_part_to_final,
     };
 
     #[tokio::test]
-    async fn rename_part_to_final_happy_path() {
+    async fn publish_no_replace_happy_path() {
         let dir = TempDir::new().unwrap();
         let part = dir.path().join("photo.part");
         let final_path = dir.path().join("photo.jpg");
@@ -419,7 +401,7 @@ mod tests {
         tokio::fs::write(&final_path, b"winner").await.unwrap();
         tokio::fs::write(&part, b"loser").await.unwrap();
 
-        let error = rename_part_to_final(&part, &final_path)
+        let error = publish_part_to_final(&part, &final_path, FinalPublication::NoReplace)
             .await
             .expect_err("different bytes must collide");
 
@@ -567,12 +549,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rename_part_to_final_nonexistent_part_returns_error() {
+    async fn publish_nonexistent_part_returns_error() {
         let dir = TempDir::new().unwrap();
         let part = dir.path().join("missing.part");
         let final_path = dir.path().join("photo.jpg");
 
-        let result = rename_part_to_final(&part, &final_path).await;
+        let result = publish_part_to_final(&part, &final_path, FinalPublication::NoReplace).await;
         assert!(result.is_err(), "should fail when .part doesn't exist");
     }
 }

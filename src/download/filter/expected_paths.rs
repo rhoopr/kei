@@ -10,7 +10,7 @@ use crate::icloud::photos::types::AssetVersion;
 use crate::state::VersionSizeKey;
 use crate::types::{AssetVersionSize, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 
-use super::config::PathDerivationSource;
+use super::config::PathDerivationConfig;
 use super::versions::VersionsView;
 use super::versions::{
     apply_raw_policy, select_alternative_extra, select_edited_extra, select_live_edited_extra,
@@ -138,9 +138,9 @@ fn usable_asset_base_filename(
 
 fn live_photo_motion_filename_for_primary(
     primary_filename: &str,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
 ) -> String {
-    match config.live_photo_mov_filename_policy() {
+    match config.live_photo_mov_filename_policy {
         crate::types::LivePhotoMovFilenamePolicy::Suffix => {
             paths::live_photo_mov_path_suffix(primary_filename)
         }
@@ -162,10 +162,10 @@ pub(in crate::download) struct DerivationContext<'a> {
 impl<'a> DerivationContext<'a> {
     pub(in crate::download) fn build(
         asset: &'a crate::icloud::photos::PhotoAsset,
-        config: &(impl PathDerivationSource + ?Sized),
+        config: &PathDerivationConfig,
     ) -> Self {
         let raw = raw_filename(asset);
-        let base_filename: String = if config.keep_unicode_in_filenames() {
+        let base_filename: String = if config.keep_unicode_in_filenames {
             raw.into_owned()
         } else {
             paths::remove_unicode_chars(&raw).into_owned()
@@ -173,29 +173,25 @@ impl<'a> DerivationContext<'a> {
         Self {
             base_filename,
             created_local: asset.created_local(),
-            versions: apply_raw_policy(asset.versions(), config.raw_policy()),
+            versions: apply_raw_policy(asset.versions(), config.raw_policy),
         }
     }
 
     /// Where `filename` goes under `config`'s folder template. An undated
     /// photo gets `unknown-date` folders in place of its date folders.
-    fn download_path(
-        &self,
-        config: &(impl PathDerivationSource + ?Sized),
-        filename: &str,
-    ) -> PathBuf {
+    fn download_path(&self, config: &PathDerivationConfig, filename: &str) -> PathBuf {
         match &self.created_local {
             Some(created_local) => paths::local_download_path(
-                config.directory(),
-                config.folder_structure(),
+                &config.directory,
+                config.folder_structure.as_str(),
                 created_local,
                 filename,
-                config.album_name(),
+                config.album_name.as_deref(),
             ),
             None => paths::undated_download_dir(
-                config.directory(),
-                config.folder_structure(),
-                config.album_name(),
+                &config.directory,
+                config.folder_structure.as_str(),
+                config.album_name.as_deref(),
             )
             .join(paths::clean_filename(filename).as_ref()),
         }
@@ -210,17 +206,17 @@ impl<'a> DerivationContext<'a> {
 /// undated photo or a template without a date.
 pub(crate) fn other_day_dirs(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
 ) -> Vec<PathBuf> {
     let (Some(created), Some(local)) = (asset.created(), asset.created_local()) else {
         return Vec::new();
     };
     let dir = |at: &DateTime<FixedOffset>| {
         paths::local_download_dir(
-            config.directory(),
-            config.folder_structure(),
+            &config.directory,
+            config.folder_structure.as_str(),
             at,
-            config.album_name(),
+            config.album_name.as_deref(),
         )
     };
     let current = dir(&local);
@@ -244,7 +240,7 @@ pub(crate) fn other_day_dirs(
 /// or no usable version under `force_resolution`).
 pub(in crate::download) fn derive_primary(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     ctx: &DerivationContext<'_>,
 ) -> Option<DerivedPath> {
     let (version, effective_size) = select_primary(asset, config, &ctx.versions)?;
@@ -255,7 +251,7 @@ pub(in crate::download) fn derive_primary(
         AssetVersionSize::Thumb => paths::insert_suffix(&mapped, "thumb"),
         _ => mapped,
     };
-    let filename = match config.file_match_policy() {
+    let filename = match config.file_match_policy {
         FileMatchPolicy::NameId7 => paths::apply_name_id7(&sized, asset.state_id()),
         FileMatchPolicy::NameSizeDedupWithSuffix => sized,
     };
@@ -280,7 +276,7 @@ fn boxed_url_seen(version: &AssetVersion, seen_urls: &[Box<str>]) -> bool {
 
 fn derive_suffixed_extra(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     ctx: &DerivationContext<'_>,
     version: &AssetVersion,
     key: AssetVersionSize,
@@ -288,7 +284,7 @@ fn derive_suffixed_extra(
 ) -> DerivedPath {
     let mapped = mapped_version_filename(asset.state_id(), &ctx.base_filename, &version.asset_type);
     let suffixed = paths::insert_literal_suffix(&mapped, suffix);
-    let filename = match config.file_match_policy() {
+    let filename = match config.file_match_policy {
         FileMatchPolicy::NameId7 => paths::apply_name_id7(&suffixed, asset.state_id()),
         FileMatchPolicy::NameSizeDedupWithSuffix => suffixed,
     };
@@ -306,7 +302,7 @@ fn derive_suffixed_extra(
 
 pub(in crate::download) fn derive_edited_extra(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
@@ -321,7 +317,7 @@ pub(in crate::download) fn derive_edited_extra(
 
 pub(in crate::download) fn derive_alternative_extra(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
@@ -341,7 +337,7 @@ pub(in crate::download) fn derive_alternative_extra(
 
 pub(in crate::download) fn derive_live_edited_extra(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
@@ -364,14 +360,14 @@ pub(in crate::download) fn derive_live_edited_extra(
 /// any), so a dedup'd primary keeps its MOV paired by filename stem.
 pub(in crate::download) fn derive_mov_companion(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     ctx: &DerivationContext<'_>,
     primary_effective_filename: Option<&str>,
 ) -> Option<DerivedPath> {
     let (live_version, effective_live_size) =
         select_mov_companion(asset, config, &ctx.versions, &[])?;
 
-    let live_base = match config.file_match_policy() {
+    let live_base = match config.file_match_policy {
         FileMatchPolicy::NameId7 => {
             let base = usable_asset_base_filename(asset, ctx);
             paths::apply_name_id7(&base, asset.state_id())
@@ -381,7 +377,7 @@ pub(in crate::download) fn derive_mov_companion(
             ToString::to_string,
         ),
     };
-    let mov_filename = match config.live_photo_mov_filename_policy() {
+    let mov_filename = match config.live_photo_mov_filename_policy {
         LivePhotoMovFilenamePolicy::Suffix => paths::live_photo_mov_path_suffix(&live_base),
         LivePhotoMovFilenamePolicy::Original => paths::live_photo_mov_path_original(&live_base),
     };
@@ -411,7 +407,7 @@ pub(in crate::download) fn derive_mov_companion(
 /// derivation.
 pub(in crate::download) fn derive_expected_paths(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
 ) -> Vec<DerivedPath> {
     if !asset.has_valid_id() {
         return Vec::new();
@@ -446,64 +442,20 @@ pub(in crate::download) fn derive_expected_paths(
             .iter()
             .any(|seen| seen.as_ref() == mov.url.as_ref())
         {
-            return apply_album_binding(
-                asset,
-                config,
-                apply_primary_naming(asset, config, &ctx, out),
-            );
+            return apply_primary_naming(asset, config, &ctx, out);
         }
         out.push(mov);
     }
-    apply_album_binding(
-        asset,
-        config,
-        apply_primary_naming(asset, config, &ctx, out),
-    )
-}
-
-fn apply_album_binding(
-    asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
-    mut paths: Vec<DerivedPath>,
-) -> Vec<DerivedPath> {
-    for path in &mut paths {
-        apply_album_path(asset, config, path);
-    }
-    paths
-}
-
-pub(super) fn apply_album_path(
-    asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
-    path: &mut DerivedPath,
-) {
-    if let Some(bound) = config.album_bound_path(
-        asset.source_zone(),
-        asset.state_id(),
-        path.version_size.as_str(),
-    ) {
-        if config.edited_naming() == crate::types::EditedNaming::Primary {
-            // The active primary policy owns rendition names and promotion.
-            // Album routing supplies only the established parent directory.
-            path.path = bound.with_file_name(&path.filename);
-            return;
-        }
-        if let Some(name) = bound.file_name().and_then(|name| name.to_str()) {
-            path.filename = name.to_owned();
-        }
-        path.path = bound;
-    } else if let Some(parent) = config.album_bound_parent(asset.source_zone(), asset.state_id()) {
-        path.path = parent.join(&path.filename);
-    }
+    apply_primary_naming(asset, config, &ctx, out)
 }
 
 fn apply_primary_naming(
     asset: &crate::icloud::photos::PhotoAsset,
-    config: &(impl PathDerivationSource + ?Sized),
+    config: &PathDerivationConfig,
     ctx: &DerivationContext<'_>,
     mut paths: Vec<DerivedPath>,
 ) -> Vec<DerivedPath> {
-    if config.edited_naming() != crate::types::EditedNaming::Primary {
+    if config.edited_naming != crate::types::EditedNaming::Primary {
         return paths;
     }
     let adjusted_still = paths
@@ -512,7 +464,7 @@ fn apply_primary_naming(
     let adjusted_motion = paths
         .iter()
         .any(|p| p.version_size == VersionSizeKey::LiveAdjusted);
-    let video_only = config.live_photo_mode() == LivePhotoMode::VideoOnly;
+    let video_only = config.live_photo_mode == LivePhotoMode::VideoOnly;
     for p in &mut paths {
         let key = p.version_size;
         let role = match key {
@@ -553,7 +505,7 @@ fn apply_primary_naming(
             };
             mapped_version_filename(asset.state_id(), &ctx.base_filename, &version.asset_type)
         };
-        let base = match config.file_match_policy() {
+        let base = match config.file_match_policy {
             FileMatchPolicy::NameId7 => paths::apply_name_id7(&base, asset.state_id()),
             FileMatchPolicy::NameSizeDedupWithSuffix => base,
         };

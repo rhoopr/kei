@@ -74,10 +74,9 @@ pub(in crate::download) enum FinalPublication {
     /// Preserve the global no-overwrite contract.
     #[default]
     NoReplace,
-    /// Replace one selected local copy after its byte and time policy was checked.
+    /// Replace one selected local copy only while it still holds these bytes.
     ReplaceLocal {
         fingerprint: ExistingFileFingerprint,
-        modified: Option<std::time::SystemTime>,
     },
 }
 
@@ -132,12 +131,11 @@ pub(super) async fn replace_local_file_if_unchanged(
     part_path: &Path,
     final_path: &Path,
     fingerprint: ExistingFileFingerprint,
-    modified: Option<std::time::SystemTime>,
 ) -> anyhow::Result<()> {
     let part_path = part_path.to_path_buf();
     let final_path = final_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, None, modified)
+        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, None, None)
     })
     .await?
 }

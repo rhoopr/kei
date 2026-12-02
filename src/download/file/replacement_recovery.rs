@@ -491,16 +491,6 @@ impl Journal {
     }
 }
 
-#[cfg(test)]
-pub(super) fn publish(
-    part: &Path,
-    target: &Path,
-    expected: ExistingFileFingerprint,
-    replacement: ExistingFileFingerprint,
-) -> Result<()> {
-    publish_with_mtime(part, target, expected, replacement, None)
-}
-
 pub(super) fn publish_with_mtime(
     part: &Path,
     target: &Path,
@@ -550,11 +540,6 @@ fn finish_publication(journal: &mut Journal, part: &Path) -> Result<()> {
         part.sync_parent()?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-fn publish_journal(journal: &Journal, hook: impl FnMut(Stage) -> Result<()>) -> Result<()> {
-    publish_journal_with_mtime(journal, None, hook)
 }
 
 // The clock authorizes this attempt, not recovery. An interrupted uncommitted

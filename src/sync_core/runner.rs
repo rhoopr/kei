@@ -466,7 +466,6 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
         keep_unicode_in_filenames: config.photos.keep_unicode_in_filenames,
         album_name: None,
         library: PRIMARY_ZONE_NAME.into(),
-        exclude_asset_ids: std::sync::Arc::default(),
     };
     CoreConfig {
         directory,
