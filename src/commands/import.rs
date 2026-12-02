@@ -391,7 +391,7 @@ mod build_config_tests {
     //! parse path that production uses.
     use super::build_import_path_config;
     use crate::config::{Config, GlobalArgs, TomlConfig};
-    use crate::types::{FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, RawPolicy};
+    use crate::types::{FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 
     fn toml_with_download(body: &str) -> TomlConfig {
         toml::from_str(&format!(
@@ -432,7 +432,6 @@ mod build_config_tests {
             cfg.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Original
         );
-        assert_eq!(cfg.raw_policy, RawPolicy::AsIs);
         assert!(cfg.keep_unicode_in_filenames);
         assert!(cfg.media.photos);
         assert!(!cfg.media.videos);
@@ -454,7 +453,6 @@ mod build_config_tests {
             cfg.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Suffix
         );
-        assert_eq!(cfg.raw_policy, RawPolicy::AsIs);
         assert!(!cfg.keep_unicode_in_filenames);
         assert_eq!(cfg.folder_structure, "%Y/%m/%d");
     }
@@ -514,7 +512,6 @@ mod build_config_tests {
             import_cfg.live_photo_mov_filename_policy,
             sync_cfg.photos.live_photo_mov_filename_policy
         );
-        assert_eq!(import_cfg.raw_policy, sync_cfg.photos.raw_policy);
         assert_eq!(
             import_cfg.file_match_policy,
             sync_cfg.photos.file_match_policy

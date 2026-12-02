@@ -461,7 +461,6 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
         live_photo_mode: config.photos.live_photo_mode,
         live_photo_mov_filename_policy: config.photos.live_photo_mov_filename_policy,
         edited_naming: config.photos.edited_naming,
-        raw_policy: config.photos.raw_policy,
         file_match_policy: config.photos.file_match_policy,
         keep_unicode_in_filenames: config.photos.keep_unicode_in_filenames,
         album_name: None,

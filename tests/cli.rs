@@ -1740,7 +1740,7 @@ fn support_export_help_explains_offline_review_and_partial_evidence() {
 }
 
 #[test]
-fn missing_reference_inventory_requires_explicit_live_json_opt_in() {
+fn missing_reference_inventory_is_refused_with_its_explanation_and_hidden_from_help() {
     for args in [
         vec!["doctor", "--missing-reference-inventory"],
         vec!["doctor", "--live", "--missing-reference-inventory"],
@@ -1748,14 +1748,14 @@ fn missing_reference_inventory_requires_explicit_live_json_opt_in() {
         common::cmd()
             .args(args)
             .assert()
-            .failure()
-            .stderr(predicate::str::contains("required"));
+            .code(1)
+            .stderr(predicate::str::contains("no longer available"));
     }
     common::cmd()
         .args(["doctor", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--missing-reference-inventory"));
+        .stdout(predicate::str::contains("--missing-reference-inventory").not());
 }
 
 #[test]

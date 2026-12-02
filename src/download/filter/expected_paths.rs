@@ -13,8 +13,8 @@ use crate::types::{AssetVersionSize, FileMatchPolicy, LivePhotoMode, LivePhotoMo
 use super::config::PathDerivationConfig;
 use super::versions::VersionsView;
 use super::versions::{
-    apply_raw_policy, select_alternative_extra, select_edited_extra, select_live_edited_extra,
-    select_mov_companion, select_primary,
+    select_alternative_extra, select_edited_extra, select_live_edited_extra, select_mov_companion,
+    select_primary,
 };
 
 /// Bare expected path for one version, before any on-disk / claimed-path
@@ -173,7 +173,7 @@ impl<'a> DerivationContext<'a> {
         Self {
             base_filename,
             created_local: asset.created_local(),
-            versions: apply_raw_policy(asset.versions(), config.raw_policy),
+            versions: VersionsView::borrowed(asset.versions()),
         }
     }
 

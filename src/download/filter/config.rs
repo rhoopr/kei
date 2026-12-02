@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::types::{FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, RawPolicy};
+use crate::types::{FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 
 /// Path/filter settings needed to derive where sync would place an asset.
 ///
@@ -23,7 +23,6 @@ pub(crate) struct PathDerivationConfig {
     pub(crate) live_photo_mode: LivePhotoMode,
     pub(crate) live_photo_mov_filename_policy: LivePhotoMovFilenamePolicy,
     pub(crate) edited_naming: crate::types::EditedNaming,
-    pub(crate) raw_policy: RawPolicy,
     pub(crate) file_match_policy: FileMatchPolicy,
     pub(crate) keep_unicode_in_filenames: bool,
     pub(crate) album_name: Option<Arc<str>>,
@@ -49,7 +48,6 @@ impl PathDerivationConfig {
             live_photo_mode: fields.live_photo_mode,
             live_photo_mov_filename_policy: fields.live_photo_mov_filename_policy,
             edited_naming: fields.edited_naming,
-            raw_policy: fields.raw_policy,
             file_match_policy: fields.file_match_policy,
             keep_unicode_in_filenames: fields.keep_unicode_in_filenames,
             album_name: None,
