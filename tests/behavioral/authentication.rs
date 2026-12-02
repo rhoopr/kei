@@ -616,16 +616,22 @@ fn password_command_success() {
 fn password_command_failure() {
     let dir = tempfile::tempdir().unwrap();
 
-    clean_cmd()
+    let assert = clean_cmd()
         .env("ICLOUD_USERNAME", "test@example.com")
         .env("KEI_DATA_DIR", dir.path())
         .args(["login", "--password-command", "false"])
-        .assert()
-        .code(3)
-        .stderr(
+        .assert();
+    // Windows refuses a password command before running it, as sync does.
+    if cfg!(windows) {
+        assert
+            .code(1)
+            .stderr(predicate::str::contains("not supported on Windows"));
+    } else {
+        assert.code(3).stderr(
             predicate::str::contains("No password was available")
                 .or(predicate::str::contains("exited with status")),
         );
+    }
 }
 
 #[cfg(unix)]
