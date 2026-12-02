@@ -662,7 +662,7 @@ fn owner_of(
         }
         return Some(kept);
     }
-    let actual = hash_file(absolute);
+    let actual = legacy_copy_sha256(absolute);
     let mut owner = None;
     for copy in claims {
         if owner.is_none() && actual.is_some() && copy.sha256 == actual {
@@ -679,8 +679,10 @@ fn owner_of(
     owner
 }
 
-/// SHA-256 of a regular file as lowercase hex, or `None` when it cannot be read.
-fn hash_file(path: &Path) -> Option<String> {
+/// SHA-256 of a regular file as lowercase hex, or `None` when it cannot be
+/// read. Unlike `core_io::hash_file`, it runs on the blocking upgrade thread
+/// and treats any read problem as "no proof".
+fn legacy_copy_sha256(path: &Path) -> Option<String> {
     use sha2::Digest;
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
