@@ -219,8 +219,10 @@ pub struct DoctorArgs {
     /// Whether startup captured a direct sync password before scrubbing the environment.
     #[arg(skip)]
     pub(crate) has_env_password: bool,
-    /// Inventory missing parent references using cached auth only; no media or catalogue access
-    #[arg(long, requires_all = ["live", "json"])]
+    /// Retired: the sync engine no longer tracks missing parent references.
+    /// Hidden from help; still accepted so it can be refused with that
+    /// explanation, and so the Docker entrypoint still treats it as read-only.
+    #[arg(long, hide = true)]
     pub missing_reference_inventory: bool,
 
     /// Emit a redacted JSON diagnostics report

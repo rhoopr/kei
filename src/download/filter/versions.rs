@@ -2,7 +2,7 @@
 
 use crate::icloud::photos::VersionsMap;
 use crate::icloud::photos::types::AssetVersion;
-use crate::types::{AssetItemType, AssetVersionSize, LivePhotoMode, RawPolicy};
+use crate::types::{AssetItemType, AssetVersionSize, LivePhotoMode};
 
 use super::config::PathDerivationConfig;
 
@@ -13,7 +13,7 @@ pub(in crate::download) struct VersionsView<'a> {
 }
 
 impl<'a> VersionsView<'a> {
-    fn borrowed(versions: &'a VersionsMap) -> Self {
+    pub(super) fn borrowed(versions: &'a VersionsMap) -> Self {
         Self { versions }
     }
 
@@ -26,11 +26,6 @@ impl<'a> VersionsView<'a> {
     pub(in crate::download) fn get(&self, key: AssetVersionSize) -> Option<&'a AssetVersion> {
         self.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
     }
-}
-
-/// Legacy in-memory preferences cannot relabel newly selected resources.
-pub(super) fn apply_raw_policy(versions: &VersionsMap, _policy: RawPolicy) -> VersionsView<'_> {
-    VersionsView::borrowed(versions)
 }
 
 fn url_seen(version: &AssetVersion, seen_urls: &[&str]) -> bool {

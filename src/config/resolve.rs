@@ -16,10 +16,7 @@ use super::templates::{
     validate_template_tokens,
 };
 use crate::password::SecretString;
-use crate::types::{
-    Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, LivePhotoResolution,
-    PhotoResolution, RawPolicy,
-};
+use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -114,16 +111,10 @@ pub(crate) struct PathDerivationFields {
     pub folder_structure: String,
     pub folder_structure_albums: String,
     pub folder_structure_smart_folders: String,
-    pub resolution: PhotoResolution,
     pub live_photo_mode: LivePhotoMode,
-    pub live_resolution: LivePhotoResolution,
     pub live_photo_mov_filename_policy: LivePhotoMovFilenamePolicy,
-    pub edited: bool,
     pub edited_naming: crate::types::EditedNaming,
-    pub alternative: bool,
-    pub raw_policy: RawPolicy,
     pub file_match_policy: FileMatchPolicy,
-    pub force_resolution: bool,
     pub keep_unicode_in_filenames: bool,
 }
 
@@ -144,8 +135,6 @@ pub(crate) fn resolve_path_derivation_fields(
     let folder_structure_smart_folders = toml_dl
         .and_then(|d| d.folder_structure_smart_folders.clone())
         .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS.to_string());
-    let resolution = PhotoResolution::Original;
-    let live_resolution = LivePhotoResolution::Original;
     let exclusions = toml
         .and_then(|t| t.filters.as_ref())
         .and_then(|f| f.exclude.as_deref())
@@ -154,7 +143,6 @@ pub(crate) fn resolve_path_derivation_fields(
     let live_photo_mov_filename_policy = toml_photos
         .and_then(|p| p.live_photo_mov_filename_policy)
         .unwrap_or(LivePhotoMovFilenamePolicy::Suffix);
-    let edited = true;
     let edited_naming = if toml_photos
         .and_then(|p| p.edited_as_primary)
         .unwrap_or(false)
@@ -163,12 +151,9 @@ pub(crate) fn resolve_path_derivation_fields(
     } else {
         crate::types::EditedNaming::Suffix
     };
-    let alternative = true;
-    let raw_policy = RawPolicy::AsIs;
     let file_match_policy = toml_photos
         .and_then(|p| p.file_match_policy)
         .unwrap_or(FileMatchPolicy::NameSizeDedupWithSuffix);
-    let force_resolution = true;
     let keep_unicode_in_filenames = toml_photos
         .and_then(|p| p.keep_unicode_in_filenames)
         .unwrap_or(false);
@@ -177,16 +162,10 @@ pub(crate) fn resolve_path_derivation_fields(
         folder_structure,
         folder_structure_albums,
         folder_structure_smart_folders,
-        resolution,
         live_photo_mode,
-        live_resolution,
         live_photo_mov_filename_policy,
-        edited,
         edited_naming,
-        alternative,
-        raw_policy,
         file_match_policy,
-        force_resolution,
         keep_unicode_in_filenames,
     })
 }
@@ -425,16 +404,10 @@ impl Config {
             folder_structure,
             folder_structure_albums,
             folder_structure_smart_folders,
-            resolution,
             live_photo_mode,
-            live_resolution,
             live_photo_mov_filename_policy,
-            edited,
             edited_naming,
-            alternative,
-            raw_policy,
             file_match_policy,
-            force_resolution,
             keep_unicode_in_filenames,
         } = resolve_path_derivation_fields(toml)?;
         let metadata = resolve_metadata(toml_metadata)?;
@@ -454,8 +427,6 @@ impl Config {
         validate_template_tokens(&folder_structure_smart_folders, TemplateKind::SmartFolders)?;
 
         let media = resolve_media_selection(toml_filters)?;
-        let skip_videos = media.skip_videos();
-        let skip_photos = media.skip_photos();
         let raw_smart_folders = toml_filters
             .and_then(|f| f.smart_folders.clone())
             .unwrap_or_default();
@@ -572,20 +543,12 @@ impl Config {
                 skip_created_after,
                 persistent_skip_created_before,
                 persistent_skip_created_after,
-                skip_videos,
-                skip_photos,
             },
             photos: PhotoConfig {
-                resolution,
-                live_resolution,
                 live_photo_mode,
                 live_photo_mov_filename_policy,
-                edited,
                 edited_naming,
-                alternative,
-                raw_policy,
                 file_match_policy,
-                force_resolution,
                 keep_unicode_in_filenames,
             },
             watch: WatchConfig {
@@ -636,10 +599,7 @@ mod tests {
     use crate::config::test_support::{
         assert_album_raw, build_from_toml, default_globals, default_password, default_sync, strings,
     };
-    use crate::types::{
-        Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, LivePhotoResolution,
-        PhotoResolution, RawPolicy,
-    };
+    use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
     use chrono::NaiveDate;
     use std::path::PathBuf;
 
@@ -715,7 +675,6 @@ mod tests {
             cfg.filters.selection.libraries.to_raw(),
             vec!["primary".to_string()]
         );
-        assert!(matches!(cfg.photos.resolution, PhotoResolution::Original));
         assert!(matches!(cfg.auth.domain, Domain::Com));
     }
     #[test]
@@ -947,7 +906,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.download.threads_num, 10);
-        assert!(matches!(cfg.photos.raw_policy, RawPolicy::AsIs));
     }
     #[test]
     fn test_build_bandwidth_limit_resolution() {
@@ -1082,7 +1040,7 @@ mod tests {
         )
         .unwrap();
         assert!(cfg.metadata.switches().set_exif_datetime);
-        assert!(cfg.filters.skip_videos);
+        assert!(cfg.filters.media.skip_videos());
     }
     #[cfg(feature = "xmp")]
     #[test]
@@ -1526,27 +1484,20 @@ mod tests {
             cfg.filters.selection.unfiled,
             "v0.13 default: unfiled = true"
         );
-        assert!(!cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
+        assert!(!cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Both);
         assert!(cfg.filters.skip_created_before.is_none());
         assert!(cfg.filters.skip_created_after.is_none());
         // Photos
-        assert!(matches!(cfg.photos.resolution, PhotoResolution::Original));
-        assert!(matches!(
-            cfg.photos.live_resolution,
-            LivePhotoResolution::Original
-        ));
         assert!(matches!(
             cfg.photos.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Suffix
         ));
-        assert!(matches!(cfg.photos.raw_policy, RawPolicy::AsIs));
         assert!(matches!(
             cfg.photos.file_match_policy,
             FileMatchPolicy::NameSizeDedupWithSuffix
         ));
-        assert!(cfg.photos.force_resolution);
         assert!(!cfg.photos.keep_unicode_in_filenames);
         // Watch
         assert!(cfg.watch.interval.is_none());
@@ -1671,31 +1622,16 @@ mod tests {
     fn resolve_path_derivation_all_defaults() {
         let pd = resolve_path_derivation_fields(None).unwrap();
         assert_eq!(pd.folder_structure, "%Y/%m/%d");
-        assert_eq!(pd.resolution, PhotoResolution::Original);
         assert_eq!(pd.live_photo_mode, LivePhotoMode::Both);
-        assert_eq!(pd.live_resolution, LivePhotoResolution::Original);
         assert_eq!(
             pd.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Suffix
         );
-        assert_eq!(pd.raw_policy, RawPolicy::AsIs);
         assert_eq!(
             pd.file_match_policy,
             FileMatchPolicy::NameSizeDedupWithSuffix
         );
-        assert!(pd.force_resolution);
         assert!(!pd.keep_unicode_in_filenames);
-    }
-    #[test]
-    fn resolve_path_derivation_includes_full_resolution_renditions() {
-        let pd = resolve_path_derivation_fields(None).unwrap();
-        assert!(pd.edited && pd.alternative && pd.force_resolution);
-        assert_eq!(pd.resolution, PhotoResolution::Original);
-        assert_eq!(
-            pd.live_resolution,
-            LivePhotoResolution::Original,
-            "edited extras must not rewrite live_resolution"
-        );
     }
     /// TOML values reach the path-derivation fields. Pin this so anyone
     /// refactoring the resolver doesn't accidentally swallow TOML settings.
@@ -1715,11 +1651,8 @@ mod tests {
         .unwrap();
         let pd = resolve_path_derivation_fields(Some(&toml)).unwrap();
         assert_eq!(pd.folder_structure, "%Y/%m");
-        assert_eq!(pd.resolution, PhotoResolution::Original);
         assert_eq!(pd.live_photo_mode, LivePhotoMode::Skip);
         assert_eq!(pd.file_match_policy, FileMatchPolicy::NameId7);
-        // Edited extras do not rewrite the live-photo resolution.
-        assert_eq!(pd.live_resolution, LivePhotoResolution::Original);
     }
     #[test]
     fn resolve_path_derivation_rejects_resolution_none_without_extras() {
@@ -1763,10 +1696,9 @@ mod tests {
         .unwrap();
         assert!(cfg.metadata.switches().set_exif_datetime);
         assert!(cfg.download.no_progress_bar);
-        assert!(cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
+        assert!(cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Skip);
-        assert!(cfg.photos.force_resolution);
         assert!(cfg.photos.keep_unicode_in_filenames);
         assert!(cfg.watch.notify_systemd);
     }
@@ -1922,8 +1854,8 @@ mod tests {
             Some(&toml),
         )
         .unwrap();
-        assert!(!cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
+        assert!(!cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
     }
     #[test]
     fn test_build_notification_script_from_toml() {
@@ -2099,22 +2031,15 @@ mod tests {
             vec!["SharedSync-FULL".to_string()]
         );
         assert_album_raw(&cfg, &["Album1"]);
-        assert!(cfg.filters.skip_videos);
-        assert!(matches!(cfg.photos.resolution, PhotoResolution::Original));
-        assert!(matches!(
-            cfg.photos.live_resolution,
-            LivePhotoResolution::Original
-        ));
+        assert!(cfg.filters.media.skip_videos());
         assert!(matches!(
             cfg.photos.live_photo_mov_filename_policy,
             LivePhotoMovFilenamePolicy::Original
         ));
-        assert!(matches!(cfg.photos.raw_policy, RawPolicy::AsIs));
         assert!(matches!(
             cfg.photos.file_match_policy,
             FileMatchPolicy::NameId7
         ));
-        assert!(cfg.photos.force_resolution);
         assert_eq!(cfg.watch.interval, Some(900));
     }
     #[test]
@@ -3042,8 +2967,8 @@ mod tests {
         let cfg =
             build_from_toml("[filters]\nexclude = ['photos', 'videos', 'live-photo-stills']\n")
                 .unwrap();
-        assert!(cfg.filters.skip_videos);
-        assert!(cfg.filters.skip_photos);
+        assert!(cfg.filters.media.skip_videos());
+        assert!(cfg.filters.media.skip_photos());
         assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::VideoOnly);
     }
     #[test]
@@ -3057,8 +2982,8 @@ mod tests {
     #[test]
     fn test_build_skip_videos_alone_ok() {
         let cfg = build_from_toml("[filters]\nexclude = ['videos']\n").unwrap();
-        assert!(cfg.filters.skip_videos);
-        assert!(!cfg.filters.skip_photos);
+        assert!(cfg.filters.media.skip_videos());
+        assert!(!cfg.filters.media.skip_photos());
     }
     #[test]
     fn test_build_media_from_toml() {
@@ -3078,7 +3003,7 @@ mod tests {
             cfg.filters.media.to_kinds(),
             vec![MediaKind::Videos, MediaKind::LivePhotos]
         );
-        assert!(cfg.filters.skip_photos);
-        assert!(!cfg.filters.skip_videos);
+        assert!(cfg.filters.media.skip_photos());
+        assert!(!cfg.filters.media.skip_videos());
     }
 }

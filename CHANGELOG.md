@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `report.json` moved to schema 8: `options.file_match_policy` and `options.live_photo_mode` used the config file's spelling, such as `name-size-dedup-with-suffix` and `image-only`, instead of `namesizededupwithsuffix` and `imageonly` ([#1190](https://github.com/rhoopr/kei/issues/1190)).
 - Checking merged duplicates and burst frames against the Photos library view reads iCloud's library index up to 8 pages at a time instead of one. A 64k-photo library took about 12 minutes one page at a time, and every new burst or merge reads the whole index again. The read still has to list every photo the index counts: a page that comes back short is read again from where it stopped, and a read that ends early or fails still saves every merged duplicate and burst frame, except that an expired session makes them wait for a new one, as before. Queried smart folders are read one page at a time as before, and now log `Reading a smart folder` progress at most every 30 seconds ([#1163](https://github.com/rhoopr/kei/issues/1163)).
 - When iCloud refuses the session, kei signs in again the same way at startup, during a cycle and after a watch-mode wait: it checks the saved session with Apple, and only if that fails clears the session's routing state and signs in with the password. A cycle iCloud refused used to try only the saved session. Library discovery at startup now treats an HTTP 401, 403 or 421 from any CloudKit request as a refused session and signs in again once, as a cycle already did; before, only some requests counted. When signing in again needs a 2FA code, one-shot runs also send the `2fa_required` notification, and a watch-mode wake that finds the session invalid waits for the code before the cycle instead of during it ([#1191](https://github.com/rhoopr/kei/issues/1191)).
+- `kei doctor --missing-reference-inventory`, retired in v0.30, no longer appears in `kei doctor --help`. Without `--live --json` it used to fail with a usage error (exit 2) saying those flags were required; it now prints why the command is gone and exits 1, as it did with them ([#1194](https://github.com/rhoopr/kei/issues/1194)).
 
 ### Fixed
 
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - The friendly-mode lines for per-file download retries (`Retrying after iCloud error in Ns.` and `Skipping this item; it will retry on the next sync.`) are gone. The v0.30 sync never printed them, and the per-file `Back on track.` after a retry went with them; the `Retryable error, retrying` log line still records each retry ([#1194](https://github.com/rhoopr/kei/issues/1194)).
+- `/metrics` no longer lists five series nothing has updated since the v0.30 sync replaced the previous engine, so they always read 0: `kei_state_mark_downloaded_zero_rows_total`, `kei_state_mark_failed_zero_rows_total`, `kei_sync_checkpoint_decisions_total`, `kei_sync_targeted_record_lookups_total` and `kei_sync_transfers_deferred_after_checkpoint_total` ([#1194](https://github.com/rhoopr/kei/issues/1194)).
 
 ## [0.30.0-beta.5] - 2026-11-30
 

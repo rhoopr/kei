@@ -670,7 +670,6 @@ mod tests {
                 reopened.photos.live_photo_mode,
                 config.photos.live_photo_mode
             );
-            assert!(reopened.photos.edited && reopened.photos.alternative);
         }
     }
     #[test]

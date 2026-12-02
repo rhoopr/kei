@@ -1,10 +1,7 @@
 //! Resolved runtime policy types and date-bound semantics.
 
 use crate::password::SecretString;
-use crate::types::{
-    Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy, LivePhotoResolution,
-    PhotoResolution, RawPolicy,
-};
+use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -144,8 +141,6 @@ pub struct FilterConfig {
     pub skip_created_after: Option<CreatedDateFilter>,
     pub persistent_skip_created_before: Option<String>,
     pub persistent_skip_created_after: Option<String>,
-    pub skip_videos: bool,
-    pub skip_photos: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,16 +404,10 @@ impl Config {
 
 #[derive(Debug)]
 pub struct PhotoConfig {
-    pub resolution: PhotoResolution,
-    pub live_resolution: LivePhotoResolution,
     pub live_photo_mode: LivePhotoMode,
     pub live_photo_mov_filename_policy: LivePhotoMovFilenamePolicy,
-    pub edited: bool,
     pub edited_naming: crate::types::EditedNaming,
-    pub alternative: bool,
-    pub raw_policy: RawPolicy,
     pub file_match_policy: FileMatchPolicy,
-    pub force_resolution: bool,
     pub keep_unicode_in_filenames: bool,
 }
 

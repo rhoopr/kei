@@ -13,8 +13,8 @@ use crate::types::{AssetVersionSize, FileMatchPolicy, LivePhotoMode, LivePhotoMo
 use super::config::PathDerivationConfig;
 use super::versions::VersionsView;
 use super::versions::{
-    apply_raw_policy, select_alternative_extra, select_edited_extra, select_live_edited_extra,
-    select_mov_companion, select_primary,
+    select_alternative_extra, select_edited_extra, select_live_edited_extra, select_mov_companion,
+    select_primary,
 };
 
 /// Bare expected path for one version, before any on-disk / claimed-path
@@ -173,7 +173,7 @@ impl<'a> DerivationContext<'a> {
         Self {
             base_filename,
             created_local: asset.created_local(),
-            versions: apply_raw_policy(asset.versions(), config.raw_policy),
+            versions: VersionsView::borrowed(asset.versions()),
         }
     }
 
@@ -237,7 +237,7 @@ pub(crate) fn other_day_dirs(
 
 /// Build the primary `DerivedPath` (or `None` if no primary should be
 /// emitted under this config — Skip-mode live photo, VideoOnly mode,
-/// or no usable version under `force_resolution`).
+/// or no usable original version).
 pub(in crate::download) fn derive_primary(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
@@ -399,8 +399,8 @@ pub(in crate::download) fn derive_mov_companion(
 ///
 /// Returns up to two entries: the primary version and an optional
 /// live-photo MOV companion. Empty result means no version applies
-/// (`force_resolution` + size unavailable, image-only asset under VideoOnly
-/// mode, or live-photo Skip mode).
+/// (no usable original version, image-only asset under VideoOnly mode, or
+/// live-photo Skip mode).
 ///
 /// Caller must invoke [`crate::download::filter::is_asset_filtered`] first to apply content/date
 /// filters; this function only handles version selection + filename
