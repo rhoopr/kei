@@ -287,6 +287,57 @@ impl Config {
         personality_mode: crate::personality::Mode,
         friendly_request: Option<bool>,
     ) -> anyhow::Result<Self> {
+        let config = Self::resolve(globals, pw, sync, toml, personality_mode, friendly_request)?;
+        config.prepare_folders()?;
+        Ok(config)
+    }
+
+    /// Check a config file the way a sync would read it, with nothing from
+    /// the command line or environment and without creating any folder.
+    pub(crate) fn check_file(toml: &TomlConfig) -> anyhow::Result<()> {
+        let globals = GlobalArgs {
+            config_source: super::ConfigSource::Unavailable,
+            username: None,
+            domain: None,
+            data_dir: None,
+        };
+        Self::resolve(
+            &globals,
+            &crate::cli::PasswordArgs::default(),
+            crate::cli::SyncArgs::default(),
+            Some(toml),
+            crate::personality::Mode::Off,
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Create the cookie folder and register the download folder, which
+    /// [`Config::resolve`] only checks.
+    fn prepare_folders(&self) -> anyhow::Result<()> {
+        let cookie_directory = &self.auth.cookie_directory;
+        std::fs::create_dir_all(cookie_directory).map_err(|e| {
+            anyhow::anyhow!(
+                "Could not create cookie directory {}: {e}",
+                cookie_directory.display()
+            )
+        })?;
+        if !self.download.directory.as_os_str().is_empty() {
+            crate::fs_util::trust_download_folder(&self.download.directory);
+        }
+        Ok(())
+    }
+
+    /// Resolve and check every setting. Reads the filesystem but changes
+    /// nothing.
+    fn resolve(
+        globals: &GlobalArgs,
+        pw: &crate::cli::PasswordArgs,
+        sync: crate::cli::SyncArgs,
+        toml: Option<&TomlConfig>,
+        personality_mode: crate::personality::Mode,
+        friendly_request: Option<bool>,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             !sync.repair_truncated,
             "--repair-truncated cannot distinguish damage from local edits. Use `{}` and confirm that destination's fingerprint with --confirm-damage, then run `{}`.",
@@ -322,9 +373,8 @@ impl Config {
         // Convert plain password string to SecretString
         let password = password_str.map(SecretString::from);
 
-        // Validate cookie directory early: check that the path is usable
-        // (exists or can be created) so we fail with a clear message rather
-        // than erroring deep in auth setup.
+        // Check the cookie directory early: a file where a folder is needed
+        // fails here with a clear message rather than deep in auth setup.
         if let Some(existing) = cookie_directory.ancestors().find(|a| a.exists()) {
             anyhow::ensure!(
                 existing.is_dir(),
@@ -332,13 +382,6 @@ impl Config {
                 existing.display()
             );
         }
-        std::fs::create_dir_all(&cookie_directory).map_err(|e| {
-            anyhow::anyhow!(
-                "Could not create cookie directory {}: {e}",
-                cookie_directory.display()
-            )
-        })?;
-
         let toml_dl = toml.and_then(|t| t.download.as_ref());
         let toml_filters = toml.and_then(|t| t.filters.as_ref());
         let toml_metadata = toml.and_then(|t| t.metadata.as_ref());
@@ -353,7 +396,6 @@ impl Config {
             .unwrap_or_default();
         if !directory.as_os_str().is_empty() {
             validate_download_dir(&directory)?;
-            crate::fs_util::trust_download_folder(&directory);
         }
         // Resolve bandwidth limit (TOML human-readable string > None).
         let bandwidth_limit: Option<u64> = toml_dl

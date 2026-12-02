@@ -58,6 +58,11 @@ impl TemplateKind {
 /// - When `{library}` and the category token coexist, the category token
 ///   must immediately follow `{library}` (i.e. the second segment).
 ///
+/// Check a `[download].folder_structure` template the way a sync does.
+pub(crate) fn check_unfiled_template(template: &str) -> anyhow::Result<()> {
+    validate_template_tokens(template, TemplateKind::Unfiled)
+}
+
 /// Bails at startup so misconfiguration surfaces before the first download.
 pub(super) fn validate_template_tokens(
     folder_structure: &str,

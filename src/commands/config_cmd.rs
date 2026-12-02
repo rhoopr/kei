@@ -22,6 +22,9 @@ pub(crate) fn run_config_show(
         toml_config.data_dir.clone_from(&input.data_dir);
         toml_config.log_level = input.log_level;
     }
-    print!("{}", config::render_config(&toml_config, &[])?);
+    print!(
+        "{}",
+        config::render_config(&toml_config, &[], config::ConfigStyle::Plain)?
+    );
     Ok(())
 }
