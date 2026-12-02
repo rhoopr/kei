@@ -134,8 +134,9 @@ const fn is_zero_usize(n: &usize) -> bool {
 /// `live_photo_mode` and `file_match_policy` are serialized as the config
 /// file spells them. `resolution`, `live_resolution`, `edited`,
 /// `alternative`, `raw_policy` and `force_resolution` describe rendition
-/// choices kei no longer offers; they always hold the values below, kept so
-/// the report schema does not change. `skip_videos` and `skip_photos` repeat
+/// choices kei no longer offers; they always hold the fixed values
+/// [`RunOptions::from_config`] sets, kept so the report schema does not
+/// change. `skip_videos` and `skip_photos` repeat
 /// what `media` says.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunOptions {

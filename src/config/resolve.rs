@@ -1653,7 +1653,6 @@ mod tests {
         assert_eq!(pd.folder_structure, "%Y/%m");
         assert_eq!(pd.live_photo_mode, LivePhotoMode::Skip);
         assert_eq!(pd.file_match_policy, FileMatchPolicy::NameId7);
-        // Edited extras do not rewrite the live-photo resolution.
     }
     #[test]
     fn resolve_path_derivation_rejects_resolution_none_without_extras() {

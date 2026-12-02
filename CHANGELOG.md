@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - The friendly-mode lines for per-file download retries (`Retrying after iCloud error in Ns.` and `Skipping this item; it will retry on the next sync.`) are gone. The v0.30 sync never printed them, and the per-file `Back on track.` after a retry went with them; the `Retryable error, retrying` log line still records each retry ([#1194](https://github.com/rhoopr/kei/issues/1194)).
-- `/metrics` no longer lists five series nothing has updated since the v0.30 sync replaced the previous engine, so they always read 0: `kei_state_mark_downloaded_zero_rows`, `kei_state_mark_failed_zero_rows`, `kei_sync_checkpoint_decisions`, `kei_sync_targeted_record_lookups` and `kei_sync_transfers_deferred_after_checkpoint` ([#1194](https://github.com/rhoopr/kei/issues/1194)).
+- `/metrics` no longer lists five series nothing has updated since the v0.30 sync replaced the previous engine, so they always read 0: `kei_state_mark_downloaded_zero_rows_total`, `kei_state_mark_failed_zero_rows_total`, `kei_sync_checkpoint_decisions_total`, `kei_sync_targeted_record_lookups_total` and `kei_sync_transfers_deferred_after_checkpoint_total` ([#1194](https://github.com/rhoopr/kei/issues/1194)).
 
 ## [0.30.0-beta.5] - 2026-11-30
 
