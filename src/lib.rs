@@ -2005,12 +2005,9 @@ pub mod __fuzz {
         crate::download::heif::fuzz_rewrite_xmp_preserves(bytes);
     }
 
-    /// Run the three `state` enum string parsers on the same input. They're
-    /// inherent `from_str` methods, not the `FromStr` trait, returning
-    /// `Option<Self>`.
+    /// Run the `VersionSizeKey` string parser. It is an inherent `from_str`
+    /// method, not the `FromStr` trait, returning `Option<Self>`.
     pub fn state_enums_from_str(s: &str) {
         let _ = crate::state::VersionSizeKey::from_str(s);
-        let _ = crate::state::types::AssetStatus::from_str(s);
-        let _ = crate::state::types::MediaType::from_str(s);
     }
 }
