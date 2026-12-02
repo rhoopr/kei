@@ -183,15 +183,26 @@ impl FetchCase {
             cancel,
         ))
         .await
-        .map(|downloaded| downloaded.bytes_written)
+        .map(|downloaded| downloaded.bytes_fetched)
     }
 
     /// `fetch` saved exactly `body`, reported its hash and size, gave it the
     /// capture time and left no staging file.
     fn assert_published(&self, fetched: &Fetched, body: &[u8]) {
+        self.assert_resumed(fetched, body, 0);
+    }
+
+    /// Like `assert_published` for a fetch that resumed `kept` bytes an
+    /// earlier attempt left in the staging file: only the rest count as
+    /// received.
+    fn assert_resumed(&self, fetched: &Fetched, body: &[u8], kept: usize) {
         assert_eq!(std::fs::read(&self.path).unwrap(), body);
         assert_eq!(fetched.sha256, sha256_hex(body));
-        assert_eq!(fetched.bytes, body.len() as u64);
+        assert_eq!(
+            fetched.bytes,
+            (body.len() - kept) as u64,
+            "only bytes received in this fetch count"
+        );
         assert_eq!(modified_time(&self.path), capture_time());
         assert!(!self.part().exists(), "the staging file was published");
     }
@@ -417,7 +428,7 @@ fn assert_failed_transfer_waits_for_pending_write(cancel: bool) {
             let resumed = StubDownloadClient::ok(&JPEG[4..]).with_status(206);
             let fetched = case.fetch(&resumed).await.unwrap();
             assert_eq!(resumed.requests(), vec![Some(4)]);
-            case.assert_published(&fetched, &JPEG);
+            case.assert_resumed(&fetched, &JPEG, 4);
         };
         tokio::time::timeout(Duration::from_secs(5), observation)
             .await
@@ -464,7 +475,7 @@ async fn download_file_leaves_the_verified_file_at_its_staging_path() {
         .await
         .unwrap();
 
-    assert_eq!(downloaded.bytes_written, JPEG.len() as u64);
+    assert_eq!(downloaded.bytes_fetched, JPEG.len() as u64);
     assert_eq!(std::fs::read(case.part()).unwrap(), JPEG);
     case.assert_nothing_published();
     drop(downloaded);
@@ -572,7 +583,7 @@ async fn attempt_download_resume_appends_to_existing_part() {
     let fetched = case.fetch(&client).await.unwrap();
 
     assert_eq!(client.requests(), vec![Some(2)]);
-    case.assert_published(&fetched, &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    case.assert_resumed(&fetched, &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10], 2);
 }
 
 #[tokio::test]
@@ -671,7 +682,7 @@ async fn attempt_download_passes_resume_offset_to_client() {
     );
     let mut expected = vec![0xAA; 100];
     expected.extend([0xBB, 0xCC, 0xDD]);
-    case.assert_published(&fetched, &expected);
+    case.assert_resumed(&fetched, &expected, 100);
 }
 
 #[derive(Debug)]
@@ -829,7 +840,7 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
         vec![None, Some(4)],
         "second request must use the partial-file offset"
     );
-    case.assert_published(&fetched, &body);
+    case.assert_resumed(&fetched, &body, 4);
 }
 
 // --- Retry ---
@@ -1105,7 +1116,7 @@ mod wiremock_tests {
 
         let fetched = case.fetch(&reqwest::Client::new()).await.unwrap();
 
-        case.assert_published(&fetched, &full_body);
+        case.assert_resumed(&fetched, &full_body, 4);
     }
 
     /// A complete HTTP body shorter than the expected media must fail the
@@ -1902,7 +1913,7 @@ async fn tactical_bandwidth_cancel_then_resume_reuses_refunded_limiter() {
     assert_eq!(limiter.total_bytes_consumed(), 124);
     let mut expected = initial.to_vec();
     expected.resize(128, 0);
-    case.assert_published(&resumed, &expected);
+    case.assert_resumed(&resumed, &expected, initial.len());
 }
 
 #[tokio::test]

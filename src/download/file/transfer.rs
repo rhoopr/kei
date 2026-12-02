@@ -573,7 +573,7 @@ async fn attempt_download<C: DownloadClient>(
     }
 
     Ok(DownloadedFile {
-        bytes_written,
+        bytes_fetched: bytes_written - effective_offset,
         retained,
     })
 }
@@ -588,7 +588,9 @@ struct RetainedDownload {
 #[derive(Debug)]
 #[must_use = "retain the downloaded file until metadata and publication complete"]
 pub(in crate::download) struct DownloadedFile {
-    pub(in crate::download) bytes_written: u64,
+    /// Bytes this attempt received from the server. A resumed download
+    /// leaves out the bytes an earlier attempt kept in the staging file.
+    pub(in crate::download) bytes_fetched: u64,
     retained: Arc<RetainedDownload>,
 }
 

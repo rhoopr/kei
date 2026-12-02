@@ -96,7 +96,7 @@ pub(crate) struct Fetch<'a, C> {
 }
 
 /// Download one copy, verify it, publish it and sync its parent directory.
-/// Returns the published bytes' SHA-256 and the file's length. Before replacing
+/// Returns the published bytes' SHA-256 and the bytes received. Before replacing
 /// an existing copy, `before_replace` receives the verified bytes' SHA-256
 /// so the caller can record them first.
 pub(crate) async fn fetch<C: DownloadClient>(
@@ -162,7 +162,7 @@ pub(crate) async fn fetch<C: DownloadClient>(
         .map_err(|error| FetchError::Failed(error.into()))?;
     Ok(Fetched {
         sha256,
-        bytes: downloaded.bytes_written,
+        bytes: downloaded.bytes_fetched,
     })
 }
 
@@ -171,8 +171,8 @@ pub(crate) async fn fetch<C: DownloadClient>(
 pub(crate) struct Fetched {
     /// The saved bytes' SHA-256, lowercase hex.
     pub(crate) sha256: String,
-    /// The saved file's length. A resumed download also counts the bytes an
-    /// earlier attempt left in its staging file.
+    /// Bytes received from the server for this copy; a resumed download
+    /// counts only the rest.
     pub(crate) bytes: u64,
 }
 
