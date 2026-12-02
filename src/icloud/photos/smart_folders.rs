@@ -11,7 +11,7 @@ pub(crate) struct FolderDef {
     pub(crate) list_type: &'static str,
     pub(crate) query_filter: Option<Arc<Value>>,
     /// True for folders that the iOS Photos app gates behind a separate UI
-    /// (Hidden, Recently Deleted). The `--smart-folder all` sentinel skips
+    /// (Hidden, Recently Deleted). The `all` smart-folder sentinel skips
     /// these unless the user explicitly asks for `all-with-sensitive`.
     pub(crate) is_sensitive: bool,
 }
@@ -32,8 +32,8 @@ pub(crate) fn smart_folder_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Names of the smart folders that the iOS Photos app gates behind a
-/// separate UI. `--smart-folder all` skips these unless the user opts in
-/// via `--smart-folder all-with-sensitive`.
+/// separate UI. `smart_folders = ["all"]` skips these unless the user opts in
+/// with `all-with-sensitive`.
 pub(crate) fn sensitive_smart_folder_names() -> impl Iterator<Item = &'static str> {
     smart_folders()
         .into_iter()

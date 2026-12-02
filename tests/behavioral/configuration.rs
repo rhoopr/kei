@@ -1193,8 +1193,10 @@ fn assert_removed_env_config_hint(stderr: &str) {
 fn removed_legacy_album_in_toml_errors() {
     let stderr = run_config_show_error("folder_structure = \"{album}/%B\"\n");
     assert!(
-        stderr.contains("`{album}` cannot be used in --folder-structure")
-            && stderr.contains("--folder-structure-albums"),
+        stderr.contains(
+            "`{album}` cannot be used in [download].folder_structure. \
+             Move it to [download].folder_structure_albums."
+        ),
         "stderr: {stderr}"
     );
 }
@@ -1206,7 +1208,7 @@ fn removed_legacy_album_env_is_ignored() {
         .arg("--only-print-filenames")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("`{album}` cannot be used in --folder-structure").not());
+        .stderr(predicate::str::contains("`{album}` cannot be used in").not());
 }
 
 #[test]
@@ -1215,8 +1217,10 @@ fn removed_legacy_album_errors_even_with_user_set_albums_template() {
         "folder_structure = \"{album}/%Y\"\nfolder_structure_albums = \"{album}/custom\"\n",
     );
     assert!(
-        stderr.contains("`{album}` cannot be used in --folder-structure")
-            && stderr.contains("--folder-structure-albums"),
+        stderr.contains(
+            "`{album}` cannot be used in [download].folder_structure. \
+             Move it to [download].folder_structure_albums."
+        ),
         "stderr: {stderr}"
     );
 }

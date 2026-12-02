@@ -15,7 +15,7 @@ use crate::icloud::error::ICloudError;
 pub(crate) const PRIMARY_ZONE_NAME: &str = "PrimarySync";
 
 /// Prefix CloudKit uses for every shared-library zone name. Centralised so
-/// `--library` matching, the `{library}` truncation rule, and stub-library
+/// library selector matching, the `{library}` truncation rule, and stub-library
 /// constructors all classify zones the same way.
 pub(crate) const SHARED_ZONE_PREFIX: &str = "SharedSync-";
 

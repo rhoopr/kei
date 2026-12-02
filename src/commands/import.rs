@@ -84,8 +84,9 @@ pub(crate) async fn run_import_existing(
     )
     .await?;
     let toml_filters = toml.and_then(|t| t.filters.as_ref());
+    let library_source = crate::selection::SelectorSource::for_libraries(&args.libraries);
     let selector = config::resolve_library_selector(args.libraries.clone(), toml_filters)?;
-    let libraries = resolve_libraries(&selector, &mut photos_service).await?;
+    let libraries = resolve_libraries(&selector, library_source, &mut photos_service).await?;
     let selection = build_import_selection(toml_filters, &selector)?;
 
     // A preview plans into a throwaway state file and transfers nothing.
