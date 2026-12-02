@@ -54,8 +54,14 @@ fn owned_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner, 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
     std::fs::create_dir_all(dir).unwrap();
+    assert!(!dir.join(b).exists(), "probe {b:?} already exists");
     let probe = dir.join(a);
-    std::fs::write(&probe, b"").unwrap();
+    // `create_new` refuses a file already there rather than replacing it.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .unwrap();
     let apart = !dir.join(b).exists();
     std::fs::remove_file(&probe).unwrap();
     if !apart {
@@ -74,8 +80,9 @@ pub(crate) fn bind_unix_socket(path: &Path) -> std::os::unix::net::UnixListener 
     {
         use std::os::fd::AsRawFd as _;
         let parent = std::fs::File::open(path.parent().unwrap()).unwrap();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        let short = format!("/proc/self/fd/{}/{name}", parent.as_raw_fd());
+        let short = Path::new("/proc/self/fd")
+            .join(parent.as_raw_fd().to_string())
+            .join(path.file_name().unwrap());
         std::os::unix::net::UnixListener::bind(short).unwrap()
     }
     #[cfg(not(target_os = "linux"))]
