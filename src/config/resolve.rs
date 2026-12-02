@@ -2146,7 +2146,7 @@ mod tests {
     }
     #[test]
     fn test_build_albums_empty_toml_empty_cli() {
-        // Empty `albums = []` in TOML is equivalent to "no `--album` flag",
+        // Empty `albums = []` in TOML is equivalent to no `albums` key,
         // which the v0.13 default resolves to `All`.
         let toml_str = r#"
             [filters]

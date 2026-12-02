@@ -791,7 +791,8 @@ mod tests {
     }
 
     /// CG-8 (2026-05-03 test review): cross-category sentinel collision.
-    /// `primary` and `shared` are sentinels in `--library`, not `--album`.
+    /// `primary` and `shared` are sentinels in `[filters].libraries`, not
+    /// `[filters].albums`.
     /// A user with an iCloud album literally named `Primary` (or `primary`,
     /// or `shared`) must have it parsed as a literal album, not silently
     /// hijacked into a library sentinel. Similarly, `all-with-sensitive`

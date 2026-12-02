@@ -704,7 +704,7 @@ mod tests {
     }
 
     /// Pin the positive case of `expand_named_token` for the `{album}`
-    /// token: a typical `--folder-structure-albums "{album}/%Y/%m/%d"`
+    /// token: a typical `[download].folder_structure_albums = "{album}/%Y/%m/%d"`
     /// template plus a real album name must place the sanitized name in
     /// the leading segment with the chrono format string preserved
     /// verbatim. The renderer composes `expand_named_token` with chrono's
@@ -725,7 +725,7 @@ mod tests {
     }
 
     /// Symmetric pin for `{smart-folder}`: the
-    /// `--folder-structure-smart-folders` template renders through the
+    /// `[download].folder_structure_smart_folders` template renders through the
     /// same `expand_named_token` helper. A regression that hard-coded
     /// the helper to the album token alone would silently break every
     /// smart-folder pass.
