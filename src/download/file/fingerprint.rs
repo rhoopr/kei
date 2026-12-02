@@ -7,9 +7,9 @@ use tokio::fs;
 
 /// Size and SHA-256 of a file's exact bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::download) struct ExistingFileFingerprint {
-    pub(in crate::download) size: u64,
-    pub(in crate::download) sha256: [u8; 32],
+pub(crate) struct ExistingFileFingerprint {
+    pub(crate) size: u64,
+    pub(crate) sha256: [u8; 32],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

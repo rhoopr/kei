@@ -56,11 +56,7 @@ pub(crate) fn expected_files(
 }
 
 /// The bytes kei last recorded for a file it may replace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Recorded {
-    pub(crate) size: u64,
-    pub(crate) sha256: [u8; 32],
-}
+pub(crate) type Recorded = ExistingFileFingerprint;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FetchError {
@@ -104,12 +100,7 @@ pub(crate) async fn fetch<C: DownloadClient>(
     before_replace: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
 ) -> Result<Fetched, FetchError> {
     let publication = match request.replace {
-        Some(recorded) => FinalPublication::ReplaceLocal {
-            fingerprint: ExistingFileFingerprint {
-                size: recorded.size,
-                sha256: recorded.sha256,
-            },
-        },
+        Some(fingerprint) => FinalPublication::ReplaceLocal { fingerprint },
         None => FinalPublication::NoReplace,
     };
     let result = download_file(
@@ -140,7 +131,7 @@ pub(crate) async fn fetch<C: DownloadClient>(
         .set_times(file_times(request.modified))
         .await
         .map_err(FetchError::Failed)?;
-    let sha256 = hex(&fingerprint.sha256);
+    let sha256 = data_encoding::HEXLOWER.encode(&fingerprint.sha256);
     if request.replace.is_some() {
         // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
         // Checked again just before the replacement: the copy may have
@@ -250,7 +241,10 @@ pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String
         Err(error) => return Err(error.into()),
     }
     let fingerprint = super::file::fingerprint_regular_file(path).await?;
-    Ok(Some((fingerprint.size, hex(&fingerprint.sha256))))
+    Ok(Some((
+        fingerprint.size,
+        data_encoding::HEXLOWER.encode(&fingerprint.sha256),
+    )))
 }
 
 /// Whether the file at `path` is read-only: on Unix its owner write bit is
@@ -283,16 +277,6 @@ pub(crate) fn parse_sha256(value: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-pub(crate) fn hex(bytes: &[u8; 32]) -> String {
-    use std::fmt::Write;
-    bytes
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
-}
-
 fn file_times(timestamp: i64) -> std::fs::FileTimes {
     let time = if timestamp >= 0 {
         UNIX_EPOCH + Duration::from_secs(timestamp.unsigned_abs())
@@ -313,7 +297,10 @@ mod tests {
     #[test]
     fn sha256_hex_round_trips() {
         let bytes = [0xabu8; 32];
-        assert_eq!(parse_sha256(&hex(&bytes)), Some(bytes));
+        assert_eq!(
+            parse_sha256(&data_encoding::HEXLOWER.encode(&bytes)),
+            Some(bytes)
+        );
         assert_eq!(parse_sha256("zz"), None);
     }
 }

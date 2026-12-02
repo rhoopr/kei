@@ -197,7 +197,7 @@ impl PreparedEmbed {
     /// SHA-256 of the bytes publication installs, which are the bytes of
     /// the temporary file.
     pub(crate) fn output_sha256(&self) -> String {
-        super::core_io::hex(&self.prepared.output_fingerprint().sha256)
+        data_encoding::HEXLOWER.encode(&self.prepared.output_fingerprint().sha256)
     }
 
     /// Size of the bytes publication installs.
@@ -339,8 +339,8 @@ fn embed_request(
         size: expected.0,
         sha256: expected.1,
     };
-    let original_bytes =
-        source_sha256.is_some_and(|source| super::core_io::hex(&expected.sha256) == source);
+    let original_bytes = source_sha256
+        .is_some_and(|source| data_encoding::HEXLOWER.encode(&expected.sha256) == source);
     EmbedRequest {
         expected,
         original_bytes,
@@ -520,7 +520,7 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
                 return Outcome::Failed;
             }
             crate::kill_point::reached("embedded-published-before-recorded");
-            Outcome::Written(super::core_io::hex(&output.sha256))
+            Outcome::Written(data_encoding::HEXLOWER.encode(&output.sha256))
         }
         Ok(Err(error)) => {
             crate::support::metadata_error(path, "metadata_publish", &error, None);
@@ -654,7 +654,9 @@ fn plan_sidecar_write(
         && source_gps.horizontal_positioning_error.is_some()
         && source_sha256.is_some_and(|expected| {
             match super::file::fingerprint_regular_file_snapshot_blocking(path) {
-                Ok(actual) => super::core_io::hex(&actual.fingerprint.sha256) == expected,
+                Ok(actual) => {
+                    data_encoding::HEXLOWER.encode(&actual.fingerprint.sha256) == expected
+                }
                 Err(error) => {
                     source_error = Some(error);
                     false
@@ -791,9 +793,9 @@ mod tests {
         let path = dir.path().join("photo.jpg");
         let bytes = jpeg_with_location();
         std::fs::write(&path, &bytes).unwrap();
-        let downloaded = super::super::core_io::hex(&{
+        let downloaded = data_encoding::HEXLOWER.encode(&{
             use sha2::Digest;
-            Sha256::digest(&bytes).into()
+            Sha256::digest(&bytes)
         });
         let source = super::super::metadata::read_source_gps(&path).unwrap();
         let payload = |latitude, longitude| MetadataPayload {

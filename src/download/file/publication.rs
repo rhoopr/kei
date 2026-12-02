@@ -32,13 +32,9 @@ pub(in crate::download) async fn publish_part_to_final(
     publication: FinalPublication,
 ) -> anyhow::Result<PublicationOutcome> {
     if let FinalPublication::ReplaceLocal { fingerprint } = publication {
-        return super::replacement::replace_local_file_if_unchanged(
-            part_path,
-            final_path,
-            fingerprint,
-        )
-        .await
-        .map(|()| PublicationOutcome::Installed);
+        return super::replacement::replace_file_if_unchanged(part_path, final_path, fingerprint)
+            .await
+            .map(|()| PublicationOutcome::Installed);
     }
 
     match publish_part_no_replace(part_path, final_path).await {
