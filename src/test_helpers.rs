@@ -47,6 +47,48 @@ fn owned_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner, 
     .unwrap();
 }
 
+/// Whether `dir` keeps names `a` and `b`, which differ only by case or
+/// Unicode form, apart. Storage that folds names (case-folded ext4, APFS,
+/// SMB shares) opens `b` once `a` exists. Creates `dir` if needed and leaves
+/// no probe behind. The tests that use it are not built for macOS.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
+    std::fs::create_dir_all(dir).unwrap();
+    assert!(!dir.join(b).exists(), "probe {b:?} already exists");
+    let probe = dir.join(a);
+    // `create_new` refuses a file already there rather than replacing it.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .unwrap();
+    let apart = !dir.join(b).exists();
+    std::fs::remove_file(&probe).unwrap();
+    if !apart {
+        eprintln!("{} folds {a:?} and {b:?} into one name", dir.display());
+    }
+    apart
+}
+
+/// A Unix socket listening at `path`. A socket address holds at most 108
+/// bytes, which a deep `TMPDIR` exceeds, so on Linux the socket is bound
+/// through `/proc/self/fd/<parent>/<name>`, which is always short. Its
+/// only user is the metadata pass, which needs `xmp`.
+#[cfg(all(unix, feature = "xmp"))]
+pub(crate) fn bind_unix_socket(path: &Path) -> std::os::unix::net::UnixListener {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let parent = std::fs::File::open(path.parent().unwrap()).unwrap();
+        let short = Path::new("/proc/self/fd")
+            .join(parent.as_raw_fd().to_string())
+            .join(path.file_name().unwrap());
+        std::os::unix::net::UnixListener::bind(short).unwrap()
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::os::unix::net::UnixListener::bind(path).unwrap()
+}
+
 /// Synthetic QuickTime track metadata without an ISO FullBox prefix.
 #[cfg(feature = "xmp")]
 pub(crate) fn bare_track_meta_movie() -> Vec<u8> {
