@@ -1,4 +1,6 @@
 #![cfg(test)]
+// The parent already gates this module; the inner attribute also marks the
+// file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

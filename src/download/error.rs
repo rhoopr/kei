@@ -63,9 +63,8 @@ impl DownloadError {
     }
 
     /// Whether this error indicates HTTP 429 or upstream 503 — i.e. Apple is
-    /// signalling we should back off. Used to aggregate a rate-limited count
-    /// at the sync level so operators see "hit 429 on 30% of assets" without
-    /// grepping the log.
+    /// signalling we should back off. Support diagnostics use it to classify
+    /// download failures.
     pub const fn is_rate_limited(&self) -> bool {
         match self {
             Self::HttpStatus { status, .. } => *status == 429 || *status == 503,
