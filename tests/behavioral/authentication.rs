@@ -130,6 +130,33 @@ fn commands_that_read_a_password_refuse_the_same_sources() {
     }
 }
 
+/// `password set` stores a password given directly, in place of the config
+/// file's password source.
+#[test]
+fn password_set_stores_a_direct_password_over_the_config_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    common::write_versioned_config(
+        &config,
+        "[auth]\nusername = \"fixture@example.invalid\"\npassword_file = \"absent-password-file\"\n",
+    )
+    .unwrap();
+    clean_cmd()
+        .current_dir(dir.path())
+        .env("KEI_DATA_DIR", dir.path().join("data"))
+        .env("ICLOUD_PASSWORD", "direct-secret")
+        .env_remove("KEI_PASSWORD_FILE")
+        .env_remove("KEI_PASSWORD_COMMAND")
+        .arg("--config")
+        .arg(&config)
+        .args(["password", "set"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Password stored in"))
+        .stdout(predicate::str::contains("direct-secret").not())
+        .stderr(predicate::str::contains("direct-secret").not());
+}
+
 /// A password file on the command line is used in place of the config file's
 /// password command, not after it.
 #[cfg(unix)]

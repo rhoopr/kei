@@ -289,11 +289,16 @@ pub(crate) async fn run_doctor(
 }
 
 async fn check_password_source(direct: bool, toml: Option<&config::TomlConfig>) -> DoctorCheck {
+    let password_file = std::env::var("KEI_PASSWORD_FILE").ok();
+    let password_command = std::env::var("KEI_PASSWORD_COMMAND").ok();
+    // Commands take ICLOUD_PASSWORD only when no password file or command is
+    // set (`Command::inject_env_password`), so doctor does too.
+    let direct = direct && password_file.is_none() && password_command.is_none();
     let env = cli::PasswordArgs {
         // Only whether a password was given matters here.
         password: direct.then(String::new),
-        password_file: std::env::var("KEI_PASSWORD_FILE").ok(),
-        password_command: std::env::var("KEI_PASSWORD_COMMAND").ok(),
+        password_file,
+        password_command,
     };
     let (status, message) = match config::password_sources(&env, toml.and_then(|t| t.auth.as_ref()))
     {
