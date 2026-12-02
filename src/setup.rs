@@ -470,17 +470,13 @@ fn write_setup_files_with_store(
         )?),
         SetupSecretSource::PasswordFile(_) | SetupSecretSource::PasswordCommand(_) => None,
     };
-    write_config_file(config_path, toml_content)?;
+    crate::config::write_config_file(
+        config_path,
+        toml_content,
+        crate::config::ConfigWrite::Replace,
+    )?;
 
     Ok(SetupWriteResult { credential_backend })
-}
-
-fn write_config_file(config_path: &Path, toml_content: &str) -> anyhow::Result<()> {
-    std::fs::write(config_path, toml_content)
-        .with_context(|| format!("Could not write {}", config_path.display()))?;
-    #[cfg(unix)]
-    set_restricted_permissions(config_path)?;
-    Ok(())
 }
 
 fn credential_store_dir(
@@ -488,14 +484,6 @@ fn credential_store_dir(
     env_data_dir: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     crate::config::resolve_data_dir(env_data_dir, answers.data_dir.as_deref())
-}
-
-#[cfg(unix)]
-fn set_restricted_permissions(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("Could not set secure permissions on {}", path.display()))
 }
 
 fn secret_summary_lines(

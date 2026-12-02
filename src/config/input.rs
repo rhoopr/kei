@@ -7,7 +7,7 @@ use std::path::Path;
 
 // ── TOML config structs ─────────────────────────────────────────────
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TomlConfig {
     pub config_version: Option<u32>,
@@ -61,7 +61,7 @@ pub(crate) struct TomlAuth {
     pub domain: Option<Domain>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TomlDownload {
     pub directory: Option<String>,
