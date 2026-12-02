@@ -22,6 +22,7 @@ pub(crate) use source::ConfigSource;
 #[cfg(test)]
 mod test_support;
 
+pub(crate) use input::parse_config_text;
 #[expect(
     unused_imports,
     reason = "preserve existing config facade paths and visibility"
@@ -35,11 +36,12 @@ pub use metadata::{MetadataField, MetadataFields};
 #[cfg(test)]
 pub(crate) use paths::kei_data_dir;
 pub(crate) use paths::{
-    GlobalArgs, PasswordSources, bootstrap_config, expand_tilde, password_sources,
+    GlobalArgs, PasswordSources, bootstrap_config, check_data_dir, expand_tilde, password_sources,
     resolve_data_dir, resolve_password_sources, validate_download_dir,
 };
 pub(crate) use persistence::{
-    ConfigWrite, persist_first_run_config, render_config, write_config_file,
+    CONFIG_VERSION, ConfigStyle, ConfigWrite, persist_first_run_config, render_config,
+    write_config_file,
 };
 #[expect(
     unused_imports,
@@ -64,3 +66,4 @@ pub use runtime::{
 pub(crate) use runtime::{
     MediaExclusion, MediaKind, MediaSelection, Scope, parse_created_date_filter,
 };
+pub(crate) use templates::check_unfiled_template;

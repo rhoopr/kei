@@ -3,7 +3,6 @@
     reason = "interactive setup wizard whose purpose is to drive a stdout dialogue"
 )]
 
-use std::fmt::Write as FmtWrite;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -12,7 +11,10 @@ use dialoguer::{Confirm, Input, MultiSelect, Password, Select};
 use indicatif::ProgressBar;
 use secrecy::ExposeSecret;
 
-use crate::config::{MediaExclusion, MetadataFields};
+use crate::config::{
+    MediaExclusion, MetadataFields, TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata,
+    TomlNotifications, TomlPhotos, TomlWatch,
+};
 use crate::credential::{CredentialBackend, CredentialStore};
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy, LogLevel};
 
@@ -28,105 +30,107 @@ pub(crate) enum SetupResult {
 /// Collected answers from the interactive setup wizard.
 #[derive(Debug)]
 struct SetupAnswers {
-    // Account
-    username: String,
+    /// Stored in kei's credential store when `secret_source` is
+    /// [`SetupSecretSource::CredentialStore`]; never written to the config.
     password: secrecy::SecretString,
-    domain: Option<Domain>,
     secret_source: SetupSecretSource,
-
-    // Destination. `folder_structure` is the unfiled-pass template;
-    // `folder_structure_albums` is the v0.13 per-album template. The wizard
-    // sets both together when the user picks a date hierarchy so album passes
-    // get the same layout as the unfiled pass (matches v0.12 behavior).
-    directory: String,
-    folder_structure: Option<String>,
-    folder_structure_albums: Option<String>,
-
-    // What to download
-    albums: Vec<String>,
-    /// v0.13+ array form. Empty = use kei's default (`primary`).
-    /// `["all"]` = every library (PrimarySync + every shared zone).
-    libraries: Vec<String>,
-    /// v0.13+ smart-folder selector (Favorites, Hidden, etc.). Empty = default
-    /// (`none`); non-empty = emit `[filters].smart_folders`.
-    smart_folders: Vec<String>,
-    /// Optional smart-folder pass template for `[download].folder_structure_smart_folders`.
-    /// `None` leaves the runtime default (`{smart-folder}`).
-    folder_structure_smart_folders: Option<String>,
-    /// `Some(false)` emits `[filters].unfiled = false` (used when the user
-    /// picks specific albums and doesn't also want every other photo).
-    /// `None` keeps the v0.13 default (`true`).
-    unfiled: Option<bool>,
-
-    // Media types
-    exclude: Vec<MediaExclusion>,
-    live_photo_mov_filename_policy: Option<LivePhotoMovFilenamePolicy>,
-
-    // Date range
-    skip_created_before: Option<String>,
-    skip_created_after: Option<String>,
-
-    // Running mode
-    watch_interval: Option<u64>,
-    notify_systemd: bool,
-
-    // Extras
-    notification_script: Option<String>,
-    threads_num: Option<u16>,
-    /// Raw user input string (e.g. `"10MB"`); validated by the config layer's
-    /// `parse_bandwidth_limit` on next sync. Empty = no limit.
-    bandwidth_limit: Option<String>,
-    keep_unicode_in_filenames: bool,
-    /// `[photos].edited_as_primary`: give edited renditions the ordinary
-    /// filename and archive originals under `_original`.
-    edited_as_primary: bool,
-    /// `[metadata].embed`: fields written into media files.
-    metadata_embed: MetadataFields,
-    /// `[metadata].sidecar`: fields written into `.xmp` sidecars.
-    metadata_sidecar: MetadataFields,
-    file_match_policy: Option<FileMatchPolicy>,
-    /// Top-level `data_dir` in the emitted TOML.
-    data_dir: Option<String>,
-    log_level: Option<LogLevel>,
-    /// `[ui].friendly`. `None` keeps the section out of the emitted TOML so
-    /// the runtime default-on-for-TTY policy applies. `Some(false)` lets a
-    /// user opt out at setup time without having to remember the flag later.
-    ui_friendly: Option<bool>,
+    /// The config file's settings. Every question writes its answer here.
+    config: TomlConfig,
 }
 
 impl Default for SetupAnswers {
     fn default() -> Self {
         Self {
-            username: String::new(),
             password: secrecy::SecretString::from(String::new()),
-            domain: None,
             secret_source: SetupSecretSource::CredentialStore,
-            directory: "~/Photos/iCloud".to_string(),
-            folder_structure: None,
-            folder_structure_albums: None,
-            albums: Vec::new(),
-            libraries: vec!["all".to_string()],
-            smart_folders: Vec::new(),
-            folder_structure_smart_folders: None,
-            unfiled: None,
-            exclude: Vec::new(),
-            live_photo_mov_filename_policy: None,
-            skip_created_before: None,
-            skip_created_after: None,
-            watch_interval: None,
-            notify_systemd: false,
-            notification_script: None,
-            threads_num: None,
-            bandwidth_limit: None,
-            keep_unicode_in_filenames: false,
-            edited_as_primary: false,
-            metadata_embed: standard_embedded_fields(),
-            metadata_sidecar: MetadataFields::empty(),
-            file_match_policy: None,
-            data_dir: None,
-            log_level: None,
-            ui_friendly: None,
+            config: TomlConfig {
+                config_version: Some(crate::config::CONFIG_VERSION),
+                auth: Some(TomlAuth::default()),
+                download: Some(TomlDownload {
+                    directory: Some("~/Photos/iCloud".to_string()),
+                    ..TomlDownload::default()
+                }),
+                filters: Some(TomlFilters {
+                    libraries: Some(vec!["all".to_string()]),
+                    exclude: Some(Vec::new()),
+                    ..TomlFilters::default()
+                }),
+                metadata: Some(TomlMetadata {
+                    embed: Some(standard_embedded_fields().to_list()),
+                    sidecar: Some(Vec::new()),
+                    ..TomlMetadata::default()
+                }),
+                ..TomlConfig::default()
+            },
         }
+    }
+}
+
+impl SetupAnswers {
+    fn auth(&mut self) -> &mut TomlAuth {
+        self.config.auth.get_or_insert_with(TomlAuth::default)
+    }
+
+    fn download(&mut self) -> &mut TomlDownload {
+        self.config
+            .download
+            .get_or_insert_with(TomlDownload::default)
+    }
+
+    fn filters(&mut self) -> &mut TomlFilters {
+        self.config.filters.get_or_insert_with(TomlFilters::default)
+    }
+
+    fn photos(&mut self) -> &mut TomlPhotos {
+        self.config.photos.get_or_insert_with(TomlPhotos::default)
+    }
+
+    fn watch(&mut self) -> &mut TomlWatch {
+        self.config.watch.get_or_insert_with(TomlWatch::default)
+    }
+
+    fn metadata(&mut self) -> &mut TomlMetadata {
+        self.config
+            .metadata
+            .get_or_insert_with(TomlMetadata::default)
+    }
+
+    fn username(&self) -> &str {
+        self.config
+            .auth
+            .as_ref()
+            .and_then(|a| a.username.as_deref())
+            .unwrap_or_default()
+    }
+
+    fn domain(&self) -> Domain {
+        self.config
+            .auth
+            .as_ref()
+            .and_then(|a| a.domain)
+            .unwrap_or(Domain::Com)
+    }
+
+    fn file_filters(&self) -> TomlFilters {
+        self.config.filters.clone().unwrap_or_default()
+    }
+
+    fn watch_interval(&self) -> Option<u64> {
+        self.config.watch.as_ref().and_then(|w| w.interval)
+    }
+
+    /// The config file setup writes: the answers, with the password file or
+    /// command when one was chosen.
+    fn file_config(&self) -> TomlConfig {
+        let mut config = self.config.clone();
+        let auth = config.auth.get_or_insert_with(TomlAuth::default);
+        auth.password = None;
+        (auth.password_file, auth.password_command) = match &self.secret_source {
+            SetupSecretSource::CredentialStore => (None, None),
+            SetupSecretSource::PasswordFile(path) => (Some(path.clone()), None),
+            SetupSecretSource::PasswordCommand(command) => (None, Some(command.clone())),
+        };
+        config
     }
 }
 
@@ -233,7 +237,7 @@ pub(crate) fn run_setup(
     // Step 1: Account
     section_header("Account");
     ask_account_identity(&mut answers)?;
-    check(&format!("Glad you're here, {}.", answers.username));
+    check(&format!("Glad you're here, {}.", answers.username()));
 
     // Step 2: Secrets
     section_header("Secrets");
@@ -249,16 +253,13 @@ pub(crate) fn run_setup(
     // Step 4: What to download
     section_header("What to sync");
     ask_what_to_download(&mut answers)?;
-    if !answers.albums.is_empty() {
+    if answers.file_filters().albums.is_some() {
         check("Keeping it focused.");
     }
 
     // Step 5: Media types
     section_header("Media types");
     ask_media_types(&mut answers)?;
-
-    // Step 6: Photo quality & RAW
-    section_header("Quality");
 
     // Step 7: Date range
     section_header("Date range");
@@ -267,7 +268,7 @@ pub(crate) fn run_setup(
     // Step 8: Running mode
     section_header("Running mode");
     ask_running_mode(&mut answers)?;
-    if answers.watch_interval.is_some() {
+    if answers.watch_interval().is_some() {
         check("Watch interval selected. Setup does not set up background sync.");
     }
 
@@ -277,8 +278,15 @@ pub(crate) fn run_setup(
 
     apply_library_scoped_templates_for_all_libraries(&mut answers);
 
-    // Generate TOML with a brief spinner so the user sees something happening.
-    let toml_content: String = spinner_for("Building your config...", || generate_toml(&answers));
+    // Generate TOML with a brief spinner so the user sees something happening,
+    // and check it the way a sync will read it before showing it.
+    let toml_content = spinner_for("Building your config...", || {
+        generate_toml(&answers).and_then(|text| {
+            check_generated(&text, config_path)?;
+            Ok(text)
+        })
+    })
+    .context("kei would refuse this config, so nothing was written. Run setup again with a different answer")?;
     check("All done.");
     println!();
 
@@ -320,48 +328,11 @@ pub(crate) fn run_setup(
     }
     println!();
     let bold = Style::new().bold();
-    println!("  Destination: {}", answers.directory);
-    println!(
-        "  Libraries: {}; albums: {}; include unfiled: {}",
-        if answers.libraries.is_empty() {
-            "primary".into()
-        } else {
-            answers.libraries.join(", ")
-        },
-        if answers.albums.is_empty() {
-            "all".into()
-        } else {
-            answers.albums.join(", ")
-        },
-        answers.unfiled.unwrap_or(crate::config::unfiled_default())
-    );
-    println!(
-        "  Capture dates: {} through {}",
-        answers
-            .skip_created_before
-            .as_deref()
-            .unwrap_or("no lower limit"),
-        answers
-            .skip_created_after
-            .as_deref()
-            .unwrap_or("no upper limit")
-    );
-    if !answers.smart_folders.is_empty() {
-        println!("  Smart folders: {}", answers.smart_folders.join(", "));
-    }
-    if !answers.exclude.is_empty() {
-        println!(
-            "  Excluded media: {}",
-            answers
-                .exclude
-                .iter()
-                .map(|v| v.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+    for line in summary_lines(&answers.config) {
+        println!("{line}");
     }
     println!("  No sync or login has been attempted by setup.");
-    if answers.watch_interval.is_some() {
+    if answers.watch_interval().is_some() {
         println!();
         println!("{}", background_sync_hint(config_path, &bold));
     }
@@ -403,13 +374,65 @@ fn background_sync_hint(config_path: &Path, bold: &Style) -> String {
     )
 }
 
+/// What the written config selects, for the closing summary.
+fn summary_lines(config: &TomlConfig) -> Vec<String> {
+    let filters = config.filters.clone().unwrap_or_default();
+    let list = |values: &Option<Vec<String>>, default: &str| {
+        values
+            .as_ref()
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| default.to_string(), |v| v.join(", "))
+    };
+    let mut lines = vec![
+        format!(
+            "  Destination: {}",
+            config
+                .download
+                .as_ref()
+                .and_then(|d| d.directory.as_deref())
+                .unwrap_or_default()
+        ),
+        format!(
+            "  Libraries: {}; albums: {}; include unfiled: {}",
+            list(&filters.libraries, "primary"),
+            list(&filters.albums, "all"),
+            filters.unfiled.unwrap_or(crate::config::unfiled_default())
+        ),
+        format!(
+            "  Capture dates: {} through {}",
+            filters
+                .skip_created_before
+                .as_deref()
+                .unwrap_or("no lower limit"),
+            filters
+                .skip_created_after
+                .as_deref()
+                .unwrap_or("no upper limit")
+        ),
+    ];
+    if let Some(smart_folders) = filters.smart_folders.as_ref().filter(|v| !v.is_empty()) {
+        lines.push(format!("  Smart folders: {}", smart_folders.join(", ")));
+    }
+    if let Some(exclude) = filters.exclude.as_ref().filter(|v| !v.is_empty()) {
+        lines.push(format!(
+            "  Excluded media: {}",
+            exclude
+                .iter()
+                .map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    lines
+}
+
 fn apply_library_scoped_templates_for_all_libraries(answers: &mut SetupAnswers) {
-    if answers.libraries.as_slice() != ["all"] {
+    if answers.file_filters().libraries.as_deref() != Some(&["all".to_string()][..]) {
         return;
     }
-
-    answers.folder_structure = Some(library_template_or_default(
-        answers.folder_structure.as_deref(),
+    let download = answers.download();
+    download.folder_structure = Some(library_template_or_default(
+        download.folder_structure.as_deref(),
         "%Y/%m/%d",
     ));
 }
@@ -439,12 +462,7 @@ fn write_setup_files(
         answers,
         std::env::var("KEI_DATA_DIR").ok().as_deref(),
         |username, config_dir, pw| {
-            CredentialStore::new(
-                username,
-                config_dir,
-                answers.domain.unwrap_or(Domain::Com).as_str(),
-            )
-            .store(pw)
+            CredentialStore::new(username, config_dir, answers.domain().as_str()).store(pw)
         },
     )
 }
@@ -464,7 +482,7 @@ fn write_setup_files_with_store(
 
     let credential_backend = match &answers.secret_source {
         SetupSecretSource::CredentialStore => Some(store_password(
-            &answers.username,
+            answers.username(),
             &config_dir,
             answers.password.expose_secret(),
         )?),
@@ -483,7 +501,7 @@ fn credential_store_dir(
     answers: &SetupAnswers,
     env_data_dir: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
-    crate::config::resolve_data_dir(env_data_dir, answers.data_dir.as_deref())
+    crate::config::resolve_data_dir(env_data_dir, answers.config.data_dir.as_deref())
 }
 
 fn secret_summary_lines(
@@ -528,7 +546,7 @@ fn check_overwrite(path: &Path) -> anyhow::Result<bool> {
 // ── Step 1: Account ────────────────────────────────────────────────
 
 fn ask_account_identity(answers: &mut SetupAnswers) -> anyhow::Result<()> {
-    answers.username = Input::new()
+    let username: String = Input::new()
         .with_prompt("Apple ID email")
         .validate_with(|input: &String| {
             if input.contains('@') && input.contains('.') {
@@ -538,6 +556,7 @@ fn ask_account_identity(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             }
         })
         .interact_text()?;
+    answers.auth().username = Some(username);
 
     println!();
     let region_items = ["iCloud.com", "iCloud.com.cn (China)"];
@@ -547,7 +566,7 @@ fn ask_account_identity(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .default(0)
         .interact()?;
 
-    answers.domain = match region {
+    answers.auth().domain = match region {
         1 => Some(Domain::Cn),
         _ => None, // com is the default, no need to write it
     };
@@ -575,10 +594,15 @@ fn ask_account_password(answers: &mut SetupAnswers) -> anyhow::Result<()> {
 
 fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     println!();
-    answers.directory = Input::new()
+    let directory: String = Input::new()
         .with_prompt("Where should photos be saved?")
         .default("~/Photos/iCloud".to_string())
+        .validate_with(|dir: &String| {
+            crate::config::validate_download_dir(&crate::config::expand_tilde(dir))
+                .map_err(|e| e.to_string())
+        })
         .interact_text()?;
+    answers.download().directory = Some(directory);
 
     // Data directory for sessions, state DB, credentials, health. The default
     // is right for almost everyone, so it's offered here as a single line with
@@ -586,9 +610,16 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     let data_dir: String = Input::new()
         .with_prompt("App data directory (leave blank to use automatic discovery)")
         .allow_empty(true)
+        .validate_with(|dir: &String| {
+            if dir.is_empty() {
+                return Ok(());
+            }
+            crate::config::check_data_dir(&crate::config::expand_tilde(dir))
+                .map_err(|e| e.to_string())
+        })
         .interact_text()?;
     if !data_dir.is_empty() {
-        answers.data_dir = Some(data_dir);
+        answers.config.data_dir = Some(data_dir);
     }
 
     println!();
@@ -622,6 +653,9 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             let custom: String = Input::new()
                 .with_prompt("Folder pattern (strftime format)")
                 .default("%Y/%m/%d".to_string())
+                .validate_with(|pattern: &String| {
+                    crate::config::check_unfiled_template(pattern).map_err(|e| e.to_string())
+                })
                 .interact_text()?;
             Some(custom)
         }
@@ -639,8 +673,9 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         // too; offering yet another wizard prompt here clutters the flow.
         _ => None,
     };
-    answers.folder_structure_albums = date_template_for_albums.map(|t| format!("{{album}}/{t}"));
-    answers.folder_structure = unfiled_template;
+    let download = answers.download();
+    download.folder_structure_albums = date_template_for_albums.map(|t| format!("{{album}}/{t}"));
+    download.folder_structure = unfiled_template;
 
     Ok(())
 }
@@ -718,6 +753,7 @@ fn ask_what_to_download(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .default(0)
         .interact()?;
 
+    let mut albums: Vec<String> = Vec::new();
     if scope == 1 {
         // One album per prompt; blank input ends the loop. We can't comma-split
         // the input because `--album` / `[filters].albums` no longer split
@@ -725,13 +761,10 @@ fn ask_what_to_download(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         // album whose name contains a comma.
         println!("  Enter one album per line. Press Enter on a blank line to finish.");
         loop {
-            let prompt = if answers.albums.is_empty() {
+            let prompt = if albums.is_empty() {
                 "Album name".to_string()
             } else {
-                format!(
-                    "Album name ({} so far, blank to finish)",
-                    answers.albums.len()
-                )
+                format!("Album name ({} so far, blank to finish)", albums.len())
             };
             let name: String = Input::new()
                 .with_prompt(prompt)
@@ -739,7 +772,7 @@ fn ask_what_to_download(answers: &mut SetupAnswers) -> anyhow::Result<()> {
                 .show_default(false)
                 .allow_empty(true)
                 .validate_with(|name: &String| {
-                    if answers.albums.is_empty() && name.trim().is_empty() {
+                    if albums.is_empty() && name.trim().is_empty() {
                         Err("Enter at least one album name.")
                     } else {
                         Ok(())
@@ -750,25 +783,26 @@ fn ask_what_to_download(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             if trimmed.is_empty() {
                 break;
             }
-            answers.albums.push(trimmed.to_string());
+            albums.push(trimmed.to_string());
         }
 
         // Default sourced from runtime so the wizard stays truthful if
         // `unfiled_default()` ever changes. Emit explicitly so the generated
         // config records the user's intended album/unfiled scope.
-        if !answers.albums.is_empty() {
+        if !albums.is_empty() {
             println!();
             let also_unfiled = Confirm::new()
                 .with_prompt("Also download photos that aren't in any of these albums?")
                 .default(crate::config::unfiled_default())
                 .interact()?;
-            answers.unfiled = Some(also_unfiled);
+            answers.filters().unfiled = Some(also_unfiled);
+            answers.filters().albums = Some(albums);
         }
     } else {
         // scope == 0 ("entire library") -- albums default to `all`. Set
         // unfiled explicitly so the generated config records the full
         // library scope.
-        answers.unfiled = Some(true);
+        answers.filters().unfiled = Some(true);
     }
 
     println!();
@@ -782,9 +816,9 @@ fn ask_what_to_download(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .default(0)
         .interact()?;
 
-    answers.libraries = match library {
-        0 => vec!["all".to_string()],
-        _ => Vec::new(), // empty = use kei's default (`primary`)
+    answers.filters().libraries = match library {
+        0 => Some(vec!["all".to_string()]),
+        _ => None, // kei's default (`primary`)
     };
 
     Ok(())
@@ -829,7 +863,7 @@ fn ask_media_types(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         excluded.len() < components.len(),
         "Leave at least one media component selected."
     );
-    answers.exclude = excluded
+    let exclude: Vec<MediaExclusion> = excluded
         .into_iter()
         .filter_map(|index| components.get(index).copied())
         .collect();
@@ -837,8 +871,9 @@ fn ask_media_types(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     // The .mov filename policy only matters when both image and video land
     // on disk together. Image-only / video-only / skip leave the .mov on its
     // own (or absent), so the suffix-vs-original choice is moot.
-    let download_both_parts = !answers.exclude.contains(&MediaExclusion::LivePhotoStills)
-        && !answers.exclude.contains(&MediaExclusion::LivePhotoVideos);
+    let download_both_parts = !exclude.contains(&MediaExclusion::LivePhotoStills)
+        && !exclude.contains(&MediaExclusion::LivePhotoVideos);
+    answers.filters().exclude = Some(exclude);
     if download_both_parts {
         let mov_items = [
             "Add -live suffix (IMG_1234-live.mov)",
@@ -849,7 +884,7 @@ fn ask_media_types(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             .items(mov_items)
             .default(0)
             .interact()?;
-        answers.live_photo_mov_filename_policy = match mov_policy {
+        answers.photos().live_photo_mov_filename_policy = match mov_policy {
             1 => Some(LivePhotoMovFilenamePolicy::Original),
             _ => None, // suffix is the default
         };
@@ -871,8 +906,8 @@ fn ask_date_range(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    answers.skip_created_before = date_prompt("Only sync photos created after")?;
-    answers.skip_created_after = date_prompt("Only sync photos created before")?;
+    answers.filters().skip_created_before = date_prompt("Only sync photos created after")?;
+    answers.filters().skip_created_after = date_prompt("Only sync photos created before")?;
 
     Ok(())
 }
@@ -934,7 +969,7 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             .default(3600u64)
             .validate_with(|n: &u64| in_range(n, &range, " seconds"))
             .interact_text()?;
-        answers.watch_interval = Some(interval);
+        answers.watch().interval = Some(interval);
 
         let systemd = Confirm::new()
             .with_prompt("Running as a systemd service?")
@@ -942,7 +977,7 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             .interact()?;
 
         if systemd {
-            answers.notify_systemd = true;
+            answers.watch().notify_systemd = Some(true);
         }
     }
 
@@ -988,6 +1023,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .with_prompt("Include smart folders (Favorites, Hidden, Recently Deleted, etc.)?")
         .default(false)
         .interact()?;
+    let mut smart_folders: Vec<String> = Vec::new();
     if include_smart {
         let smart_scope_items = [
             "All visible smart folders (Favorites, etc., excludes Hidden + Recently Deleted)",
@@ -1000,8 +1036,8 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
             .default(0)
             .interact()?;
         match smart_scope {
-            0 => answers.smart_folders = vec!["all".to_string()],
-            1 => answers.smart_folders = vec!["all-with-sensitive".to_string()],
+            0 => smart_folders = vec!["all".to_string()],
+            1 => smart_folders = vec!["all-with-sensitive".to_string()],
             _ => {
                 // Source-of-truth for the available names; stays in sync if
                 // any are added or renamed.
@@ -1023,10 +1059,13 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
                     if trimmed.is_empty() {
                         break;
                     }
-                    answers.smart_folders.push(trimmed.to_string());
+                    smart_folders.push(trimmed.to_string());
                 }
             }
         }
+    }
+    if !smart_folders.is_empty() {
+        answers.filters().smart_folders = Some(smart_folders);
     }
 
     // Notifications
@@ -1038,7 +1077,9 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     if notify {
         let script: String = Input::new().with_prompt("Script path").interact_text()?;
         if !script.is_empty() {
-            answers.notification_script = Some(script);
+            answers.config.notifications = Some(TomlNotifications {
+                script: Some(script),
+            });
         }
     }
 
@@ -1057,7 +1098,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .validate_with(|n: &u16| in_range(n, &range, ""))
         .interact_text()?;
     if threads != default_threads {
-        answers.threads_num = Some(threads);
+        answers.download().threads = Some(threads);
     }
 
     let bandwidth: String = Input::new()
@@ -1069,22 +1110,24 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         // Validate at the same place the runtime config does, so a typo here
         // surfaces immediately instead of on the next sync.
         match crate::config::parse_bandwidth_limit(bandwidth.trim()) {
-            Ok(_) => answers.bandwidth_limit = Some(bandwidth.trim().to_string()),
+            Ok(_) => answers.download().bandwidth_limit = Some(bandwidth.trim().to_string()),
             Err(e) => println!("  Invalid bandwidth limit ({e}), skipping."),
         }
     }
 
     // Filenames
     println!();
-    answers.keep_unicode_in_filenames = Confirm::new()
+    let keep_unicode = Confirm::new()
         .with_prompt("Preserve Unicode characters in filenames?")
         .default(false)
         .interact()?;
+    answers.photos().keep_unicode_in_filenames = keep_unicode.then_some(true);
 
-    answers.edited_as_primary = Confirm::new()
+    let edited_as_primary = Confirm::new()
         .with_prompt("Give edited versions the original filename? (originals use _original)")
         .default(false)
         .interact()?;
+    answers.photos().edited_as_primary = edited_as_primary.then_some(true);
 
     let mut embed = MetadataFields::empty();
     for (field, prompt) in [
@@ -1125,9 +1168,9 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     {
         embed |= MetadataFields::TITLE | MetadataFields::KEYWORDS;
     }
-    answers.metadata_embed = embed;
+    answers.metadata().embed = Some(embed.to_list());
 
-    answers.metadata_sidecar = MetadataFields::empty();
+    answers.metadata().sidecar = Some(Vec::new());
     #[cfg(feature = "xmp")]
     if Confirm::new()
         .with_prompt("Write a sidecar `.xmp` file alongside each photo?")
@@ -1148,7 +1191,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         {
             sidecar |= MetadataFields::LOCATION;
         }
-        answers.metadata_sidecar = sidecar;
+        answers.metadata().sidecar = Some(sidecar.to_list());
     }
 
     // Dedup
@@ -1163,7 +1206,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .default(0)
         .interact()?;
     if dedup == 1 {
-        answers.file_match_policy = Some(FileMatchPolicy::NameId7);
+        answers.photos().file_match_policy = Some(FileMatchPolicy::NameId7);
     }
 
     // Log level
@@ -1174,7 +1217,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .items(log_items)
         .default(0)
         .interact()?;
-    answers.log_level = match log {
+    answers.config.log_level = match log {
         1 => Some(LogLevel::Debug),
         2 => Some(LogLevel::Warn),
         3 => Some(LogLevel::Error),
@@ -1186,305 +1229,374 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
 
 // ── TOML generation ────────────────────────────────────────────────
 
-fn generate_toml(answers: &SetupAnswers) -> String {
-    // `fmt::Write for String` cannot fail (the `core` impl is unreachable),
-    // so wrap the `?`-propagating body in an IIFE and unwrap once at the
-    // boundary instead of polluting the public signature with a dead error
-    // channel.
-    #[allow(
-        clippy::expect_used,
-        reason = "fmt::Write for String is infallible; the IIFE only carries `?` so writeln! calls compile cleanly"
-    )]
-    (|| -> Result<String, std::fmt::Error> {
-        let mut out = String::with_capacity(2048);
-
-        writeln!(out, "# kei configuration")?;
-        writeln!(out, "# Generated by: kei setup")?;
-        writeln!(out)?;
-
-        // Top-level keys (data_dir, log_level)
-        match &answers.data_dir {
-            Some(dir) => writeln!(out, "data_dir = \"{}\"", escape_toml_string(dir))?,
-            None => writeln!(
-                out,
-                "# data_dir defaults to cookies under the discovered kei root"
-            )?,
-        };
-        match answers.log_level {
-            Some(level) => writeln!(out, "log_level = \"{}\"", log_level_str(level))?,
-            None => writeln!(out, "# log_level = \"warn\"")?,
-        };
-
-        writeln!(out, "config_version = 2")?;
-
-        // [auth]
-        writeln!(out)?;
-        writeln!(out, "[auth]")?;
-        writeln!(
-            out,
-            "username = \"{}\"",
-            escape_toml_string(&answers.username)
-        )?;
-        match &answers.secret_source {
-            SetupSecretSource::CredentialStore => {
-                writeln!(
-                    out,
-                    "# Password is stored in kei's credential store, not in this file."
-                )?;
-                writeln!(
-                    out,
-                    "# Use `kei password backend` to check it or `kei password set` to change it."
-                )?;
-            }
-            SetupSecretSource::PasswordFile(path) => {
-                writeln!(out, "password_file = \"{}\"", escape_toml_string(path))?;
-            }
-            SetupSecretSource::PasswordCommand(command) => {
-                writeln!(
-                    out,
-                    "password_command = \"{}\"",
-                    escape_toml_string(command)
-                )?;
-            }
-        }
-        match answers.domain {
-            Some(domain) => writeln!(out, "domain = \"{}\"", domain.as_str())?,
-            None => writeln!(out, "# domain = \"com\"")?,
-        };
-
-        // [download]
-        writeln!(out)?;
-        writeln!(out, "[download]")?;
-        writeln!(
-            out,
-            "directory = \"{}\"",
-            escape_toml_string(&answers.directory)
-        )?;
-        // `folder_structure` is the unfiled-pass template (every photo not in
-        // any user album / smart folder). The two per-category templates
-        // below default to flat per-category folders; the wizard sets
-        // `folder_structure_albums` to mirror the chosen date hierarchy when
-        // appropriate (see ask_destination).
-        match &answers.folder_structure {
-            Some(fs) => writeln!(out, "folder_structure = \"{}\"", escape_toml_string(fs))?,
-            None => writeln!(out, "# folder_structure = \"%Y/%m/%d\"")?,
-        };
-        match &answers.folder_structure_albums {
-            Some(fs) => writeln!(
-                out,
-                "folder_structure_albums = \"{}\"",
-                escape_toml_string(fs)
-            )?,
-            None => writeln!(out, "# folder_structure_albums = \"{{album}}\"")?,
-        };
-        match &answers.folder_structure_smart_folders {
-            Some(fs) => writeln!(
-                out,
-                "folder_structure_smart_folders = \"{}\"",
-                escape_toml_string(fs)
-            )?,
-            None => writeln!(
-                out,
-                "# folder_structure_smart_folders = \"{{smart-folder}}\""
-            )?,
-        };
-        match answers.threads_num {
-            Some(n) => writeln!(out, "threads = {n}")?,
-            None => writeln!(out, "# threads = 10")?,
-        };
-        match &answers.bandwidth_limit {
-            Some(b) => writeln!(out, "bandwidth_limit = \"{}\"", escape_toml_string(b))?,
-            None => writeln!(
-                out,
-                "# bandwidth_limit = \"10MB\"  # blank/comment = no limit"
-            )?,
-        };
-
-        // [metadata]
-        writeln!(out)?;
-        writeln!(out, "[metadata]")?;
-        writeln!(
-            out,
-            "# A listed field authorizes updates to it in kei-managed files on later syncs."
-        )?;
-        writeln!(
-            out,
-            "# Removing a field stops new writes; values already written stay. Keywords and"
-        )?;
-        writeln!(
-            out,
-            "# albums share one list, rewritten with whichever of the two is still listed."
-        )?;
-        writeln!(out, "embed = {}", answers.metadata_embed.to_toml_array())?;
-        writeln!(
-            out,
-            "sidecar = {}",
-            answers.metadata_sidecar.to_toml_array()
-        )?;
-
-        // [filters]
-        writeln!(out)?;
-        writeln!(out, "[filters]")?;
-        if answers.libraries.is_empty() {
-            writeln!(out, "# libraries = [\"primary\"]")?;
-        } else {
-            let library_strs: Vec<String> = answers
-                .libraries
-                .iter()
-                .map(|l| format!("\"{}\"", escape_toml_string(l)))
-                .collect();
-            writeln!(out, "libraries = [{}]", library_strs.join(", "))?;
-        }
-        if answers.albums.is_empty() {
-            writeln!(out, "# albums = [\"all\"]")?;
-        } else {
-            let album_strs: Vec<String> = answers
-                .albums
-                .iter()
-                .map(|a| format!("\"{}\"", escape_toml_string(a)))
-                .collect();
-            writeln!(out, "albums = [{}]", album_strs.join(", "))?;
-        }
-        if answers.smart_folders.is_empty() {
-            writeln!(out, "# smart_folders = [\"none\"]")?;
-        } else {
-            let sf_strs: Vec<String> = answers
-                .smart_folders
-                .iter()
-                .map(|s| format!("\"{}\"", escape_toml_string(s)))
-                .collect();
-            writeln!(out, "smart_folders = [{}]", sf_strs.join(", "))?;
-        }
-        match answers.unfiled {
-            Some(false) => writeln!(out, "unfiled = false")?,
-            Some(true) => writeln!(out, "unfiled = true")?,
-            None => writeln!(out, "# unfiled = true")?,
-        };
-        let exclusions: Vec<String> = answers
-            .exclude
-            .iter()
-            .map(|kind| format!("\"{}\"", kind.as_str()))
-            .collect();
-        writeln!(out, "exclude = [{}]", exclusions.join(", "))?;
-        match &answers.skip_created_before {
-            Some(d) => writeln!(out, "skip_created_before = \"{}\"", escape_toml_string(d))?,
-            None => writeln!(out, "# skip_created_before = \"\"")?,
-        };
-        match &answers.skip_created_after {
-            Some(d) => writeln!(out, "skip_created_after = \"{}\"", escape_toml_string(d))?,
-            None => writeln!(out, "# skip_created_after = \"\"")?,
-        };
-
-        // [photos]
-        writeln!(out)?;
-        writeln!(out, "[photos]")?;
-        match answers.live_photo_mov_filename_policy {
-            Some(p) => writeln!(
-                out,
-                "live_photo_mov_filename_policy = \"{}\"",
-                mov_policy_str(p)
-            )?,
-            None => writeln!(out, "# live_photo_mov_filename_policy = \"suffix\"")?,
-        };
-        match answers.file_match_policy {
-            Some(p) => writeln!(out, "file_match_policy = \"{}\"", file_match_str(p))?,
-            None => writeln!(out, "# file_match_policy = \"name-size-dedup-with-suffix\"")?,
-        };
-        if answers.keep_unicode_in_filenames {
-            writeln!(out, "keep_unicode_in_filenames = true")?;
-        } else {
-            writeln!(out, "# keep_unicode_in_filenames = false")?;
-        }
-        if answers.edited_as_primary {
-            writeln!(out, "edited_as_primary = true")?;
-        } else {
-            writeln!(out, "# edited_as_primary = false")?;
-        }
-
-        // [watch]
-        writeln!(out)?;
-        writeln!(out, "[watch]")?;
-        match answers.watch_interval {
-            Some(n) => writeln!(out, "interval = {n}")?,
-            None => writeln!(out, "# interval = 3600")?,
-        };
-        if answers.notify_systemd {
-            writeln!(out, "notify_systemd = true")?;
-        } else {
-            writeln!(out, "# notify_systemd = false")?;
-        }
-
-        // [notifications]
-        writeln!(out)?;
-        writeln!(out, "[notifications]")?;
-        match &answers.notification_script {
-            Some(s) => writeln!(out, "script = \"{}\"", escape_toml_string(s))?,
-            None => writeln!(out, "# script = \"/path/to/script.sh\"")?,
-        }
-
-        // [server] - HTTP/Prometheus metrics endpoint. Replaces the removed
-        // [metrics] section. Hint-only; no wizard prompt.
-        writeln!(out)?;
-        writeln!(out, "[server]")?;
-        writeln!(out, "# port = 9090")?;
-        writeln!(out, "# bind = \"127.0.0.1\"")?;
-
-        // [report] - per-run JSON report destination. Hint-only.
-        writeln!(out)?;
-        writeln!(out, "[report]")?;
-        writeln!(out, "# json = \"/path/to/last-run.json\"")?;
-
-        // [ui] - friendly terminal progress and summaries. Default-on-for-TTY
-        // at runtime, so we only emit an active line when the user explicitly
-        // opted out; otherwise the section is hint-only.
-        writeln!(out)?;
-        writeln!(out, "[ui]")?;
-        match answers.ui_friendly {
-            Some(false) => writeln!(out, "friendly = false")?,
-            Some(true) => writeln!(out, "friendly = true")?,
-            None => writeln!(out, "# friendly = true  # default on TTY")?,
-        }
-
-        Ok(out)
-    })()
-    .expect("formatting into a String is infallible")
-}
-
-fn escape_toml_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-fn log_level_str(level: LogLevel) -> &'static str {
-    match level {
-        LogLevel::Debug => "debug",
-        LogLevel::Info => "info",
-        LogLevel::Warn => "warn",
-        LogLevel::Error => "error",
+/// The config file text: the answers, with every other setting's default
+/// as a comment.
+fn generate_toml(answers: &SetupAnswers) -> anyhow::Result<String> {
+    let mut header = vec!["kei configuration", "Generated by: kei setup"];
+    if answers.secret_source == SetupSecretSource::CredentialStore {
+        header.extend([
+            "The password is stored in kei's credential store, not in this file.",
+            "Use `kei password backend` to check it or `kei password set` to change it.",
+        ]);
     }
+    crate::config::render_config(
+        &answers.file_config(),
+        &header,
+        crate::config::ConfigStyle::Annotated,
+    )
 }
 
-fn mov_policy_str(policy: LivePhotoMovFilenamePolicy) -> &'static str {
-    match policy {
-        LivePhotoMovFilenamePolicy::Suffix => "suffix",
-        LivePhotoMovFilenamePolicy::Original => "original",
-    }
-}
-
-fn file_match_str(policy: FileMatchPolicy) -> &'static str {
-    match policy {
-        FileMatchPolicy::NameSizeDedupWithSuffix => "name-size-dedup-with-suffix",
-        FileMatchPolicy::NameId7 => "name-id7",
-    }
+/// Read `text` the way a sync reads the config file at `config_path`, without
+/// the command line or environment, and refuse what a sync would refuse.
+fn check_generated(text: &str, config_path: &Path) -> anyhow::Result<()> {
+    let parsed = crate::config::parse_config_text(text, config_path)?;
+    crate::config::Config::check_file(&parsed)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::config::{MetadataFields, TomlConfig};
+
+    /// Default answers for an account.
+    fn answers() -> SetupAnswers {
+        let mut answers = SetupAnswers {
+            password: secrecy::SecretString::from("setup-secret-value"),
+            ..SetupAnswers::default()
+        };
+        answers.auth().username = Some("user@example.com".to_string());
+        answers
+    }
+
+    fn with(change: impl FnOnce(&mut SetupAnswers)) -> SetupAnswers {
+        let mut answers = answers();
+        change(&mut answers);
+        answers
+    }
+
+    fn generated(answers: &SetupAnswers) -> (String, TomlConfig) {
+        let text = generate_toml(answers).unwrap();
+        let parsed = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}\n\n{text}"));
+        (text, parsed)
+    }
+
+    /// The settings a config sets. A section header with nothing set under
+    /// it, which an annotated file has, sets nothing.
+    fn settings(config: &TomlConfig) -> toml::Table {
+        let mut table = toml::Table::try_from(config).unwrap();
+        table.retain(|_, value| !matches!(value, toml::Value::Table(t) if t.is_empty()));
+        table
+    }
+
+    /// The lines that set something, without the commented defaults.
+    fn active_lines(text: &str) -> String {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Answers for every path through the wizard.
+    fn scenarios() -> Vec<(&'static str, SetupAnswers)> {
+        #[cfg_attr(windows, expect(unused_mut, reason = "no password command on Windows"))]
+        let mut scenarios = vec![
+            ("defaults", answers()),
+            (
+                "password file",
+                with(|a| {
+                    a.secret_source =
+                        SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string());
+                }),
+            ),
+            (
+                "main library only",
+                with(|a| {
+                    a.filters().libraries = None;
+                    a.filters().unfiled = Some(true);
+                }),
+            ),
+            (
+                "specific albums only",
+                with(|a| {
+                    a.filters().albums = Some(vec!["Vacation".to_string()]);
+                    a.filters().unfiled = Some(false);
+                }),
+            ),
+            (
+                "specific albums and unfiled",
+                with(|a| {
+                    a.filters().albums = Some(vec!["Vacation".to_string()]);
+                    a.filters().unfiled = Some(true);
+                }),
+            ),
+            (
+                "date folders for every library",
+                with(|a| {
+                    a.download().folder_structure_albums = Some("{album}/%Y/%m".to_string());
+                    a.download().folder_structure = Some("%Y/%m".to_string());
+                    apply_library_scoped_templates_for_all_libraries(a);
+                }),
+            ),
+            (
+                "all in one folder",
+                with(|a| {
+                    a.download().folder_structure = Some(String::new());
+                    apply_library_scoped_templates_for_all_libraries(a);
+                }),
+            ),
+            (
+                "watch under systemd",
+                with(|a| {
+                    a.watch().interval = Some(3600);
+                    a.watch().notify_systemd = Some(true);
+                }),
+            ),
+            (
+                "every advanced option",
+                with(|a| {
+                    a.auth().domain = Some(Domain::Cn);
+                    a.config.data_dir = Some("~/.kei".to_string());
+                    a.config.log_level = Some(LogLevel::Debug);
+                    a.download().directory = Some("~/photos".to_string());
+                    a.download().threads = Some(4);
+                    a.download().bandwidth_limit = Some("10MB".to_string());
+                    a.filters().albums = Some(vec![
+                        "Favorites".to_string(),
+                        "Vacation \"2024\"".to_string(),
+                    ]);
+                    a.filters().unfiled = Some(false);
+                    a.filters().smart_folders = Some(vec!["all".to_string()]);
+                    a.filters().exclude = Some(vec![MediaExclusion::Videos]);
+                    a.filters().skip_created_before = Some("2024-01-01".to_string());
+                    a.filters().skip_created_after = Some("2025-01-01".to_string());
+                    a.photos().live_photo_mov_filename_policy =
+                        Some(LivePhotoMovFilenamePolicy::Original);
+                    a.photos().file_match_policy = Some(FileMatchPolicy::NameId7);
+                    a.photos().keep_unicode_in_filenames = Some(true);
+                    a.photos().edited_as_primary = Some(true);
+                    // Setup offers sidecars only in builds that can write them.
+                    #[cfg(feature = "xmp")]
+                    {
+                        a.metadata().sidecar = Some(MetadataFields::RATING.to_list());
+                    }
+                    a.watch().interval = Some(1800);
+                    a.config.notifications = Some(TomlNotifications {
+                        script: Some("/usr/local/bin/notify.sh".to_string()),
+                    });
+                    apply_library_scoped_templates_for_all_libraries(a);
+                }),
+            ),
+        ];
+        // Setup offers a password command only where kei can run one.
+        #[cfg(not(windows))]
+        scenarios.push((
+            "password command",
+            with(|a| {
+                a.secret_source =
+                    SetupSecretSource::PasswordCommand("op read item kei".to_string());
+            }),
+        ));
+        scenarios
+    }
+
+    /// Every path through the wizard writes a config file that kei loads and
+    /// a sync accepts, holding the answers given.
+    #[test]
+    fn every_setup_path_writes_a_config_a_sync_accepts() {
+        for (name, answers) in scenarios() {
+            let dir = tempfile::tempdir().unwrap();
+            let config_path = dir.path().join("config.toml");
+            let text = generate_toml(&answers).unwrap();
+            check_generated(&text, &config_path).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            write_setup_files_with_store(&config_path, &text, &answers, None, |_, _, _| {
+                Ok(CredentialBackend::EncryptedFile)
+            })
+            .unwrap();
+
+            let (loaded, _) =
+                crate::config::load_toml_config_with_source(&config_path, true).unwrap();
+            let loaded = loaded.unwrap();
+            crate::config::Config::check_file(&loaded).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(
+                settings(&loaded),
+                settings(&answers.file_config()),
+                "{name}:\n{text}"
+            );
+            assert!(!text.contains("setup-secret-value"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_config_a_sync_would_refuse_is_refused_without_creating_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let refused = with(|a| {
+            a.config.data_dir = Some(data_dir.display().to_string());
+            a.download().directory = Some("/usr".to_string());
+        });
+        let text = generate_toml(&refused).unwrap();
+        let error = check_generated(&text, &dir.path().join("config.toml")).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("system directory"),
+            "{error:#}"
+        );
+        assert!(!data_dir.exists());
+
+        let accepted = with(|a| a.config.data_dir = Some(data_dir.display().to_string()));
+        check_generated(
+            &generate_toml(&accepted).unwrap(),
+            &dir.path().join("config.toml"),
+        )
+        .unwrap();
+        assert!(
+            !data_dir.exists(),
+            "checking the config must not create the data folder"
+        );
+    }
+
+    #[test]
+    fn generated_config_shows_unset_defaults_as_comments() {
+        let (text, parsed) = generated(&answers());
+        for line in [
+            "config_version = 2",
+            "username = \"user@example.com\"",
+            "directory = \"~/Photos/iCloud\"",
+            "libraries = [\"all\"]",
+            "exclude = []",
+            "# threads = 10",
+            "# log_level = \"info\"",
+            "# domain = \"com\"",
+            "# interval = 3600",
+            "# friendly = true",
+            "# port = 9090",
+            "[server]",
+            "[ui]",
+            "The password is stored in kei's credential store",
+            "kei password backend",
+        ] {
+            assert!(text.contains(line), "missing {line:?}:\n{text}");
+        }
+        assert!(!text.contains("password_file ="), "{text}");
+        assert!(!text.contains("password_command ="), "{text}");
+        assert_eq!(parsed.ui.and_then(|u| u.friendly), None);
+        assert_eq!(parsed.watch.and_then(|w| w.interval), None);
+
+        let (text, _) = generated(&with(|a| {
+            a.secret_source = SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string());
+        }));
+        assert!(
+            text.contains("password_file = \"/run/secrets/icloud\""),
+            "{text}"
+        );
+        assert!(!text.contains("credential store"), "{text}");
+    }
+
+    #[test]
+    fn setup_standard_metadata_defaults_are_explicit_and_opt_outs_stay_empty() {
+        for embed in [standard_embedded_fields(), MetadataFields::empty()] {
+            let (_, parsed) = generated(&with(|a| a.metadata().embed = Some(embed.to_list())));
+            let metadata = parsed.metadata.unwrap();
+            assert_eq!(metadata.embed, Some(embed.to_list()));
+            assert_eq!(metadata.sidecar, Some(Vec::new()));
+            assert!(!metadata.has_switches());
+        }
+        let standard = MetadataFields::CAPTURE_DATE
+            | MetadataFields::ORIENTATION
+            | MetadataFields::RATING
+            | MetadataFields::LOCATION
+            | MetadataFields::DESCRIPTION;
+        let defaults = standard_embedded_fields();
+        assert!(defaults.contains(standard));
+        assert!(!defaults.intersects(MetadataFields::ALBUMS | MetadataFields::PEOPLE));
+        #[cfg(feature = "xmp")]
+        assert!(defaults.contains(MetadataFields::TITLE | MetadataFields::KEYWORDS));
+    }
+
+    /// The wizard must never emit a removed TOML key. Add future removed keys
+    /// to `REMOVED_KEYS`.
+    #[test]
+    fn test_wizard_never_emits_removed_keys() {
+        const REMOVED_KEYS: &[(&str, &str)] = &[
+            ("resolution =", "full-resolution renditions are fixed"),
+            ("edited =", "current edits are included"),
+            (
+                "alternative =",
+                "available RAW/JPEG renditions are included",
+            ),
+            ("raw_policy =", "provider rendition identities are fixed"),
+            ("live_photo_mode =", "use filters.exclude"),
+            ("media =", "use filters.exclude"),
+            (
+                "cookie_directory =",
+                "[auth].cookie_directory -> top-level data_dir",
+            ),
+            ("library =", "[filters].library -> [filters].libraries"),
+            ("album =", "[filters].album -> [filters].albums"),
+            (
+                "exclude_albums =",
+                "[filters].exclude_albums -> !name entries",
+            ),
+            ("skip_live_photos =", "use filters.exclude"),
+            ("skip_videos =", "use filters.exclude"),
+            ("skip_photos =", "use filters.exclude"),
+            (
+                "threads_num =",
+                "[download].threads_num -> [download].threads",
+            ),
+            ("pid_file =", "the supervisor tracks kei's process"),
+        ];
+        for (name, answers) in scenarios() {
+            let text = generate_toml(&answers).unwrap();
+            let active = active_lines(&text);
+            for (needle, why) in REMOVED_KEYS {
+                assert!(
+                    !active.contains(needle),
+                    "{name}: emitted removed key `{needle}` ({why}):\n{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn names_with_quotes_backslashes_and_newlines_survive() {
+        let albums = vec![
+            "Vacation \"2024\"".to_string(),
+            "C:\\Albums".to_string(),
+            "Two\nlines".to_string(),
+        ];
+        let (_, parsed) = generated(&with(|a| a.filters().albums = Some(albums.clone())));
+        assert_eq!(parsed.filters.unwrap().albums, Some(albums));
+    }
+
+    #[test]
+    fn summary_lines_describe_the_selection() {
+        let config = with(|a| {
+            a.filters().albums = Some(vec!["Vacation".to_string()]);
+            a.filters().unfiled = Some(false);
+            a.filters().exclude = Some(vec![MediaExclusion::Videos]);
+        })
+        .file_config();
+        let lines = summary_lines(&config);
+        assert_eq!(lines[0], "  Destination: ~/Photos/iCloud");
+        assert_eq!(
+            lines[1],
+            "  Libraries: all; albums: Vacation; include unfiled: false"
+        );
+        assert_eq!(
+            lines[2],
+            "  Capture dates: no lower limit through no upper limit"
+        );
+        assert_eq!(lines[3], "  Excluded media: videos");
+        let primary = with(|a| a.filters().libraries = None).file_config();
+        assert!(summary_lines(&primary)[1].starts_with("  Libraries: primary; albums: all"));
+    }
+
     #[test]
     fn setup_number_prompts_accept_exactly_what_config_validation_accepts() {
         let threads = crate::config::THREADS_RANGE;
         for n in [0, 1, 64, 65] {
             assert_eq!(
-                super::in_range(&n, &threads, "").is_ok(),
+                in_range(&n, &threads, "").is_ok(),
                 threads.contains(&n),
                 "{n}"
             );
@@ -1492,56 +1604,16 @@ mod tests {
         let watch = crate::config::WATCH_INTERVAL_RANGE;
         for n in [59, 60, 86_400, 86_401] {
             assert_eq!(
-                super::in_range(&n, &watch, " seconds").is_ok(),
+                in_range(&n, &watch, " seconds").is_ok(),
                 watch.contains(&n),
                 "{n}"
             );
         }
         assert_eq!(
-            super::in_range(&65u16, &threads, "").unwrap_err(),
+            in_range(&65u16, &threads, "").unwrap_err(),
             "Enter a value between 1 and 64."
         );
     }
-
-    #[test]
-    fn setup_standard_metadata_defaults_are_explicit_and_opt_outs_stay_empty() {
-        use crate::config::MetadataFields;
-        for embed in [super::standard_embedded_fields(), MetadataFields::empty()] {
-            let answers = super::SetupAnswers {
-                metadata_embed: embed,
-                ..super::SetupAnswers::default()
-            };
-            let parsed: crate::config::TomlConfig =
-                toml::from_str(&super::generate_toml(&answers)).unwrap();
-            assert_eq!(parsed.config_version, Some(2));
-            let metadata = parsed.metadata.unwrap();
-            assert_eq!(metadata.embed, Some(embed.to_list()));
-            assert_eq!(metadata.sidecar, Some(Vec::new()));
-            assert!(!metadata.has_switches());
-        }
-        let defaults = super::SetupAnswers::default();
-        let standard = MetadataFields::CAPTURE_DATE
-            | MetadataFields::ORIENTATION
-            | MetadataFields::RATING
-            | MetadataFields::LOCATION
-            | MetadataFields::DESCRIPTION;
-        assert!(defaults.metadata_embed.contains(standard));
-        assert!(
-            !defaults
-                .metadata_embed
-                .intersects(MetadataFields::ALBUMS | MetadataFields::PEOPLE)
-        );
-        #[cfg(feature = "xmp")]
-        assert!(
-            defaults
-                .metadata_embed
-                .contains(MetadataFields::TITLE | MetadataFields::KEYWORDS)
-        );
-        assert!(defaults.metadata_sidecar.is_empty());
-    }
-
-    use super::*;
-    use crate::config::TomlConfig;
 
     #[test]
     fn dim_comments_preserves_toml_text_while_styling_comments_and_sections() {
@@ -1568,66 +1640,44 @@ mod tests {
 
     #[test]
     fn apply_library_scoped_templates_sets_library_safe_defaults_for_all_libraries() {
-        let mut answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            libraries: vec!["all".to_string()],
-            folder_structure_albums: Some("{album}/%Y/%m/%d".to_string()),
-            ..Default::default()
-        };
-
+        let mut answers =
+            with(|a| a.download().folder_structure_albums = Some("{album}/%Y/%m/%d".to_string()));
         apply_library_scoped_templates_for_all_libraries(&mut answers);
-
+        let download = answers.download();
         assert_eq!(
-            answers.folder_structure.as_deref(),
+            download.folder_structure.as_deref(),
             Some("{library}/%Y/%m/%d")
         );
         assert_eq!(
-            answers.folder_structure_albums.as_deref(),
+            download.folder_structure_albums.as_deref(),
             Some("{album}/%Y/%m/%d")
         );
-        assert_eq!(answers.folder_structure_smart_folders.as_deref(), None);
+        assert_eq!(download.folder_structure_smart_folders, None);
     }
 
     #[test]
     fn apply_library_scoped_templates_does_not_mutate_primary_only_setup() {
-        let mut answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            libraries: Vec::new(),
-            ..Default::default()
-        };
-
+        let mut answers = with(|a| a.filters().libraries = None);
         apply_library_scoped_templates_for_all_libraries(&mut answers);
-
-        assert_eq!(answers.folder_structure, None);
-        assert_eq!(answers.folder_structure_albums, None);
-        assert_eq!(answers.folder_structure_smart_folders, None);
+        let download = answers.download();
+        assert_eq!(download.folder_structure, None);
+        assert_eq!(download.folder_structure_albums, None);
+        assert_eq!(download.folder_structure_smart_folders, None);
     }
 
     #[test]
     fn apply_library_scoped_templates_avoids_double_prefixing() {
-        let mut answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            libraries: vec!["all".to_string()],
-            folder_structure: Some("{library}/%Y/%m".to_string()),
-            folder_structure_albums: Some("{album}".to_string()),
-            folder_structure_smart_folders: Some("{smart-folder}".to_string()),
-            ..Default::default()
-        };
-
+        let mut answers = with(|a| {
+            a.download().folder_structure = Some("{library}/%Y/%m".to_string());
+            a.download().folder_structure_albums = Some("{album}".to_string());
+        });
         apply_library_scoped_templates_for_all_libraries(&mut answers);
-
-        assert_eq!(answers.folder_structure.as_deref(), Some("{library}/%Y/%m"));
-        assert_eq!(answers.folder_structure_albums.as_deref(), Some("{album}"));
+        let download = answers.download();
         assert_eq!(
-            answers.folder_structure_smart_folders.as_deref(),
-            Some("{smart-folder}")
+            download.folder_structure.as_deref(),
+            Some("{library}/%Y/%m")
         );
+        assert_eq!(download.folder_structure_albums.as_deref(), Some("{album}"));
     }
 
     #[test]
@@ -1661,198 +1711,12 @@ mod tests {
     }
 
     #[test]
-    fn systemd_watch_setup_writes_no_pid_file() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            directory: "~/Photos/iCloud".to_string(),
-            watch_interval: Some(3600),
-            notify_systemd: true,
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(!toml_str.contains("pid_file"), "{toml_str}");
-        let parsed: TomlConfig = toml::from_str(&toml_str)
-            .unwrap_or_else(|e| panic!("Failed to parse: {e}\n\n{toml_str}"));
-        let watch = parsed.watch.unwrap();
-        assert_eq!(watch.interval, Some(3600));
-        assert_eq!(watch.notify_systemd, Some(true));
-    }
-
-    #[test]
-    fn test_generate_toml_defaults_only() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml = generate_toml(&answers);
-
-        // Must contain the username uncommented
-        assert!(toml.contains("username = \"user@example.com\""));
-        // Must contain directory uncommented
-        assert!(toml.contains("directory = \"~/Photos/iCloud\""));
-        // Libraries should be set to ["all"] (v0.13 array form, not the
-        // removed singular `library` key).
-        assert!(toml.contains("libraries = [\"all\"]"));
-        assert!(!toml.contains("library = \"all\""));
-        // Password should NOT be in the TOML
-        assert!(!toml.contains("secret"));
-        // Defaults should be commented out
-        assert!(toml.contains("config_version = 2"));
-        assert!(toml.contains("exclude = []"));
-        assert!(toml.contains("# threads = 10"));
-        assert!(toml.contains("# log_level = \"warn\""));
-        assert!(toml.contains("# data_dir defaults to cookies"));
-        assert!(toml.contains("Password is stored in kei's credential store"));
-        assert!(toml.contains("kei password backend"));
-        assert!(!toml.contains("password_file ="));
-        assert!(!toml.contains("password_command ="));
-        assert!(!toml.contains("ICLOUD_PASSWORD"));
-        // Removed v0.20 keys must not appear in the generated config.
-        assert!(!toml.contains("cookie_directory"));
-        assert!(!toml.contains("skip_live_photos"));
-    }
-
-    #[test]
-    fn test_generate_toml_password_file_secret_source() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("hunter2"),
-            secret_source: SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string()),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("password_file = \"/run/secrets/icloud\""));
-        assert!(!toml_str.contains("hunter2"));
-
-        let parsed: TomlConfig = toml::from_str(&toml_str).unwrap();
-        let auth = parsed.auth.unwrap();
-        assert_eq!(auth.password_file.as_deref(), Some("/run/secrets/icloud"));
-        assert!(auth.password.is_none());
-    }
-
-    #[test]
-    fn test_generate_toml_password_command_secret_source() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("hunter2"),
-            secret_source: SetupSecretSource::PasswordCommand("op read item".to_string()),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("password_command = \"op read item\""));
-        assert!(!toml_str.contains("hunter2"));
-
-        let parsed: TomlConfig = toml::from_str(&toml_str).unwrap();
-        let auth = parsed.auth.unwrap();
-        assert_eq!(auth.password_command.as_deref(), Some("op read item"));
-        assert!(auth.password.is_none());
-    }
-
-    #[test]
-    fn test_password_prompt_only_runs_for_setup_owned_secrets() {
-        assert!(SetupSecretSource::CredentialStore.needs_password_prompt());
-        assert!(
-            !SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string())
-                .needs_password_prompt()
-        );
-        assert!(
-            !SetupSecretSource::PasswordCommand("op read item".to_string()).needs_password_prompt()
-        );
-    }
-
-    // ── [ui] section emission ───────────────────────────────────────
-    //
-    // The wizard's friendly question is the only opt-out path baked into
-    // the TOML. Default answers (skipped or "yes") leave `[ui].friendly`
-    // commented so the runtime keeps freedom to flip the default; an
-    // explicit "no" must persist as `friendly = false`.
-
-    #[test]
-    fn test_generate_toml_default_leaves_ui_friendly_commented() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(
-            toml_str.contains("[ui]"),
-            "[ui] section header must always render so users see the option"
-        );
-        assert!(
-            toml_str.contains("# friendly = true"),
-            "default-yes answer must leave the friendly key commented; got:\n{toml_str}"
-        );
-        // Round-trip: parser sees no preference.
-        let parsed: TomlConfig = toml::from_str(&toml_str).unwrap();
-        assert_eq!(parsed.ui.and_then(|u| u.friendly), None);
-    }
-
-    #[test]
-    fn test_generate_toml_opt_out_emits_friendly_false() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            ui_friendly: Some(false),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(
-            toml_str.contains("\nfriendly = false"),
-            "explicit opt-out must emit an active `friendly = false` line; got:\n{toml_str}"
-        );
-        let parsed: TomlConfig = toml::from_str(&toml_str).unwrap();
-        assert_eq!(
-            parsed.ui.and_then(|u| u.friendly),
-            Some(false),
-            "round-trip parse must preserve the opt-out"
-        );
-    }
-
-    #[test]
-    fn test_generate_toml_roundtrip() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-
-        // Must parse as valid TOML config
-        let parsed: TomlConfig = toml::from_str(&toml_str)
-            .unwrap_or_else(|e| panic!("Generated TOML failed to parse: {e}\n\n{toml_str}"));
-
-        // Verify values round-trip
-        let auth = parsed.auth.expect("auth section missing");
-        assert_eq!(auth.username.as_deref(), Some("user@example.com"));
-        assert!(auth.password.is_none());
-        let download = parsed.download.expect("download section missing");
-        assert_eq!(download.directory.as_deref(), Some("~/Photos/iCloud"));
-
-        let filters = parsed.filters.expect("filters section missing");
-        assert_eq!(filters.libraries.as_deref(), Some(&["all".to_string()][..]));
-    }
-
-    #[test]
     fn test_write_setup_files_stores_password_and_skips_env_file() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let config_path = dir.path().join("config.toml");
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            data_dir: Some(data_dir.display().to_string()),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
+        let answers = with(|a| a.config.data_dir = Some(data_dir.display().to_string()));
+        let toml_str = generate_toml(&answers).unwrap();
 
         let result = write_setup_files_with_store(
             &config_path,
@@ -1862,7 +1726,7 @@ mod tests {
             |username, credential_dir, password| {
                 assert_eq!(username, "user@example.com");
                 assert_eq!(credential_dir, data_dir.as_path());
-                assert_eq!(password, "secret");
+                assert_eq!(password, "setup-secret-value");
                 Ok(CredentialBackend::Keyring)
             },
         )
@@ -1872,16 +1736,10 @@ mod tests {
         assert!(!dir.path().join(".env").exists());
         let summary = secret_summary_lines(&answers, &result, None);
         assert_eq!(summary[0], "  Secrets →  keyring backend");
-        assert!(
-            summary[1].contains("kei password backend"),
-            "summary should point at credential inspection: {summary:?}"
-        );
-        assert!(
-            summary[1].contains("kei password set"),
-            "summary should point at credential replacement: {summary:?}"
-        );
+        assert!(summary[1].contains("kei password backend"), "{summary:?}");
+        assert!(summary[1].contains("kei password set"), "{summary:?}");
         let written = std::fs::read_to_string(&config_path).unwrap();
-        assert!(!written.contains("secret"));
+        assert!(!written.contains("setup-secret-value"));
         let parsed: TomlConfig = toml::from_str(&written).unwrap();
         assert!(parsed.auth.unwrap().password.is_none());
     }
@@ -1890,13 +1748,8 @@ mod tests {
     fn test_write_setup_files_reports_encrypted_file_backend() {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
+        let answers = answers();
+        let toml_str = generate_toml(&answers).unwrap();
 
         let result = write_setup_files_with_store(
             &config_path,
@@ -1904,7 +1757,7 @@ mod tests {
             &answers,
             None,
             |_username, _credential_dir, password| {
-                assert_eq!(password, "secret");
+                assert_eq!(password, "setup-secret-value");
                 Ok(CredentialBackend::EncryptedFile)
             },
         )
@@ -1914,30 +1767,16 @@ mod tests {
             result.credential_backend,
             Some(CredentialBackend::EncryptedFile)
         );
-
         let summary = secret_summary_lines(&answers, &result, None);
         assert_eq!(summary[0], "  Secrets →  encrypted-file backend");
-        assert!(
-            summary[1].contains("kei password backend"),
-            "summary should point at credential inspection: {summary:?}"
-        );
-        assert!(
-            summary[1].contains("kei password set"),
-            "summary should point at credential replacement: {summary:?}"
-        );
     }
 
     #[test]
     fn test_write_setup_files_does_not_write_config_when_credential_store_fails() {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
+        let answers = answers();
+        let toml_str = generate_toml(&answers).unwrap();
 
         let err = write_setup_files_with_store(
             &config_path,
@@ -1948,10 +1787,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(
-            err.to_string().contains("store failed"),
-            "expected store failure, got {err}"
-        );
+        assert!(err.to_string().contains("store failed"), "{err}");
         assert!(
             !config_path.exists(),
             "config must not be committed unless the selected credential store accepts the password"
@@ -1982,14 +1818,8 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let config_path = dir.path().join("config.toml");
-            let answers = SetupAnswers {
-                username: "user@example.com".to_string(),
-                password: secrecy::SecretString::from("setup-secret-value"),
-                secret_source,
-                directory: "~/Photos/iCloud".to_string(),
-                ..Default::default()
-            };
-            let toml_str = generate_toml(&answers);
+            let answers = with(|a| a.secret_source = secret_source);
+            let toml_str = generate_toml(&answers).unwrap();
 
             write_setup_files_with_store(
                 &config_path,
@@ -2016,485 +1846,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_generate_toml_full() {
-        let answers = SetupAnswers {
-            username: "user@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            domain: Some(Domain::Cn),
-            secret_source: SetupSecretSource::CredentialStore,
-            directory: "~/photos".to_string(),
-            folder_structure: Some("%Y/%m".to_string()),
-            folder_structure_albums: Some("{album}/%Y/%m".to_string()),
-            albums: vec!["Favorites".to_string(), "Vacation".to_string()],
-            libraries: vec!["all".to_string()],
-            smart_folders: vec!["all".to_string()],
-            folder_structure_smart_folders: None,
-            unfiled: Some(false),
-            exclude: vec![MediaExclusion::Videos],
-            live_photo_mov_filename_policy: Some(LivePhotoMovFilenamePolicy::Original),
-            skip_created_before: Some("2024-01-01".to_string()),
-            skip_created_after: Some("2025-01-01".to_string()),
-            watch_interval: Some(1800),
-            notify_systemd: true,
-            notification_script: Some("/usr/local/bin/notify.sh".to_string()),
-            threads_num: Some(4),
-            bandwidth_limit: Some("10MB".to_string()),
-            keep_unicode_in_filenames: true,
-            edited_as_primary: true,
-            metadata_embed: standard_embedded_fields(),
-            metadata_sidecar: crate::config::MetadataFields::empty(),
-            file_match_policy: Some(FileMatchPolicy::NameId7),
-            data_dir: Some("~/.kei".to_string()),
-            log_level: Some(LogLevel::Debug),
-            ui_friendly: Some(false),
-        };
-        let toml_str = generate_toml(&answers);
-
-        // All user-set values should be uncommented
-        assert!(toml_str.contains("domain = \"cn\""));
-        assert!(toml_str.contains("folder_structure = \"%Y/%m\""));
-        assert!(toml_str.contains("folder_structure_albums = \"{album}/%Y/%m\""));
-        assert!(toml_str.contains("albums = [\"Favorites\", \"Vacation\"]"));
-        assert!(toml_str.contains("libraries = [\"all\"]"));
-        assert!(toml_str.contains("smart_folders = [\"all\"]"));
-        assert!(toml_str.contains("unfiled = false"));
-        assert!(!toml_str.contains("filename_exclude"));
-        assert!(toml_str.contains("exclude = [\"videos\"]"));
-        assert!(toml_str.contains("config_version = 2"));
-        assert!(!toml_str.contains("recent ="));
-        assert!(toml_str.contains("interval = 1800"));
-        assert!(toml_str.contains("notify_systemd = true"));
-        assert!(!toml_str.contains("reconcile_every_n_cycles"));
-        assert!(toml_str.contains("threads = 4"));
-        assert!(toml_str.contains("bandwidth_limit = \"10MB\""));
-        assert!(toml_str.contains("file_match_policy = \"name-id7\""));
-        assert!(toml_str.contains("log_level = \"debug\""));
-        assert!(toml_str.contains("embed = [\"capture-date\", \"orientation\""));
-        assert!(toml_str.contains("\nsidecar = []"));
-        assert!(!toml_str.contains("set_exif_"));
-        #[cfg(feature = "xmp")]
-        assert!(toml_str.contains("\"title\", \"keywords\"]"));
-        assert!(toml_str.contains("keep_unicode_in_filenames = true"));
-        assert!(toml_str.contains("edited_as_primary = true"));
-        assert!(toml_str.contains("data_dir = \"~/.kei\""));
-        assert!(toml_str.contains("script = \"/usr/local/bin/notify.sh\""));
-
-        // Must still parse
-        let _parsed: TomlConfig = toml::from_str(&toml_str)
-            .unwrap_or_else(|e| panic!("Generated TOML failed to parse: {e}\n\n{toml_str}"));
-    }
-
-    #[test]
-    fn test_generate_toml_full_roundtrip_values() {
-        let answers = SetupAnswers {
-            username: "test@icloud.com".to_string(),
-            password: secrecy::SecretString::from("pw"),
-            domain: Some(Domain::Cn),
-            secret_source: SetupSecretSource::CredentialStore,
-            directory: "/data/photos".to_string(),
-            folder_structure: Some("%Y-%m".to_string()),
-            folder_structure_albums: Some("{album}/%Y-%m".to_string()),
-            albums: vec!["A".to_string()],
-            libraries: Vec::new(),
-            smart_folders: vec!["Favorites".to_string()],
-            folder_structure_smart_folders: None,
-            unfiled: Some(false),
-            exclude: vec![
-                MediaExclusion::Videos,
-                MediaExclusion::LivePhotoStills,
-                MediaExclusion::LivePhotoVideos,
-            ],
-            live_photo_mov_filename_policy: Some(LivePhotoMovFilenamePolicy::Original),
-            skip_created_before: Some("2024-01-01".to_string()),
-            skip_created_after: Some("2025-06-01".to_string()),
-            watch_interval: Some(600),
-            notify_systemd: true,
-            notification_script: Some("/bin/notify".to_string()),
-            threads_num: Some(2),
-            bandwidth_limit: Some("1Mi".to_string()),
-            keep_unicode_in_filenames: true,
-            edited_as_primary: true,
-            metadata_embed: standard_embedded_fields(),
-            metadata_sidecar: crate::config::MetadataFields::RATING
-                | crate::config::MetadataFields::LOCATION,
-            file_match_policy: Some(FileMatchPolicy::NameId7),
-            data_dir: Some("/var/lib/kei".to_string()),
-            log_level: Some(LogLevel::Error),
-            ui_friendly: Some(false),
-        };
-        let toml_str = generate_toml(&answers);
-        let parsed: TomlConfig = toml::from_str(&toml_str)
-            .unwrap_or_else(|e| panic!("Failed to parse: {e}\n\n{toml_str}"));
-
-        assert_eq!(parsed.data_dir.as_deref(), Some("/var/lib/kei"));
-
-        let auth = parsed.auth.unwrap();
-        assert_eq!(auth.username.as_deref(), Some("test@icloud.com"));
-        assert_eq!(auth.domain, Some(Domain::Cn));
-        let dl = parsed.download.unwrap();
-        assert_eq!(dl.directory.as_deref(), Some("/data/photos"));
-        assert_eq!(dl.folder_structure.as_deref(), Some("%Y-%m"));
-        assert_eq!(dl.folder_structure_albums.as_deref(), Some("{album}/%Y-%m"));
-        assert_eq!(dl.threads, Some(2));
-        assert_eq!(dl.bandwidth_limit.as_deref(), Some("1Mi"));
-        let metadata = parsed.metadata.unwrap();
-        assert_eq!(metadata.embed, Some(standard_embedded_fields().to_list()));
-        assert_eq!(
-            metadata.sidecar,
-            Some(vec![
-                crate::config::MetadataField::Rating,
-                crate::config::MetadataField::Location
-            ])
-        );
-        assert!(!toml_str.contains("retry"), "{toml_str}");
-        assert!(!toml_str.contains("temp_suffix"), "{toml_str}");
-
-        let filters = parsed.filters.unwrap();
-        assert_eq!(filters.albums.as_deref(), Some(&["A".to_string()][..]));
-        assert_eq!(
-            filters.smart_folders.as_deref(),
-            Some(&["Favorites".to_string()][..])
-        );
-        assert_eq!(filters.unfiled, Some(false));
-        assert_eq!(filters.exclude.as_deref(), Some(answers.exclude.as_slice()));
-        assert!(
-            filters.libraries.is_none(),
-            "empty libraries vec must produce a comment, not an array"
-        );
-        assert_eq!(filters.skip_created_before.as_deref(), Some("2024-01-01"));
-        assert_eq!(filters.skip_created_after.as_deref(), Some("2025-06-01"));
-
-        let photos = parsed.photos.unwrap();
-        assert_eq!(
-            photos.live_photo_mov_filename_policy,
-            Some(LivePhotoMovFilenamePolicy::Original)
-        );
-        assert_eq!(photos.file_match_policy, Some(FileMatchPolicy::NameId7));
-        assert_eq!(photos.keep_unicode_in_filenames, Some(true));
-        assert_eq!(photos.edited_as_primary, Some(true));
-
-        let watch = parsed.watch.unwrap();
-        assert_eq!(watch.interval, Some(600));
-        assert_eq!(watch.notify_systemd, Some(true));
-        assert!(!toml_str.contains("pid_file"), "{toml_str}");
-
-        let notif = parsed.notifications.unwrap();
-        assert_eq!(notif.script.as_deref(), Some("/bin/notify"));
-
-        assert_eq!(parsed.log_level, Some(LogLevel::Error));
-    }
-
-    #[test]
-    fn test_generate_toml_albums_array() {
-        let answers = SetupAnswers {
-            username: "u@e.com".to_string(),
-            password: secrecy::SecretString::from("p"),
-            directory: "/d".to_string(),
-            albums: vec!["My Album".to_string(), "Vacation \"2024\"".to_string()],
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("albums = [\"My Album\", \"Vacation \\\"2024\\\"\"]"));
-
-        // Must still parse
-        let parsed: TomlConfig = toml::from_str(&toml_str)
-            .unwrap_or_else(|e| panic!("Failed to parse: {e}\n\n{toml_str}"));
-        let albums = parsed.filters.unwrap().albums.unwrap();
-        assert_eq!(albums, vec!["My Album", "Vacation \"2024\""]);
-    }
-
-    /// Single source of truth: the wizard must never emit any removed TOML key.
-    /// Add future removed keys to `REMOVED_KEYS` so wizard authors get a CI
-    /// failure pointing them at the right field.
-    #[test]
-    fn test_wizard_never_emits_removed_keys() {
-        // Cover both "default" answers (most users) and "every option set"
-        // answers (everything the wizard can possibly emit).
-        let cases: Vec<SetupAnswers> = vec![
-            SetupAnswers {
-                username: "u@e.com".to_string(),
-                password: secrecy::SecretString::from("p"),
-                directory: "~/Photos".to_string(),
-                ..Default::default()
-            },
-            SetupAnswers {
-                username: "u@e.com".to_string(),
-                password: secrecy::SecretString::from("p"),
-                directory: "/photos".to_string(),
-                albums: vec!["A".to_string()],
-                libraries: Vec::new(),
-                smart_folders: vec!["all".to_string()],
-                folder_structure_smart_folders: None,
-                unfiled: Some(false),
-                exclude: vec![
-                    MediaExclusion::Videos,
-                    MediaExclusion::LivePhotoStills,
-                    MediaExclusion::LivePhotoVideos,
-                ],
-                live_photo_mov_filename_policy: Some(LivePhotoMovFilenamePolicy::Original),
-                bandwidth_limit: Some("10MB".to_string()),
-                metadata_embed: crate::config::MetadataFields::CAPTURE_DATE,
-                metadata_sidecar: crate::config::MetadataFields::RATING,
-                file_match_policy: Some(FileMatchPolicy::NameId7),
-                data_dir: Some("/var/lib/kei".to_string()),
-                log_level: Some(LogLevel::Error),
-                ..Default::default()
-            },
-        ];
-
-        // Removed keys must not appear in wizard output. Match
-        // `key = ` (with the equals sign) so we don't false-positive on
-        // comment hints or substring matches inside another key.
-        const REMOVED_KEYS: &[(&str, &str)] = &[
-            ("resolution =", "full-resolution renditions are fixed"),
-            ("edited =", "current edits are included"),
-            (
-                "alternative =",
-                "available RAW/JPEG renditions are included",
-            ),
-            ("raw_policy =", "provider rendition identities are fixed"),
-            ("live_photo_mode =", "use filters.exclude"),
-            ("media =", "use filters.exclude"),
-            (
-                "cookie_directory =",
-                "[auth].cookie_directory -> top-level data_dir",
-            ),
-            (
-                "library =",
-                "[filters].library (singular) -> [filters].libraries (array)",
-            ),
-            (
-                "album =",
-                "[filters].album (singular) -> [filters].albums (array)",
-            ),
-            (
-                "exclude_albums =",
-                "[filters].exclude_albums -> [filters].albums with !name entries",
-            ),
-            (
-                "skip_live_photos =",
-                "[filters].skip_live_photos -> [photos].live_photo_mode",
-            ),
-            ("skip_videos =", "[filters].skip_videos -> [filters].media"),
-            ("skip_photos =", "[filters].skip_photos -> [filters].media"),
-            (
-                "threads_num =",
-                "[download].threads_num -> [download].threads",
-            ),
-        ];
-
-        for answers in &cases {
-            let toml_str = generate_toml(answers);
-            // Strip comment lines so the substring search only inspects
-            // active assignments, not the `# foo = ...` hint comments.
-            let active: String = toml_str
-                .lines()
-                .filter(|l| !l.trim_start().starts_with('#'))
-                .collect::<Vec<_>>()
-                .join("\n");
-            for (needle, msg) in REMOVED_KEYS {
-                assert!(
-                    !active.contains(needle),
-                    "wizard emitted removed key `{needle}` ({msg}); full output:\n{toml_str}"
-                );
-            }
-        }
-    }
-
-    /// "Specific albums" + the user wants only those albums (declined the
-    /// "also download photos not in any of these albums?" prompt) -> wizard
-    /// must emit `unfiled = false`. The pre-fix wizard implicitly relied on
-    /// v0.13's `unfiled = true` default and pulled every other photo into
-    /// the unfiled pass.
-    #[test]
-    fn test_specific_albums_with_unfiled_disabled_emits_unfiled_false() {
-        let answers = SetupAnswers {
-            username: "u@e.com".to_string(),
-            password: secrecy::SecretString::from("p"),
-            directory: "/d".to_string(),
-            albums: vec!["Vacation".to_string()],
-            unfiled: Some(false),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("unfiled = false"));
-
-        let parsed: TomlConfig =
-            toml::from_str(&toml_str).expect("generated TOML must parse cleanly");
-        assert_eq!(parsed.filters.unwrap().unfiled, Some(false));
-    }
-
-    /// "Specific albums" + the user wants those AND every other photo
-    /// (accepted the unfiled prompt) -> wizard emits `unfiled = true`
-    /// explicitly so the generated config records that selection.
-    #[test]
-    fn test_specific_albums_with_unfiled_enabled_emits_unfiled_true() {
-        let answers = SetupAnswers {
-            username: "u@e.com".to_string(),
-            password: secrecy::SecretString::from("p"),
-            directory: "/d".to_string(),
-            albums: vec!["Vacation".to_string()],
-            unfiled: Some(true),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("unfiled = true"));
-
-        let parsed: TomlConfig =
-            toml::from_str(&toml_str).expect("generated TOML must parse cleanly");
-        assert_eq!(parsed.filters.unwrap().unfiled, Some(true));
-    }
-
-    /// When the user picks a date hierarchy, the wizard must emit a
-    /// `folder_structure_albums = "{album}/<template>"` so album passes share
-    /// the same date layout as the unfiled pass. The v0.13 default for the
-    /// per-album template is the flat `{album}` (no date), which silently
-    /// changes the on-disk layout for v0.12 users who only set
-    /// `--folder-structure %Y/%m/%d`.
-    #[test]
-    fn test_date_template_lifts_into_folder_structure_albums() {
-        let answers = SetupAnswers {
-            username: "u@e.com".to_string(),
-            password: secrecy::SecretString::from("p"),
-            directory: "/d".to_string(),
-            // Match what ask_destination sets for the "By month" choice.
-            folder_structure: Some("%Y/%m".to_string()),
-            folder_structure_albums: Some("{album}/%Y/%m".to_string()),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("folder_structure = \"%Y/%m\""));
-        assert!(toml_str.contains("folder_structure_albums = \"{album}/%Y/%m\""));
-
-        let parsed: TomlConfig = toml::from_str(&toml_str).expect("must parse");
-        let dl = parsed.download.unwrap();
-        assert_eq!(dl.folder_structure.as_deref(), Some("%Y/%m"));
-        assert_eq!(dl.folder_structure_albums.as_deref(), Some("{album}/%Y/%m"));
-    }
-
-    /// When the user picks "All in one folder", the wizard emits
-    /// `folder_structure = ""` (empty unfiled template) and intentionally
-    /// leaves `folder_structure_albums` unset so albums keep their flat
-    /// per-album folder default. Collapsing per-album folders into a single
-    /// flat directory is rarely what the user wanted from "all in one".
-    #[test]
-    fn test_all_in_one_folder_does_not_set_folder_structure_albums() {
-        let answers = SetupAnswers {
-            username: "u@e.com".to_string(),
-            password: secrecy::SecretString::from("p"),
-            directory: "/d".to_string(),
-            folder_structure: Some(String::new()),
-            folder_structure_albums: None,
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        // Empty template emits as `folder_structure = ""`, not `none`.
-        assert!(toml_str.contains("folder_structure = \"\""));
-        let active: String = toml_str
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!active.contains("folder_structure_albums ="));
-        assert!(toml_str.contains("# folder_structure_albums = \"{album}\""));
-    }
-
-    #[test]
-    fn test_component_exclusions_emit_every_choice() {
-        for component in [
-            MediaExclusion::Photos,
-            MediaExclusion::Videos,
-            MediaExclusion::LivePhotoStills,
-            MediaExclusion::LivePhotoVideos,
-        ] {
-            let answers = SetupAnswers {
-                username: "u@e.com".to_string(),
-                password: secrecy::SecretString::from("p"),
-                directory: "/d".to_string(),
-                exclude: vec![component],
-                ..Default::default()
-            };
-            let toml_str = generate_toml(&answers);
-            let parsed: TomlConfig = toml::from_str(&toml_str).expect("must parse");
-            assert_eq!(parsed.filters.unwrap().exclude, Some(vec![component]));
-            assert_eq!(parsed.config_version, Some(2));
-        }
-    }
-
-    /// Smart-folder selector emission, including the v0.13 grammar
-    /// (`all`, `all-with-sensitive`, named entries, `!exclusion`).
-    #[test]
-    fn test_smart_folders_emission() {
-        let answers = SetupAnswers {
-            username: "u@e.com".to_string(),
-            password: secrecy::SecretString::from("p"),
-            directory: "/d".to_string(),
-            smart_folders: vec![
-                "all".to_string(),
-                "!Hidden".to_string(),
-                "Recently Saved".to_string(),
-            ],
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("smart_folders = [\"all\", \"!Hidden\", \"Recently Saved\"]"));
-        let parsed: TomlConfig = toml::from_str(&toml_str).expect("must parse");
-        let sf = parsed.filters.unwrap().smart_folders.unwrap();
-        assert_eq!(sf, vec!["all", "!Hidden", "Recently Saved"]);
-    }
-
-    /// `[metrics]` was removed in v0.20. The wizard must emit `[server]`
-    /// instead and never name `[metrics]` even as a hint.
-    #[test]
-    fn test_wizard_emits_server_section_not_metrics() {
-        let answers = SetupAnswers {
-            username: "u@e.com".to_string(),
-            password: secrecy::SecretString::from("p"),
-            directory: "/d".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
-        assert!(toml_str.contains("[server]"));
-        assert!(toml_str.contains("# port = 9090"));
-        assert!(
-            !toml_str.contains("[metrics]"),
-            "wizard must not name the removed [metrics] section; got:\n{toml_str}"
-        );
-    }
-
-    #[test]
-    fn test_generate_toml_enum_values() {
-        // Verify each enum serializes to the correct TOML string that
-        // the config parser expects.
-
-        assert_eq!(
-            file_match_str(FileMatchPolicy::NameSizeDedupWithSuffix),
-            "name-size-dedup-with-suffix"
-        );
-        assert_eq!(file_match_str(FileMatchPolicy::NameId7), "name-id7");
-
-        assert_eq!(mov_policy_str(LivePhotoMovFilenamePolicy::Suffix), "suffix");
-        assert_eq!(
-            mov_policy_str(LivePhotoMovFilenamePolicy::Original),
-            "original"
-        );
-
-        assert_eq!(log_level_str(LogLevel::Debug), "debug");
-        assert_eq!(log_level_str(LogLevel::Info), "info");
-        assert_eq!(log_level_str(LogLevel::Warn), "warn");
-        assert_eq!(log_level_str(LogLevel::Error), "error");
-    }
-
-    #[test]
-    fn test_escape_toml_string() {
-        assert_eq!(escape_toml_string("hello"), "hello");
-        assert_eq!(escape_toml_string("he\"llo"), "he\\\"llo");
-        assert_eq!(escape_toml_string("c:\\path"), "c:\\\\path");
-    }
-
-    /// T-5: The config file the setup wizard writes must have mode 0o600,
-    /// since it names the account and may name a password file or command.
+    /// The config file the setup wizard writes must have mode 0o600, since it
+    /// names the account and may name a password file or command.
     #[cfg(unix)]
     #[test]
     fn test_config_file_created_with_restricted_permissions() {
@@ -2502,14 +1855,10 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
-        let answers = SetupAnswers {
-            username: "test@example.com".to_string(),
-            password: secrecy::SecretString::from("secret"),
-            secret_source: SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string()),
-            directory: "~/Photos/iCloud".to_string(),
-            ..Default::default()
-        };
-        let toml_str = generate_toml(&answers);
+        let answers = with(|a| {
+            a.secret_source = SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string());
+        });
+        let toml_str = generate_toml(&answers).unwrap();
         write_setup_files_with_store(
             &config_path,
             &toml_str,
@@ -2526,20 +1875,14 @@ mod tests {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(
-            mode, 0o600,
-            "expected mode 0o600 (owner rw only), got {mode:#o}"
-        );
+        assert_eq!(mode, 0o600, "expected mode 0o600, got {mode:#o}");
     }
 
     #[test]
     fn secret_summary_lines_covers_every_secret_source() {
-        for (secret_source, write_result, expected) in [
+        for (secret_source, expected) in [
             (
                 SetupSecretSource::CredentialStore,
-                SetupWriteResult {
-                    credential_backend: None,
-                },
                 vec![
                     "  Secrets →  credential-store backend".to_string(),
                     "             Use `kei password backend` to check it or `kei password set` to change it."
@@ -2548,27 +1891,17 @@ mod tests {
             ),
             (
                 SetupSecretSource::PasswordFile("/run/secrets/icloud".to_string()),
-                SetupWriteResult {
-                    credential_backend: None,
-                },
                 vec!["  Secrets →  password file: /run/secrets/icloud (access not checked; run doctor on the sync host)".to_string()],
             ),
             (
                 SetupSecretSource::PasswordCommand("op read item kei".to_string()),
-                SetupWriteResult {
-                    credential_backend: None,
-                },
                 vec!["  Secrets →  password command from config (not executed)".to_string()],
             ),
         ] {
-            let answers = SetupAnswers {
-                username: "user@example.com".to_string(),
-                password: secrecy::SecretString::from("secret"),
-                secret_source,
-                directory: "/photos".to_string(),
-                ..Default::default()
+            let answers = with(|a| a.secret_source = secret_source);
+            let write_result = SetupWriteResult {
+                credential_backend: None,
             };
-
             assert_eq!(
                 secret_summary_lines(&answers, &write_result, None),
                 expected,
@@ -2580,18 +1913,13 @@ mod tests {
 
     #[test]
     fn credential_store_dir_uses_data_dir_or_cookie_default() {
-        let custom = SetupAnswers {
-            data_dir: Some("/var/lib/kei".to_string()),
-            ..Default::default()
-        };
+        let custom = with(|a| a.config.data_dir = Some("/var/lib/kei".to_string()));
         assert_eq!(
             credential_store_dir(&custom, None).unwrap(),
             PathBuf::from("/var/lib/kei")
         );
-
-        let default = SetupAnswers::default();
         assert_eq!(
-            credential_store_dir(&default, None).unwrap(),
+            credential_store_dir(&answers(), None).unwrap(),
             crate::config::kei_data_dir().unwrap().join("cookies")
         );
         assert_eq!(
@@ -2608,12 +1936,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let config_path = dir.path().join("config.toml");
-            let answers = SetupAnswers {
-                username: "user@example.com".to_string(),
-                password: secrecy::SecretString::from("secret"),
-                secret_source,
-                ..Default::default()
-            };
+            let answers = with(|a| a.secret_source = secret_source);
 
             let result = write_setup_files_with_store(
                 &config_path,

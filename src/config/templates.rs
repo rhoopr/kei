@@ -47,6 +47,11 @@ impl TemplateKind {
     }
 }
 
+/// Check a `[download].folder_structure` template the way a sync does.
+pub(crate) fn check_unfiled_template(template: &str) -> anyhow::Result<()> {
+    validate_template_tokens(template, TemplateKind::Unfiled)
+}
+
 /// Cross-template token & placement validator. Enforces:
 ///
 /// - `{album}` is only valid in `--folder-structure-albums`; same for
