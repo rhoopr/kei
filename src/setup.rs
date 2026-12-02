@@ -936,17 +936,15 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .interact()?;
 
     if mode == 1 {
-        // Range mirrors the `[watch].interval` check in `config::resolve`.
+        let range = crate::config::WATCH_INTERVAL_RANGE;
         let interval: u64 = Input::new()
-            .with_prompt("Re-sync every how many seconds (60..=86400)")
+            .with_prompt(format!(
+                "Re-sync every how many seconds ({}..={})",
+                range.start(),
+                range.end()
+            ))
             .default(3600u64)
-            .validate_with(|n: &u64| -> Result<(), String> {
-                if (60..=86400).contains(n) {
-                    Ok(())
-                } else {
-                    Err("Enter a value between 60 and 86400 seconds.".to_string())
-                }
-            })
+            .validate_with(|n: &u64| in_range(n, &range, " seconds"))
             .interact_text()?;
         answers.watch_interval = Some(interval);
 
@@ -961,6 +959,23 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Accept `n` when config validation would accept it.
+fn in_range<T: PartialOrd + std::fmt::Display>(
+    n: &T,
+    range: &std::ops::RangeInclusive<T>,
+    unit: &str,
+) -> Result<(), String> {
+    if range.contains(n) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Enter a value between {} and {}{unit}.",
+            range.start(),
+            range.end()
+        ))
+    }
 }
 
 // ── Step 8: Extras ─────────────────────────────────────────────────
@@ -1039,21 +1054,21 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         }
     }
 
-    // Performance. Ranges mirror runtime config validation so the wizard
-    // rejects values the sync path would also reject.
+    // Performance. The range is the one config validation uses, so the
+    // wizard rejects what sync would also reject.
     println!();
+    let range = crate::config::THREADS_RANGE;
+    let default_threads = crate::config::default_threads(false);
     let threads: u16 = Input::new()
-        .with_prompt("Concurrent download threads (1..=64)")
-        .default(10u16)
-        .validate_with(|n: &u16| -> Result<(), String> {
-            if (1..=64).contains(n) {
-                Ok(())
-            } else {
-                Err("Enter a value between 1 and 64.".to_string())
-            }
-        })
+        .with_prompt(format!(
+            "Concurrent download threads ({}..={})",
+            range.start(),
+            range.end()
+        ))
+        .default(default_threads)
+        .validate_with(|n: &u16| in_range(n, &range, ""))
         .interact_text()?;
-    if threads != 10 {
+    if threads != default_threads {
         answers.threads_num = Some(threads);
     }
 
@@ -1476,6 +1491,30 @@ fn file_match_str(policy: FileMatchPolicy) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setup_number_prompts_accept_exactly_what_config_validation_accepts() {
+        let threads = crate::config::THREADS_RANGE;
+        for n in [0, 1, 64, 65] {
+            assert_eq!(
+                super::in_range(&n, &threads, "").is_ok(),
+                threads.contains(&n),
+                "{n}"
+            );
+        }
+        let watch = crate::config::WATCH_INTERVAL_RANGE;
+        for n in [59, 60, 86_400, 86_401] {
+            assert_eq!(
+                super::in_range(&n, &watch, " seconds").is_ok(),
+                watch.contains(&n),
+                "{n}"
+            );
+        }
+        assert_eq!(
+            super::in_range(&65u16, &threads, "").unwrap_err(),
+            "Enter a value between 1 and 64."
+        );
+    }
+
     #[test]
     fn setup_standard_metadata_defaults_are_explicit_and_opt_outs_stay_empty() {
         use crate::config::MetadataFields;

@@ -367,6 +367,50 @@ fn doctor_distinguishes_absence_and_checks_only_the_effective_password_source() 
     }
 }
 
+/// Doctor checks the source a command would use: an environment password file
+/// replaces the config file's command, and ICLOUD_PASSWORD counts only when
+/// no password file or command is set.
+#[test]
+fn doctor_checks_the_password_source_commands_would_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let file = dir.path().join("private-input");
+    std::fs::write(&file, "file-secret").unwrap();
+    common::write_versioned_config(
+        &config,
+        "[auth]\npassword_command = \"touch command-ran\"\n",
+    )
+    .unwrap();
+    let status = |password_file: &std::path::Path, env_password: bool| {
+        let mut cmd = common::cmd();
+        cmd.current_dir(dir.path())
+            .env_remove("ICLOUD_PASSWORD")
+            .env_remove("ICLOUD_USERNAME")
+            .env_remove("KEI_PASSWORD_COMMAND")
+            .env("KEI_PASSWORD_FILE", password_file)
+            .env("KEI_DATA_DIR", dir.path())
+            .args(["doctor", "--json", "--config"])
+            .arg(&config);
+        if env_password {
+            cmd.env("ICLOUD_PASSWORD", "env-secret");
+        }
+        let out = cmd.output().unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "password_source")
+            .unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(status(&file, false), "ok");
+    assert_eq!(status(&dir.path().join("absent"), true), "error");
+    assert!(!dir.path().join("command-ran").exists());
+}
+
 #[test]
 fn doctor_invalid_config_reports_redacted_json_error() {
     let dir = tempfile::tempdir().unwrap();

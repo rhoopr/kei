@@ -26,6 +26,7 @@ pub(crate) async fn run_import_existing(
         args.recent.is_none(),
         "`--recent` is no longer supported: import-existing now checks the whole selected library in one listing."
     );
+    let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let shutdown_token = crate::shutdown::install_signal_handler(
         SystemdNotifier::new(false),
         crate::personality::Mode::Off,
@@ -53,12 +54,11 @@ pub(crate) async fn run_import_existing(
     )
     .await?;
     let password_provider = super::super::make_provider_from_auth(
-        &args.password,
         password,
+        &sources,
         &username,
         &cookie_directory,
         domain.as_str(),
-        toml,
         input_mode,
     );
     let auth_result = auth::authenticate_in_input_mode(

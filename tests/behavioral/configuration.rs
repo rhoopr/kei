@@ -593,10 +593,6 @@ fn config_toml_password_field_rejected() {
         )));
 }
 
-// On Windows, `--password-command` / `[auth] password_command` is rejected
-// at config::build before the "pick one" check runs, so the assertion on
-// "pick one" doesn't hold. Unix covers the path this test is guarding.
-#[cfg(unix)]
 #[test]
 fn config_multiple_password_sources_in_toml() {
     // Both `password_file` and `password_command` set in the same TOML is
