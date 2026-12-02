@@ -1065,7 +1065,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     if !bandwidth.trim().is_empty() {
         // Validate at the same place the runtime config does, so a typo here
         // surfaces immediately instead of on the next sync.
-        match crate::cli::parse_bandwidth_limit(bandwidth.trim()) {
+        match crate::config::parse_bandwidth_limit(bandwidth.trim()) {
             Ok(_) => answers.bandwidth_limit = Some(bandwidth.trim().to_string()),
             Err(e) => println!("  Invalid bandwidth limit ({e}), skipping."),
         }

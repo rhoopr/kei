@@ -360,7 +360,9 @@ mod tests {
     use super::persist_first_run_config;
     use crate::config::input::TomlConfig;
     use crate::config::runtime::Config;
-    use crate::config::test_support::{default_globals, default_password, default_sync};
+    use crate::config::test_support::{
+        build_from_toml, default_globals, default_password, default_sync,
+    };
     use std::path::PathBuf;
 
     #[test]
@@ -442,9 +444,9 @@ mod tests {
         let mut globals = default_globals();
         let pw = default_password();
         globals.domain = Some(crate::types::Domain::Cn);
-        let mut sync = default_sync();
-        sync.config_overrides.file_match_policy = Some(crate::types::FileMatchPolicy::NameId7);
-        let cfg = Config::build(&globals, &pw, sync, None).unwrap();
+        let input: TomlConfig =
+            toml::from_str("[photos]\nfile_match_policy = \"name-id7\"\n").unwrap();
+        let cfg = Config::build(&globals, &pw, default_sync(), Some(&input)).unwrap();
         let toml = cfg.to_toml();
         assert_eq!(
             toml.auth.as_ref().unwrap().domain,
@@ -587,9 +589,7 @@ mod tests {
     }
     #[test]
     fn test_to_toml_keeps_inline_album_excludes_canonical() {
-        let mut sync = default_sync();
-        sync.config_overrides.albums = vec!["!Family".to_string()];
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml("[filters]\nalbums = [\"!Family\"]\n").unwrap();
         let toml = cfg.to_toml();
         let filters = toml.filters.as_ref().unwrap();
         assert_eq!(
@@ -690,9 +690,8 @@ mod tests {
     }
     #[test]
     fn test_to_toml_roundtrip_bandwidth_limit() {
-        let mut sync = default_sync();
-        sync.config_overrides.bandwidth_limit = Some(5_000_000);
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        // The human-readable input is persisted as canonical bytes/sec.
+        let cfg = build_from_toml("[download]\nbandwidth_limit = \"5M\"\n").unwrap();
         let serialized = cfg.to_toml();
         assert_eq!(
             serialized
@@ -732,7 +731,7 @@ mod tests {
         let config_path = td.path().join("config.toml");
         (td, config_path)
     }
-    /// Build a Config with the given overrides for persist tests.
+    /// Build a Config with the given inputs for persist tests.
     fn build_config_for_persist(
         username: &str,
         directory: Option<&str>,
@@ -744,11 +743,9 @@ mod tests {
         if let Some(p) = password {
             pw_args.password = Some(p.to_string());
         }
-        let mut sync = default_sync();
-        if let Some(d) = directory {
-            sync.config_overrides.download_dir = Some(d.to_string());
-        }
-        Config::build(&globals, &pw_args, sync, None).unwrap()
+        let input: Option<TomlConfig> =
+            directory.map(|d| toml::from_str(&format!("[download]\ndirectory = '{d}'\n")).unwrap());
+        Config::build(&globals, &pw_args, default_sync(), input.as_ref()).unwrap()
     }
     #[tokio::test]
     async fn test_persist_first_run_creates_config() {
@@ -867,9 +864,8 @@ mod tests {
         let mut pw = default_password();
         pw.password_file = Some("/run/secrets/pw".to_string());
         globals.domain = Some(crate::types::Domain::Cn);
-        let mut sync = default_sync();
-        sync.config_overrides.download_dir = Some("/photos".to_string());
-        let config = Config::build(&globals, &pw, sync, None).unwrap();
+        let input: TomlConfig = toml::from_str("[download]\ndirectory = \"/photos\"\n").unwrap();
+        let config = Config::build(&globals, &pw, default_sync(), Some(&input)).unwrap();
 
         persist_first_run_config(&config_path, &config, Some("/data"))
             .await
@@ -926,11 +922,10 @@ mod tests {
     }
     #[test]
     fn test_folder_structure_per_category_round_trips_custom() {
-        let mut sync = default_sync();
-        sync.config_overrides.folder_structure_albums = Some("{album}/%Y".to_string());
-        sync.config_overrides.folder_structure_smart_folders =
-            Some("{smart-folder}/%Y".to_string());
-        let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
+        let cfg = build_from_toml(
+            "[download]\nfolder_structure_albums = \"{album}/%Y\"\nfolder_structure_smart_folders = \"{smart-folder}/%Y\"\n",
+        )
+        .unwrap();
         let toml = cfg.to_toml();
         let dl = toml.download.unwrap();
         assert_eq!(dl.folder_structure_albums.as_deref(), Some("{album}/%Y"));
