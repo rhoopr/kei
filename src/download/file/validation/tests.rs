@@ -1,15 +1,22 @@
 use std::path::PathBuf;
 
-use base64::Engine;
 use tempfile::TempDir;
 
 use crate::download::error::DownloadError;
 
 use super::super::test_support::ISSUE_507_JPEG_HEADER;
 use super::{
-    classify_magic, decode_api_checksum, detect_error_sentinel, parse_content_range_start,
-    rejecting_content_type_reason, validate_downloaded_content,
+    classify_magic, detect_error_sentinel, parse_content_range_start,
+    rejecting_content_type_reason, validate_downloaded_file,
 };
+
+fn validate_downloaded_content(
+    part_path: &std::path::Path,
+    download_path: &std::path::Path,
+) -> Result<(), DownloadError> {
+    let mut file = std::fs::File::open(part_path).map_err(|e| DownloadError::Disk(Box::new(e)))?;
+    validate_downloaded_file(&mut file, download_path)
+}
 
 /// Verify the content-length math when resume_offset > 0 but server returns 200
 /// (ignoring Range). In this case effective_offset should be 0, so
@@ -511,110 +518,4 @@ fn truncated_download_detected_without_content_length() {
     };
     assert!(err.is_retryable(), "size mismatch should be retryable");
     assert!(!err.is_refused_url(), "size mismatch is not a refused URL");
-}
-
-// --- decode_api_checksum tests ---
-
-#[test]
-fn decode_api_checksum_20_byte_raw_sha1() {
-    let base64_input = base64::engine::general_purpose::STANDARD.encode([0u8; 20]);
-    let decoded = decode_api_checksum(&base64_input).unwrap();
-    assert_eq!(decoded.hex, "0".repeat(40));
-    assert!(decoded.is_sha1);
-}
-
-#[test]
-fn decode_api_checksum_21_byte_apple_sha1_prefix() {
-    let mut bytes = vec![0x01u8];
-    bytes.extend_from_slice(&[0xAB; 20]);
-    let base64_input = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let decoded = decode_api_checksum(&base64_input).unwrap();
-    assert_eq!(decoded.hex, "ab".repeat(20));
-    assert!(decoded.is_sha1);
-}
-
-#[test]
-fn decode_api_checksum_32_byte_raw() {
-    let base64_input = base64::engine::general_purpose::STANDARD.encode([0u8; 32]);
-    let decoded = decode_api_checksum(&base64_input).unwrap();
-    assert_eq!(decoded.hex, "0".repeat(64));
-    assert!(!decoded.is_sha1);
-}
-
-#[test]
-fn decode_api_checksum_33_byte_apple_prefix() {
-    let mut bytes = vec![0x01u8];
-    bytes.extend_from_slice(&[0xFF; 32]);
-    let base64_input = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let decoded = decode_api_checksum(&base64_input).unwrap();
-    assert_eq!(decoded.hex, "f".repeat(64));
-    assert!(!decoded.is_sha1);
-}
-
-#[test]
-fn decode_api_checksum_invalid_base64() {
-    let result = decode_api_checksum("not!valid!base64!!!");
-    assert!(result.is_err());
-    assert!(
-        result.unwrap_err().to_string().contains("base64"),
-        "error should mention base64"
-    );
-}
-
-#[test]
-fn decode_api_checksum_wrong_length() {
-    // 16 bytes — none of the expected lengths
-    let base64_input = base64::engine::general_purpose::STANDARD.encode([0xABu8; 16]);
-    let result = decode_api_checksum(&base64_input);
-    assert!(result.is_err());
-    assert!(
-        result.unwrap_err().to_string().contains("16 bytes"),
-        "error should include the unexpected length"
-    );
-}
-
-#[test]
-fn decode_api_checksum_roundtrip_sha256() {
-    use sha2::{Digest, Sha256};
-    let data = b"test data for checksum roundtrip";
-    let hash = Sha256::digest(data);
-    let expected_hex = format!("{:x}", hash);
-
-    // Raw 32-byte SHA-256
-    let base64_cksum = base64::engine::general_purpose::STANDARD.encode(hash.as_slice());
-    let decoded = decode_api_checksum(&base64_cksum).unwrap();
-    assert_eq!(decoded.hex, expected_hex);
-    assert!(!decoded.is_sha1);
-
-    // 33-byte Apple prefix + SHA-256
-    let mut prefixed = vec![0x01u8];
-    prefixed.extend_from_slice(hash.as_slice());
-    let base64_prefixed = base64::engine::general_purpose::STANDARD.encode(&prefixed);
-    let decoded = decode_api_checksum(&base64_prefixed).unwrap();
-    assert_eq!(decoded.hex, expected_hex);
-    assert!(!decoded.is_sha1);
-}
-
-#[test]
-fn decode_api_checksum_roundtrip_sha1() {
-    use sha1::Digest;
-    let data = b"test data for sha1 roundtrip";
-    let hash = sha1::Sha1::digest(data);
-    let expected_hex = format!("{:x}", hash);
-
-    // 21-byte Apple prefix + SHA-1 (the format seen from iCloud)
-    let mut prefixed = vec![0x01u8];
-    prefixed.extend_from_slice(hash.as_slice());
-    let base64_prefixed = base64::engine::general_purpose::STANDARD.encode(&prefixed);
-    let decoded = decode_api_checksum(&base64_prefixed).unwrap();
-    assert_eq!(decoded.hex, expected_hex);
-    assert!(decoded.is_sha1);
-}
-
-#[test]
-fn decode_api_checksum_live_api_value() {
-    // Real value observed from iCloud API during live testing
-    let decoded = decode_api_checksum("AXY53EmM03WU8iZY1QgKZ79gMyMi").unwrap();
-    assert!(decoded.is_sha1);
-    assert_eq!(decoded.hex.len(), 40); // 20 bytes = 40 hex chars
 }

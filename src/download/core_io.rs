@@ -6,13 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reqwest::Client;
 use tokio_util::sync::CancellationToken;
 
 use super::error::DownloadError;
 use super::file::{
-    DownloadLimits, DownloadOpts, ExistingFileFingerprint, FinalPublication,
-    download_file_with_mode,
+    DownloadClient, DownloadLimits, DownloadOpts, ExistingFileFingerprint, FinalPublication,
+    download_file,
 };
 use super::filter::{PathDerivationConfig, derive_expected_paths, is_asset_filtered};
 use crate::icloud::photos::PhotoAsset;
@@ -77,8 +76,8 @@ pub(crate) enum FetchError {
     Failed(anyhow::Error),
 }
 
-pub(crate) struct Fetch<'a> {
-    pub(crate) client: &'a Client,
+pub(crate) struct Fetch<'a, C> {
+    pub(crate) client: &'a C,
     pub(crate) url: &'a str,
     /// The download folder `path` is below. No folder between them may be
     /// a link.
@@ -97,11 +96,11 @@ pub(crate) struct Fetch<'a> {
 }
 
 /// Download one copy, verify it, publish it and sync its parent directory.
-/// Returns the published bytes' SHA-256 and the bytes transferred. Before replacing
+/// Returns the published bytes' SHA-256 and the file's length. Before replacing
 /// an existing copy, `before_replace` receives the verified bytes' SHA-256
 /// so the caller can record them first.
-pub(crate) async fn fetch(
-    request: Fetch<'_>,
+pub(crate) async fn fetch<C: DownloadClient>(
+    request: Fetch<'_, C>,
     before_replace: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
 ) -> Result<Fetched, FetchError> {
     let publication = match request.replace {
@@ -110,11 +109,10 @@ pub(crate) async fn fetch(
                 size: recorded.size,
                 sha256: recorded.sha256,
             },
-            modified: None,
         },
         None => FinalPublication::NoReplace,
     };
-    let result = download_file_with_mode(
+    let result = download_file(
         request.client,
         request.url,
         request.path,
@@ -123,16 +121,12 @@ pub(crate) async fn fetch(
         request.temp_suffix,
         DownloadOpts {
             root: Some(request.root),
-            skip_rename: true,
             expected_size: Some(request.size),
-            publication,
         },
         DownloadLimits {
             shutdown_token: Some(request.cancel),
             bandwidth_limiter: request.bandwidth,
-            ..DownloadLimits::default()
         },
-        crate::personality::Mode::Off,
     )
     .await;
     let mut downloaded = match result {
@@ -177,7 +171,8 @@ pub(crate) async fn fetch(
 pub(crate) struct Fetched {
     /// The saved bytes' SHA-256, lowercase hex.
     pub(crate) sha256: String,
-    /// Bytes this attempt transferred; a resumed download counts only the rest.
+    /// The saved file's length. A resumed download also counts the bytes an
+    /// earlier attempt left in its staging file.
     pub(crate) bytes: u64,
 }
 

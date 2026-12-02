@@ -1,22 +1,217 @@
+#![cfg(test)]
+
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use bytes::Bytes;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
+use crate::download::core_io::{Fetch, FetchError, Fetched, Recorded, fetch, parse_sha256};
 use crate::download::error::DownloadError;
 use crate::download::limiter::BandwidthLimiter;
 use crate::retry::RetryConfig;
 
-use super::super::fingerprint::compute_sha256;
-use super::super::replacement::FinalPublication;
+use super::super::publication::FinalPathCollision;
+use super::super::replacement::ConditionalPublishTargetChanged;
 use super::super::test_support::ISSUE_507_JPEG_HEADER;
 use super::{
-    BoxError, DownloadClient, DownloadLimits, DownloadOpts, DownloadResponse, STALE_PART_FILE_SECS,
-    attempt_download, download_file_with_mode, temp_download_path,
+    BoxError, DownloadClient, DownloadLimits, DownloadOpts, DownloadResponse, DownloadedFile,
+    STALE_PART_FILE_SECS, attempt_download, download_file, temp_download_path,
 };
+
+/// Production's staging suffix (`PARTIAL_SUFFIX`).
+const SUFFIX: &str = ".kei-tmp";
+/// Capture time every case asks `fetch` to give the saved file.
+const MODIFIED: i64 = 1_700_000_000;
+/// A body the media check accepts under `.jpg`.
+const JPEG: [u8; 8] = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn capture_time() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(MODIFIED.unsigned_abs())
+}
+
+fn modified_time(path: &Path) -> SystemTime {
+    std::fs::metadata(path).unwrap().modified().unwrap()
+}
+
+/// One copy saved below a temporary download folder, with the inputs the
+/// drain gives `core_io::fetch`.
+struct FetchCase {
+    _dir: TempDir,
+    /// The download folder.
+    root: PathBuf,
+    path: PathBuf,
+    url: String,
+    /// iCloud's base64 checksum, which names the staging file.
+    checksum: String,
+    size: u64,
+    retry: RetryConfig,
+    cancel: CancellationToken,
+    replace: Option<Recorded>,
+    /// Every SHA-256 `before_replace` was called with.
+    before_replace: Mutex<Vec<String>>,
+}
+
+impl FetchCase {
+    /// `name` is relative to the download folder; folders in it are not
+    /// created.
+    fn new(name: &str, size: u64) -> Self {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+        Self {
+            path: root.join(name),
+            root,
+            _dir: dir,
+            url: format!("http://stub/{name}"),
+            checksum: base64::engine::general_purpose::STANDARD.encode([0x42u8; 32]),
+            size,
+            retry: RetryConfig {
+                max_retries: 0,
+                base_delay_secs: 0,
+                max_delay_secs: 0,
+            },
+            cancel: CancellationToken::new(),
+            replace: None,
+            before_replace: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn with_retries(mut self, max_retries: u32) -> Self {
+        self.retry.max_retries = max_retries;
+        self
+    }
+
+    fn with_url(mut self, url: String) -> Self {
+        self.url = url;
+        self
+    }
+
+    /// Where the download is staged before publication.
+    fn part(&self) -> PathBuf {
+        temp_download_path(&self.path, &self.checksum, SUFFIX).unwrap()
+    }
+
+    fn seed_part(&self, bytes: &[u8]) {
+        std::fs::write(self.part(), bytes).unwrap();
+    }
+
+    fn replaced_with(&self) -> Vec<String> {
+        self.before_replace.lock().unwrap().clone()
+    }
+
+    async fn fetch(&self, client: &impl DownloadClient) -> Result<Fetched, FetchError> {
+        self.fetch_limited(client, None).await
+    }
+
+    async fn fetch_limited(
+        &self,
+        client: &impl DownloadClient,
+        bandwidth: Option<&BandwidthLimiter>,
+    ) -> Result<Fetched, FetchError> {
+        let before_replace = &self.before_replace;
+        Box::pin(fetch(
+            Fetch {
+                client,
+                url: &self.url,
+                root: &self.root,
+                path: &self.path,
+                checksum: &self.checksum,
+                size: self.size,
+                temp_suffix: SUFFIX,
+                retry: &self.retry,
+                replace: self.replace,
+                modified: MODIFIED,
+                cancel: &self.cancel,
+                bandwidth,
+            },
+            async move |sha256: &str| {
+                before_replace.lock().unwrap().push(sha256.to_owned());
+                Ok(())
+            },
+        ))
+        .await
+    }
+
+    /// The retrying transfer `fetch` starts with, leaving its file staged.
+    async fn download_file(
+        &self,
+        client: &impl DownloadClient,
+        limits: DownloadLimits<'_>,
+    ) -> Result<DownloadedFile, DownloadError> {
+        download_file(
+            client,
+            &self.url,
+            &self.path,
+            &self.checksum,
+            &self.retry,
+            SUFFIX,
+            DownloadOpts {
+                root: Some(&self.root),
+                expected_size: Some(self.size),
+            },
+            limits,
+        )
+        .await
+    }
+
+    /// One transfer attempt with the options `fetch` gives it.
+    async fn attempt(
+        &self,
+        client: &impl DownloadClient,
+        bandwidth: Option<&BandwidthLimiter>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<u64, DownloadError> {
+        let part = self.part();
+        Box::pin(attempt_download(
+            client,
+            &self.url,
+            &self.path,
+            &part,
+            Some(&self.root),
+            Some(self.size),
+            bandwidth,
+            cancel,
+        ))
+        .await
+        .map(|downloaded| downloaded.bytes_written)
+    }
+
+    /// `fetch` saved exactly `body`, reported its hash and size, gave it the
+    /// capture time and left no staging file.
+    fn assert_published(&self, fetched: &Fetched, body: &[u8]) {
+        assert_eq!(std::fs::read(&self.path).unwrap(), body);
+        assert_eq!(fetched.sha256, sha256_hex(body));
+        assert_eq!(fetched.bytes, body.len() as u64);
+        assert_eq!(modified_time(&self.path), capture_time());
+        assert!(!self.part().exists(), "the staging file was published");
+    }
+
+    fn assert_nothing_published(&self) {
+        assert!(
+            !self.path.exists(),
+            "nothing may be published at {}",
+            self.path.display()
+        );
+    }
+}
+
+/// The transfer error a failed `fetch` carries.
+fn download_error(result: Result<Fetched, FetchError>) -> DownloadError {
+    match result {
+        Err(FetchError::Failed(error)) => error
+            .downcast::<DownloadError>()
+            .unwrap_or_else(|error| panic!("not a transfer error: {error:#}")),
+        other => panic!("expected a failed transfer, got {other:?}"),
+    }
+}
 
 /// A download that fails before any response does not put its URL, whose
 /// path and query are tokens for one file, in the error text that is logged
@@ -32,139 +227,17 @@ async fn download_request_errors_leave_the_url_out() {
     assert!(!text.contains(CANARY), "{text}");
 }
 
-#[test]
-fn test_base32_encode() {
-    // Verify data-encoding produces expected RFC 4648 no-pad output
-    use data_encoding::BASE32_NOPAD;
-    assert_eq!(BASE32_NOPAD.encode(b"Hello"), "JBSWY3DP");
-    assert_eq!(BASE32_NOPAD.encode(b""), "");
-    assert_eq!(BASE32_NOPAD.encode(b"f"), "MY");
-    assert_eq!(BASE32_NOPAD.encode(b"fo"), "MZXQ");
-    assert_eq!(BASE32_NOPAD.encode(b"foo"), "MZXW6");
-}
-
-#[test]
-fn test_temp_download_path_valid_checksum() {
-    // Base64 "AAAA" decodes to [0, 0, 0], base32 encodes to "AAAAA"
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "AAAA", ".kei-tmp").unwrap();
-    assert_eq!(result.parent().unwrap(), Path::new("/photos"));
-    assert!(result.to_string_lossy().ends_with(".kei-tmp"));
-}
-
-#[test]
-fn test_temp_download_path_derives_from_checksum() {
-    let path = PathBuf::from("/photos/test.jpg");
-    let result1 = temp_download_path(&path, "AAAA", ".kei-tmp").unwrap();
-    let result2 = temp_download_path(&path, "AAAB", ".kei-tmp").unwrap();
-    // Different checksums should produce different temp filenames
-    assert_ne!(result1, result2);
-}
-
-#[test]
-fn test_temp_download_path_same_checksum_independent_destinations() {
-    let path1 = PathBuf::from("/photos/a.jpg");
-    let path2 = PathBuf::from("/photos/b.jpg");
-    let result1 = temp_download_path(&path1, "AAAA", ".kei-tmp").unwrap();
-    let result2 = temp_download_path(&path2, "AAAA", ".kei-tmp").unwrap();
-    // Independent destinations must never share staging bytes.
-    assert_ne!(result1, result2);
-    assert_eq!(
-        result1,
-        temp_download_path(&path1, "AAAA", ".kei-tmp").unwrap()
-    );
-}
-
-#[test]
-fn test_temp_download_path_invalid_base64() {
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "not-valid-base64!!!", ".kei-tmp");
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_temp_download_path_custom_suffix() {
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "AAAA", ".downloading").unwrap();
-    assert!(result.to_string_lossy().ends_with(".downloading"));
-}
-
-#[test]
-fn test_temp_download_path_part_suffix() {
-    // Verify .part still works when explicitly configured
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "AAAA", ".part").unwrap();
-    assert!(result.to_string_lossy().ends_with(".part"));
-}
-
-#[test]
-fn temp_download_path_empty_checksum_fails() {
-    // Empty base64 decodes successfully to zero bytes. That must still
-    // be rejected because accepting it would make every malformed
-    // checksum share the same suffix-only temp path.
-    let path = PathBuf::from("/photos/IMG_0001.JPG");
-    let result = temp_download_path(&path, "", ".kei-tmp");
-    assert!(
-        result.is_err(),
-        "empty checksum must not produce a shared .kei-tmp path"
-    );
-}
-
-#[test]
-fn temp_download_path_different_directories_produce_different_paths() {
-    // Arrange: two target files in different directories, same checksum
-    let path_a = PathBuf::from("/photos/2024/test.jpg");
-    let path_b = PathBuf::from("/photos/2025/test.jpg");
-    let checksum = "AAAA";
-
-    // Act
-    let result_a = temp_download_path(&path_a, checksum, ".kei-tmp").unwrap();
-    let result_b = temp_download_path(&path_b, checksum, ".kei-tmp").unwrap();
-
-    // Assert: temp files land in their respective parent directories
-    assert_eq!(result_a.parent().unwrap(), Path::new("/photos/2024"));
-    assert_eq!(result_b.parent().unwrap(), Path::new("/photos/2025"));
-    assert_ne!(result_a, result_b);
-    // The absolute destination is part of the staging identity.
-    assert_ne!(result_a.file_name(), result_b.file_name());
-}
-
-#[test]
-fn temp_download_path_url_unsafe_base64_chars_produce_safe_filename() {
-    // Arrange: base64 with '+' and '/' characters (URL-unsafe)
-    // "+/+/" decodes to [0xFB, 0xFF, 0xBF] — valid base64 with unsafe chars
-    let path = PathBuf::from("/photos/test.jpg");
-    let checksum = "+/+/";
-
-    // Act
-    let result = temp_download_path(&path, checksum, ".kei-tmp").unwrap();
-
-    // Assert: the resulting filename must not contain '+' or '/'
-    let filename = result.file_name().unwrap().to_str().unwrap();
-    assert!(!filename.contains('+'), "filename should not contain '+'");
-    assert!(!filename.contains('/'), "filename should not contain '/'");
-    // Base32 alphabet is A-Z, 2-7 — verify the stem uses only those
-    let stem = filename
-        .strip_suffix(".kei-tmp")
-        .unwrap()
-        .strip_prefix("kei-v1-")
-        .unwrap();
-    assert!(
-        stem.chars()
-            .all(|c| c == '-' || c.is_ascii_uppercase() || ('2'..='7').contains(&c)),
-        "base32 stem should only contain A-Z and 2-7, got: {stem}"
-    );
-}
-
-// --- attempt_download end-to-end tests via StubDownloadClient ---
+// --- Stub clients ---
 
 /// Stub HTTP client for testing the download pipeline without a network.
+/// Records the resume offset of every request.
 struct StubDownloadClient {
     status: u16,
     content_length: Option<u64>,
     content_range: Option<String>,
     content_type: Option<String>,
     body: Vec<u8>,
+    requests: Mutex<Vec<Option<u64>>>,
 }
 
 impl StubDownloadClient {
@@ -175,6 +248,7 @@ impl StubDownloadClient {
             content_range: None,
             content_type: None,
             body: body.to_vec(),
+            requests: Mutex::new(Vec::new()),
         }
     }
 
@@ -183,8 +257,8 @@ impl StubDownloadClient {
         self
     }
 
-    fn without_content_length(mut self) -> Self {
-        self.content_length = None;
+    fn with_content_length(mut self, content_length: Option<u64>) -> Self {
+        self.content_length = content_length;
         self
     }
 
@@ -197,6 +271,10 @@ impl StubDownloadClient {
         self.content_range = Some(content_range.to_string());
         self
     }
+
+    fn requests(&self) -> Vec<Option<u64>> {
+        self.requests.lock().unwrap().clone()
+    }
 }
 
 #[async_trait::async_trait]
@@ -206,6 +284,7 @@ impl DownloadClient for StubDownloadClient {
         _url: &str,
         resume_from: Option<u64>,
     ) -> Result<DownloadResponse, BoxError> {
+        self.requests.lock().unwrap().push(resume_from);
         let chunks: Vec<Result<Bytes, BoxError>> = vec![Ok(Bytes::from(self.body.clone()))];
         let content_range = self.content_range.clone().or_else(|| {
             resume_from.and_then(|start| {
@@ -226,7 +305,7 @@ impl DownloadClient for StubDownloadClient {
 /// Hold the sole blocking worker after file setup, so Tokio's buffered
 /// write cannot reach the filesystem before the stream fails or is cancelled.
 struct BlockedWriteClient {
-    release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     stream_exit: Arc<tokio::sync::Notify>,
     cancel: Option<CancellationToken>,
 }
@@ -281,36 +360,26 @@ fn assert_failed_transfer_waits_for_pending_write(cancel: bool) {
         let (release, receiver) = std::sync::mpsc::channel();
         let token = CancellationToken::new();
         let client = BlockedWriteClient {
-            release: std::sync::Mutex::new(Some(receiver)),
+            release: Mutex::new(Some(receiver)),
             stream_exit: Arc::new(tokio::sync::Notify::new()),
             cancel: cancel.then(|| token.clone()),
         };
-        let (final_path, part, _dir) = setup_download_dir("pending-write", "jpg");
-        let download = attempt_download(
-            &client,
-            "http://stub/pending-write.jpg",
-            &final_path,
-            &part,
-            false,
-            Some(8),
-            None,
-            cancel.then_some(&token),
-        );
+        let case = FetchCase::new("pending-write.jpg", 8);
+        let download = case.attempt(&client, None, cancel.then_some(&token));
         tokio::pin!(download);
         let observation = async {
             let controller = async {
                 tokio::select! {
                     result = &mut download => Some(result),
                     () = client.stream_exit.notified() => {
-                        tokio::time::timeout(std::time::Duration::from_millis(100), &mut download)
+                        tokio::time::timeout(Duration::from_millis(100), &mut download)
                             .await
                             .ok()
                     }
                 }
             };
             // No assertion or panic may strand the blocked worker.
-            let observed =
-                tokio::time::timeout(std::time::Duration::from_secs(5), controller).await;
+            let observed = tokio::time::timeout(Duration::from_secs(5), controller).await;
             drop(release);
             let (returned_before_write, result) = match observed {
                 Ok(Some(result)) => (true, result),
@@ -340,33 +409,15 @@ fn assert_failed_transfer_waits_for_pending_write(cancel: bool) {
                     })
                 ));
             }
-            assert!(!final_path.exists());
-            assert_eq!(std::fs::read(&part).unwrap(), [0xff, 0xd8, 0xff, 0xe0]);
-            // A subsequent request must resume the settled prefix, including
-            // after the cancelled token is replaced by a fresh invocation.
-            let resumed = StubDownloadClient::ok(&[0x00, 0x10, 0x4a, 0x46]).with_status(206);
-            assert_eq!(
-                attempt_download(
-                    &resumed,
-                    "http://stub/pending-write.jpg",
-                    &final_path,
-                    &part,
-                    false,
-                    Some(8),
-                    None,
-                    None,
-                )
-                .await
-                .unwrap(),
-                8
-            );
-            assert_eq!(
-                std::fs::read(&final_path).unwrap(),
-                [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]
-            );
-            assert!(!part.exists());
+            assert_eq!(std::fs::read(case.part()).unwrap(), JPEG[..4]);
+            // The next fetch, with a fresh token, resumes the settled prefix
+            // and publishes it.
+            let resumed = StubDownloadClient::ok(&JPEG[4..]).with_status(206);
+            let fetched = case.fetch(&resumed).await.unwrap();
+            assert_eq!(resumed.requests(), vec![Some(4)]);
+            case.assert_published(&fetched, &JPEG);
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), observation)
+        tokio::time::timeout(Duration::from_secs(5), observation)
             .await
             .expect("released write must settle within the fixture deadline");
     });
@@ -382,124 +433,71 @@ fn cancellation_waits_for_pending_filesystem_write() {
     assert_failed_transfer_waits_for_pending_write(true);
 }
 
-/// Helper: set up a temp directory with download and part paths.
-fn setup_download_dir(name: &str, ext: &str) -> (PathBuf, PathBuf, TempDir) {
-    let dir = TempDir::new().unwrap();
-    let download_path = dir.path().join(format!("{name}.{ext}"));
-    let part_path = dir.path().join(format!("{name}.part"));
-    (download_path, part_path, dir)
-}
+// --- Saved copies through `fetch` ---
 
 #[tokio::test]
 async fn attempt_download_happy_path_writes_and_renames() {
-    let jpeg_body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-    let client = StubDownloadClient::ok(&jpeg_body);
-    let (download_path, part_path, _dir) = setup_download_dir("happy", "jpg");
+    let client = StubDownloadClient::ok(&JPEG);
+    let case = FetchCase::new("happy.jpg", JPEG.len() as u64);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    assert!(download_path.exists(), "final file should exist");
+    case.assert_published(&fetched, &JPEG);
+    assert_eq!(client.requests(), vec![None]);
     assert!(
-        !part_path.exists(),
-        ".part file should be gone after rename"
+        case.replaced_with().is_empty(),
+        "a new copy replaces nothing"
     );
-    assert_eq!(std::fs::read(&download_path).unwrap(), jpeg_body);
 }
 
+/// `download_file` stops at the verified staging file; publishing it is
+/// the caller's job.
 #[tokio::test]
-async fn attempt_download_skip_rename_leaves_part_file() {
-    let jpeg_body = [0xFF, 0xD8, 0xFF, 0xE0];
-    let client = StubDownloadClient::ok(&jpeg_body);
-    let (download_path, part_path, _dir) = setup_download_dir("skip_rename", "jpg");
+async fn download_file_leaves_the_verified_file_at_its_staging_path() {
+    let client = StubDownloadClient::ok(&JPEG);
+    let case = FetchCase::new("staged.jpg", JPEG.len() as u64);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        true,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let downloaded = case
+        .download_file(&client, DownloadLimits::default())
+        .await
+        .unwrap();
 
-    assert!(part_path.exists(), ".part file should remain");
-    assert!(!download_path.exists(), "final path should not exist");
-    assert_eq!(std::fs::read(&part_path).unwrap(), jpeg_body);
+    assert_eq!(downloaded.bytes_written, JPEG.len() as u64);
+    assert_eq!(std::fs::read(case.part()).unwrap(), JPEG);
+    case.assert_nothing_published();
+    drop(downloaded);
 }
 
 #[tokio::test]
 async fn attempt_download_content_length_mismatch_removes_part() {
     // Server claims 100 bytes but body is only 8
-    let body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-    let client = StubDownloadClient {
-        status: 200,
-        content_length: Some(100),
-        content_range: None,
-        content_type: None,
-        body: body.to_vec(),
-    };
-    let (download_path, part_path, _dir) = setup_download_dir("cl_mismatch", "jpg");
+    let client = StubDownloadClient::ok(&JPEG).with_content_length(Some(100));
+    let case = FetchCase::new("cl_mismatch.jpg", JPEG.len() as u64);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::ContentLengthMismatch { .. }),
         "expected ContentLengthMismatch, got: {err}"
     );
-    assert!(!part_path.exists(), ".part should be removed on mismatch");
-    assert!(!download_path.exists(), "final path must not exist");
+    assert!(!case.part().exists(), ".part should be removed on mismatch");
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
 async fn attempt_download_expected_size_mismatch_removes_part() {
-    // Body is 8 bytes but caller expects 1024
-    let body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-    let client = StubDownloadClient::ok(&body).without_content_length();
-    let (download_path, part_path, _dir) = setup_download_dir("size_mismatch", "jpg");
+    // Body is 8 bytes but iCloud reported 1024
+    let client = StubDownloadClient::ok(&JPEG).with_content_length(None);
+    let case = FetchCase::new("size_mismatch.jpg", 1024);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        Some(1024),
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::ContentLengthMismatch { .. }),
         "expected ContentLengthMismatch, got: {err}"
     );
-    assert!(!part_path.exists(), ".part should be removed");
+    assert!(!case.part().exists(), ".part should be removed");
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
@@ -507,101 +505,53 @@ async fn attempt_download_invalid_content_removes_part() {
     // HTML error page served as a .heic file
     let html = b"<!DOCTYPE html><html>Service Unavailable</html>";
     let client = StubDownloadClient::ok(html);
-    let (download_path, part_path, _dir) = setup_download_dir("invalid_content", "heic");
+    let case = FetchCase::new("invalid_content.heic", html.len() as u64);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
         "expected InvalidContent, got: {err}"
     );
     assert!(
-        !part_path.exists(),
+        !case.part().exists(),
         ".part should be removed on bad content"
     );
-    assert!(!download_path.exists(), "final path must not exist");
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
 async fn attempt_download_promotes_valid_jpeg_with_png_extension_issue_507() {
     let client = StubDownloadClient::ok(&ISSUE_507_JPEG_HEADER);
-    let (download_path, part_path, _dir) = setup_download_dir("cachedImage", "PNG");
+    let case = FetchCase::new("cachedImage.PNG", ISSUE_507_JPEG_HEADER.len() as u64);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        Some(ISSUE_507_JPEG_HEADER.len() as u64),
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    assert!(!part_path.exists(), ".part should be promoted");
-    assert_eq!(
-        std::fs::read(&download_path).unwrap(),
-        ISSUE_507_JPEG_HEADER
-    );
+    case.assert_published(&fetched, &ISSUE_507_JPEG_HEADER);
 }
 
 #[tokio::test]
 async fn attempt_download_rejects_same_size_unknown_media_body_under_known_extension() {
     let body = b"not media bytes";
     let client = StubDownloadClient::ok(body);
-    let (download_path, part_path, _dir) = setup_download_dir("unknown_header", "jpg");
+    let case = FetchCase::new("unknown_header.jpg", body.len() as u64);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        Some(body.len() as u64),
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
         "expected InvalidContent, got: {err}"
     );
-    assert!(!part_path.exists(), ".part should be removed");
-    assert!(!download_path.exists(), "final path must not exist");
+    assert!(!case.part().exists(), ".part should be removed");
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
 async fn attempt_download_http_error_returns_http_status() {
     let client = StubDownloadClient::ok(b"").with_status(503);
-    let (download_path, part_path, _dir) = setup_download_dir("http_err", "jpg");
+    let case = FetchCase::new("http_err.jpg", 8);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = case.attempt(&client, None, None).await.unwrap_err();
 
     assert!(
         matches!(err, DownloadError::HttpStatus { status: 503, .. }),
@@ -611,111 +561,54 @@ async fn attempt_download_http_error_returns_http_status() {
 
 #[tokio::test]
 async fn attempt_download_resume_appends_to_existing_part() {
-    let (download_path, part_path, _dir) = setup_download_dir("resume", "jpg");
+    let case = FetchCase::new("resume.jpg", 6);
+    // A partial .part file: the first 2 bytes of the JPEG header.
+    case.seed_part(&[0xFF, 0xD8]);
+    // The stub answers 206 with the remaining bytes.
+    let client = StubDownloadClient::ok(&[0xFF, 0xE0, 0x00, 0x10]).with_status(206);
 
-    // Pre-create a partial .part file (first 2 bytes of JPEG header)
-    let first_half = [0xFF, 0xD8];
-    std::fs::write(&part_path, first_half).unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    // Stub returns 206 with the remaining bytes
-    let second_half = vec![0xFF, 0xE0, 0x00, 0x10];
-    let client = StubDownloadClient {
-        status: 206,
-        content_length: Some(second_half.len() as u64),
-        content_range: None,
-        content_type: None,
-        body: second_half.clone(),
-    };
-
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-
-    let content = std::fs::read(&download_path).unwrap();
-    assert_eq!(content, [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
-    assert!(!part_path.exists(), ".part should be renamed");
+    assert_eq!(client.requests(), vec![Some(2)]);
+    case.assert_published(&fetched, &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
 }
 
 #[tokio::test]
 async fn download_file_resume_wrong_content_range_keeps_existing_part_and_errors() {
-    let (download_path, part_path, _dir) = setup_download_dir("bad_range", "jpg");
-    let first_half = [0xFF, 0xD8, 0xFF, 0xE0];
-    std::fs::write(&part_path, first_half).unwrap();
-
-    let second_half = vec![0x00, 0x10, 0x4A, 0x46];
-    let client = StubDownloadClient::ok(&second_half)
+    let case = FetchCase::new("bad_range.jpg", 8);
+    case.seed_part(&JPEG[..4]);
+    let client = StubDownloadClient::ok(&JPEG[4..])
         .with_status(206)
         .with_content_range("bytes 0-3/8");
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        Some(8),
-        None,
-        None,
-    )
-    .await
-    .expect_err("mismatched Content-Range must fail before append");
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
         "expected InvalidContent for wrong Content-Range, got: {err}"
     );
     assert_eq!(
-        std::fs::read(&part_path).unwrap(),
-        first_half,
+        std::fs::read(case.part()).unwrap(),
+        JPEG[..4],
         "existing .part bytes must remain unchanged for a future safe retry"
     );
-    assert!(
-        !download_path.exists(),
-        "wrong range must not promote final path"
-    );
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
 async fn attempt_download_resume_rejects_version_rotation_via_content_length() {
     // If the .part carries K bytes from version A and the server's Range
     // response's Content-Length (+ resume_offset) totals a different size
-    // than expected_size, the resume must be rejected to avoid producing
+    // than iCloud reported, the resume must be rejected to avoid producing
     // a Frankenfile of {A-prefix || B-suffix} bytes.
-    let (download_path, part_path, _dir) = setup_download_dir("rotation", "jpg");
     // .part carries 100 bytes from version A (expected size 150)
-    std::fs::write(&part_path, vec![0xAA; 100]).unwrap();
-
+    let case = FetchCase::new("rotation.jpg", 150);
+    case.seed_part(&[0xAA; 100]);
     // Server returns 206 claiming the remaining 80 bytes of a 180-byte file
     // (version B rotation: total 180, not the expected 150).
-    let client = StubDownloadClient {
-        status: 206,
-        content_length: Some(80),
-        content_range: None,
-        content_type: None,
-        body: vec![0xBB; 80],
-    };
+    let client = StubDownloadClient::ok(&[0xBB; 80]).with_status(206);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        Some(150), // expected_size signals version A
-        None,
-        None,
-    )
-    .await
-    .expect_err("resume across version rotation must be rejected");
+    let err = download_error(case.fetch(&client).await);
 
     match err {
         DownloadError::ContentLengthMismatch {
@@ -728,126 +621,55 @@ async fn attempt_download_resume_rejects_version_rotation_via_content_length() {
     }
     // The stale .part must be removed so the next attempt starts clean.
     assert!(
-        !part_path.exists(),
+        !case.part().exists(),
         ".part should be removed after rotation detection"
     );
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
 async fn attempt_download_resume_fallback_truncates_and_rewrites() {
-    let (download_path, part_path, _dir) = setup_download_dir("resume_fallback", "jpg");
-
-    // Pre-create a .part file with stale data
-    std::fs::write(&part_path, b"stale partial data").unwrap();
-
+    let case = FetchCase::new("resume_fallback.jpg", JPEG.len() as u64);
+    case.seed_part(b"stale partial data");
     // Server ignores Range and returns 200 with the full body
-    let full_body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-    let client = StubDownloadClient::ok(&full_body);
+    let client = StubDownloadClient::ok(&JPEG);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    let content = std::fs::read(&download_path).unwrap();
-    assert_eq!(
-        content, full_body,
-        "server returned 200 (full body), so stale .part should be overwritten"
-    );
+    assert_eq!(client.requests(), vec![Some(18)]);
+    // Server returned 200 (full body), so the stale .part was overwritten.
+    case.assert_published(&fetched, &JPEG);
 }
 
 #[tokio::test]
 async fn attempt_download_expected_size_matches_succeeds() {
     let body = [0xFF, 0xD8, 0xFF, 0xE0];
-    let client = StubDownloadClient::ok(&body).without_content_length();
-    let (download_path, part_path, _dir) = setup_download_dir("size_ok", "jpg");
+    let client = StubDownloadClient::ok(&body).with_content_length(None);
+    let case = FetchCase::new("size_ok.jpg", body.len() as u64);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        Some(body.len() as u64),
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    assert!(download_path.exists());
+    case.assert_published(&fetched, &body);
 }
 
-/// Verify that resume_from is correctly forwarded to the client.
+/// Verify that the retained length is forwarded to the client as the
+/// resume offset.
 #[tokio::test]
 async fn attempt_download_passes_resume_offset_to_client() {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    let case = FetchCase::new("offset_pass.bin", 103);
+    case.seed_part(&[0xAA; 100]);
+    let client = StubDownloadClient::ok(&[0xBB, 0xCC, 0xDD]).with_status(206);
 
-    struct RecordingClient {
-        resume_from: AtomicU64,
-        body: Vec<u8>,
-    }
-
-    #[async_trait::async_trait]
-    impl DownloadClient for RecordingClient {
-        async fn fetch(
-            &self,
-            _url: &str,
-            resume_from: Option<u64>,
-        ) -> Result<DownloadResponse, BoxError> {
-            self.resume_from
-                .store(resume_from.unwrap_or(0), Ordering::SeqCst);
-            let chunks: Vec<Result<Bytes, BoxError>> = vec![Ok(Bytes::from(self.body.clone()))];
-            Ok(DownloadResponse {
-                status: if resume_from.is_some() { 206 } else { 200 },
-                content_length: Some(self.body.len() as u64),
-                content_range: resume_from.map(|start| {
-                    let end = start + self.body.len() as u64 - 1;
-                    format!("bytes {start}-{end}/*")
-                }),
-                content_type: None,
-                stream: Box::pin(futures_util::stream::iter(chunks)),
-            })
-        }
-    }
-
-    let (download_path, part_path, _dir) = setup_download_dir("offset_pass", "bin");
-
-    // Pre-create .part with 100 bytes
-    std::fs::write(&part_path, vec![0xAAu8; 100]).unwrap();
-
-    let remaining = [0xBB, 0xCC, 0xDD];
-    let client = RecordingClient {
-        resume_from: AtomicU64::new(0),
-        body: remaining.to_vec(),
-    };
-
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
     assert_eq!(
-        client.resume_from.load(Ordering::SeqCst),
-        100,
+        client.requests(),
+        vec![Some(100)],
         "client should receive the .part file size as resume offset"
     );
+    let mut expected = vec![0xAA; 100];
+    expected.extend([0xBB, 0xCC, 0xDD]);
+    case.assert_published(&fetched, &expected);
 }
 
 #[derive(Debug)]
@@ -855,7 +677,7 @@ struct InterruptingResumeClient {
     body: Vec<u8>,
     first_chunk_len: usize,
     calls: std::sync::atomic::AtomicUsize,
-    resume_requests: std::sync::Mutex<Vec<Option<u64>>>,
+    resume_requests: Mutex<Vec<Option<u64>>>,
     release_first_chunk: Arc<tokio::sync::Notify>,
     first_chunk_delivered: Arc<tokio::sync::Notify>,
 }
@@ -866,7 +688,7 @@ impl InterruptingResumeClient {
             body,
             first_chunk_len,
             calls: std::sync::atomic::AtomicUsize::new(0),
-            resume_requests: std::sync::Mutex::new(Vec::new()),
+            resume_requests: Mutex::new(Vec::new()),
             release_first_chunk: Arc::new(tokio::sync::Notify::new()),
             first_chunk_delivered: Arc::new(tokio::sync::Notify::new()),
         }
@@ -950,37 +772,11 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
     body.extend((4..128u8).map(|n| n.wrapping_mul(3)));
     let first_chunk_len = 4;
     let client = InterruptingResumeClient::new(body.clone(), first_chunk_len);
-    let dir = TempDir::new().unwrap();
-    let download_path = dir.path().join("interrupted.jpg");
-    let checksum = base64::engine::general_purpose::STANDARD.encode([0x42u8; 32]);
-    let part_path = temp_download_path(&download_path, &checksum, ".kei-tmp").unwrap();
-    let config = RetryConfig {
-        max_retries: 0,
-        base_delay_secs: 0,
-        max_delay_secs: 0,
-    };
-    let shutdown_token = CancellationToken::new();
+    let mut case = FetchCase::new("interrupted.jpg", body.len() as u64);
+    let part_path = case.part();
 
-    let first_result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let download = download_file_with_mode(
-            &client,
-            "http://stub/interrupted.jpg",
-            &download_path,
-            &checksum,
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: Some(body.len() as u64),
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits {
-                shutdown_token: Some(&shutdown_token),
-                ..Default::default()
-            },
-            crate::personality::Mode::Off,
-        );
+    let first_result = tokio::time::timeout(Duration::from_secs(5), async {
+        let download = case.fetch(&client);
         let cancel_after_partial = async {
             client.release_first_chunk();
             client.wait_until_first_chunk_delivered().await;
@@ -1000,7 +796,7 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
                 partial_bytes_are_visible,
                 "test setup should wait until the first chunk reaches the .part file"
             );
-            shutdown_token.cancel();
+            case.cancel.cancel();
         };
         let (result, ()) = tokio::join!(download, cancel_after_partial);
         result
@@ -1008,68 +804,43 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
     .await
     .expect("interrupted download should not hang");
 
-    let err = first_result.expect_err("mid-body shutdown must interrupt the download");
     assert!(
-        matches!(
-            err,
-            DownloadError::Interrupted {
-                bytes_written: 4,
-                ..
-            }
-        ),
-        "expected interrupted error after first chunk, got {err:?}"
+        matches!(first_result, Err(FetchError::Interrupted)),
+        "mid-body shutdown must interrupt the download, got {first_result:?}"
     );
-    assert!(
-        !download_path.exists(),
-        "interrupted download must not publish the final path"
-    );
+    case.assert_nothing_published();
     assert_eq!(
         std::fs::metadata(&part_path).unwrap().len(),
         4,
         "interrupted download must leave the resumable .part bytes"
     );
 
-    let _downloaded = download_file_with_mode(
-        &client,
-        "http://stub/interrupted.jpg",
-        &download_path,
-        &checksum,
-        &config,
-        ".kei-tmp",
-        DownloadOpts {
-            root: None,
-            skip_rename: false,
-            expected_size: Some(body.len() as u64),
-            publication: FinalPublication::NoReplace,
-        },
-        DownloadLimits::default(),
-        crate::personality::Mode::Off,
-    )
-    .await
-    .expect("second run should resume and publish");
+    // The next cycle has a fresh token.
+    case.cancel = CancellationToken::new();
+    let fetched = case
+        .fetch(&client)
+        .await
+        .expect("second run should resume and publish");
 
     assert_eq!(
         client.resume_requests(),
         vec![None, Some(4)],
         "second request must use the partial-file offset"
     );
-    assert_eq!(std::fs::read(&download_path).unwrap(), body);
-    assert!(!part_path.exists(), "published resume must remove .part");
-
-    use sha2::{Digest, Sha256};
-    let expected_hash = format!("{:x}", Sha256::digest(&body));
-    assert_eq!(compute_sha256(&download_path).await.unwrap(), expected_hash);
+    case.assert_published(&fetched, &body);
 }
 
-// --- download_file retry integration tests ---
+// --- Retry ---
 
 /// Stub client that returns a configurable error status for the first N
-/// calls, then succeeds with the given body. Tracks total call count.
+/// calls, then succeeds with the given body. Tracks total call count and
+/// notifies `failure_served` each time it answers with the error status.
 struct RetryingStubClient {
     fail_count: u32,
     fail_status: u16,
     body: Vec<u8>,
     calls: std::sync::atomic::AtomicU32,
+    failure_served: tokio::sync::Notify,
 }
 
 impl RetryingStubClient {
@@ -1079,6 +850,7 @@ impl RetryingStubClient {
             fail_status,
             body,
             calls: std::sync::atomic::AtomicU32::new(0),
+            failure_served: tokio::sync::Notify::new(),
         }
     }
 
@@ -1098,6 +870,7 @@ impl DownloadClient for RetryingStubClient {
         if n < self.fail_count {
             // Return the error status with an empty body
             let chunks: Vec<Result<Bytes, BoxError>> = vec![];
+            self.failure_served.notify_one();
             Ok(DownloadResponse {
                 status: self.fail_status,
                 content_length: None,
@@ -1118,101 +891,74 @@ impl DownloadClient for RetryingStubClient {
     }
 }
 
-/// Run download_file with a RetryingStubClient, returning the result and
-/// call count for assertion.
-async fn run_retry_download(
+/// Fetch through a RetryingStubClient, returning the result and call count
+/// for assertion.
+async fn run_retry_fetch(
     fail_count: u32,
     fail_status: u16,
     max_retries: u32,
-) -> (Result<u64, DownloadError>, u32, PathBuf, TempDir) {
-    let jpeg_body = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-    let client = RetryingStubClient::new(fail_count, fail_status, jpeg_body);
-    let dir = TempDir::new().unwrap();
-    let download_path = dir.path().join("photo.jpg");
-
-    let config = RetryConfig {
-        max_retries,
-        base_delay_secs: 0,
-        max_delay_secs: 0,
-    };
-    let result = download_file_with_mode(
-        &client,
-        "http://stub/photo.jpg",
-        &download_path,
-        "AAAA",
-        &config,
-        ".kei-tmp",
-        DownloadOpts {
-            root: None,
-            skip_rename: false,
-            expected_size: None,
-            publication: FinalPublication::NoReplace,
-        },
-        DownloadLimits::default(),
-        crate::personality::Mode::Off,
-    )
-    .await;
-
-    (
-        result.map(|download| download.bytes_written),
-        client.call_count(),
-        download_path,
-        dir,
-    )
+) -> (Result<Fetched, FetchError>, u32, FetchCase) {
+    let client = RetryingStubClient::new(fail_count, fail_status, JPEG.to_vec());
+    let case = FetchCase::new("photo.jpg", JPEG.len() as u64).with_retries(max_retries);
+    let result = case.fetch(&client).await;
+    (result, client.call_count(), case)
 }
 
 #[tokio::test]
 async fn download_file_retries_on_429_then_succeeds() {
-    let (result, calls, path, _dir) = run_retry_download(2, 429, 3).await;
-    result.unwrap();
+    let (result, calls, case) = run_retry_fetch(2, 429, 3).await;
+    case.assert_published(&result.unwrap(), &JPEG);
     assert_eq!(calls, 3, "should have retried twice then succeeded");
-    assert!(path.exists(), "file should be downloaded");
 }
 
 #[tokio::test]
 async fn download_file_retries_on_503_then_succeeds() {
-    let (result, calls, path, _dir) = run_retry_download(1, 503, 3).await;
-    result.unwrap();
+    let (result, calls, case) = run_retry_fetch(1, 503, 3).await;
+    case.assert_published(&result.unwrap(), &JPEG);
     assert_eq!(calls, 2, "should have retried once then succeeded");
-    assert!(path.exists());
 }
 
 #[tokio::test]
 async fn download_file_aborts_on_non_retryable_status() {
-    let (result, calls, _, _dir) = run_retry_download(1, 404, 3).await;
-    let err = result.unwrap_err();
-    assert_eq!(calls, 1, "should abort immediately on 404");
+    let (result, calls, case) = run_retry_fetch(1, 400, 3).await;
+    let err = download_error(result);
+    assert_eq!(calls, 1, "should abort immediately on 400");
     assert!(
-        matches!(err, DownloadError::HttpStatus { status: 404, .. }),
-        "expected HttpStatus 404, got: {err:?}"
+        matches!(err, DownloadError::HttpStatus { status: 400, .. }),
+        "expected HttpStatus 400, got: {err:?}"
     );
+    case.assert_nothing_published();
 }
 
+/// A signed URL that expired is refused; `fetch` reports it as expired so
+/// the drain looks up a fresh one instead of retrying the same URL.
 #[tokio::test]
 async fn download_file_aborts_on_expired_url_410_for_cleanup_refresh() {
-    let (result, calls, _, _dir) = run_retry_download(1, 410, 3).await;
-    let err = result.unwrap_err();
-    assert_eq!(
-        calls, 1,
-        "410 means the signed URL expired; retrying the same URL is pointless"
-    );
-    assert!(
-        matches!(err, DownloadError::HttpStatus { status: 410, .. }),
-        "expected HttpStatus 410, got: {err:?}"
-    );
-    assert!(err.is_refused_url());
+    for status in [410, 401, 403, 404] {
+        let (result, calls, case) = run_retry_fetch(1, status, 3).await;
+        assert!(
+            matches!(result, Err(FetchError::Expired)),
+            "HTTP {status} must report an expired URL, got {result:?}"
+        );
+        assert_eq!(
+            calls, 1,
+            "HTTP {status}: retrying a refused URL is pointless"
+        );
+        case.assert_nothing_published();
+    }
 }
 
 #[tokio::test]
 async fn download_file_exhausts_retries_on_persistent_429() {
-    let (result, calls, _, _dir) = run_retry_download(10, 429, 2).await;
-    let err = result.unwrap_err();
+    let (result, calls, case) = run_retry_fetch(10, 429, 2).await;
+    let err = download_error(result);
     // 1 initial + 2 retries = 3 total attempts
     assert_eq!(calls, 3, "should exhaust all retry attempts");
     assert!(
         matches!(err, DownloadError::HttpStatus { status: 429, .. }),
         "expected HttpStatus 429, got: {err:?}"
     );
+    case.assert_nothing_published();
 }
 
 // --- Content-type validation tests ---
@@ -1221,20 +967,9 @@ async fn download_file_exhausts_retries_on_persistent_429() {
 async fn attempt_download_rejects_text_html_content_type() {
     let html = b"<!DOCTYPE html><html>Error</html>";
     let client = StubDownloadClient::ok(html).with_content_type("text/html; charset=utf-8");
-    let (download_path, part_path, _dir) = setup_download_dir("ct_html", "heic");
+    let case = FetchCase::new("ct_html.heic", html.len() as u64);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
@@ -1248,26 +983,16 @@ async fn attempt_download_rejects_text_html_content_type() {
         err.to_string().contains("content-type"),
         "error message should mention content-type"
     );
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
 async fn attempt_download_rejects_application_json_content_type() {
     let body = br#"{"error":"Forbidden"}"#;
     let client = StubDownloadClient::ok(body).with_content_type("application/json");
-    let (download_path, part_path, _dir) = setup_download_dir("ct_json", "jpg");
+    let case = FetchCase::new("ct_json.jpg", body.len() as u64);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
@@ -1278,247 +1003,91 @@ async fn attempt_download_rejects_application_json_content_type() {
         "error message should identify JSON content-type, got: {err}"
     );
     assert!(
-        !part_path.exists(),
+        !case.part().exists(),
         ".part should be deleted after JSON content-type rejection"
     );
-    assert!(!download_path.exists(), "final path must not exist");
+    case.assert_nothing_published();
 }
 
 #[tokio::test]
 async fn attempt_download_accepts_image_jpeg_content_type() {
     let body = [0xFF, 0xD8, 0xFF, 0xE0];
     let client = StubDownloadClient::ok(&body).with_content_type("image/jpeg");
-    let (download_path, part_path, _dir) = setup_download_dir("ct_jpeg", "jpg");
+    let case = FetchCase::new("ct_jpeg.jpg", body.len() as u64);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    assert!(download_path.exists());
+    case.assert_published(&fetched, &body);
 }
 
 #[tokio::test]
 async fn attempt_download_accepts_octet_stream_content_type() {
     let body = [0xFF, 0xD8, 0xFF, 0xE0];
     let client = StubDownloadClient::ok(&body).with_content_type("application/octet-stream");
-    let (download_path, part_path, _dir) = setup_download_dir("ct_octet", "jpg");
+    let case = FetchCase::new("ct_octet.jpg", body.len() as u64);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    assert!(download_path.exists());
+    case.assert_published(&fetched, &body);
 }
 
 #[tokio::test]
 async fn attempt_download_rejects_text_html_case_insensitive() {
     let html = b"<html>error</html>";
     let client = StubDownloadClient::ok(html).with_content_type("Text/HTML");
-    let (download_path, part_path, _dir) = setup_download_dir("ct_html_upper", "jpg");
+    let case = FetchCase::new("ct_html_upper.jpg", html.len() as u64);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(matches!(err, DownloadError::InvalidContent { .. }));
+    case.assert_nothing_published();
 }
 
 // --- wiremock integration tests ---
 
 /// Test the real reqwest::Client DownloadClient impl against a mock HTTP server.
 mod wiremock_tests {
-    use super::{
-        BandwidthLimiter, DownloadError, DownloadLimits, DownloadOpts, FinalPublication, PathBuf,
-        RetryConfig, TempDir, download_file_with_mode, temp_download_path,
-    };
-    use base64::Engine;
-    use wiremock::matchers::{method, path};
+    use super::{BandwidthLimiter, DownloadError, FetchCase, download_error};
+    use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    /// Run download_file against a wiremock server, returning the result
-    /// and the path where the file would be written.
-    async fn run_mock_download(
-        server: &MockServer,
-        filename: &str,
-        checksum: &str,
-        max_retries: u32,
-    ) -> (Result<u64, DownloadError>, PathBuf, TempDir) {
-        let dir = TempDir::new().unwrap();
-        let download_path = dir.path().join(filename);
-        let config = RetryConfig {
-            max_retries,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let result = download_file_with_mode(
-            &reqwest::Client::new(),
-            &format!("{}/{filename}", server.uri()),
-            &download_path,
-            checksum,
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: None,
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits::default(),
-            crate::personality::Mode::Off,
-        )
-        .await;
-        (
-            result.map(|download| download.bytes_written),
-            download_path,
-            dir,
-        )
-    }
-
-    #[tokio::test]
-    async fn real_client_retries_on_503_then_succeeds() {
-        let server = crate::start_wiremock_or_skip!();
-        let jpeg_body = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-
-        Mock::given(method("GET"))
-            .and(path("/photo.jpg"))
-            .respond_with(ResponseTemplate::new(503))
-            .up_to_n_times(2)
-            .expect(2)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/photo.jpg"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_bytes(jpeg_body.clone())
-                    .insert_header("content-type", "image/jpeg"),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let (result, path, _dir) = run_mock_download(&server, "photo.jpg", "AAAA", 3).await;
-        result.unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), jpeg_body);
-    }
-
-    #[tokio::test]
-    async fn real_client_retries_on_429_then_succeeds() {
-        let server = crate::start_wiremock_or_skip!();
-        let jpeg_body = vec![0xFF, 0xD8, 0xFF, 0xE0];
-
-        Mock::given(method("GET"))
-            .and(path("/rate-limited.jpg"))
-            .respond_with(ResponseTemplate::new(429))
-            .up_to_n_times(1)
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/rate-limited.jpg"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(jpeg_body.clone()))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let (result, path, _dir) = run_mock_download(&server, "rate-limited.jpg", "AAAB", 3).await;
-        result.unwrap();
-        assert!(path.exists());
-    }
-
-    #[tokio::test]
-    async fn real_client_exhausts_retries_on_persistent_500() {
-        let server = crate::start_wiremock_or_skip!();
-
-        Mock::given(method("GET"))
-            .and(path("/broken.jpg"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(3)
-            .mount(&server)
-            .await;
-
-        let (result, _, _dir) = run_mock_download(&server, "broken.jpg", "AAAC", 2).await;
-        let err = result.unwrap_err();
-        assert!(
-            matches!(err, DownloadError::HttpStatus { status: 500, .. }),
-            "expected HttpStatus 500, got: {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn real_client_aborts_on_404_no_retry() {
-        let server = crate::start_wiremock_or_skip!();
-
-        Mock::given(method("GET"))
-            .and(path("/missing.jpg"))
-            .respond_with(ResponseTemplate::new(404))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let (result, _, _dir) = run_mock_download(&server, "missing.jpg", "AAAD", 3).await;
-        assert!(matches!(
-            result.unwrap_err(),
-            DownloadError::HttpStatus { status: 404, .. }
-        ));
+    /// A copy of `name` served by `server`.
+    fn served(server: &MockServer, name: &str, size: u64) -> FetchCase {
+        FetchCase::new(name, size).with_url(format!("{}/{name}", server.uri()))
     }
 
     #[tokio::test]
     async fn real_client_rejects_html_content_type() {
         let server = crate::start_wiremock_or_skip!();
+        let body = "<!DOCTYPE html><html>Rate Limited</html>";
 
         Mock::given(method("GET"))
             .and(path("/error-page.heic"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_body_string("<!DOCTYPE html><html>Rate Limited</html>")
+                    .set_body_string(body)
                     .insert_header("content-type", "text/html; charset=utf-8"),
             )
             .mount(&server)
             .await;
 
-        let (result, _, _dir) = run_mock_download(&server, "error-page.heic", "AAAE", 0).await;
+        let case = served(&server, "error-page.heic", body.len() as u64);
+        let err = download_error(case.fetch(&reqwest::Client::new()).await);
         assert!(
-            matches!(result.unwrap_err(), DownloadError::InvalidContent { .. }),
-            "expected InvalidContent for HTML content-type"
+            matches!(err, DownloadError::InvalidContent { .. }),
+            "expected InvalidContent for HTML content-type, got {err:?}"
         );
+        case.assert_nothing_published();
     }
 
     #[tokio::test]
     async fn real_client_resume_with_range_header() {
         let server = crate::start_wiremock_or_skip!();
-        let full_body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
+        let full_body = super::JPEG;
 
         Mock::given(method("GET"))
             .and(path("/resume.jpg"))
-            .and(wiremock::matchers::header_exists("Range"))
+            .and(header("Range", "bytes=4-"))
             .respond_with(
                 ResponseTemplate::new(206)
                     .set_body_bytes(full_body[4..].to_vec())
@@ -1529,36 +1098,12 @@ mod wiremock_tests {
             .mount(&server)
             .await;
 
-        let dir = TempDir::new().unwrap();
-        let download_path = dir.path().join("resume.jpg");
-        let part_path = temp_download_path(&download_path, "AAAF", ".kei-tmp").unwrap();
-        std::fs::write(&part_path, &full_body[..4]).unwrap();
+        let case = served(&server, "resume.jpg", full_body.len() as u64);
+        case.seed_part(&full_body[..4]);
 
-        let config = RetryConfig {
-            max_retries: 0,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let _downloaded = download_file_with_mode(
-            &reqwest::Client::new(),
-            &format!("{}/resume.jpg", server.uri()),
-            &download_path,
-            "AAAF",
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: None,
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits::default(),
-            crate::personality::Mode::Off,
-        )
-        .await
-        .unwrap();
+        let fetched = case.fetch(&reqwest::Client::new()).await.unwrap();
 
-        assert_eq!(std::fs::read(&download_path).unwrap(), full_body);
+        case.assert_published(&fetched, &full_body);
     }
 
     /// A complete HTTP body shorter than the expected media must fail the
@@ -1607,45 +1152,22 @@ mod wiremock_tests {
             // timeout or on a mock server's connection lifetime.
         };
 
-        let dir = TempDir::new().unwrap();
-        let download_path = dir.path().join("truncated.jpg");
-        let config = RetryConfig {
-            max_retries: 0,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let checksum = "0000000000000000000000000000000000000000000000000000000000000000";
+        let case =
+            FetchCase::new("truncated.jpg", 8).with_url(format!("http://{address}/truncated.jpg"));
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let url = format!("http://{address}/truncated.jpg");
-        let download = download_file_with_mode(
-            &client,
-            &url,
-            &download_path,
-            checksum,
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: Some(8),
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits::default(),
-            crate::personality::Mode::Off,
-        );
         let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(download, serve)
+            tokio::join!(case.fetch(&client), serve)
         })
         .await
         .expect("closed short response must finish within the fixture deadline");
 
-        let err = result.expect_err("short response must fail");
+        let err = download_error(result);
         assert!(
-            !download_path.exists(),
+            !case.path.exists(),
             "final path must NOT exist on truncation; got file with size {:?}",
-            std::fs::metadata(&download_path).ok().map(|m| m.len())
+            std::fs::metadata(&case.path).ok().map(|m| m.len())
         );
-        let entries: Vec<_> = std::fs::read_dir(dir.path())
+        let entries: Vec<_> = std::fs::read_dir(&case.root)
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect();
@@ -1662,9 +1184,8 @@ mod wiremock_tests {
                 "expected truncated transport after four bytes, got: {err:?}"
             );
             assert!(err.is_retryable(), "transport EOF must remain resumable");
-            let partial = temp_download_path(&download_path, checksum, ".kei-tmp").unwrap();
-            assert_eq!(entries, vec![partial.clone()]);
-            assert_eq!(std::fs::read(partial).unwrap(), body);
+            assert_eq!(entries, vec![case.part()]);
+            assert_eq!(std::fs::read(case.part()).unwrap(), body);
         } else {
             assert!(
                 matches!(err, DownloadError::ContentLengthMismatch { .. }),
@@ -1677,80 +1198,54 @@ mod wiremock_tests {
         }
     }
 
-    /// When the destination parent directory is removed
-    /// between the writability probe and the per-asset write, the
-    /// per-asset download MUST surface an error (not silently
-    /// succeed, not panic). Symptom in the wild looks like "0 photos
-    /// synced, 0 errors" because the producer thinks everything is
-    /// fine. Pin the explicit error class so a future refactor that
-    /// ignored ENOENT on the part-open path tells us.
+    /// When the destination's folder is removed between its creation and
+    /// the per-asset write, the download MUST surface an error (not silently
+    /// succeed, not panic, not create the folder again). Symptom in the wild
+    /// looks like "0 photos synced, 0 errors" because the producer thinks
+    /// everything is fine. Pin the error so a future refactor that ignored
+    /// ENOENT on the part-open path tells us.
     #[tokio::test]
     async fn download_to_missing_parent_dir_surfaces_error() {
         let server = crate::start_wiremock_or_skip!();
         let body = vec![0xFF, 0xD8, 0xFF, 0xE0, 0xAA, 0xBB, 0xCC, 0xDD];
 
         Mock::given(method("GET"))
-            .and(path("/orphan.jpg"))
+            .and(path("/Trip/orphan.jpg"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_body_bytes(body)
+                    .set_body_bytes(body.clone())
                     .insert_header("content-type", "image/jpeg"),
             )
+            .expect(0)
             .mount(&server)
             .await;
 
-        // Create the tempdir, then immediately drop it (rm -rf the
-        // path) before invoking download_file. This mirrors the
-        // "directory removed between probe and write" race.
-        let dir = TempDir::new().unwrap();
-        let download_path = dir.path().join("orphan.jpg");
-        drop(dir); // tempdir Drop deletes the directory.
-        assert!(
-            !download_path.parent().unwrap().exists(),
-            "test setup: parent dir must be gone before download_file fires"
-        );
+        // Create the folder, then remove it before fetching. This mirrors
+        // the "folder removed between creation and write" race.
+        let case = served(&server, "Trip/orphan.jpg", body.len() as u64);
+        let folder = case.root.join("Trip");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
 
-        let config = RetryConfig {
-            max_retries: 0,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let result = download_file_with_mode(
-            &reqwest::Client::new(),
-            &format!("{}/orphan.jpg", server.uri()),
-            &download_path,
-            "AAAA",
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: None,
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits::default(),
-            crate::personality::Mode::Off,
-        )
-        .await;
+        let result = case.fetch(&reqwest::Client::new()).await;
 
-        let err = result.expect_err("missing parent dir must surface as an error");
-        // The error must mention the path (so the surfacing log is
+        let err = download_error(result);
+        // The error must have a message (so the surfacing log is
         // actionable) — this is the kei "no silent failures" invariant
         // applied to the per-asset write level.
-        let msg = err.to_string();
         assert!(
-            !msg.is_empty(),
+            !err.to_string().is_empty(),
             "error must have a non-empty message; got {err:?}"
         );
-
-        // No file must have been created at the (still-missing) path.
-        assert!(!download_path.exists());
+        // Nothing was created at the (still-missing) path or folder.
+        case.assert_nothing_published();
+        assert!(!folder.exists(), "the removed folder must not come back");
     }
 
     /// A pre-existing temp file from a prior interrupted run
     /// must NOT corrupt the next download. Specifically: when the
-    /// new download is initiated FRESH (no Range / status 200), the
-    /// temp file must be replaced atomically — no concatenation of
+    /// server answers the resume request with a full body (status 200),
+    /// the temp file must be replaced — no concatenation of
     /// stale prefix bytes onto fresh bytes (the "frankenfile" failure
     /// mode that passes the size check but fails image decode).
     ///
@@ -1781,72 +1276,23 @@ mod wiremock_tests {
             .mount(&server)
             .await;
 
-        let dir = TempDir::new().unwrap();
-        let download_path = dir.path().join("replace.jpg");
-        let checksum = "AAAA"; // canonical short test checksum
-
+        let case = served(&server, "replace.jpg", payload.len() as u64);
         // Pre-populate the .part path with garbage from a prior run.
-        // (The kei-tmp prefix MUST match the production constant so
-        // the writer finds and replaces the same path.)
-        let part_path = temp_download_path(&download_path, checksum, ".kei-tmp").unwrap();
         let stale_garbage = vec![0xCC; 100];
-        std::fs::write(&part_path, &stale_garbage).expect("seed stale .part");
-        assert_eq!(std::fs::metadata(&part_path).unwrap().len(), 100);
+        case.seed_part(&stale_garbage);
 
-        let config = RetryConfig {
-            max_retries: 0,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        // No expected_size + no Range header — production should treat
-        // this as a fresh download and TRUNCATE the existing .part.
-        // (Resume requires expected_size to be supplied.)
-        let _downloaded = download_file_with_mode(
-            &reqwest::Client::new(),
-            &format!("{}/replace.jpg", server.uri()),
-            &download_path,
-            checksum,
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: None,
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits::default(),
-            crate::personality::Mode::Off,
-        )
-        .await
-        .expect("download should succeed when .part is freshly truncated");
+        let fetched = case
+            .fetch(&reqwest::Client::new())
+            .await
+            .expect("download should succeed when .part is freshly truncated");
 
         // Final file must equal the payload exactly. NOT 300 bytes,
-        // NOT prefixed-with-garbage, NOT empty.
-        let final_bytes = std::fs::read(&download_path).expect("final file present");
-        assert_eq!(
-            final_bytes.len(),
-            200,
-            "final file length must equal payload (200), got {}",
-            final_bytes.len()
-        );
-        assert_eq!(
-            final_bytes,
-            payload,
-            "final bytes must equal payload exactly; \
-             frankenfile detection: first 4 bytes were {:?} (expected JPEG SOI {:?})",
-            &final_bytes[..4.min(final_bytes.len())],
-            &payload[..4]
-        );
-
-        // .part must have been atomically renamed away.
-        assert!(
-            !part_path.exists(),
-            "stale .part path must not exist after rename"
-        );
+        // NOT prefixed-with-garbage, NOT empty; and the .part is gone.
+        case.assert_published(&fetched, &payload);
     }
 
-    /// End-to-end throttle test: pull a fixed payload through `download_file`
-    /// with a real HTTP server and assert wall-clock elapsed time at least
+    /// End-to-end throttle test: pull a fixed payload through `fetch` with a
+    /// real HTTP server and assert wall-clock elapsed time at least
     /// approaches what the cap predicts.
     #[tokio::test]
     async fn bandwidth_limiter_throttles_download() {
@@ -1867,47 +1313,22 @@ mod wiremock_tests {
             .mount(&server)
             .await;
 
-        let checksum = base64::engine::general_purpose::STANDARD.encode([0xAAu8; 32]);
-        let dir = TempDir::new().unwrap();
-        let download_path = dir.path().join("throttle.bin");
-        let config = RetryConfig {
-            max_retries: 0,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
+        let case = served(&server, "throttle.bin", body_size as u64);
         let limiter = BandwidthLimiter::new(limit);
 
         let start = Instant::now();
-        let bytes = download_file_with_mode(
-            &reqwest::Client::new(),
-            &format!("{}/throttle.bin", server.uri()),
-            &download_path,
-            &checksum,
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: Some(body_size as u64),
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits {
-                bandwidth_limiter: Some(&limiter),
-                ..Default::default()
-            },
-            crate::personality::Mode::Off,
-        )
-        .await
-        .expect("throttled download succeeds");
+        let fetched = case
+            .fetch_limited(&reqwest::Client::new(), Some(&limiter))
+            .await
+            .expect("throttled download succeeds");
         let elapsed = start.elapsed().as_secs_f64();
 
-        assert_eq!(bytes.bytes_written, body_size as u64);
         assert!(
             elapsed >= expected_secs * 0.6,
             "elapsed {elapsed:.2}s under {limit} B/s cap for {body_size} B \
              should be close to expected {expected_secs:.2}s",
         );
-        assert_eq!(std::fs::read(&download_path).unwrap().len(), body_size);
+        case.assert_published(&fetched, &body);
     }
 }
 
@@ -1917,22 +1338,11 @@ mod wiremock_tests {
 async fn attempt_download_html_content_type_rejected_before_write() {
     // CDN returns HTTP 200 with content-type text/html (rate-limit page).
     // Should be rejected BEFORE writing to the .part file.
-    let client = StubDownloadClient::ok(b"<html>Rate Limited</html>")
-        .with_content_type("text/html; charset=utf-8");
-    let (download_path, part_path, _dir) = setup_download_dir("html_ct", "heic");
+    let body = b"<html>Rate Limited</html>";
+    let client = StubDownloadClient::ok(body).with_content_type("text/html; charset=utf-8");
+    let case = FetchCase::new("html_ct.heic", body.len() as u64);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
@@ -1940,112 +1350,71 @@ async fn attempt_download_html_content_type_rejected_before_write() {
     );
     assert!(err.is_retryable(), "HTML error page should be retryable");
     assert!(
-        !part_path.exists(),
+        !case.part().exists(),
         ".part should be deleted after HTML rejection"
     );
+    case.assert_nothing_published();
 }
 
 // ── Gap: empty body (zero-byte download) rejected ────────────────
 
 #[tokio::test]
 async fn attempt_download_zero_byte_body_rejected() {
-    let client = StubDownloadClient {
-        status: 200,
-        content_length: Some(0),
-        content_range: None,
-        content_type: None,
-        body: vec![],
-    };
-    let (download_path, part_path, _dir) = setup_download_dir("zero_body", "jpg");
+    let client = StubDownloadClient::ok(&[]);
+    let case = FetchCase::new("zero_body.jpg", 0);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
         "zero-byte download should be rejected, got: {err}"
     );
-    assert!(!download_path.exists(), "final file should not exist");
+    case.assert_nothing_published();
 }
 
 // ── Gap: stale .part file (>1h) triggers restart from zero ──────
 
 #[tokio::test]
 async fn attempt_download_stale_part_file_restarted() {
-    let (download_path, part_path, _dir) = setup_download_dir("stale_part", "jpg");
+    let full_body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+    let case = FetchCase::new("stale_part.jpg", full_body.len() as u64);
 
-    // Create a stale .part file and backdate its mtime by >24 hours
-    std::fs::write(&part_path, b"stale partial data from yesterday").unwrap();
-    let old_mtime =
-        std::time::SystemTime::now() - std::time::Duration::from_secs(STALE_PART_FILE_SECS + 3600);
+    // Create a stale .part file and backdate its mtime past the limit
+    case.seed_part(b"stale partial data from yesterday");
+    let old_mtime = SystemTime::now() - Duration::from_secs(STALE_PART_FILE_SECS + 3600);
     let times = std::fs::FileTimes::new()
         .set_modified(old_mtime)
         .set_accessed(old_mtime);
     std::fs::File::options()
         .write(true)
-        .open(&part_path)
+        .open(case.part())
         .unwrap()
         .set_times(times)
         .unwrap();
 
-    // Server returns full body (200, not 206)
-    let full_body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
     let client = StubDownloadClient::ok(&full_body);
 
-    attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let fetched = case.fetch(&client).await.unwrap();
 
-    // The stale data should be replaced with the fresh download
-    let content = std::fs::read(&download_path).unwrap();
     assert_eq!(
-        content, full_body,
-        "stale .part should be overwritten with fresh data"
+        client.requests(),
+        vec![None],
+        "a stale .part must not be resumed"
     );
+    // The stale data is replaced with the fresh download
+    case.assert_published(&fetched, &full_body);
 }
 
 // ── Gap: expected_size check catches truncation with Content-Length ──
 
 #[tokio::test]
 async fn attempt_download_expected_size_catches_truncation() {
-    // Server sends 8 bytes with matching Content-Length, but API reported
-    // the file as 1024 bytes. The expected_size check should catch this.
-    let body = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-    let client = StubDownloadClient::ok(&body); // CL = 8 bytes
+    // Server sends 8 bytes with matching Content-Length, but iCloud reported
+    // the file as 1024 bytes. The expected-size check should catch this.
+    let client = StubDownloadClient::ok(&JPEG); // CL = 8 bytes
+    let case = FetchCase::new("api_size.jpg", 1024);
 
-    let (download_path, part_path, _dir) = setup_download_dir("api_size", "jpg");
-
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        Some(1024), // API says 1024 but download is 8
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = download_error(case.fetch(&client).await);
 
     assert!(
         matches!(
@@ -2059,16 +1428,17 @@ async fn attempt_download_expected_size_catches_truncation() {
         "expected_size mismatch should produce ContentLengthMismatch, got: {err}"
     );
     assert!(
-        !part_path.exists(),
+        !case.part().exists(),
         ".part should be removed on size mismatch"
     );
+    case.assert_nothing_published();
 }
 
 // ── Gap: two concurrent writers cannot both succeed ──────────────
 
 /// Stub that blocks inside `fetch()` on a barrier so two concurrent
-/// `attempt_download` calls reach the create_new section close enough
-/// in time for the race to manifest if exclusivity is broken.
+/// downloads reach the create_new section close enough in time for the
+/// race to manifest if exclusivity is broken.
 struct GatedStubDownloadClient {
     body: Vec<u8>,
     barrier: Arc<tokio::sync::Barrier>,
@@ -2093,77 +1463,63 @@ impl DownloadClient for GatedStubDownloadClient {
     }
 }
 
-/// Concurrent `attempt_download` calls racing on the same .part path
-/// must never produce a file whose bytes are interleaved from both
-/// writers. Whether zero, one, or both writers report Ok depends on
-/// the interleaving: unlink + create_new is racy, so a retryable
-/// failure on both sides is a legitimate outcome the caller must be
-/// prepared for. The non-negotiable is that if a file exists at the
-/// final path, it matches exactly one writer's body.
+/// Concurrent fetches of one copy race on the same .part path and must
+/// never produce a file whose bytes are interleaved from both writers.
+/// Whether zero or one writer reports Ok depends on the interleaving:
+/// unlink + create_new is racy, so a failure on both sides is a legitimate
+/// outcome the caller must be prepared for. The non-negotiables are that
+/// two different bodies are never both reported saved, a reported save left
+/// exactly its body, and a file at the final path matches exactly one
+/// writer's body.
 #[tokio::test]
 async fn attempt_download_concurrent_writers_never_corrupt_final_file() {
-    use std::sync::Arc;
-
+    let jpeg_body = |fill: u8| {
+        let mut body = vec![fill; 256];
+        body[..4].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        body
+    };
     for iteration in 0..20 {
-        let dir = TempDir::new().unwrap();
-        let download_path = dir.path().join("photo.jpg");
-        let part_path = dir.path().join("photo.part");
-
-        let body_a = vec![0xAAu8; 256];
-        let body_b = vec![0xBBu8; 256];
+        let case = FetchCase::new("photo.jpg", 256);
+        let body_a = jpeg_body(0xAA);
+        let body_b = jpeg_body(0xBB);
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
-
         let client_a = GatedStubDownloadClient {
             body: body_a.clone(),
-            barrier: barrier.clone(),
+            barrier: Arc::clone(&barrier),
         };
         let client_b = GatedStubDownloadClient {
             body: body_b.clone(),
-            barrier: barrier.clone(),
+            barrier: Arc::clone(&barrier),
         };
 
-        let dp_a = download_path.clone();
-        let pp_a = part_path.clone();
-        let task_a = tokio::spawn(async move {
-            attempt_download(
-                &client_a,
-                "http://stub",
-                &dp_a,
-                &pp_a,
-                false,
-                None,
-                None,
-                None,
-            )
-            .await
-        });
-        let dp_b = download_path.clone();
-        let pp_b = part_path.clone();
-        let task_b = tokio::spawn(async move {
-            attempt_download(
-                &client_b,
-                "http://stub",
-                &dp_b,
-                &pp_b,
-                false,
-                None,
-                None,
-                None,
-            )
-            .await
-        });
+        let (a, b) = tokio::join!(case.fetch(&client_a), case.fetch(&client_b));
 
-        let a = task_a.await.unwrap();
-        let b = task_b.await.unwrap();
-
-        if let Ok(final_bytes) = std::fs::read(&download_path) {
-            assert!(
-                final_bytes == body_a || final_bytes == body_b,
-                "iteration {iteration}: final file must match exactly one writer's body \
-                 (no interleaving); got {} bytes, first: {:?}. a={a:?} b={b:?}",
-                final_bytes.len(),
-                &final_bytes[..final_bytes.len().min(8)],
-            );
+        let saved: Vec<_> = [(&a, &body_a), (&b, &body_b)]
+            .into_iter()
+            .filter_map(|(result, body)| result.as_ref().ok().map(|fetched| (fetched, body)))
+            .collect();
+        assert!(
+            saved.len() <= 1,
+            "iteration {iteration}: two different bodies cannot both be saved; a={a:?} b={b:?}"
+        );
+        match std::fs::read(&case.path) {
+            Ok(final_bytes) => {
+                assert!(
+                    final_bytes == body_a || final_bytes == body_b,
+                    "iteration {iteration}: final file must match exactly one writer's body \
+                     (no interleaving); got {} bytes, first: {:?}. a={a:?} b={b:?}",
+                    final_bytes.len(),
+                    &final_bytes[..final_bytes.len().min(8)],
+                );
+                if let Some((fetched, body)) = saved.first() {
+                    assert_eq!(&&final_bytes, body, "iteration {iteration}");
+                    assert_eq!(fetched.sha256, sha256_hex(body), "iteration {iteration}");
+                }
+            }
+            Err(error) => assert!(
+                saved.is_empty(),
+                "iteration {iteration}: a reported save left no file ({error}); a={a:?} b={b:?}"
+            ),
         }
     }
 }
@@ -2173,20 +1529,9 @@ async fn attempt_download_concurrent_writers_never_corrupt_final_file() {
 #[tokio::test]
 async fn attempt_download_http_404_not_retryable() {
     let client = StubDownloadClient::ok(b"Not Found").with_status(404);
-    let (download_path, part_path, _dir) = setup_download_dir("not_found", "jpg");
+    let case = FetchCase::new("not_found.jpg", 8);
 
-    let err = attempt_download(
-        &client,
-        "http://stub",
-        &download_path,
-        &part_path,
-        false,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = case.attempt(&client, None, None).await.unwrap_err();
 
     assert!(
         matches!(err, DownloadError::HttpStatus { status: 404, .. }),
@@ -2229,39 +1574,27 @@ async fn resume_leaf_swap_during_body_never_redirects_writes_or_publishes() {
         }
     }
     for symlink in [true, false] {
-        for skip_rename in [true, false] {
-            let (destination, part, _dir) = setup_download_dir("swapped_resume", "jpg");
-            let external = TempDir::new().unwrap();
-            let sentinel = external.path().join("sentinel");
-            std::fs::write(&sentinel, b"external sentinel").unwrap();
-            std::fs::write(&part, [0xFF, 0xD8]).unwrap();
-            let client = SwappingClient {
-                part: part.clone(),
-                sentinel: sentinel.clone(),
-                symlink,
-            };
-            let error = attempt_download(
-                &client,
-                "http://stub",
-                &destination,
-                &part,
-                skip_rename,
-                Some(8),
-                None,
-                None,
-            )
-            .await
-            .expect_err("a swapped resume leaf must fail before publication or metadata");
-            assert!(matches!(error, DownloadError::Disk(_)), "{error}");
-            assert_eq!(std::fs::read(&sentinel).unwrap(), b"external sentinel");
-            assert!(!destination.exists());
-            assert_eq!(
-                std::fs::read(part.with_extension("retained")).unwrap(),
-                [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46]
-            );
-            if !symlink {
-                assert_eq!(std::fs::read(&part).unwrap(), b"foreign regular file");
-            }
+        let case = FetchCase::new("swapped_resume.jpg", 8);
+        let part = case.part();
+        let external = TempDir::new().unwrap();
+        let sentinel = external.path().join("sentinel");
+        std::fs::write(&sentinel, b"external sentinel").unwrap();
+        case.seed_part(&[0xFF, 0xD8]);
+        let client = SwappingClient {
+            part: part.clone(),
+            sentinel: sentinel.clone(),
+            symlink,
+        };
+        let error = download_error(case.fetch(&client).await);
+        assert!(matches!(error, DownloadError::Disk(_)), "{error}");
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"external sentinel");
+        case.assert_nothing_published();
+        assert_eq!(
+            std::fs::read(part.with_extension("retained")).unwrap(),
+            JPEG
+        );
+        if !symlink {
+            assert_eq!(std::fs::read(&part).unwrap(), b"foreign regular file");
         }
     }
 }
@@ -2271,7 +1604,7 @@ struct EofRangeClient {
     body: Vec<u8>,
     fresh_status: u16,
     fresh_content_type: &'static str,
-    requests: std::sync::Mutex<Vec<Option<u64>>>,
+    requests: Mutex<Vec<Option<u64>>>,
 }
 
 #[async_trait::async_trait]
@@ -2299,118 +1632,56 @@ impl DownloadClient for EofRangeClient {
 
 #[tokio::test]
 async fn tactical_complete_part_416_recovers_with_full_download() {
-    use sha2::{Digest, Sha256};
     let body = include_bytes!("../../../../tests/data/media/pattern.jpg").to_vec();
-    let checksum = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&body));
     let client = EofRangeClient {
         fresh_status: 200,
         fresh_content_type: "image/jpeg",
         body: body.clone(),
-        requests: std::sync::Mutex::new(Vec::new()),
+        requests: Mutex::new(Vec::new()),
     };
-    let dir = TempDir::new().unwrap();
-    let final_path = dir.path().join("complete.jpg");
-    let part = temp_download_path(&final_path, &checksum, ".kei-tmp").unwrap();
-    std::fs::write(&part, &body).unwrap();
-    let config = RetryConfig {
-        max_retries: 2,
-        base_delay_secs: 0,
-        max_delay_secs: 0,
-    };
-    let mut results = Vec::new();
-    // A second invocation proves the retained complete file does not repair itself.
-    for _ in 0..2 {
-        let result = download_file_with_mode(
-            &client,
-            "http://stub/complete.jpg",
-            &final_path,
-            &checksum,
-            &config,
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: Some(body.len() as u64),
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits::default(),
-            crate::personality::Mode::Off,
-        )
-        .await;
-        if result.is_err() {
-            assert!(!final_path.exists(), "failed transfer must not publish");
-            assert_eq!(
-                std::fs::read(&part).unwrap(),
-                body,
-                "failed resume must preserve retained bytes"
-            );
-        }
-        results.push(result);
-        if results.last().unwrap().is_ok() {
-            break;
-        }
-    }
-    eprintln!(
-        "complete-part observation: requests={:?}, results={results:?}",
-        client.requests.lock().unwrap()
-    );
-    assert!(
-        results[0].is_ok(),
-        "416 at EOF must recover in a bounded first invocation"
-    );
+    let case = FetchCase::new("complete.jpg", body.len() as u64).with_retries(2);
+    case.seed_part(&body);
+
+    let fetched = case
+        .fetch(&client)
+        .await
+        .expect("416 at EOF must recover in a bounded first invocation");
+
     assert_eq!(
         *client.requests.lock().unwrap(),
         vec![Some(body.len() as u64), None]
     );
-    assert_eq!(std::fs::read(&final_path).unwrap(), body);
-    assert!(!part.exists());
+    case.assert_published(&fetched, &body);
 }
 
 #[tokio::test(start_paused = true)]
 async fn tactical_cancel_during_503_backoff_is_prompt_and_preserves_part() {
-    let body = vec![0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46];
-    let client = RetryingStubClient::new(1, 503, body.clone());
-    let dir = TempDir::new().unwrap();
-    let final_path = dir.path().join("backoff.jpg");
-    let part = temp_download_path(&final_path, "AAAA", ".kei-tmp").unwrap();
-    std::fs::write(&part, &body[..4]).unwrap();
-    let config = RetryConfig {
+    let client = RetryingStubClient::new(1, 503, JPEG.to_vec());
+    let mut case = FetchCase::new("backoff.jpg", JPEG.len() as u64);
+    case.retry = RetryConfig {
         max_retries: 1,
         base_delay_secs: 60,
         max_delay_secs: 60,
     };
+    case.seed_part(&JPEG[..4]);
     let token = CancellationToken::new();
-    let rate_limited = std::sync::atomic::AtomicUsize::new(0);
-    let download = download_file_with_mode(
+    let download = case.download_file(
         &client,
-        "http://stub/backoff.jpg",
-        &final_path,
-        "AAAA",
-        &config,
-        ".kei-tmp",
-        DownloadOpts {
-            root: None,
-            skip_rename: false,
-            expected_size: Some(body.len() as u64),
-            publication: FinalPublication::NoReplace,
-        },
         DownloadLimits {
             shutdown_token: Some(&token),
-            rate_limit_counter: Some(&rate_limited),
-            ..Default::default()
+            bandwidth_limiter: None,
         },
-        crate::personality::Mode::Off,
     );
     tokio::pin!(download);
     let controller = async {
-        while rate_limited.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
+        // The stub answered 503; nothing else yields before the retry
+        // starts waiting out its backoff.
+        client.failure_served.notified().await;
         token.cancel();
     };
     let observation = async {
         // Time is paused. This timeout is virtual and far below the 60+ second backoff.
-        tokio::time::timeout(std::time::Duration::from_millis(250), &mut download).await
+        tokio::time::timeout(Duration::from_millis(250), &mut download).await
     };
     let (prompt, ()) = tokio::join!(observation, controller);
     let was_prompt = prompt.is_ok();
@@ -2418,26 +1689,24 @@ async fn tactical_cancel_during_503_backoff_is_prompt_and_preserves_part() {
         Ok(result) => result,
         Err(_) => download.await,
     };
-    eprintln!(
-        "backoff observation: prompt={was_prompt}, requests={}, result={result:?}, retained={:?}",
-        client.call_count(),
-        std::fs::read(&part)
-    );
-    assert!(!final_path.exists());
     assert!(was_prompt, "shutdown must interrupt retry backoff promptly");
     assert_eq!(
         client.call_count(),
         1,
         "cancelled retry must not fetch again"
     );
-    assert!(matches!(
-        result,
-        Err(DownloadError::Interrupted {
-            bytes_written: 4,
-            ..
-        })
-    ));
-    assert_eq!(std::fs::read(&part).unwrap(), body[..4]);
+    assert!(
+        matches!(
+            result,
+            Err(DownloadError::Interrupted {
+                bytes_written: 4,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(case.part()).unwrap(), JPEG[..4]);
+    case.assert_nothing_published();
 }
 
 struct ThrottledChunkClient {
@@ -2471,21 +1740,12 @@ async fn tactical_cancel_during_bandwidth_wait_is_prompt_and_preserves_part() {
     let client = ThrottledChunkClient {
         delivered: Arc::new(tokio::sync::Notify::new()),
     };
-    let (final_path, part, _dir) = setup_download_dir("bandwidth", "jpg");
+    let case = FetchCase::new("bandwidth.jpg", 128);
     let initial = [0xff, 0xd8, 0xff, 0xe0];
-    std::fs::write(&part, initial).unwrap();
+    case.seed_part(&initial);
     let limiter = BandwidthLimiter::new(1);
     let token = CancellationToken::new();
-    let download = attempt_download(
-        &client,
-        "http://stub/bandwidth.jpg",
-        &final_path,
-        &part,
-        false,
-        Some(128),
-        Some(&limiter),
-        Some(&token),
-    );
+    let download = case.attempt(&client, Some(&limiter), Some(&token));
     tokio::pin!(download);
     let cancel = async {
         // Notification comes from polling the ready stream chunk. The same poll
@@ -2493,12 +1753,9 @@ async fn tactical_cancel_during_bandwidth_wait_is_prompt_and_preserves_part() {
         client.delivered.notified().await;
         token.cancel();
     };
-    let observe =
-        async { tokio::time::timeout(std::time::Duration::from_secs(1), &mut download).await };
+    let observe = async { tokio::time::timeout(Duration::from_secs(1), &mut download).await };
     let (result, ()) = tokio::join!(observe, cancel);
-    assert!(!final_path.exists());
-    assert_eq!(std::fs::read(&part).unwrap(), initial);
-    eprintln!("bandwidth observation: {result:?}");
+    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
     assert!(
         matches!(
             result,
@@ -2507,7 +1764,7 @@ async fn tactical_cancel_during_bandwidth_wait_is_prompt_and_preserves_part() {
                 ..
             }))
         ),
-        "cancellation must interrupt the 124-second bandwidth wait promptly"
+        "cancellation must interrupt the 124-second bandwidth wait promptly: {result:?}"
     );
 }
 
@@ -2517,44 +1774,25 @@ async fn tactical_416_fresh_failure_is_bounded_and_retains_part() {
         let body = include_bytes!("../../../../tests/data/media/pattern.jpg").to_vec();
         let client = EofRangeClient {
             body: body.clone(),
-            requests: std::sync::Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
             fresh_status,
             fresh_content_type: "image/jpeg",
         };
-        let dir = TempDir::new().unwrap();
-        let final_path = dir.path().join("failed-fresh.jpg");
-        let part = temp_download_path(&final_path, "AAAA", ".kei-tmp").unwrap();
-        std::fs::write(&part, &body).unwrap();
-        let result = download_file_with_mode(
-            &client,
-            "http://stub/failed-fresh.jpg",
-            &final_path,
-            "AAAA",
-            &RetryConfig {
-                max_retries: 0,
-                base_delay_secs: 0,
-                max_delay_secs: 0,
-            },
-            ".kei-tmp",
-            DownloadOpts {
-                root: None,
-                skip_rename: false,
-                expected_size: Some(body.len() as u64),
-                publication: FinalPublication::NoReplace,
-            },
-            DownloadLimits::default(),
-            crate::personality::Mode::Off,
-        )
-        .await;
+        let case = FetchCase::new("failed-fresh.jpg", body.len() as u64);
+        case.seed_part(&body);
+
+        let result = download_error(case.fetch(&client).await);
+
         assert!(
-            matches!(result, Err(DownloadError::HttpStatus { status, .. }) if status == fresh_status)
+            matches!(result, DownloadError::HttpStatus { status, .. } if status == fresh_status),
+            "{result:?}"
         );
         assert_eq!(
             *client.requests.lock().unwrap(),
             vec![Some(body.len() as u64), None]
         );
-        assert_eq!(std::fs::read(&part).unwrap(), body);
-        assert!(!final_path.exists());
+        assert_eq!(std::fs::read(case.part()).unwrap(), body);
+        case.assert_nothing_published();
     }
 }
 
@@ -2583,20 +1821,12 @@ async fn tactical_cancelled_full_response_preserves_resume_before_truncation() {
     let client = CancelBeforeResponseClient {
         token: token.clone(),
     };
-    let (final_path, part, _dir) = setup_download_dir("cancel-response", "jpg");
+    let case = FetchCase::new("cancel-response.jpg", 8);
     let initial = [0xff, 0xd8, 0xff, 0xe0];
-    std::fs::write(&part, initial).unwrap();
-    let result = attempt_download(
-        &client,
-        "http://stub",
-        &final_path,
-        &part,
-        false,
-        Some(8),
-        None,
-        Some(&token),
-    )
-    .await;
+    case.seed_part(&initial);
+
+    let result = case.attempt(&client, None, Some(&token)).await;
+
     assert!(matches!(
         result,
         Err(DownloadError::Interrupted {
@@ -2604,29 +1834,20 @@ async fn tactical_cancelled_full_response_preserves_resume_before_truncation() {
             ..
         })
     ));
-    assert_eq!(std::fs::read(&part).unwrap(), initial);
-    assert!(!final_path.exists());
+    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
 }
 
 #[tokio::test]
 async fn tactical_precancelled_transfer_does_not_fetch_or_reset_part() {
     let client = RetryingStubClient::new(0, 503, vec![0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
-    let (final_path, part, _dir) = setup_download_dir("cancel-before-fetch", "jpg");
+    let case = FetchCase::new("cancel-before-fetch.jpg", 8);
     let initial = [0xff, 0xd8, 0xff, 0xe0];
-    std::fs::write(&part, initial).unwrap();
+    case.seed_part(&initial);
     let token = CancellationToken::new();
     token.cancel();
-    let result = attempt_download(
-        &client,
-        "http://stub",
-        &final_path,
-        &part,
-        false,
-        Some(8),
-        None,
-        Some(&token),
-    )
-    .await;
+
+    let result = case.attempt(&client, None, Some(&token)).await;
+
     assert!(matches!(
         result,
         Err(DownloadError::Interrupted {
@@ -2635,8 +1856,7 @@ async fn tactical_precancelled_transfer_does_not_fetch_or_reset_part() {
         })
     ));
     assert_eq!(client.call_count(), 0);
-    assert_eq!(std::fs::read(&part).unwrap(), initial);
-    assert!(!final_path.exists());
+    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
 }
 
 #[tokio::test]
@@ -2644,21 +1864,12 @@ async fn tactical_bandwidth_cancel_then_resume_reuses_refunded_limiter() {
     let client = ThrottledChunkClient {
         delivered: Arc::new(tokio::sync::Notify::new()),
     };
-    let (final_path, part, _dir) = setup_download_dir("bandwidth-resume", "jpg");
+    let case = FetchCase::new("bandwidth-resume.jpg", 128);
     let initial = [0xff, 0xd8, 0xff, 0xe0];
-    std::fs::write(&part, initial).unwrap();
+    case.seed_part(&initial);
     let limiter = BandwidthLimiter::new(128);
     let token = CancellationToken::new();
-    let download = attempt_download(
-        &client,
-        "http://stub",
-        &final_path,
-        &part,
-        false,
-        Some(128),
-        Some(&limiter),
-        Some(&token),
-    );
+    let download = case.attempt(&client, Some(&limiter), Some(&token));
     let cancel = async {
         client.delivered.notified().await;
         token.cancel();
@@ -2671,38 +1882,25 @@ async fn tactical_bandwidth_cancel_then_resume_reuses_refunded_limiter() {
             ..
         })
     ));
-    assert_eq!(std::fs::read(&part).unwrap(), initial);
-    assert!(!final_path.exists());
+    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
     assert_eq!(
         limiter.total_bytes_consumed(),
         0,
         "cancelled chunk must refund its reservation before resuming"
     );
+
     let resumed = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        attempt_download(
-            &client,
-            "http://stub",
-            &final_path,
-            &part,
-            false,
-            Some(128),
-            Some(&limiter),
-            None,
-        ),
+        Duration::from_secs(30),
+        case.fetch_limited(&client, Some(&limiter)),
     )
-    .await;
-    assert_eq!(
-        resumed
-            .expect("resumed transfer must complete within the watchdog")
-            .unwrap(),
-        128
-    );
+    .await
+    .expect("resumed transfer must complete within the watchdog")
+    .unwrap();
+
     assert_eq!(limiter.total_bytes_consumed(), 124);
     let mut expected = initial.to_vec();
     expected.resize(128, 0);
-    assert_eq!(std::fs::read(&final_path).unwrap(), expected);
-    assert!(!part.exists());
+    case.assert_published(&resumed, &expected);
 }
 
 #[tokio::test]
@@ -2713,84 +1911,28 @@ async fn tactical_416_rejected_fresh_content_type_preserves_retained_part() {
             body: b"error document".to_vec(),
             fresh_status: 200,
             fresh_content_type: content_type,
-            requests: std::sync::Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
         };
-        let dir = TempDir::new().unwrap();
-        let final_path = dir.path().join("rejected-fresh.jpg");
-        let part = temp_download_path(&final_path, "AAAA", ".kei-tmp").unwrap();
-        std::fs::write(&part, &body).unwrap();
-        let result = attempt_download(
-            &client,
-            "http://stub/rejected-fresh.jpg",
-            &final_path,
-            &part,
-            false,
-            Some(body.len() as u64),
-            None,
-            None,
-        )
-        .await;
-        assert!(matches!(result, Err(DownloadError::InvalidContent { .. })));
+        let case = FetchCase::new("rejected-fresh.jpg", body.len() as u64);
+        case.seed_part(&body);
+
+        let result = download_error(case.fetch(&client).await);
+
+        assert!(
+            matches!(result, DownloadError::InvalidContent { .. }),
+            "{result:?}"
+        );
         assert_eq!(
             *client.requests.lock().unwrap(),
             vec![Some(body.len() as u64), None]
         );
         assert_eq!(
-            std::fs::read(&part).unwrap(),
+            std::fs::read(case.part()).unwrap(),
             body,
             "a rejected fresh response must preserve retained bytes"
         );
-        assert!(!final_path.exists());
+        case.assert_nothing_published();
     }
-}
-
-#[test]
-fn staging_identity_is_bounded_stable_and_generation_sensitive() {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join(format!("{}.jpg", "x".repeat(200)));
-    let checksum = base64::engine::general_purpose::STANDARD.encode([7u8; 1024]);
-    let part = temp_download_path(&path, &checksum, ".custom").unwrap();
-    assert_eq!(part.file_name().unwrap().len(), 119);
-    assert_eq!(
-        part,
-        temp_download_path(&path, &checksum, ".custom").unwrap()
-    );
-    assert_ne!(part, temp_download_path(&path, "AAAA", ".custom").unwrap());
-    assert_eq!(
-        part,
-        temp_download_path(
-            &dir.path().join(".").join(path.file_name().unwrap()),
-            &checksum,
-            ".custom"
-        )
-        .unwrap()
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn staging_identity_preserves_non_utf8_destination_names() {
-    use std::os::unix::ffi::OsStringExt;
-    let dir = TempDir::new().unwrap();
-    let a = dir
-        .path()
-        .join(std::ffi::OsString::from_vec(b"a-\xff.jpg".to_vec()));
-    let b = dir
-        .path()
-        .join(std::ffi::OsString::from_vec(b"a-\xfe.jpg".to_vec()));
-    assert_ne!(
-        temp_download_path(&a, "AAAA", ".part").unwrap(),
-        temp_download_path(&b, "AAAA", ".part").unwrap()
-    );
-}
-
-#[cfg(any(target_os = "macos", windows))]
-#[test]
-fn staging_identity_coordinates_case_equivalent_destinations() {
-    let dir = TempDir::new().unwrap();
-    let a = temp_download_path(&dir.path().join("A.jpg"), "AAAA", ".part").unwrap();
-    let b = temp_download_path(&dir.path().join("a.JPG"), "AAAA", ".part").unwrap();
-    assert_eq!(a.file_name(), b.file_name());
 }
 
 /// A folder that became a link after the drain created it is caught when
@@ -2799,43 +1941,17 @@ fn staging_identity_coordinates_case_equivalent_destinations() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_linked_folder_below_the_root_is_refused_before_downloading() {
-    let jpeg_body = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46];
-    let client = RetryingStubClient::new(0, 200, jpeg_body);
-    let dir = TempDir::new().unwrap();
+    let client = RetryingStubClient::new(0, 200, JPEG.to_vec());
+    let case = FetchCase::new("Albums/Trip/photo.jpg", JPEG.len() as u64);
     let outside = TempDir::new().unwrap();
     std::fs::create_dir(outside.path().join("Trip")).unwrap();
-    let photos = dir.path().join("photos");
-    std::fs::create_dir(&photos).unwrap();
-    std::os::unix::fs::symlink(outside.path(), photos.join("Albums")).unwrap();
-    let download_path = photos.join("Albums/Trip/photo.jpg");
+    std::os::unix::fs::symlink(outside.path(), case.root.join("Albums")).unwrap();
 
-    let config = RetryConfig {
-        max_retries: 0,
-        base_delay_secs: 0,
-        max_delay_secs: 0,
-    };
-    let error = download_file_with_mode(
-        &client,
-        "http://stub/photo.jpg",
-        &download_path,
-        "AAAA",
-        &config,
-        ".kei-tmp",
-        DownloadOpts {
-            root: Some(&photos),
-            skip_rename: false,
-            expected_size: None,
-            publication: FinalPublication::NoReplace,
-        },
-        DownloadLimits::default(),
-        crate::personality::Mode::Off,
-    )
-    .await
-    .unwrap_err();
+    let error = download_error(case.fetch(&client).await);
 
     let message = error.to_string();
     assert!(
-        message.contains(&format!("{} is a link", photos.join("Albums").display())),
+        message.contains(&format!("{} is a link", case.root.join("Albums").display())),
         "{message}"
     );
     assert_eq!(client.call_count(), 0, "nothing is requested");
@@ -2845,4 +1961,81 @@ async fn a_linked_folder_below_the_root_is_refused_before_downloading() {
             .count(),
         0
     );
+}
+
+// --- Publication through `fetch` ---
+
+/// A different file already at the destination is never overwritten by a
+/// fetch without recorded bytes: publication refuses with a collision and
+/// the file keeps its bytes.
+#[tokio::test]
+async fn fetch_never_overwrites_a_different_file_at_the_destination() {
+    let case = FetchCase::new("photo.jpg", JPEG.len() as u64);
+    std::fs::write(&case.path, b"someone else's photo").unwrap();
+    let client = StubDownloadClient::ok(&JPEG);
+
+    let result = case.fetch(&client).await;
+
+    let Err(FetchError::Failed(error)) = result else {
+        panic!("a different destination must not be replaced: {result:?}");
+    };
+    assert!(
+        error
+            .chain()
+            .any(|cause| cause.downcast_ref::<FinalPathCollision>().is_some()),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&case.path).unwrap(), b"someone else's photo");
+    assert!(case.replaced_with().is_empty());
+}
+
+/// The same bytes already at the destination count as saved.
+#[tokio::test]
+async fn fetch_accepts_identical_bytes_already_at_the_destination() {
+    let case = FetchCase::new("photo.jpg", JPEG.len() as u64);
+    std::fs::write(&case.path, JPEG).unwrap();
+    let client = StubDownloadClient::ok(&JPEG);
+
+    let fetched = case.fetch(&client).await.unwrap();
+
+    assert_eq!(fetched.sha256, sha256_hex(&JPEG));
+    assert_eq!(std::fs::read(&case.path).unwrap(), JPEG);
+    assert!(!case.part().exists(), "the redundant download is removed");
+    assert!(case.replaced_with().is_empty());
+}
+
+/// With recorded bytes, `fetch` replaces the copy only while it still holds
+/// them, and tells the caller the new SHA-256 before it does.
+#[tokio::test]
+async fn fetch_replaces_only_a_copy_that_holds_the_recorded_bytes() {
+    let old = [0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03, 0x04];
+    let recorded = Recorded {
+        size: old.len() as u64,
+        sha256: parse_sha256(&sha256_hex(&old)).unwrap(),
+    };
+    let client = StubDownloadClient::ok(&JPEG);
+
+    // The copy still holds the recorded bytes: it is replaced.
+    let mut case = FetchCase::new("photo.jpg", JPEG.len() as u64);
+    std::fs::write(&case.path, old).unwrap();
+    case.replace = Some(recorded);
+    let fetched = case.fetch(&client).await.unwrap();
+    case.assert_published(&fetched, &JPEG);
+    assert_eq!(case.replaced_with(), vec![sha256_hex(&JPEG)]);
+
+    // The copy was edited since: it keeps its bytes.
+    let mut case = FetchCase::new("photo.jpg", JPEG.len() as u64);
+    std::fs::write(&case.path, b"edited locally").unwrap();
+    case.replace = Some(recorded);
+    let result = case.fetch(&client).await;
+    let Err(FetchError::Failed(error)) = result else {
+        panic!("an edited copy must not be replaced: {result:?}");
+    };
+    assert!(
+        error.chain().any(|cause| cause
+            .downcast_ref::<ConditionalPublishTargetChanged>()
+            .is_some()),
+        "{error:#}"
+    );
+    assert_eq!(std::fs::read(&case.path).unwrap(), b"edited locally");
 }

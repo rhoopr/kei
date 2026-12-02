@@ -34,8 +34,6 @@ pub(super) use reconciliation::{remove_displaced_copies_blocking, remove_recorde
 
 #[cfg(test)]
 pub(crate) use publication::refuse_publication_for_tests;
-#[cfg(test)]
-pub(super) use publication::rename_part_to_final;
 pub(crate) use publication::{FolderPublication, folder_publication};
 #[cfg_attr(
     not(feature = "xmp"),
@@ -51,9 +49,10 @@ pub(super) use replacement::classify_conditional_publish_error;
 pub(super) use replacement::publish_file_if_unchanged;
 pub(super) use replacement::publish_file_if_unchanged_at_mtime_blocking;
 pub(super) use replacement::publish_file_if_unchanged_blocking;
+pub(super) use transfer::DownloadClient;
 pub(super) use transfer::DownloadLimits;
 pub(super) use transfer::DownloadOpts;
-pub(super) use transfer::download_file_with_mode;
+pub(super) use transfer::download_file;
 #[cfg(test)]
 pub(super) use transfer::temp_download_path;
 pub(crate) use validation::is_heif_content;
