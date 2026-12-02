@@ -234,53 +234,146 @@ pub(crate) enum ConfigWrite {
 /// Write a config file readable only by its owner (on Unix).
 ///
 /// The contents go to a temporary file beside `path`, which is synced and
-/// then moved into place, so `path` never holds a partly written file. The
-/// folder is synced after the move. Returns `false` when `mode` is
-/// [`ConfigWrite::CreateNew`] and something is already at `path`; it is not
-/// changed. Blocking: call through the blocking pool from async code.
+/// then moved into place, and the folder is synced after the move. Two
+/// cases write `path` directly instead, so a crash there can leave it partly
+/// written: replacing a file that cannot be swapped, such as a single-file
+/// bind mount, and creating one where hard links are unavailable.
+///
+/// Returns `false` when `mode` is [`ConfigWrite::CreateNew`] and something
+/// is already at `path`; it is not changed. Blocking: call through the
+/// blocking pool from async code.
 pub(crate) fn write_config_file(
     path: &Path,
     contents: &str,
     mode: ConfigWrite,
 ) -> anyhow::Result<bool> {
-    use anyhow::Context;
-    let target = match mode {
-        ConfigWrite::CreateNew => path.to_path_buf(),
-        ConfigWrite::Replace => follow_link(path)?,
-    };
-    let temp = write_temp_sibling(&target, contents)
-        .with_context(|| format!("Could not write config to {}", target.display()))?;
-    let installed = match mode {
-        ConfigWrite::Replace => std::fs::rename(&temp, &target).map(|()| true),
-        ConfigWrite::CreateNew => link_no_replace(&temp, &target, contents),
-    };
-    if mode == ConfigWrite::CreateNew || installed.is_err() {
-        let _ = std::fs::remove_file(&temp);
+    match mode {
+        ConfigWrite::CreateNew => create_new(path, contents),
+        ConfigWrite::Replace => {
+            replace_with(path, contents, |from, to| std::fs::rename(from, to)).map(|()| true)
+        }
     }
-    let installed =
-        installed.with_context(|| format!("Could not write config to {}", target.display()))?;
-    if installed {
-        crate::fs_util::fsync_parent_dir(&target)
-            .with_context(|| format!("Could not save config to {}", target.display()))?;
-    }
-    Ok(installed)
 }
 
-/// The file `path` names: a link's target, so replacing the config keeps
-/// a link a user made, for example into a dotfiles folder.
-fn follow_link(path: &Path) -> anyhow::Result<std::path::PathBuf> {
+fn create_new(path: &Path, contents: &str) -> anyhow::Result<bool> {
     use anyhow::Context;
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            std::fs::canonicalize(path).with_context(|| {
-                format!(
-                    "{} is a link to a file that cannot be found",
-                    path.display()
-                )
-            })
-        }
-        _ => Ok(path.to_path_buf()),
+    let temp = write_temp_sibling(path, contents)
+        .with_context(|| format!("Could not write config to {}", path.display()))?;
+    let created = link_no_replace(&temp, path, contents);
+    let _ = std::fs::remove_file(&temp);
+    let created =
+        created.with_context(|| format!("Could not write config to {}", path.display()))?;
+    if created {
+        sync_folder(path)?;
     }
+    Ok(created)
+}
+
+/// Replace the file `path` names, moving the new file into place with
+/// `rename`. The replacement keeps the old file's owner. When the move cannot
+/// happen, an existing file is written in place, as kei did before.
+fn replace_with<R>(path: &Path, contents: &str, rename: R) -> anyhow::Result<()>
+where
+    R: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    use anyhow::Context;
+    let target = follow_link(path)?;
+    let existing = std::fs::metadata(&target).ok().filter(|m| m.is_file());
+    let swapped = write_temp_sibling(&target, contents).and_then(|temp| {
+        let moved = match_owner(&temp, existing.as_ref()).and_then(|()| rename(&temp, &target));
+        if moved.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        moved
+    });
+    match swapped {
+        Ok(()) => sync_folder(&target),
+        // A full disk would leave the old file truncated: keep it instead.
+        Err(error)
+            if existing.is_some()
+                && !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                ) =>
+        {
+            tracing::debug!(
+                target: "kei::config",
+                path = %target.display(),
+                %error,
+                "Could not swap the config file; writing it in place"
+            );
+            write_in_place(&target, contents)
+                .with_context(|| format!("Could not write config to {}", target.display()))
+        }
+        Err(error) => {
+            Err(error).with_context(|| format!("Could not write config to {}", target.display()))
+        }
+    }
+}
+
+/// Sync the folder holding `path` after a new file was moved into it.
+fn sync_folder(path: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    crate::fs_util::fsync_parent_dir(path).with_context(|| {
+        format!(
+            "Wrote {}, but could not sync its folder, so the change may not survive a power loss",
+            path.display()
+        )
+    })
+}
+
+/// Give `temp` the owner and group of the file it replaces, so a config
+/// written by another user, such as root in a container, stays readable by
+/// its owner.
+fn match_owner(temp: &Path, existing: Option<&std::fs::Metadata>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(existing) = existing {
+        use std::os::unix::fs::MetadataExt;
+        let current = std::fs::metadata(temp)?;
+        if (current.uid(), current.gid()) != (existing.uid(), existing.gid()) {
+            std::os::unix::fs::chown(temp, Some(existing.uid()), Some(existing.gid()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (temp, existing);
+    Ok(())
+}
+
+/// Overwrite an existing file and restrict it to its owner on Unix.
+fn write_in_place(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// The file `path` names, following links one at a time so a link to a file
+/// that does not exist yet names that file. Replacing it keeps a link a user
+/// made, for example into a dotfiles folder.
+fn follow_link(path: &Path) -> anyhow::Result<std::path::PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let destination = std::fs::read_link(&current)?;
+                current = match current.parent() {
+                    Some(parent) if destination.is_relative() => parent.join(destination),
+                    _ => destination,
+                };
+            }
+            _ => return Ok(current),
+        }
+    }
+    anyhow::bail!("{} is a chain of links that does not end", path.display())
 }
 
 /// Create a new file beside `path`, readable only by its owner on Unix,
@@ -1087,14 +1180,76 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new = 2\n");
 
+        // A relative link to a file that does not exist yet creates that file.
         let dangling = dir.path().join("dangling.toml");
-        std::os::unix::fs::symlink(dir.path().join("absent.toml"), &dangling).unwrap();
-        assert!(write_config_file(&dangling, "x = 1\n", ConfigWrite::Replace).is_err());
-        assert!(!dir.path().join("absent.toml").exists());
+        std::os::unix::fs::symlink("not-yet.toml", &dangling).unwrap();
+        write_config_file(&dangling, "x = 1\n", ConfigWrite::Replace).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("not-yet.toml")).unwrap(),
+            "x = 1\n"
+        );
         assert_eq!(
             names(dir.path()),
-            ["config.toml", "dangling.toml", "dotfiles-config.toml"]
+            [
+                "config.toml",
+                "dangling.toml",
+                "dotfiles-config.toml",
+                "not-yet.toml"
+            ]
         );
+    }
+
+    #[test]
+    fn replace_writes_in_place_when_the_file_cannot_be_swapped() {
+        // A single-file bind mount refuses the rename with EBUSY.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "old = 1\n").unwrap();
+        super::replace_with(&path, "new = 2\n", |_, _| {
+            Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy))
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new = 2\n");
+        assert_eq!(names(dir.path()), ["config.toml"]);
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
+
+        // A full disk leaves the old file as it was.
+        let full = super::replace_with(&path, "newer = 3\n", |_, _| {
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        });
+        assert!(full.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new = 2\n");
+        assert_eq!(names(dir.path()), ["config.toml"]);
+
+        // With no file to write in place, the error is reported.
+        let absent = dir.path().join("absent.toml");
+        assert!(
+            super::replace_with(&absent, "x = 1\n", |_, _| {
+                Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy))
+            })
+            .is_err()
+        );
+        assert!(!absent.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_keeps_the_owner_of_the_file_it_replaces() {
+        use super::{ConfigWrite, write_config_file};
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "old = 1\n").unwrap();
+        // Only root can give a file to another user.
+        if std::fs::metadata(dir.path()).unwrap().uid() == 0 {
+            std::os::unix::fs::chown(&path, Some(4321), Some(4321)).unwrap();
+        }
+        let before = std::fs::metadata(&path).unwrap();
+        write_config_file(&path, "new = 2\n", ConfigWrite::Replace).unwrap();
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new = 2\n");
     }
 
     #[test]
