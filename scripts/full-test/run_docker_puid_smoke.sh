@@ -147,7 +147,7 @@ import json
 import sys
 with open(sys.argv[1], encoding="utf-8") as source:
     bundle = json.load(source)
-assert bundle["schema_version"] == 1
+assert bundle["schema_version"] == 2
 assert bundle["configuration"]["status"] == "available"
 PYTHON
 assert_no_export_repair "$export_out"

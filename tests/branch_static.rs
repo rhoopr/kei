@@ -4013,3 +4013,20 @@ fn offline_tests_drop_full_test_live_listing_paths() {
         );
     }
 }
+
+#[test]
+fn docker_support_export_smoke_tracks_bundle_schema() {
+    // The Docker smoke checks a real bundle, so a schema bump must update it.
+    let collect = repo_file("src/support/collect.rs");
+    let version = collect
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("const SCHEMA_VERSION: u32 = "))
+        .and_then(|rest| rest.strip_suffix(';'))
+        .expect("support bundle SCHEMA_VERSION");
+    let smoke = repo_file("scripts/full-test/run_docker_puid_smoke.sh");
+    let expected = format!("assert bundle[\"schema_version\"] == {version}\n");
+    assert!(
+        smoke.contains(&expected),
+        "run_docker_puid_smoke.sh must assert support bundle schema_version {version}"
+    );
+}
