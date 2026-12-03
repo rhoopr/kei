@@ -93,7 +93,7 @@ enum AuthFlowErrorClass {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("Apple rejected persisted authentication state")]
+#[error("iCloud rejected the saved session")]
 struct RetryWithCleanAuth {
     removed_files: usize,
     generation: session::SessionGeneration,
@@ -197,7 +197,7 @@ where
             } => {
                 tracing::warn!(
                     removed_files,
-                    "Apple rejected persisted authentication state; retrying once from clean state"
+                    "iCloud rejected the saved session; signing in again from scratch"
                 );
                 attempt(Some(generation)).await
             }
@@ -1693,6 +1693,7 @@ mod tests {
     /// session and signs in once more from a clean state, asking for the
     /// password only once.
     #[tokio::test]
+    #[tracing_test::traced_test]
     async fn stale_saved_session_retries_password_sign_in_from_clean_state() {
         if crate::test_helpers::skip_if_loopback_bind_blocked(
             "stale_saved_session_retries_password_sign_in_from_clean_state",
@@ -1705,6 +1706,10 @@ mod tests {
         .await;
 
         let result = result.expect("the clean retry signs in");
+        assert!(
+            logs_contain("iCloud rejected the saved session; signing in again from scratch"),
+            "the retry says why it signs in again"
+        );
         assert!(!result.requires_2fa);
         drop(result);
         assert_eq!(password_calls, 1, "the retry reuses the password");

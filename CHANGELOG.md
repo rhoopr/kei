@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - When Apple refused a saved session, kei logged Apple's full response at WARN, including a token that lets a device skip two-factor sign-in. Errors now give only the status and Apple's error code; delete any old log lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).
-- After Apple refused an old saved session, `kei login` could reject a correct password with `-20283`. kei now clears the old session and signs in once more, which may ask for a two-factor code ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- After Apple refused an old saved session, `kei login` could reject a correct password with `-20283`. kei now clears the old session and signs in once more, logging `iCloud rejected the saved session; signing in again from scratch`. This may ask for a two-factor code ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 - The password and two-factor prompts no longer appear in the middle of a log line ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 
 ## [0.30.0-rc.1] - 2026-12-03
