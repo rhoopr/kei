@@ -75,6 +75,7 @@ fn password_set_input(
         );
     }
 
+    crate::wait_for_log_output();
     let input = rpassword::prompt_password("iCloud Password: ")
         .map_err(|e| anyhow::anyhow!("Could not read password: {e}"))?;
     anyhow::ensure!(!input.is_empty(), "Password cannot be empty.");

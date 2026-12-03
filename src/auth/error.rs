@@ -163,6 +163,25 @@ impl AuthError {
         }
     }
 
+    /// Whether Apple's refusal of a sign-in can come from saved session state
+    /// (old cookies, session headers or trust token) rather than the password:
+    /// an Apple service code other than a wrong password or a locked account,
+    /// which are `TerminalAppleAuth`, such as `-20283`, or a 401 or 403 on the
+    /// session context. Apple server errors and rate limits cannot (#1262).
+    pub(crate) fn may_come_from_stale_session(&self) -> bool {
+        match self {
+            Self::ServiceError { code, .. } => {
+                code == "rscd_401"
+                    || code == "rscd_403"
+                    || code.strip_prefix('-').is_some_and(|digits| {
+                        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                    })
+            }
+            Self::ApiError { code, .. } => *code == 401 || *code == 403,
+            _ => false,
+        }
+    }
+
     /// Build a `ServiceError` with an enriched message for well-known Apple error codes.
     pub(crate) fn service_error(code: &str, raw_message: &str) -> Self {
         let upper = code.to_ascii_uppercase();

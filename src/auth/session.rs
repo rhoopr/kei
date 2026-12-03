@@ -906,6 +906,12 @@ impl Session {
             .map_or(Ok(()), |guard| guard.reacquire())
     }
 
+    /// Whether this session holds the account lock, so its saved files can be
+    /// discarded. A read-only preview session cannot.
+    pub(crate) fn can_discard_persisted_auth(&self) -> bool {
+        self.state_guard.is_some()
+    }
+
     pub(crate) fn loaded_persisted_auth(&self) -> bool {
         self.loaded_persisted_auth
     }

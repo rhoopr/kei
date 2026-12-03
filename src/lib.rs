@@ -104,6 +104,7 @@ struct RedactingWriter<W: std::io::Write> {
     inner: W,
     password: Arc<std::sync::Mutex<Option<SecretString>>>,
     pending: Vec<u8>,
+    progress: Arc<LogProgress>,
 }
 
 impl<W: std::io::Write> std::io::Write for RedactingWriter<W> {
@@ -115,7 +116,7 @@ impl<W: std::io::Write> std::io::Write for RedactingWriter<W> {
         // and `String::from_utf8_lossy` per event dominates the heap churn.
         let Some(pw) = password.as_deref() else {
             self.flush_pending_without_redaction()?;
-            self.inner.write_all(buf)?;
+            self.write_inner(buf)?;
             return Ok(buf.len());
         };
         let pw_bytes = pw.as_bytes();
@@ -141,6 +142,14 @@ impl<W: std::io::Write> std::io::Write for RedactingWriter<W> {
 }
 
 impl<W: std::io::Write> RedactingWriter<W> {
+    fn write_inner(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.inner.write_all(bytes)?;
+        self.progress
+            .queued
+            .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
     fn current_password(&self) -> Option<String> {
         self.password
             .lock()
@@ -151,8 +160,8 @@ impl<W: std::io::Write> RedactingWriter<W> {
 
     fn flush_pending_without_redaction(&mut self) -> std::io::Result<()> {
         if !self.pending.is_empty() {
-            self.inner.write_all(&self.pending)?;
-            self.pending.clear();
+            let pending = std::mem::take(&mut self.pending);
+            self.write_inner(&pending)?;
         }
         Ok(())
     }
@@ -203,7 +212,7 @@ impl<W: std::io::Write> RedactingWriter<W> {
             output.extend_from_slice(rest);
         }
         if !output.is_empty() {
-            self.inner.write_all(&output)?;
+            self.write_inner(&output)?;
         }
         self.pending.drain(..emit_cutoff);
         Ok(())
@@ -216,11 +225,67 @@ impl<W: std::io::Write> Drop for RedactingWriter<W> {
     }
 }
 
+/// Log bytes handed to the background writer and bytes it has written, so a
+/// prompt can wait for earlier log lines to reach the terminal first.
+#[derive(Default)]
+pub(crate) struct LogProgress {
+    queued: std::sync::atomic::AtomicU64,
+    written: std::sync::atomic::AtomicU64,
+}
+
+/// The progress of the process's log writer, set once by `run`.
+static LOG_PROGRESS: std::sync::OnceLock<Arc<LogProgress>> = std::sync::OnceLock::new();
+
+/// Longest a prompt waits for queued log lines. Lines can be dropped when
+/// the queue is full, so the counts may never meet.
+const LOG_DRAIN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Wait, briefly, until the log lines already logged have been written, so a
+/// prompt printed next does not land in the middle of them (#1262).
+pub(crate) fn wait_for_log_output() {
+    if let Some(progress) = LOG_PROGRESS.get() {
+        progress.wait(LOG_DRAIN_WAIT);
+    }
+}
+
+impl LogProgress {
+    fn wait(&self, limit: std::time::Duration) {
+        use std::sync::atomic::Ordering;
+        let deadline = std::time::Instant::now() + limit;
+        while self.written.load(Ordering::Acquire) < self.queued.load(Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+/// The sink the background log thread writes to, counting what it wrote.
+struct CountingSink<W: std::io::Write> {
+    inner: W,
+    progress: Arc<LogProgress>,
+}
+
+impl<W: std::io::Write> std::io::Write for CountingSink<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.progress
+            .written
+            .fetch_add(written as u64, std::sync::atomic::Ordering::AcqRel);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// A `MakeWriter` implementation that produces `RedactingWriter` instances
 /// fronting the non-blocking channel that wraps stderr.
 struct RedactingMakeWriter {
     password: Arc<std::sync::Mutex<Option<SecretString>>>,
     inner: tracing_appender::non_blocking::NonBlocking,
+    progress: Arc<LogProgress>,
 }
 
 impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RedactingMakeWriter {
@@ -231,6 +296,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RedactingMakeWriter {
             inner: self.inner.clone(),
             password: Arc::clone(&self.password),
             pending: Vec::new(),
+            progress: Arc::clone(&self.progress),
         }
     }
 }
@@ -248,20 +314,27 @@ pub(crate) fn build_redacting_writer<W>(
     impl for<'a> tracing_subscriber::fmt::MakeWriter<'a> + 'static,
     tracing_appender::non_blocking::WorkerGuard,
     Arc<std::sync::Mutex<Option<SecretString>>>,
+    Arc<LogProgress>,
 )
 where
     W: std::io::Write + Send + 'static,
 {
     let password: Arc<std::sync::Mutex<Option<SecretString>>> =
         Arc::new(std::sync::Mutex::new(None));
+    let progress = Arc::new(LogProgress::default());
+    let sink = CountingSink {
+        inner: sink,
+        progress: Arc::clone(&progress),
+    };
     let (non_blocking, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .lossy(true)
         .finish(sink);
     let make_writer = RedactingMakeWriter {
         password: Arc::clone(&password),
         inner: non_blocking,
+        progress: Arc::clone(&progress),
     };
-    (make_writer, guard, password)
+    (make_writer, guard, password, progress)
 }
 
 use cli::Command;
@@ -703,7 +776,9 @@ async fn run(
     let output = resolve_startup_output(&cli, config.toml.as_ref());
 
     // Keep the guard until dispatch returns so fast commands drain their logs.
-    let (make_writer, _writer_guard, redact_password) = build_redacting_writer(std::io::stderr());
+    let (make_writer, _writer_guard, redact_password, log_progress) =
+        build_redacting_writer(std::io::stderr());
+    let _ = LOG_PROGRESS.set(log_progress);
     let mut globals = config::GlobalArgs::from_bootstrap_env();
     globals.config_source = config.source.clone();
     let preview = match &cli.command {
@@ -1287,6 +1362,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer.write_all(b"Login with s3cret ok").unwrap();
         }
@@ -1306,6 +1382,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer.write_all(b"Login with s3").unwrap();
             writer.write_all(b"cret ok").unwrap();
@@ -1330,6 +1407,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer.write_all(b"normal log line").unwrap();
         }
@@ -1350,6 +1428,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer.write_all(b"normal log line").unwrap();
         }
@@ -1371,6 +1450,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer.write_all(b"short").unwrap();
         }
@@ -1389,6 +1469,7 @@ mod tests {
             inner: &mut buf,
             password,
             pending: Vec::new(),
+            progress: Arc::default(),
         };
         writer.flush().unwrap();
     }
@@ -1409,6 +1490,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer
                 .write_all(b"long line of trace output without any sensitive value")
@@ -1438,6 +1520,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer.write_all(&bytes).unwrap();
         }
@@ -1462,6 +1545,7 @@ mod tests {
                 inner: &mut buf,
                 password: Arc::clone(&password),
                 pending: Vec::new(),
+                progress: Arc::default(),
             };
             writer.write_all(&bytes).unwrap();
         }
@@ -1498,7 +1582,7 @@ mod tests {
             delay: Duration::from_millis(50),
             bytes: Arc::clone(&bytes),
         };
-        let (make_writer, _guard, _pw) = build_redacting_writer(sink);
+        let (make_writer, _guard, _pw, _progress) = build_redacting_writer(sink);
 
         let subscriber = tracing_subscriber::fmt()
             .with_env_filter(EnvFilter::new("info"))
@@ -1516,6 +1600,59 @@ mod tests {
             "producer blocked {elapsed:?} emitting 200 events through a 50ms-per-write sink; \
              expected the lossy non-blocking channel to absorb the saturation",
         );
+    }
+
+    /// A prompt waits for the log lines logged before it to be written, so it
+    /// is not printed in the middle of them (#1262).
+    #[test]
+    fn log_progress_wait_returns_once_queued_lines_are_written() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        struct SlowSink {
+            bytes: Arc<AtomicUsize>,
+        }
+        impl Write for SlowSink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                self.bytes.fetch_add(buf.len(), Ordering::Release);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let (make_writer, _guard, _pw, progress) = build_redacting_writer(SlowSink {
+            bytes: Arc::clone(&bytes),
+        });
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::new("info"))
+            .with_writer(make_writer)
+            .with_ansi(false)
+            .finish();
+        let queued = tracing::subscriber::with_default(subscriber, || {
+            for i in 0..3 {
+                tracing::warn!(i, "logged before the prompt");
+            }
+            progress.queued.load(Ordering::Acquire)
+        });
+        assert!(queued > 0);
+
+        let start = Instant::now();
+        progress.wait(Duration::from_secs(5));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "wait did not see the writes"
+        );
+        assert_eq!(bytes.load(Ordering::Acquire) as u64, queued);
+
+        // A wait with nothing queued returns at once.
+        let start = Instant::now();
+        LogProgress::default().wait(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     /// `WorkerGuard::drop` must flush every emitted event before
@@ -1545,7 +1682,7 @@ mod tests {
         let sink = CollectingSink {
             buf: Arc::clone(&buf),
         };
-        let (make_writer, guard, _pw) = build_redacting_writer(sink);
+        let (make_writer, guard, _pw, _progress) = build_redacting_writer(sink);
 
         // Disable ANSI so the assertion can match `seq=N` against a stable
         // byte boundary. Default `tracing_subscriber::fmt()` emits color

@@ -398,6 +398,7 @@ async fn submit_2fa_code_inner(
     reason = "interactive TTY prompt; tracing is not appropriate for a user input prompt"
 )]
 pub async fn prompt_2fa_code(mode: crate::personality::Mode) -> Result<String> {
+    tokio::task::spawn_blocking(crate::wait_for_log_output).await?;
     crate::personality::narration::two_fa_prompt_to_stderr(mode);
     Ok(tokio::task::spawn_blocking(|| {
         print!("Enter 2FA code (or press Enter to request a new code): ");

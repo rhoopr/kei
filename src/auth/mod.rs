@@ -83,6 +83,8 @@ enum AuthFlowErrorClass {
     MisdirectedRequest,
     TwoFactorAtGeneration(session::SessionGeneration),
     PushForbidden,
+    /// Apple refused a sign-in in a way saved session state can cause.
+    StaleSessionState,
     RetryWithCleanAuth {
         removed_files: usize,
         generation: session::SessionGeneration,
@@ -135,6 +137,54 @@ async fn map_push_error(session: &Session, error: anyhow::Error) -> Result<anyho
     Ok(error)
 }
 
+/// A password sign-in that fails after kei loaded a saved session may have
+/// been refused because of that session's old cookies, session headers or
+/// trust token, not the password (#1262). Discard the saved session so the
+/// caller signs in once more from a clean state.
+async fn map_srp_error(session: &Session, error: anyhow::Error) -> Result<anyhow::Error> {
+    // A 403 classifies as `PushForbidden`; at sign-in it is the same refusal.
+    let stale = matches!(
+        classify_auth_flow_error(&error),
+        AuthFlowErrorClass::StaleSessionState | AuthFlowErrorClass::PushForbidden
+    );
+    if stale && session.loaded_persisted_auth() && session.can_discard_persisted_auth() {
+        tracing::debug!(error = %error, "Password sign-in failed after a saved session was loaded");
+        let removed_files = session
+            .discard_persisted_auth()
+            .await
+            .map_err(|error| error.context("Could not discard stale iCloud authentication state"))?
+            .len();
+        return Ok(RetryWithCleanAuth {
+            removed_files,
+            generation: session.generation(),
+        }
+        .into());
+    }
+    Ok(error)
+}
+
+/// A password provider that asks `provider` at most once and then gives the
+/// same answer, so the one retry from a clean state does not prompt again.
+/// Its copy of the password is dropped, and zeroed, with the last handle.
+fn ask_password_once(
+    provider: &crate::password::PasswordProvider,
+) -> crate::password::PasswordProvider {
+    let provider = std::sync::Arc::clone(provider);
+    let answer: std::sync::Arc<std::sync::Mutex<Option<secrecy::SecretString>>> =
+        std::sync::Arc::default();
+    std::sync::Arc::new(move || {
+        let mut answer = answer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(password) = answer.as_ref() {
+            return Some(password.clone());
+        }
+        let password = provider()?;
+        *answer = Some(password.clone());
+        Some(password)
+    })
+}
+
 async fn retry_once_after_stale_auth<T, F, Fut>(
     initial_generation: Option<session::SessionGeneration>,
     mut attempt: F,
@@ -185,6 +235,8 @@ fn classify_auth_flow_error(err: &anyhow::Error) -> AuthFlowErrorClass {
         AuthFlowErrorClass::MisdirectedRequest
     } else if matches!(auth_err, AuthError::ApiError { code: 403, .. }) {
         AuthFlowErrorClass::PushForbidden
+    } else if auth_err.may_come_from_stale_session() {
+        AuthFlowErrorClass::StaleSessionState
     } else {
         AuthFlowErrorClass::Other
     }
@@ -301,6 +353,7 @@ pub(crate) async fn authenticate_with_modes(
         )
         .await;
     }
+    let password_provider = &ask_password_once(password_provider);
     retry_once_after_stale_auth(expected_generation, |generation| {
         let client_id = client_id.clone();
         let endpoints = &endpoints;
@@ -486,7 +539,7 @@ async fn authenticate_inner(
 
         tracing::debug!("Authenticating");
 
-        srp::authenticate_srp(
+        if let Err(error) = srp::authenticate_srp(
             &mut session,
             endpoints,
             apple_id,
@@ -494,7 +547,10 @@ async fn authenticate_inner(
             &client_id,
             domain,
         )
-        .await?;
+        .await
+        {
+            return Err(map_srp_error(&session, error).await?);
+        }
         // `password` (SecretString) dropped here, zeroing memory
 
         // Post-SRP cookies are fresh, so a 421 here is narrow (HTTP/2 pool
@@ -635,6 +691,7 @@ pub async fn send_2fa_push(
     domain: &str,
 ) -> Result<()> {
     let endpoints = Endpoints::for_domain(domain)?;
+    let password_provider = &ask_password_once(password_provider);
     retry_once_after_stale_auth(None, |generation| {
         send_2fa_push_inner(
             cookie_dir,
@@ -745,7 +802,7 @@ async fn send_2fa_push_inner(
                     "No password was available. Check the password-source error above.".into(),
                 )
             })?;
-        srp::authenticate_srp(
+        if let Err(error) = srp::authenticate_srp(
             &mut session,
             endpoints,
             apple_id,
@@ -753,7 +810,10 @@ async fn send_2fa_push_inner(
             &client_id,
             domain,
         )
-        .await?;
+        .await
+        {
+            return Err(map_srp_error(&session, error).await?);
+        }
         let account_data = match twofa::authenticate_with_token(&mut session, endpoints).await {
             Ok(d) => d,
             Err(e) if classify_auth_flow_error(&e) == AuthFlowErrorClass::MisdirectedRequest => {
@@ -1508,6 +1568,253 @@ mod tests {
                     |error| error.contains("HTTP 421") && error.contains("error code 1")
                 )),
             "{events:?}"
+        );
+    }
+
+    fn srp_init_body() -> String {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        serde_json::json!({
+            "salt": b64.encode(b"salt1234"),
+            "b": b64.encode([2u8]),
+            "c": "challenge-token",
+            "iteration": 1,
+            "protocol": "s2k"
+        })
+        .to_string()
+    }
+
+    /// Apple refuses a saved session (421 from `/validate` and
+    /// `/accountLogin`) and then the password sign-in that still carries it.
+    /// `complete_error` is what Apple says to the password sign-in while the
+    /// stale trust token is sent. Returns the provider's call count.
+    async fn sign_in_after_rejected_saved_session(
+        complete_error: &str,
+    ) -> (
+        Result<AuthResult>,
+        usize,
+        wiremock::MockServer,
+        tempfile::TempDir,
+    ) {
+        use wiremock::matchers::body_string_contains;
+        let server = wiremock::MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/validate"))
+            .respond_with(ResponseTemplate::new(421).set_body_string(r#"{"error":1}"#))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/accountLogin"))
+            .and(body_string_contains("stale-token"))
+            .respond_with(ResponseTemplate::new(421).set_body_string(r#"{"error":1}"#))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/accountLogin"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(make_response(2, false, true, true)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/init"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(srp_init_body()))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/complete"))
+            .and(body_string_contains("stale-trust"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(complete_error.to_owned()))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/complete"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let apple_id = "stale-session@example.com";
+        tokio::fs::write(
+            session_file_path(cookies.path(), apple_id, "com"),
+            r#"{"session_token":"stale-token","trust_token":"stale-trust"}"#,
+        )
+        .await
+        .expect("session file");
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let provider: crate::password::PasswordProvider = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(SecretString::from("correct-password"))
+        });
+        let result = endpoints::with_test_endpoint(
+            &server.uri(),
+            authenticate_with_modes(
+                cookies.path(),
+                apple_id,
+                &provider,
+                "com",
+                None,
+                Some(5),
+                None,
+                crate::personality::Mode::Off,
+                crate::InputMode::Interactive,
+                None,
+                AuthPersistence::Writable,
+            ),
+        )
+        .await;
+        (result, calls.load(Ordering::SeqCst), server, cookies)
+    }
+
+    async fn complete_requests(server: &wiremock::MockServer) -> Vec<String> {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|request| request.url.path() == "/appleauth/auth/signin/complete")
+            .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+            .collect()
+    }
+
+    /// #1262: a correct password failed with -20283 while kei still sent the
+    /// rejected session's cookies and trust token. kei discards the saved
+    /// session and signs in once more from a clean state, asking for the
+    /// password only once.
+    #[tokio::test]
+    async fn stale_saved_session_retries_password_sign_in_from_clean_state() {
+        if crate::test_helpers::skip_if_loopback_bind_blocked(
+            "stale_saved_session_retries_password_sign_in_from_clean_state",
+        ) {
+            return;
+        }
+        let (result, password_calls, server, _cookies) = sign_in_after_rejected_saved_session(
+            r#"{"serviceErrors":[{"code":"-20283","message":"Check the account information you entered and try again."}]}"#,
+        )
+        .await;
+
+        let result = result.expect("the clean retry signs in");
+        assert!(!result.requires_2fa);
+        assert_eq!(password_calls, 1, "the retry reuses the password");
+        let completes = complete_requests(&server).await;
+        assert_eq!(completes.len(), 2, "{completes:?}");
+        assert!(completes[0].contains("stale-trust"));
+        assert!(
+            !completes[1].contains("stale-trust"),
+            "the retry must not send the old trust token: {}",
+            completes[1]
+        );
+    }
+
+    /// A wrong password is not retried: the saved session and its trust
+    /// token stay, and Apple sees one password attempt.
+    #[tokio::test]
+    async fn wrong_password_after_rejected_saved_session_is_not_retried() {
+        if crate::test_helpers::skip_if_loopback_bind_blocked(
+            "wrong_password_after_rejected_saved_session_is_not_retried",
+        ) {
+            return;
+        }
+        let (result, password_calls, server, cookies) = sign_in_after_rejected_saved_session(
+            r#"{"serviceErrors":[{"code":"-20101","message":"Your Apple Account or password was incorrect."}]}"#,
+        )
+        .await;
+
+        let err = result.expect_err("wrong password");
+        assert!(
+            matches!(
+                err.downcast_ref::<AuthError>(),
+                Some(AuthError::TerminalAppleAuth { .. })
+            ),
+            "{err:#}"
+        );
+        assert_eq!(password_calls, 1);
+        assert_eq!(complete_requests(&server).await.len(), 1);
+        let session = tokio::fs::read_to_string(session_file_path(
+            cookies.path(),
+            "stale-session@example.com",
+            "com",
+        ))
+        .await
+        .expect("saved session is kept");
+        assert!(session.contains("stale-trust"), "{session}");
+    }
+
+    #[test]
+    fn stale_state_srp_errors_exclude_wrong_password_and_apple_outages() {
+        let stale = |error: AuthError| {
+            matches!(
+                classify_auth_flow_error_for(error),
+                AuthFlowErrorClass::StaleSessionState | AuthFlowErrorClass::PushForbidden
+            )
+        };
+        assert!(stale(AuthError::service_error(
+            "-20283",
+            "Check the account information"
+        )));
+        assert!(stale(AuthError::ServiceError {
+            code: "rscd_401".into(),
+            message: String::new(),
+        }));
+        assert!(stale(AuthError::ApiError {
+            code: 401,
+            message: String::new(),
+        }));
+        assert!(stale(AuthError::ApiError {
+            code: 403,
+            message: String::new(),
+        }));
+        assert!(!stale(AuthError::terminal_apple_auth(
+            "-20101",
+            "wrong password"
+        )));
+        assert!(!stale(AuthError::terminal_apple_auth("-20209", "locked")));
+        assert!(!stale(AuthError::FailedLogin("wrong password".into())));
+        for code in [400, 412, 429, 502] {
+            assert!(!stale(AuthError::ApiError {
+                code,
+                message: String::new(),
+            }));
+        }
+        assert!(!stale(AuthError::ServiceError {
+            code: "http_503".into(),
+            message: String::new(),
+        }));
+        assert!(!stale(AuthError::ServiceError {
+            code: "unknown".into(),
+            message: String::new(),
+        }));
+    }
+
+    #[test]
+    fn ask_password_once_reuses_the_first_answer() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let provider: crate::password::PasswordProvider = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(SecretString::from("pw"))
+        });
+        let once = ask_password_once(&provider);
+        assert_eq!(once().unwrap().expose_secret(), "pw");
+        assert_eq!(once().unwrap().expose_secret(), "pw");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let none_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&none_calls);
+        let empty: crate::password::PasswordProvider = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let once = ask_password_once(&empty);
+        assert!(once().is_none());
+        assert!(once().is_none());
+        assert_eq!(
+            none_calls.load(Ordering::SeqCst),
+            2,
+            "no answer is not remembered"
         );
     }
 
