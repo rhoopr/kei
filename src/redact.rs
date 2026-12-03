@@ -50,11 +50,116 @@ pub(crate) fn alias(id: &str) -> String {
     data_encoding::HEXLOWER.encode(digest.get(..4).unwrap_or_default())
 }
 
+/// A description of an Apple sign-in response body that leaves the body out:
+/// its size and any numeric Apple error codes it carries.
+///
+/// Sign-in responses can hold a `trustTokens` value, which lets a device skip
+/// two-factor sign-in, as well as session tokens and account details, so the
+/// text itself must never reach an error message or a log line (#1262).
+pub(crate) fn response_body(body: &str) -> String {
+    if body.trim().is_empty() {
+        return "Apple's response was empty.".to_owned();
+    }
+    let len = body.len();
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return format!("Apple's response ({len} bytes, not JSON) is not shown.");
+    };
+    let codes = apple_error_codes(&json);
+    if codes.is_empty() {
+        return format!("Apple's response ({len} bytes) is not shown.");
+    }
+    let label = if codes.len() == 1 {
+        "error code"
+    } else {
+        "error codes"
+    };
+    format!(
+        "Apple's response ({len} bytes, {label} {}) is not shown.",
+        codes.join(", ")
+    )
+}
+
+/// Numeric error codes from an Apple sign-in response: each
+/// `serviceErrors[].code` and a top-level `error`. Only values that are a
+/// number, or a string of an optional minus sign and up to 8 digits, are
+/// kept, so no free text is copied.
+fn apple_error_codes(json: &serde_json::Value) -> Vec<String> {
+    fn numeric(value: &serde_json::Value) -> Option<String> {
+        match value {
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            serde_json::Value::String(s) => {
+                let digits = s.strip_prefix('-').unwrap_or(s);
+                (!digits.is_empty()
+                    && digits.len() <= 8
+                    && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| s.clone())
+            }
+            _ => None,
+        }
+    }
+    let mut codes: Vec<String> = json
+        .get("serviceErrors")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|err| err.get("code").and_then(numeric))
+        .collect();
+    if let Some(code) = json.get("error").and_then(numeric) {
+        codes.push(code);
+    }
+    codes.dedup();
+    codes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const CANARY: &str = "CANARY-7f3a";
+
+    #[test]
+    fn response_body_leaves_out_tokens_and_free_text() {
+        let body = format!(
+            r#"{{"success":false,"trustTokens":["{CANARY}"],"requestInfo":[{{"region":"{CANARY}"}}],"error":"Missing cookie {CANARY}","serviceErrors":[{{"code":"-20283","message":"{CANARY}"}},{{"code":"{CANARY}"}}]}}"#
+        );
+        let shown = response_body(&body);
+        assert!(!shown.contains(CANARY), "{shown}");
+        assert_eq!(
+            shown,
+            format!(
+                "Apple's response ({} bytes, error code -20283) is not shown.",
+                body.len()
+            )
+        );
+    }
+
+    #[test]
+    fn response_body_names_numeric_codes_and_size_only() {
+        let body = format!(r#"{{"success":false,"trustTokens":["{CANARY}"],"error":1}}"#);
+        assert_eq!(
+            response_body(&body),
+            format!(
+                "Apple's response ({} bytes, error code 1) is not shown.",
+                body.len()
+            )
+        );
+        let body = format!(r#"{{"dsInfo":{{"dsid":"{CANARY}"}}}}"#);
+        assert_eq!(
+            response_body(&body),
+            format!("Apple's response ({} bytes) is not shown.", body.len())
+        );
+        let body = format!("<html>{CANARY}</html>");
+        assert_eq!(
+            response_body(&body),
+            format!(
+                "Apple's response ({} bytes, not JSON) is not shown.",
+                body.len()
+            )
+        );
+        assert_eq!(response_body("  "), "Apple's response was empty.");
+        let body = r#"{"serviceErrors":[{"code":"-20101"},{"code":-20209}]}"#;
+        assert!(response_body(body).contains("error codes -20101, -20209"));
+    }
 
     #[test]
     fn endpoint_keeps_the_path_and_drops_query_fragment_and_user_info() {

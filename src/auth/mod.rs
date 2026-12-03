@@ -1445,6 +1445,72 @@ mod tests {
         );
     }
 
+    /// The path from #1262: a saved session rejected with 421 by `/validate`
+    /// and `/accountLogin`, then a password sign-in. Apple's 421 bodies carry
+    /// a trust token; neither the WARN lines nor the final error may repeat
+    /// it.
+    #[tokio::test]
+    async fn rejected_session_421_bodies_stay_out_of_logs_and_errors() {
+        const CANARY: &str = "CANARY-TRUST-1262";
+        let server = crate::start_wiremock_or_skip!();
+        let body = format!(
+            r#"{{"success":false,"trustTokens":["{CANARY}"],"requestInfo":[{{"region":"{CANARY}"}}],"error":1}}"#
+        );
+        for endpoint in ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"] {
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(421).set_body_string(body.clone()))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/init"))
+            .respond_with(ResponseTemplate::new(400).set_body_string(body.clone()))
+            .mount(&server)
+            .await;
+        let endpoints = Endpoints::for_test_base(&server.uri());
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let apple_id = "rejected-421@example.com";
+        tokio::fs::write(
+            session_file_path(cookies.path(), apple_id, "com"),
+            r#"{"session_token":"stale-token"}"#,
+        )
+        .await
+        .expect("session file");
+        let session = Session::new(cookies.path(), apple_id, &server.uri(), Some(5))
+            .await
+            .expect("session");
+        let provider: crate::password::PasswordProvider =
+            Arc::new(|| Some(SecretString::from("correct-password")));
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
+
+        let err = authenticate_inner(
+            session,
+            &endpoints,
+            apple_id,
+            &provider,
+            "com",
+            None,
+            None,
+            crate::personality::Mode::Off,
+            crate::InputMode::Interactive,
+        )
+        .await
+        .expect_err("SRP init is rejected");
+
+        let shown = format!("{err:#} | {err:?}");
+        assert!(!shown.contains(CANARY), "{shown}");
+        let events = capture.events();
+        assert!(!format!("{events:?}").contains(CANARY), "{events:?}");
+        assert!(
+            capture.contains_event(|event| event.level == tracing::Level::WARN
+                && event.field("error").is_some_and(
+                    |error| error.contains("HTTP 421") && error.contains("error code 1")
+                )),
+            "{events:?}"
+        );
+    }
+
     async fn mount_persisted_two_factor_push_forbidden(server: &wiremock::MockServer) {
         Mock::given(method("POST"))
             .and(path("/setup/ws/1/validate"))

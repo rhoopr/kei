@@ -55,7 +55,10 @@ pub(crate) fn rscd_service_error(rscd: u16, body: &str) -> AuthError {
     tracing::debug!(rscd, "Apple rejected session via rscd header");
     AuthError::ServiceError {
         code: format!("rscd_{rscd}"),
-        message: format!("Apple rejected the session (response code {rscd}): {body}"),
+        message: format!(
+            "Apple rejected the session (response code {rscd}). {}",
+            crate::redact::response_body(body)
+        ),
     }
 }
 
@@ -140,7 +143,8 @@ fn classify_auth_http_error(
             code: format!("http_{status}"),
             message: format!(
                 "Misdirected Request during {context} (HTTP 421): \
-                 connection routed to wrong server. {text}"
+                 connection routed to wrong server. {}",
+                crate::redact::response_body(text)
             ),
         },
         450 => AuthError::ServiceError {
@@ -149,7 +153,10 @@ fn classify_auth_http_error(
         },
         s if s >= 500 => AuthError::ServiceError {
             code: format!("http_{s}"),
-            message: format!("Apple server error during {context} (HTTP {s}): {text}"),
+            message: format!(
+                "Apple server error during {context} (HTTP {s}). {}",
+                crate::redact::response_body(text)
+            ),
         },
         _ => fallback(),
     }
@@ -269,7 +276,10 @@ async fn trigger_push_notification_inner(
     }
     Err(AuthError::ApiError {
         code: status.as_u16(),
-        message: format!("2FA push notification rejected (HTTP {status}): {text}"),
+        message: format!(
+            "2FA push notification rejected (HTTP {status}). {}",
+            crate::redact::response_body(&text)
+        ),
     }
     .into())
 }
@@ -358,7 +368,7 @@ async fn submit_2fa_code_inner(
         }
         return Err(AuthError::ApiError {
             code: status.as_u16(),
-            message: text,
+            message: crate::redact::response_body(&text),
         }
         .into());
     }
@@ -445,7 +455,7 @@ pub async fn validate_token(
         return Err(
             classify_auth_http_error(status.as_u16(), &text, "validation", || {
                 tracing::debug!("Invalid authentication token");
-                AuthError::InvalidToken(text.clone())
+                AuthError::InvalidToken(crate::redact::response_body(&text))
             })
             .into(),
         );
@@ -457,8 +467,8 @@ pub async fn validate_token(
     let text = read_response_body(response, "validate_token body").await;
     let data: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
         format!(
-            "Apple session validation returned an unexpected response: {:?}",
-            crate::truncate_str(&text, 200)
+            "Apple session validation returned an unexpected response. {}",
+            crate::redact::response_body(&text)
         )
     })?;
     data.check_errors()?;
@@ -492,7 +502,10 @@ pub async fn authenticate_with_token(
         let text = read_response_body(response, "accountLogin error").await;
         return Err(
             classify_auth_http_error(status.as_u16(), &text, "login", || {
-                AuthError::FailedLogin(format!("Invalid authentication token: {text}"))
+                AuthError::FailedLogin(format!(
+                    "Invalid authentication token. {}",
+                    crate::redact::response_body(&text)
+                ))
             })
             .into(),
         );
@@ -503,8 +516,8 @@ pub async fn authenticate_with_token(
     let text = read_response_body(response, "accountLogin body").await;
     let body: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
         format!(
-            "Apple account login returned an unexpected response: {:?}",
-            crate::truncate_str(&text, 200)
+            "Apple account login returned an unexpected response. {}",
+            crate::redact::response_body(&text)
         )
     })?;
 
@@ -1097,5 +1110,113 @@ mod tests {
             matches!(auth_err, AuthError::ApiError { code: 503, .. }),
             "expected ApiError(503) after retry exhaustion, got: {auth_err:?}"
         );
+    }
+
+    /// Apple's sign-in responses can carry a trust token, so errors from
+    /// `/validate` and `/accountLogin` name the status and Apple's error code,
+    /// never the body (#1262).
+    #[tokio::test]
+    async fn validate_and_account_login_errors_leave_the_body_out() {
+        const CANARY: &str = "CANARY-TRUST-1262";
+        let body = format!(
+            r#"{{"success":false,"trustTokens":["{CANARY}"],"error":"Missing cookie {CANARY}"}}"#
+        );
+        for status in [200, 401, 421, 450, 500] {
+            let server = crate::start_wiremock_or_skip!();
+            let mut template = ResponseTemplate::new(status).set_body_string(body.clone());
+            if status == 200 {
+                // Success status with an auth failure in the rscd header.
+                template = template.insert_header("X-Apple-I-Rscd", "401");
+            }
+            Mock::given(method("POST"))
+                .respond_with(template)
+                .mount(&server)
+                .await;
+            let (_dir, mut session) = session_for(&server).await;
+            let endpoints = Endpoints::for_test_base(&server.uri());
+            let errors = [
+                validate_token(&mut session, &endpoints).await.unwrap_err(),
+                authenticate_with_token(&mut session, &endpoints)
+                    .await
+                    .unwrap_err(),
+            ];
+            for err in errors {
+                let shown = format!("{err:#} | {err:?}");
+                assert!(!shown.contains(CANARY), "HTTP {status}: {shown}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unparsable_sign_in_success_body_is_not_repeated() {
+        const CANARY: &str = "CANARY-DSID-1262";
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(format!(r#"{{"dsInfo":{{"dsid":"{CANARY}""#)),
+            )
+            .mount(&server)
+            .await;
+        let (_dir, mut session) = session_for(&server).await;
+        let endpoints = Endpoints::for_test_base(&server.uri());
+        let errors = [
+            validate_token(&mut session, &endpoints).await.unwrap_err(),
+            authenticate_with_token(&mut session, &endpoints)
+                .await
+                .unwrap_err(),
+        ];
+        for err in errors {
+            let shown = format!("{err:#} | {err:?}");
+            assert!(!shown.contains(CANARY), "{shown}");
+            assert!(shown.contains("not JSON"), "{shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn two_factor_errors_leave_the_body_out() {
+        const CANARY: &str = "CANARY-TRUST-1262";
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("PUT"))
+            .and(path("/appleauth/auth/verify/trusteddevice/securitycode"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_string(format!(r#"{{"trustTokens":["{CANARY}"]}}"#)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/verify/trusteddevice/securitycode"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_string(format!(r#"{{"trustTokens":["{CANARY}"]}}"#)),
+            )
+            .mount(&server)
+            .await;
+        let (_dir, mut session) = session_for(&server).await;
+        let endpoints = Endpoints::for_test_base(&server.uri());
+        let push = trigger_push_notification_inner(
+            &mut session,
+            &endpoints,
+            "client-id",
+            "com",
+            &TEST_RETRY,
+        )
+        .await
+        .unwrap_err();
+        let shown = format!("{push:#} | {push:?}");
+        assert!(!shown.contains(CANARY), "{shown}");
+        let submit = submit_2fa_code_inner(
+            &mut session,
+            &endpoints,
+            "client-id",
+            "com",
+            "123456",
+            &TEST_RETRY,
+        )
+        .await
+        .unwrap_err();
+        let shown = format!("{submit:#} | {submit:?}");
+        assert!(!shown.contains(CANARY), "{shown}");
     }
 }

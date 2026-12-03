@@ -419,15 +419,13 @@ pub async fn authenticate_srp(
         .into());
     }
     if !response.is_success() && response.status != 409 {
-        let text = response.text();
-        let message = if text.contains('<') {
-            format!("HTTP {} from Apple auth service", response.status)
-        } else {
-            text
-        };
         return Err(AuthError::ApiError {
             code: response.status,
-            message,
+            message: format!(
+                "HTTP {} from Apple auth service. {}",
+                response.status,
+                crate::redact::response_body(&response.text())
+            ),
         }
         .into());
     }
@@ -435,9 +433,9 @@ pub async fn authenticate_srp(
     let body: super::responses::SrpInitResponse = response.json().with_context(|| {
         let text = response.text();
         format!(
-            "Apple login returned an unexpected response during SRP setup (HTTP {}): {:?}",
+            "Apple login returned an unexpected response during SRP setup (HTTP {}). {}",
             response.status,
-            crate::truncate_str(&text, 200)
+            crate::redact::response_body(&text)
         )
     })?;
 
@@ -589,22 +587,20 @@ pub async fn authenticate_srp(
         if !repair_response.is_success() {
             return Err(AuthError::ApiError {
                 code: 412,
-                message: format!("Apple account repair failed: {}", repair_response.text()),
+                message: format!(
+                    "Apple account repair failed. {}",
+                    crate::redact::response_body(&repair_response.text())
+                ),
             }
             .into());
         }
     } else if response.is_server_error() {
         let status = response.status;
-        let body = response.text();
-        let detail = if body.contains('<') {
-            String::new()
-        } else {
-            format!(": {body}")
-        };
+        let detail = format!(" {}", crate::redact::response_body(&response.text()));
         return Err(AuthError::ApiError {
             code: status,
             message: format!(
-                "Apple returned HTTP {status}{detail}. This is usually a temporary Apple server issue; try again in a few minutes."
+                "Apple returned HTTP {status}. This is usually a temporary Apple server issue; try again in a few minutes.{detail}"
             ),
         }
         .into());
@@ -612,31 +608,21 @@ pub async fn authenticate_srp(
         // 400 from SRP complete means Apple rejected the payload shape, not
         // the password. Treat as a kei bug or protocol change; never blame
         // credentials.
-        let body = response.text();
-        let detail = if body.contains('<') {
-            String::new()
-        } else {
-            format!(": {body}")
-        };
+        let detail = format!(" {}", crate::redact::response_body(&response.text()));
         return Err(AuthError::ApiError {
             code: 400,
             message: format!(
-                "Apple rejected the SRP payload as malformed (HTTP 400){detail}. \
-                 This usually indicates a kei bug or an Apple auth protocol change."
+                "Apple rejected the SRP payload as malformed (HTTP 400). \
+                 This usually indicates a kei bug or an Apple auth protocol change.{detail}"
             ),
         }
         .into());
     } else if response.status == 401 {
         // 401 at /signin/complete is the only status that reliably means the
         // password is wrong: Apple's SRP M1 verification rejected the proof.
-        let body = response.text();
-        let detail = if body.contains('<') {
-            String::new()
-        } else {
-            format!(": {body}")
-        };
+        let detail = format!(" {}", crate::redact::response_body(&response.text()));
         return Err(AuthError::FailedLogin(format!(
-            "Apple rejected the iCloud username or password{detail}"
+            "Apple rejected the iCloud username or password.{detail}"
         ))
         .into());
     } else if response.status == 429 {
@@ -652,15 +638,10 @@ pub async fn authenticate_srp(
         // limits and rotated routing cookies, so surface the raw status
         // rather than attributing it to bad credentials.
         let status = response.status;
-        let body = response.text();
-        let detail = if body.contains('<') {
-            String::new()
-        } else {
-            format!(": {body}")
-        };
+        let detail = format!(" {}", crate::redact::response_body(&response.text()));
         return Err(AuthError::ApiError {
             code: status,
-            message: format!("SRP complete rejected by Apple (HTTP {status}){detail}"),
+            message: format!("SRP complete rejected by Apple (HTTP {status}).{detail}"),
         }
         .into());
     }
@@ -1361,6 +1342,69 @@ mod tests {
             matches!(auth_err, AuthError::ApiError { code: 429, .. }),
             "429 on complete must be ApiError(429), got: {auth_err:?}"
         );
+    }
+
+    /// Apple's response bodies can carry a trust token, so no SRP error may
+    /// repeat them (#1262). The `serviceErrors` message is Apple's text for
+    /// the user and is still shown.
+    #[tokio::test(start_paused = true)]
+    async fn srp_errors_leave_apple_response_bodies_out() {
+        const CANARY: &str = "CANARY-TRUST-1262";
+        let body = || {
+            format!(r#"{{"trustTokens":["{CANARY}"],"serviceErrors":[{{"code":"-20283","message":"Check the account information you entered and try again."}}],"requestInfo":[{{"region":"{CANARY}"}}]}}"#)
+                .into_bytes()
+        };
+        let mut rscd = HeaderMap::new();
+        rscd.insert("X-Apple-I-Rscd", "401".parse().unwrap());
+        let cases: Vec<(&str, Vec<SrpResponse>)> = vec![
+            ("init 400", vec![response(400, body())]),
+            ("init unparsable", vec![response(200, body())]),
+            (
+                "init rscd",
+                vec![response_with_headers(200, body(), rscd.clone())],
+            ),
+            (
+                "complete 400",
+                vec![valid_init_response(), response(400, body())],
+            ),
+            (
+                "complete 401",
+                vec![valid_init_response(), response(401, body())],
+            ),
+            (
+                "complete 403",
+                vec![valid_init_response(), response(403, body())],
+            ),
+            (
+                "complete rscd",
+                vec![
+                    valid_init_response(),
+                    response_with_headers(200, body(), rscd),
+                ],
+            ),
+            (
+                "complete 502",
+                vec![
+                    valid_init_response(),
+                    response(502, body()),
+                    response(502, body()),
+                    response(502, body()),
+                ],
+            ),
+            (
+                "repair 404",
+                vec![
+                    valid_init_response(),
+                    response(412, b"{}".to_vec()),
+                    response(404, body()),
+                ],
+            ),
+        ];
+        for (case, responses) in cases {
+            let err = run_srp(responses).await.unwrap_err();
+            let shown = format!("{err:#} | {err:?}");
+            assert!(!shown.contains(CANARY), "{case}: {shown}");
+        }
     }
 
     /// 400 at /signin/complete signals a malformed payload — kei bug or

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- When Apple refused a saved session with HTTP 421, kei logged Apple's whole response at WARN, including the `trustTokens` value that lets a device skip two-factor sign-in. `kei login` logged it again. Sign-in errors now give the HTTP status, Apple's numeric error code and the response size, never the response itself. This covers every sign-in, two-factor and session-check error, and the message for a response kei could not read. Apple's error messages for you, such as "Check the account information you entered and try again", are still shown. If you collected logs from an earlier release, delete the lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+
 ## [0.30.0-rc.1] - 2026-12-03
 
 The first v0.30 release candidate. It reads the same `config_version = 2` config and schema 7 state file as beta.5, so a beta.5 backup opens unchanged. For a backup from an earlier beta, or from v0.26 and before, read the [v0.30 upgrade checklist](docs/upgrade.md) first.
