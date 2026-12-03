@@ -49,7 +49,8 @@ pub(crate) fn approximate_size(bytes: u64) -> String {
     let mut value = bytes as f64 / 1000.0;
     let mut unit = UNITS[0];
     for next in &UNITS[1..] {
-        if value < 1000.0 {
+        // 999.95 and above would print as `1000.0`.
+        if value < 999.95 {
             break;
         }
         value /= 1000.0;
@@ -128,6 +129,9 @@ mod planned_download_tests {
         assert_eq!(super::approximate_size(0), "0 bytes");
         assert_eq!(super::approximate_size(999), "999 bytes");
         assert_eq!(super::approximate_size(1_500), "1.5 KB");
+        assert_eq!(super::approximate_size(999_949), "999.9 KB");
+        assert_eq!(super::approximate_size(999_960), "1.0 MB");
+        assert_eq!(super::approximate_size(999_960_000_000), "1.0 TB");
         assert_eq!(super::approximate_size(61_800_000_000), "61.8 GB");
         assert_eq!(super::approximate_size(5_000_000_000_000_000), "5000.0 TB");
     }

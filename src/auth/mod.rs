@@ -142,11 +142,7 @@ async fn map_push_error(session: &Session, error: anyhow::Error) -> Result<anyho
 /// trust token, not the password (#1262). Discard the saved session so the
 /// caller signs in once more from a clean state.
 async fn map_srp_error(session: &Session, error: anyhow::Error) -> Result<anyhow::Error> {
-    // A 403 classifies as `PushForbidden`; at sign-in it is the same refusal.
-    let stale = matches!(
-        classify_auth_flow_error(&error),
-        AuthFlowErrorClass::StaleSessionState | AuthFlowErrorClass::PushForbidden
-    );
+    let stale = classify_auth_flow_error(&error) == AuthFlowErrorClass::StaleSessionState;
     if stale && session.loaded_persisted_auth() && session.can_discard_persisted_auth() {
         tracing::debug!(error = %error, "Password sign-in failed after a saved session was loaded");
         let removed_files = session
@@ -1786,10 +1782,7 @@ mod tests {
     #[test]
     fn stale_state_srp_errors_exclude_wrong_password_and_apple_outages() {
         let stale = |error: AuthError| {
-            matches!(
-                classify_auth_flow_error_for(error),
-                AuthFlowErrorClass::StaleSessionState | AuthFlowErrorClass::PushForbidden
-            )
+            classify_auth_flow_error_for(error) == AuthFlowErrorClass::StaleSessionState
         };
         assert!(stale(AuthError::service_error(
             "-20283",
@@ -1803,17 +1796,14 @@ mod tests {
             code: 401,
             message: String::new(),
         }));
-        assert!(stale(AuthError::ApiError {
-            code: 403,
-            message: String::new(),
-        }));
         assert!(!stale(AuthError::terminal_apple_auth(
             "-20101",
             "wrong password"
         )));
         assert!(!stale(AuthError::terminal_apple_auth("-20209", "locked")));
         assert!(!stale(AuthError::FailedLogin("wrong password".into())));
-        for code in [400, 412, 429, 502] {
+        // Apple has used 403 at signin/complete for rate limits.
+        for code in [400, 403, 412, 429, 502] {
             assert!(!stale(AuthError::ApiError {
                 code,
                 message: String::new(),
@@ -1827,6 +1817,28 @@ mod tests {
             code: "unknown".into(),
             message: String::new(),
         }));
+    }
+
+    /// A dry run signs in with a read-only session, which must never delete
+    /// the saved session, even when Apple's answer points at it.
+    #[tokio::test]
+    async fn read_only_session_keeps_saved_files_on_stale_sign_in_error() {
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let apple_id = "read-only@example.com";
+        let file = session_file_path(cookies.path(), apple_id, "com");
+        tokio::fs::write(&file, r#"{"session_token":"t","trust_token":"trust"}"#)
+            .await
+            .expect("session file");
+        let session = Session::new_read_only(cookies.path(), apple_id, "https://example.com", None)
+            .await
+            .expect("session");
+        assert!(session.loaded_persisted_auth());
+        assert!(!session.can_discard_persisted_auth());
+
+        let error = anyhow::Error::new(AuthError::service_error("-20283", "Check"));
+        let mapped = map_srp_error(&session, error).await.expect("no discard");
+        assert!(mapped.downcast_ref::<RetryWithCleanAuth>().is_none());
+        assert!(file.exists());
     }
 
     #[test]

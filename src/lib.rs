@@ -252,9 +252,17 @@ impl LogProgress {
     fn wait(&self, limit: std::time::Duration) {
         use std::sync::atomic::Ordering;
         let deadline = std::time::Instant::now() + limit;
-        while self.written.load(Ordering::Acquire) < self.queued.load(Ordering::Acquire)
-            && std::time::Instant::now() < deadline
-        {
+        loop {
+            let queued = self.queued.load(Ordering::Acquire);
+            if self.written.load(Ordering::Acquire) >= queued {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                // The lossy queue dropped lines that will never be written.
+                // Count them as written so later prompts do not wait for them.
+                self.written.fetch_max(queued, Ordering::AcqRel);
+                return;
+            }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
@@ -1652,6 +1660,14 @@ mod tests {
         // A wait with nothing queued returns at once.
         let start = Instant::now();
         LogProgress::default().wait(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        // Bytes the lossy queue dropped hold up one wait, not every later one.
+        let dropped = LogProgress::default();
+        dropped.queued.store(100, Ordering::Release);
+        dropped.wait(Duration::from_millis(20));
+        let start = Instant::now();
+        dropped.wait(Duration::from_secs(5));
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 

@@ -419,6 +419,14 @@ pub async fn authenticate_srp(
         .into());
     }
     if !response.is_success() && response.status != 409 {
+        // Apple's message for the user, such as a locked account. Rate limits
+        // and server errors keep their status so they stay transient.
+        if response.status != 429
+            && !response.is_server_error()
+            && let Some(err) = apple_auth_error_from_body(&response)
+        {
+            return Err(err.into());
+        }
         return Err(AuthError::ApiError {
             code: response.status,
             message: format!(
@@ -961,6 +969,23 @@ mod tests {
     /// 401 at /signin/init is not a bad-password signal — Apple hasn't yet
     /// verified the M1 proof. Expect a typed `ApiError` so the caller doesn't
     /// tell the user their password is wrong for a transient auth-CDN issue.
+    #[tokio::test]
+    async fn srp_init_client_error_keeps_apples_message() {
+        let body = br#"{"serviceErrors":[{"code":"-20209","message":"This Apple Account has been locked for security reasons."}]}"#;
+        let err = run_srp(vec![response(403, body.to_vec())])
+            .await
+            .unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            matches!(
+                err.downcast_ref::<AuthError>(),
+                Some(AuthError::TerminalAppleAuth { .. })
+            ),
+            "{shown}"
+        );
+        assert!(shown.contains("locked"), "{shown}");
+    }
+
     #[tokio::test]
     async fn srp_init_401_returns_api_error_not_failed_login() {
         let err = run_srp(vec![response(401, vec![])]).await.unwrap_err();
