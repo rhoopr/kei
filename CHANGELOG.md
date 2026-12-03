@@ -11,13 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `kei sync --dry-run` logs the total size of what the sync would download (`would_download_bytes`, and `size` such as `61.8 GB`), with separate counts of originals, edits, RAW/JPEG alternatives, Live Photo videos and other files. Before, it gave only the number of files. The upgrade guide now says that the first sync after upgrading from a release that did not save edits downloads one more file for each edited photo, possibly tens of GB, and suggests a dry run first ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- `kei sync --dry-run` now shows how much the sync would download, such as `61.8 GB`, and how many of the files are originals, edits, RAW/JPEG pairs and Live Photo videos. Run it before the first sync after an upgrade: if your old config never saved edits, that sync downloads one more file per edited photo ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 
 ### Fixed
 
-- When Apple refused a saved session with HTTP 421, kei logged Apple's whole response at WARN, including the `trustTokens` value that lets a device skip two-factor sign-in. `kei login` logged it again. Sign-in errors now give the HTTP status, Apple's numeric error code and the response size, never the response itself. This covers every sign-in, two-factor and session-check error, and the message for a response kei could not read. Apple's error messages for you, such as "Check the account information you entered and try again", are still shown. If you collected logs from an earlier release, delete the lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).
-- A correct password could fail with `-20283` ("Check the account information you entered and try again") after Apple refused an old saved session: the password sign-in still sent that session's cookies, session headers and trust token. Moving the session files out of the config folder was the only fix. Now, when a password sign-in fails after kei loaded a saved session, and Apple's answer points at the session rather than the password, kei deletes the saved session files and signs in once more from a clean state. `kei login` asks for the password once, not twice. Apple may then ask for a two-factor code, as it does after any fresh sign-in. A wrong password (`-20101`), a locked account (`-20209`), rate limits and Apple server errors are not retried ([#1262](https://github.com/rhoopr/kei/issues/1262)).
-- The `iCloud Password:` and 2FA code prompts could appear in the middle of a log line, because log lines are written by a background thread. A prompt now waits up to a quarter of a second for earlier log lines to be written first ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- When Apple refused a saved session, kei logged Apple's full response at WARN, including a token that lets a device skip two-factor sign-in. Errors now give only the status and Apple's error code; delete any old log lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- After Apple refused an old saved session, `kei login` could reject a correct password with `-20283`. kei now clears the old session and signs in once more, which may ask for a two-factor code ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- The password and two-factor prompts no longer appear in the middle of a log line ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 
 ## [0.30.0-rc.1] - 2026-12-03
 
