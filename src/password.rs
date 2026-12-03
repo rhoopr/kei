@@ -346,6 +346,7 @@ fn run_password_command_with_timeout(
 /// Returns `None` if stdin is not a terminal or the prompt fails.
 pub fn prompt_password() -> Option<SecretString> {
     tokio::task::block_in_place(|| {
+        crate::wait_for_log_output();
         rpassword::prompt_password("iCloud Password: ")
             .ok()
             .map(SecretString::from)

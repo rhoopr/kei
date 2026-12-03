@@ -143,6 +143,29 @@ fn read_lock_generation(file: &std::fs::File) -> Result<u64> {
     }
 }
 
+/// The generation the account's session lock file records now, read without
+/// taking the lock: 0 when there is no lock file yet. It changes whenever the
+/// saved session is discarded.
+pub(crate) async fn saved_session_generation(
+    cookie_dir: &Path,
+    username: &str,
+    realm: &str,
+) -> Result<SessionGeneration> {
+    let lock_path = cookie_dir.join(format!(
+        "{}.lock",
+        crate::account::namespace(username, realm)
+    ));
+    tokio::task::spawn_blocking(move || match std::fs::File::open(&lock_path) {
+        Ok(file) => read_lock_generation(&file).map(SessionGeneration),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SessionGeneration(0)),
+        Err(e) => Err(anyhow::Error::new(e).context(format!(
+            "Could not read session lock file {}",
+            lock_path.display()
+        ))),
+    })
+    .await?
+}
+
 fn write_lock_generation(file: &std::fs::File, generation: u64) -> Result<()> {
     use std::io::{Seek, SeekFrom, Write};
 
@@ -904,6 +927,12 @@ impl Session {
         self.state_guard
             .as_ref()
             .map_or(Ok(()), |guard| guard.reacquire())
+    }
+
+    /// Whether this session holds the account lock, so its saved files can be
+    /// discarded. A read-only preview session cannot.
+    pub(crate) fn can_discard_persisted_auth(&self) -> bool {
+        self.state_guard.is_some()
     }
 
     pub(crate) fn loaded_persisted_auth(&self) -> bool {

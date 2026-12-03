@@ -361,8 +361,18 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
         }
     } else {
         log_report(&report, &scope.unwrap_or_default());
+        let totals = crate::sync_stats::PlannedDownloads::of(
+            owed.iter().map(|file| (file.rendition.as_str(), file.size)),
+        );
         tracing::info!(
             would_download = owed.len(),
+            would_download_bytes = totals.bytes,
+            size = %crate::sync_stats::approximate_size(totals.bytes),
+            originals = totals.originals,
+            edits = totals.edits,
+            raw_jpeg_alternatives = totals.alternatives,
+            live_photo_videos = totals.live_videos,
+            other = totals.other,
             "Dry run: no files or state were changed"
         );
     }

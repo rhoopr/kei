@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- `kei sync --dry-run` now shows how much the sync would download, such as `61.8 GB`, and how many of the files are originals, edits, RAW/JPEG pairs and Live Photo videos. Run it before the first sync after an upgrade: if your old config never saved edits, that sync downloads one more file per edited photo ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+
+### Fixed
+
+- When Apple refused a saved session, kei logged Apple's full response at WARN, including a token that lets a device skip two-factor sign-in. Errors now give only the status and Apple's error code; delete any old log lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- After Apple refused an old saved session, `kei login` could reject a correct password with `-20283`. kei now clears the old session and signs in once more, which may ask for a two-factor code ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- The password and two-factor prompts no longer appear in the middle of a log line ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+
 ## [0.30.0-rc.1] - 2026-12-03
 
 The first v0.30 release candidate. Config and state files from beta.5 work unchanged. Coming from an earlier beta or v0.26? Read the [v0.30 upgrade checklist](docs/upgrade.md) first.
