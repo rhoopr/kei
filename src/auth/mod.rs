@@ -1631,7 +1631,11 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(path("/appleauth/auth/signin/complete"))
-            .respond_with(ResponseTemplate::new(200))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("X-Apple-Session-Token", "fresh-token")
+                    .insert_header("X-Apple-TwoSV-Trust-Token", "fresh-trust"),
+            )
             .mount(&server)
             .await;
 
@@ -1649,12 +1653,21 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             Some(SecretString::from("correct-password"))
         });
-        let result = endpoints::with_test_endpoint(
+        let result = sign_in(&server, cookies.path(), &provider).await;
+        (result, calls.load(Ordering::SeqCst), server, cookies)
+    }
+
+    async fn sign_in(
+        server: &wiremock::MockServer,
+        cookies: &Path,
+        provider: &crate::password::PasswordProvider,
+    ) -> Result<AuthResult> {
+        endpoints::with_test_endpoint(
             &server.uri(),
             authenticate_with_modes(
-                cookies.path(),
-                apple_id,
-                &provider,
+                cookies,
+                "stale-session@example.com",
+                provider,
                 "com",
                 None,
                 Some(5),
@@ -1665,8 +1678,7 @@ mod tests {
                 AuthPersistence::Writable,
             ),
         )
-        .await;
-        (result, calls.load(Ordering::SeqCst), server, cookies)
+        .await
     }
 
     async fn complete_requests(server: &wiremock::MockServer) -> Vec<String> {
@@ -1691,13 +1703,14 @@ mod tests {
         ) {
             return;
         }
-        let (result, password_calls, server, _cookies) = sign_in_after_rejected_saved_session(
+        let (result, password_calls, server, cookies) = sign_in_after_rejected_saved_session(
             r#"{"serviceErrors":[{"code":"-20283","message":"Check the account information you entered and try again."}]}"#,
         )
         .await;
 
         let result = result.expect("the clean retry signs in");
         assert!(!result.requires_2fa);
+        drop(result);
         assert_eq!(password_calls, 1, "the retry reuses the password");
         let completes = complete_requests(&server).await;
         assert_eq!(completes.len(), 2, "{completes:?}");
@@ -1707,6 +1720,33 @@ mod tests {
             "the retry must not send the old trust token: {}",
             completes[1]
         );
+
+        // The saved session now holds only the new sign-in.
+        let saved = tokio::fs::read_to_string(session_file_path(
+            cookies.path(),
+            "stale-session@example.com",
+            "com",
+        ))
+        .await
+        .expect("new saved session");
+        assert!(
+            saved.contains("fresh-token") && saved.contains("fresh-trust"),
+            "{saved}"
+        );
+        assert!(!saved.contains("stale-"), "{saved}");
+
+        // Signing in again uses the saved session: no password, no sign-in.
+        let asked = Arc::new(AtomicBool::new(false));
+        let asked_by = Arc::clone(&asked);
+        let provider: crate::password::PasswordProvider = Arc::new(move || {
+            asked_by.store(true, Ordering::SeqCst);
+            None
+        });
+        sign_in(&server, cookies.path(), &provider)
+            .await
+            .expect("the saved session is reused");
+        assert!(!asked.load(Ordering::SeqCst));
+        assert_eq!(complete_requests(&server).await.len(), 2);
     }
 
     /// A wrong password is not retried: the saved session and its trust
