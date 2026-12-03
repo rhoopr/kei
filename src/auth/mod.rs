@@ -33,7 +33,7 @@ use self::error::AuthError;
 pub use self::responses::AccountLoginResponse;
 use self::session::Session;
 pub use self::session::SharedSession;
-pub(crate) use self::session::strip_session_routing_state;
+pub(crate) use self::session::{saved_session_generation, strip_session_routing_state};
 
 /// Path to the session data file for a given user, without needing a `Session`.
 pub fn session_file_path(cookie_dir: &Path, apple_id: &str, realm: &str) -> PathBuf {

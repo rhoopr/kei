@@ -93,7 +93,8 @@ fn take_scoped_pending_auth(
 /// 2. Authenticate with the saved session (`/validate`, then `/accountLogin`).
 /// 3. If that fails for a reason other than 2FA, a reset or changed session,
 ///    or lock contention, strip the session's routing state and authenticate
-///    again, which runs SRP.
+///    again, which runs SRP. Skip this when step 2 already discarded the saved
+///    session and signed in again from a clean state: its error stands.
 ///
 /// When either attempt needs 2FA, the saved session is retried once, because
 /// the failed attempt may have written trusted state. Then the user is
@@ -116,6 +117,17 @@ async fn reauthenticate(
         config.auth.domain.as_str(),
     )
     .await;
+    let saved_generation = || {
+        auth::saved_session_generation(
+            &config.auth.cookie_directory,
+            &config.auth.username,
+            config.auth.domain.as_str(),
+        )
+    };
+    let started = match expected_generation {
+        Some(generation) => Some(generation),
+        None => saved_generation().await.ok(),
+    };
     let error =
         match authenticate_sync_session(config, password_provider, input_mode, expected_generation)
             .await
@@ -138,11 +150,20 @@ async fn reauthenticate(
         AuthErrorClass::SessionReset
         | AuthErrorClass::LockContention
         | AuthErrorClass::AccountChanged => return Err(error),
-        AuthErrorClass::Other => tracing::warn!(
-            %error,
-            "Persisted-session authentication did not recover; forcing SRP re-authentication"
-        ),
+        AuthErrorClass::Other => {}
     }
+
+    // The attempt held the session lock, so a new generation means it
+    // discarded the saved session and already signed in again from a clean
+    // state (#1262). Stripping with the generation from before would only
+    // report a reset session, or try the password a third time.
+    if started.is_some() && saved_generation().await.ok() != started {
+        return Err(error);
+    }
+    tracing::warn!(
+        %error,
+        "Persisted-session authentication did not recover; forcing SRP re-authentication"
+    );
 
     auth::strip_session_routing_state(
         &config.auth.cookie_directory,
@@ -1754,5 +1775,127 @@ mod tests {
             stripped.get("trust_token").map(String::as_str),
             Some("synthetic-trust-token")
         );
+    }
+
+    /// #1262: when the saved-session attempt already discarded the session
+    /// and signed in again from a clean state, its error stands. Sync must not
+    /// strip with the generation from before, which reported "reset while
+    /// idle", nor try the password a third time.
+    #[tokio::test]
+    async fn mid_cycle_reauth_after_a_clean_retry_reports_its_error() {
+        use base64::Engine;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let server = crate::start_wiremock_or_skip!(
+            "mid_cycle_reauth_after_a_clean_retry_reports_its_error"
+        );
+        let directory = tempfile::tempdir().expect("tempdir");
+        let username = "mid-cycle-clean@example.invalid";
+        let mock_base = server.uri();
+        let account_data = synthetic_cloudkit_auth_account(&mock_base, "synthetic-principal-a");
+        tokio::fs::write(
+            auth::session_file_path(directory.path(), username, "com"),
+            serde_json::to_vec(&serde_json::json!({
+                "session_token": "synthetic-session-token",
+                "trust_token": "synthetic-trust-token",
+                "client_id": "synthetic-client",
+            }))
+            .expect("session json"),
+        )
+        .await
+        .expect("persisted session");
+
+        let mut session =
+            auth::session::Session::new(directory.path(), username, "https://www.icloud.com", None)
+                .await
+                .expect("cycle session");
+        session.bind_principal(&account_data, None).unwrap();
+        let shared_session: auth::SharedSession =
+            std::sync::Arc::new(tokio::sync::RwLock::new(session));
+
+        let mut config = make_run_cycle_config();
+        config.auth.cookie_directory = directory.path().to_path_buf();
+        config.auth.username = username.to_string();
+        config.auth.domain = crate::types::Domain::Com;
+        config.runtime.dry_run = false;
+        let password_requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&password_requests);
+        let password_provider: crate::password::PasswordProvider = std::sync::Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(secrecy::SecretString::from("wrong-password"))
+        });
+        let notifier = crate::notifications::Notifier::new(None);
+
+        for endpoint in ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"] {
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
+                .mount(&server)
+                .await;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/init"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "salt": b64.encode(b"salt1234"),
+                "b": b64.encode([2u8]),
+                "c": "challenge-token",
+                "iteration": 1,
+                "protocol": "s2k"
+            })))
+            .mount(&server)
+            .await;
+        // The saved trust token draws -20283; without it, the password is wrong.
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/complete"))
+            .and(body_string_contains("synthetic-trust-token"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(
+                r#"{"serviceErrors":[{"code":"-20283","message":"Check the account information you entered and try again."}]}"#,
+            ))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/complete"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(
+                r#"{"serviceErrors":[{"code":"-20101","message":"Your Apple Account or password was incorrect."}]}"#,
+            ))
+            .mount(&server)
+            .await;
+
+        let mut attempts = 0;
+        let error = Box::pin(crate::auth::endpoints::with_test_endpoint(
+            &mock_base,
+            super::recover_expired_cycle(
+                &shared_session,
+                &config,
+                &password_provider,
+                &notifier,
+                &mut attempts,
+                crate::InputMode::NoInput,
+            ),
+        ))
+        .await
+        .expect_err("a wrong password must fail");
+
+        assert!(
+            matches!(
+                error.downcast_ref::<auth::error::AuthError>(),
+                Some(auth::error::AuthError::TerminalAppleAuth { .. })
+            ),
+            "expected the wrong-password error, got: {error:#}"
+        );
+        let requests = server.received_requests().await.expect("requests");
+        let completes = requests
+            .iter()
+            .filter(|request| request.url.path() == "/appleauth/auth/signin/complete")
+            .count();
+        assert_eq!(
+            completes, 2,
+            "the stale attempt and one clean retry, no third"
+        );
+        assert_eq!(password_requests.load(Ordering::SeqCst), 1);
     }
 }
