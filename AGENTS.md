@@ -10,6 +10,16 @@ kei syncs iCloud Photos media and metadata to local storage.
 - Keep credentials, Apple IDs, and unredacted provider identifiers out of logs and reports.
 - When changing unsafe code, document the `SAFETY` invariant and update [UNSAFE.md](UNSAFE.md).
 
+## Changelog and release notes
+
+Each `CHANGELOG.md` section becomes the GitHub release notes. Write for users, in plain language.
+
+- Keep each entry to one or two short sentences: what changed for the user, and what they need to do, if anything.
+- Leave out how it works: parsers, serializers, internal records, refactors, tests. A change with no visible effect gets no entry.
+- Describe the old behavior only as much as a user needs to recognize the bug.
+- Give one example instead of listing every flag, key or case, unless users need the full list (removed metrics or config keys, for example).
+- Open each release with one or two sentences: what it is, and whether to read an upgrade guide first.
+
 ## Verification and permissions
 
 - Choose [focused tests](tests/README.md#running). For durable behavior, follow the [state-transition proof](tests/README.md#state-transition-proof). Finish code changes with `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings`.
