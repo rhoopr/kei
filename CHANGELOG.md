@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `kei sync --dry-run` logs the total size of what the sync would download (`would_download_bytes`, and `size` such as `61.8 GB`), with separate counts of originals, edits, RAW/JPEG alternatives, Live Photo videos and other files. Before, it gave only the number of files. The upgrade guide now says that the first sync after upgrading from a release that did not save edits downloads one more file for each edited photo, possibly tens of GB, and suggests a dry run first ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+
 ### Fixed
 
 - When Apple refused a saved session with HTTP 421, kei logged Apple's whole response at WARN, including the `trustTokens` value that lets a device skip two-factor sign-in. `kei login` logged it again. Sign-in errors now give the HTTP status, Apple's numeric error code and the response size, never the response itself. This covers every sign-in, two-factor and session-check error, and the message for a response kei could not read. Apple's error messages for you, such as "Check the account information you entered and try again", are still shown. If you collected logs from an earlier release, delete the lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).

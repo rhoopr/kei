@@ -1,6 +1,63 @@
 //! Per-cycle counters for metrics, notifications, the JSON report and
 //! support history.
 
+/// What a dry run would download, by kind of copy, so the size of a first
+/// sync after an upgrade is clear before it starts (#1262).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlannedDownloads {
+    pub(crate) bytes: u64,
+    pub(crate) originals: u64,
+    /// Current edits, of photos and of Live Photo videos.
+    pub(crate) edits: u64,
+    /// RAW+JPEG alternatives.
+    pub(crate) alternatives: u64,
+    /// Original Live Photo videos.
+    pub(crate) live_videos: u64,
+    pub(crate) other: u64,
+}
+
+impl PlannedDownloads {
+    /// Total planned copies given as `(rendition, size)`, using the rendition
+    /// names the state stores.
+    pub(crate) fn of<'a>(copies: impl IntoIterator<Item = (&'a str, u64)>) -> Self {
+        let mut totals = Self::default();
+        for (rendition, size) in copies {
+            totals.bytes = totals.bytes.saturating_add(size);
+            let count = match rendition {
+                "original" => &mut totals.originals,
+                "adjusted" | "live_adjusted" => &mut totals.edits,
+                "alternative" => &mut totals.alternatives,
+                "live_original" => &mut totals.live_videos,
+                _ => &mut totals.other,
+            };
+            *count += 1;
+        }
+        totals
+    }
+}
+
+/// A byte count in decimal units with one decimal place, such as `61.8 GB`.
+pub(crate) fn approximate_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a display size to one decimal place"
+    )]
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = UNITS[0];
+    for next in &UNITS[1..] {
+        if value < 1000.0 {
+            break;
+        }
+        value /= 1000.0;
+        unit = next;
+    }
+    format!("{value:.1} {unit}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FullEnumerationReason {
@@ -38,4 +95,40 @@ pub struct SyncStats {
     /// of incremental sync.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_enumeration_reason: Option<FullEnumerationReason>,
+}
+
+#[cfg(test)]
+mod planned_download_tests {
+    #[test]
+    fn planned_downloads_count_each_kind_of_copy() {
+        let totals = super::PlannedDownloads::of([
+            ("original", 3_000_000),
+            ("adjusted", 2_000_000),
+            ("live_adjusted", 1_000_000),
+            ("alternative", 20_000_000),
+            ("live_original", 4_000_000),
+            ("medium", 100),
+        ]);
+        assert_eq!(
+            totals,
+            super::PlannedDownloads {
+                bytes: 30_000_100,
+                originals: 1,
+                edits: 2,
+                alternatives: 1,
+                live_videos: 1,
+                other: 1,
+            }
+        );
+        assert_eq!(super::approximate_size(totals.bytes), "30.0 MB");
+    }
+
+    #[test]
+    fn approximate_size_uses_decimal_units() {
+        assert_eq!(super::approximate_size(0), "0 bytes");
+        assert_eq!(super::approximate_size(999), "999 bytes");
+        assert_eq!(super::approximate_size(1_500), "1.5 KB");
+        assert_eq!(super::approximate_size(61_800_000_000), "61.8 GB");
+        assert_eq!(super::approximate_size(5_000_000_000_000_000), "5000.0 TB");
+    }
 }

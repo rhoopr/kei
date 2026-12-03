@@ -41,7 +41,10 @@ Live Photo stills. Excluding `videos` likewise leaves Live Photo videos selected
 Keep your existing authentication, destination, library, album and date settings.
 Review the result with `kei config show --config /path/to/config.toml`, then run
 `kei sync --config /path/to/config.toml --dry-run` before downloading the expanded
-selection. New setup-generated files already contain the version marker.
+selection. The dry run logs how many files and bytes the sync would download, with
+separate counts of originals, edits, RAW/JPEG alternatives and Live Photo videos.
+A library with many edited photos can need tens of GB on its first sync. New
+setup-generated files already contain the version marker.
 
 ## Existing files
 
