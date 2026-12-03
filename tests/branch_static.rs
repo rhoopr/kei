@@ -3974,3 +3974,59 @@ fn sync_core_stays_within_its_line_budget() {
          the lines."
     );
 }
+
+#[test]
+fn offline_tests_drop_full_test_live_listing_paths() {
+    // full-test exports its live listing paths before the offline phase.
+    // Offline fixtures that drive the live shell helpers would otherwise build
+    // into the run's shared listing and the real listing cache.
+    let run_all = repo_file("scripts/full-test/run_all.sh");
+    let exported: Vec<&str> = run_all
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("export KEI_LIVE_"))
+        .filter_map(|rest| rest.split('=').next())
+        .collect();
+    assert!(
+        exported.contains(&"LISTED_STATE_DIR") && exported.contains(&"LISTING_CACHE_DIR"),
+        "run_all.sh live listing exports changed: {exported:?}"
+    );
+
+    let justfile = repo_file("justfile");
+    let offline = justfile
+        .split_once("        offline)\n")
+        .and_then(|(_, rest)| rest.split_once("            ;;\n"))
+        .map(|(body, _)| body)
+        .expect("just test offline branch");
+    let (before_cargo, _) = offline
+        .split_once("cargo test")
+        .expect("offline branch runs cargo test");
+    let unset: Vec<&str> = before_cargo
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("unset "))
+        .flat_map(str::split_whitespace)
+        .collect();
+    for name in exported {
+        let var = format!("KEI_LIVE_{name}");
+        assert!(
+            unset.contains(&var.as_str()),
+            "just test offline must unset {var} before running cargo test"
+        );
+    }
+}
+
+#[test]
+fn docker_support_export_smoke_tracks_bundle_schema() {
+    // The Docker smoke checks a real bundle, so a schema bump must update it.
+    let collect = repo_file("src/support/collect.rs");
+    let version = collect
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("const SCHEMA_VERSION: u32 = "))
+        .and_then(|rest| rest.strip_suffix(';'))
+        .expect("support bundle SCHEMA_VERSION");
+    let smoke = repo_file("scripts/full-test/run_docker_puid_smoke.sh");
+    let expected = format!("assert bundle[\"schema_version\"] == {version}\n");
+    assert!(
+        smoke.contains(&expected),
+        "run_docker_puid_smoke.sh must assert support bundle schema_version {version}"
+    );
+}

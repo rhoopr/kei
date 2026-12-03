@@ -244,6 +244,9 @@ test MODE="" *ARGS="":
         offline)
             # Offline fixtures own their account/config inputs, including under full-test's .env.
             unset ICLOUD_USERNAME ICLOUD_PASSWORD KEI_DATA_DIR KEI_CONFIG KEI_PASSWORD_FILE KEI_PASSWORD_COMMAND
+            # full-test exports its shared live listing paths before this phase; fixtures that
+            # drive the live shell helpers must not build into or read from them.
+            unset KEI_LIVE_LISTED_STATE_DIR KEI_LIVE_LISTING_CACHE_DIR
             cargo test --all-features
             cargo test --no-default-features
             scripts/test-scenarios/check.sh

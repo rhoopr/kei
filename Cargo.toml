@@ -172,7 +172,6 @@ rusqlite = { version = "0.41", features = ["bundled", "backup", "hooks"] }
 http = "1"
 wiremock = "0.6"
 tracing-test = "0.2"
-sha1 = "0.10"
 # Typed ISO-BMFF (MP4 / HEIF / HEIC) atoms for tests only. Production HEIF
 # reads and writes use kei's own byte-preserving parser in
 # `src/download/heif/`; mp4-atom builds test fixtures and decodes rewritten
