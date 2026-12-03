@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.30.0-rc.1] - 2026-12-03
+
+The first v0.30 release candidate. It reads the same `config_version = 2` config and schema 7 state file as beta.5, so a beta.5 backup opens unchanged. For a backup from an earlier beta, or from v0.26 and before, read the [v0.30 upgrade checklist](docs/upgrade.md) first.
 
 ### Changed
 

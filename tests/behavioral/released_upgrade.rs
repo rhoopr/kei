@@ -159,6 +159,20 @@ fn seed_sync(db: &Path, media: &Path) {
          INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'committed-before-interruption', 1);",
     )
     .unwrap();
+    // From schema 6 a release writes each path's case- and Unicode-folded
+    // key with the row, and fills any empty key when it opens the file. The
+    // fixture paths are lowercase ASCII, so each key is its path.
+    let keyed: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('files') WHERE name = 'path_key')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if keyed {
+        conn.execute("UPDATE files SET path_key = path", [])
+            .unwrap();
+    }
     std::fs::write(media.join("pending.jpg.kei-tmp"), PARTIAL).unwrap();
 }
 
