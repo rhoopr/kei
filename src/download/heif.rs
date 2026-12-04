@@ -74,7 +74,7 @@ pub(crate) fn validate_rewrite_preserves_non_xmp_items(
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HeifError {
     #[error(
-        "HEIF metadata operation unsupported within resource allowance: {kind} requires {bytes} bytes; materialized-data allowance is {budget} bytes (not a format limit)"
+        "This HEIC file's metadata is too large for kei to handle safely, so kei leaves the file as it is ({kind} needs {bytes} bytes; the limit is {budget})"
     )]
     MetadataLimit {
         kind: &'static str,
@@ -89,10 +89,10 @@ pub(crate) enum HeifError {
         source: mp4_atom::Error,
     },
 
-    #[error("Could not safely rewrite HEIC XMP: {reason}")]
+    #[error("Could not safely write metadata into this HEIC file: {reason}")]
     InvalidLayout { reason: &'static str },
 
-    #[error("HEIC XMP rewrite value does not fit in {field}")]
+    #[error("Could not write metadata into this HEIC file: a value is too large for {field}")]
     ValueOverflow { field: &'static str },
 
     #[error(transparent)]

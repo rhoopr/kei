@@ -42,7 +42,7 @@ fn fingerprint_file_blocking(path: &Path) -> anyhow::Result<ExistingFileFingerpr
 
 fn fingerprint_file_snapshot_blocking(path: &Path) -> anyhow::Result<ExistingFileSnapshot> {
     let mut file = std::fs::File::open(path)
-        .with_context(|| format!("Could not open {} for SHA-256", path.display()))?;
+        .with_context(|| format!("Could not open {} to check its contents", path.display()))?;
     fingerprint_open_file_snapshot_blocking(&mut file, path)
 }
 
@@ -63,13 +63,13 @@ pub(in crate::download) fn fingerprint_open_file_snapshot_blocking(
         use std::io::Read;
         let n = file
             .read(&mut buf)
-            .with_context(|| format!("Could not read {} for SHA-256", path.display()))?;
+            .with_context(|| format!("Could not read {} to check its contents", path.display()))?;
         if n == 0 {
             break;
         }
         size = size
             .checked_add(n as u64)
-            .with_context(|| format!("Could not size {} for SHA-256", path.display()))?;
+            .with_context(|| format!("{} is too large to check", path.display()))?;
         if prefix_len < prefix.len() {
             let copy_len = (prefix.len() - prefix_len).min(n);
             #[allow(
@@ -136,19 +136,19 @@ pub(in crate::download) async fn fingerprint_regular_file(
 ) -> anyhow::Result<ExistingFileFingerprint> {
     let before = fs::symlink_metadata(path)
         .await
-        .with_context(|| format!("Could not inspect replacement file {}", path.display()))?;
+        .with_context(|| format!("Could not check {}", path.display()))?;
     anyhow::ensure!(
         before.file_type().is_file(),
-        "Replacement path is not a regular file: {}",
+        "{} is not a file (it may be a folder or a link)",
         path.display()
     );
     let fingerprint = fingerprint_file(path).await?;
     let after = fs::symlink_metadata(path)
         .await
-        .with_context(|| format!("Could not recheck replacement file {}", path.display()))?;
+        .with_context(|| format!("Could not check {} again", path.display()))?;
     anyhow::ensure!(
         after.file_type().is_file(),
-        "Replacement path changed away from a regular file: {}",
+        "{} stopped being a file while kei read it",
         path.display()
     );
     Ok(fingerprint)
@@ -158,18 +158,18 @@ pub(in crate::download) fn fingerprint_regular_file_snapshot_blocking(
     path: &Path,
 ) -> anyhow::Result<ExistingFileSnapshot> {
     let before = std::fs::symlink_metadata(path)
-        .with_context(|| format!("Could not inspect replacement file {}", path.display()))?;
+        .with_context(|| format!("Could not check {}", path.display()))?;
     anyhow::ensure!(
         before.file_type().is_file(),
-        "Replacement path is not a regular file: {}",
+        "{} is not a file (it may be a folder or a link)",
         path.display()
     );
     let snapshot = fingerprint_file_snapshot_blocking(path)?;
     let after = std::fs::symlink_metadata(path)
-        .with_context(|| format!("Could not recheck replacement file {}", path.display()))?;
+        .with_context(|| format!("Could not check {} again", path.display()))?;
     anyhow::ensure!(
         after.file_type().is_file(),
-        "Replacement path changed away from a regular file: {}",
+        "{} stopped being a file while kei read it",
         path.display()
     );
     Ok(snapshot)

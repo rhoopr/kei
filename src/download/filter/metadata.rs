@@ -56,7 +56,7 @@ impl MetadataPayload {
             .and_then(|s| match serde_json::from_str::<Vec<String>>(s) {
                 Ok(v) => Some(v),
                 Err(e) => {
-                    tracing::warn!(target: "kei::download::filter", error = %e, "Failed to parse keywords JSON");
+                    tracing::warn!(target: "kei::download::filter", error = %e, "Could not read the saved keywords for a photo; kei treats it as having none");
                     None
                 }
             })
