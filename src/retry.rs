@@ -156,7 +156,7 @@ where
             total_attempts = backoff.total_attempts(),
             retry_delay_secs = delay.as_secs(),
             error = %error,
-            "Retryable error, retrying"
+            "An iCloud request failed; retrying"
         );
         tokio::time::sleep(delay).await;
     }
@@ -315,7 +315,7 @@ mod tests {
             .iter()
             .find(|event| {
                 event.level == tracing::Level::WARN
-                    && event.message() == Some("Retryable error, retrying")
+                    && event.message() == Some("An iCloud request failed; retrying")
             })
             .unwrap_or_else(|| panic!("missing retry warning event: {events:?}"));
         assert_eq!(retry_event.field("attempt"), Some("1"));
@@ -356,7 +356,7 @@ mod tests {
         let result: Result<i32, String> =
             retry_with_backoff(&config, |_| RetryAction::Retry, || async { Ok(42) }).await;
         assert_eq!(result.unwrap(), 42);
-        assert!(!logs_contain("Retryable error"));
+        assert!(!logs_contain("An iCloud request failed"));
     }
 
     #[tracing_test::traced_test]
@@ -374,7 +374,7 @@ mod tests {
         )
         .await;
         // Abort returns immediately without logging retry
-        assert!(!logs_contain("Retryable error"));
+        assert!(!logs_contain("An iCloud request failed"));
     }
 
     fn headers_with_retry_after(value: &str) -> reqwest::header::HeaderMap {

@@ -137,9 +137,7 @@ fn read_lock_generation(file: &std::fs::File) -> Result<u64> {
     if value.is_empty() {
         Ok(0)
     } else {
-        value
-            .parse()
-            .context("Session lock file contains an invalid generation")
+        value.parse().context("kei's session lock file is damaged")
     }
 }
 
@@ -194,7 +192,10 @@ impl SessionStateGuard {
     ) -> Result<Arc<Self>> {
         let cookie_dir = cookie_dir.to_path_buf();
         fs::create_dir_all(&cookie_dir).await.with_context(|| {
-            format!("Could not create cookie directory {}", cookie_dir.display())
+            format!(
+                "Could not create kei's data folder {}",
+                cookie_dir.display()
+            )
         })?;
         let sanitized_username = crate::account::namespace(username, realm);
         let lock_path = cookie_dir.join(format!("{sanitized_username}.lock"));
@@ -313,7 +314,8 @@ impl SessionStateGuard {
             .context("Could not reacquire the session lock")?;
         if !acquired {
             return Err(crate::auth::error::AuthError::LockContention(
-                "Another kei instance acquired the session lock while it was released.".into(),
+                "Another kei command started using the saved iCloud session while this one was waiting."
+                    .into(),
             )
             .into());
         }
@@ -338,7 +340,10 @@ impl Drop for SessionStateGuard {
         // Closing our descriptor alone can leave a forked child's copy holding
         // the shared open-file-description lock until exec or exit.
         if let Err(error) = self.release() {
-            tracing::warn!(%error, "Could not release session lock on drop");
+            tracing::warn!(
+                %error,
+                "Could not release the session lock; it is released when kei exits"
+            );
         }
     }
 }
@@ -412,7 +417,7 @@ async fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
             .with_context(|| format!("Could not write temporary file {}", tmp.display()))?;
         f.sync_all()
             .await
-            .with_context(|| format!("Could not fsync temporary file {}", tmp.display()))?;
+            .with_context(|| format!("Could not save temporary file {} to disk", tmp.display()))?;
     }
     #[cfg(unix)]
     {
@@ -443,7 +448,7 @@ async fn strip_session_routing_state_file(session_file: &Path) {
             tracing::warn!(
                 path = %session_file.display(),
                 error = %e,
-                "Permission denied reading session file; skipping strip (check PUID/PGID if running in Docker)"
+                "kei cannot read the saved session file, so it could not reset it. Check the file's permissions (PUID/PGID in Docker)."
             );
             return;
         }
@@ -451,7 +456,7 @@ async fn strip_session_routing_state_file(session_file: &Path) {
             tracing::warn!(
                 path = %session_file.display(),
                 error = %e,
-                "Could not read session file, removing"
+                "Could not read the saved session file; deleting it and signing in again"
             );
             crate::fs_util::log_remove_async(session_file).await;
             return;
@@ -471,7 +476,10 @@ async fn strip_session_routing_state_file(session_file: &Path) {
     match serde_json::to_string_pretty(&map) {
         Ok(json) => {
             if let Err(e) = atomic_write(session_file, json.as_bytes()).await {
-                tracing::warn!(error = %e, "Could not rewrite session file, removing");
+                tracing::warn!(
+                    error = %e,
+                    "Could not update the saved session file; deleting it and signing in again"
+                );
                 crate::fs_util::log_remove_async(session_file).await;
             }
         }
@@ -721,7 +729,7 @@ impl Session {
                             {
                                 tracing::warn!(
                                     error = %e,
-                                    "Could not set cookie file permissions"
+                                    "Could not limit access to the saved cookie file to your user"
                                 );
                             }
                         }
@@ -732,7 +740,7 @@ impl Session {
                         tracing::warn!(
                             path = %cookiejar_path.display(),
                             error = %e,
-                            "Cookiejar file is not valid JSON; ignoring cached cookies"
+                            "The saved cookie file is damaged; ignoring it"
                         );
                         if state_guard.is_some() {
                             crate::fs_util::log_remove_async(&cookiejar_path).await;
@@ -745,7 +753,7 @@ impl Session {
                     tracing::warn!(
                         path = %cookiejar_path.display(),
                         error = %e,
-                        "Failed to read cookiejar"
+                        "Could not read the saved cookie file; continuing without it"
                     );
                 }
             }
@@ -767,7 +775,7 @@ impl Session {
                             .collect()
                     }
                     Err(e) => {
-                        tracing::warn!(path = %session_path.display(), error = %e, "Session file corrupt, starting fresh");
+                        tracing::warn!(path = %session_path.display(), error = %e, "The saved session file is damaged; signing in again from scratch");
                         HashMap::new()
                     }
                 },
@@ -775,12 +783,12 @@ impl Session {
                     tracing::warn!(
                         path = %session_path.display(),
                         error = %e,
-                        "Permission denied reading session file (check PUID/PGID if running in Docker)"
+                        "kei cannot read the saved session file; signing in again from scratch. Check the file's permissions (PUID/PGID in Docker)."
                     );
                     HashMap::new()
                 }
                 Err(e) => {
-                    tracing::warn!(path = %session_path.display(), error = %e, "Could not read session file, starting fresh");
+                    tracing::warn!(path = %session_path.display(), error = %e, "Could not read the saved session file; signing in again from scratch");
                     HashMap::new()
                 }
             }
@@ -948,7 +956,9 @@ impl Session {
     pub(crate) async fn discard_persisted_auth(&self) -> Result<Vec<PathBuf>> {
         self.state_guard
             .as_ref()
-            .context("Cannot discard authentication during a read-only preview")?
+            .context(
+                "kei does not reset the saved session during --dry-run. Run without --dry-run to sign in again.",
+            )?
             .discard()
             .await
     }
@@ -1764,7 +1774,7 @@ mod tests {
             "Expected LockContention, got: {err:#}",
         );
         assert!(
-            err.to_string().contains("Another kei instance"),
+            err.to_string().contains("Another kei command"),
             "Lock contention error should tell the user another process has the lock: {err:#}"
         );
     }

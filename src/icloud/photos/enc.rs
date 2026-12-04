@@ -53,7 +53,10 @@ fn decoded_bytes(entry: &Value) -> Option<Cow<'_, [u8]>> {
             .ok()
             .map(Cow::Owned),
         other => {
-            tracing::warn!(enc_type = %other, "Unsupported Enc field type");
+            tracing::warn!(
+                enc_type = %other,
+                "Could not read a detail iCloud sent, such as a title or file name; leaving it out"
+            );
             None
         }
     }
@@ -92,7 +95,10 @@ pub(crate) fn decode_string_entry(entry: &Value) -> Option<String> {
             String::from_utf8(bytes).ok()
         }
         other => {
-            tracing::warn!(enc_type = %other, "Unsupported Enc field type");
+            tracing::warn!(
+                enc_type = %other,
+                "Could not read a detail iCloud sent, such as a title or file name; leaving it out"
+            );
             None
         }
     }

@@ -585,14 +585,19 @@ pub(crate) async fn check_download_folder(directory: &Path) -> anyhow::Result<()
         .await
         .with_context(|| {
             format!(
-                "Could not create download directory {}",
+                "Could not create the download folder {}",
                 directory.display()
             )
         })?;
     let probe = directory.join(".kei_probe");
     tokio::fs::write(&probe, b"")
         .await
-        .with_context(|| format!("Cannot write to download directory {}", directory.display()))?;
+        .with_context(|| {
+            format!(
+                "kei cannot write to the download folder {}. Check its permissions (PUID/PGID in Docker).",
+                directory.display()
+            )
+        })?;
     if let Err(e) = tokio::fs::remove_file(&probe).await {
         tracing::trace!(
             probe = %probe.display(),
@@ -623,7 +628,7 @@ fn make_password_provider(
     std::sync::Arc::new(move || match source.resolve_in_mode(input_mode) {
         Ok(pw) => pw,
         Err(e) => {
-            tracing::error!(error = %e, "Password source resolution failed");
+            tracing::error!(error = %e, "Could not get the iCloud password");
             None
         }
     })
@@ -759,7 +764,7 @@ async fn run(
         && args.missing_reference_inventory
     {
         anyhow::bail!(
-            "`doctor --missing-reference-inventory` is no longer available: the sync engine no longer tracks missing parent references."
+            "`--missing-reference-inventory` was removed from `kei doctor`. Run `kei doctor` without it."
         );
     }
     // Diagnostics can be shared with support. Don't echo a private config path

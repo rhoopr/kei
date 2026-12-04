@@ -373,9 +373,10 @@ fn password_clear_on_empty_store_errors() {
         .assert()
         .failure()
         .stderr(
-            predicate::str::contains("No stored credential")
-                .or(predicate::str::contains("removal incomplete")
-                    .and(predicate::str::contains("encrypted-file: absent"))),
+            predicate::str::contains("No stored password").or(predicate::str::contains(
+                "remove the stored password everywhere",
+            )
+            .and(predicate::str::contains("encrypted-file: absent"))),
         );
 }
 
@@ -656,7 +657,7 @@ fn password_command_failure() {
     } else {
         assert.code(3).stderr(
             predicate::str::contains("No password was available")
-                .or(predicate::str::contains("exited with status")),
+                .or(predicate::str::contains("The password command failed")),
         );
     }
 }

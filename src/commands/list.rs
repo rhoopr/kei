@@ -23,11 +23,7 @@ pub(crate) async fn run_list(
     let sources = config::resolve_password_sources(globals, pw, toml)?;
     let (username, password, domain, cookie_directory) = config::resolve_auth(globals, pw, toml)?;
 
-    if username.is_empty() {
-        anyhow::bail!(
-            "Set your iCloud username with ICLOUD_USERNAME or [auth].username before listing iCloud Photos."
-        );
-    }
+    crate::config::require_apple_id(&username)?;
 
     let password_provider = super::super::make_provider_from_auth(
         password,

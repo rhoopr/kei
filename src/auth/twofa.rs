@@ -44,7 +44,7 @@ async fn read_response_body(response: Response, context: &str) -> String {
     match response.text().await {
         Ok(body) => body,
         Err(e) => {
-            tracing::warn!(error = %e, context = %context, "failed to read auth response body");
+            tracing::warn!(error = %e, context = %context, "Could not read Apple's sign-in response");
             String::new()
         }
     }
@@ -56,7 +56,7 @@ pub(crate) fn rscd_service_error(rscd: u16, body: &str) -> AuthError {
     AuthError::ServiceError {
         code: format!("rscd_{rscd}"),
         message: format!(
-            "Apple rejected the session (response code {rscd}). {}",
+            "Apple rejected the saved session. {}",
             crate::redact::response_body(body)
         ),
     }
@@ -142,19 +142,18 @@ fn classify_auth_http_error(
         421 => AuthError::ServiceError {
             code: format!("http_{status}"),
             message: format!(
-                "Misdirected Request during {context} (HTTP 421): \
-                 connection routed to wrong server. {}",
+                "iCloud sent the request to the wrong server while {context}. {}",
                 crate::redact::response_body(text)
             ),
         },
         450 => AuthError::ServiceError {
             code: format!("http_{status}"),
-            message: "Authentication required for this account. Please re-authenticate.".into(),
+            message: "Apple asked kei to sign in to this account again.".into(),
         },
         s if s >= 500 => AuthError::ServiceError {
             code: format!("http_{s}"),
             message: format!(
-                "Apple server error during {context} (HTTP {s}). {}",
+                "Apple's server had a problem while {context}. {}",
                 crate::redact::response_body(text)
             ),
         },
@@ -216,7 +215,8 @@ async fn retry_auth_request(
             total_attempts = backoff.total_attempts(),
             status = status.as_u16(),
             retry_delay_secs = delay.as_secs(),
-            "{log_label}: transient failure, retrying"
+            "{log_label}: Apple is busy (HTTP {}); retrying",
+            status.as_u16()
         );
         tokio::time::sleep(delay).await;
     }
@@ -267,7 +267,7 @@ async fn trigger_push_notification_inner(
             )
         },
         retry_config,
-        "2FA push notification",
+        "Requesting a two-factor code",
     )
     .await?;
 
@@ -277,7 +277,7 @@ async fn trigger_push_notification_inner(
     Err(AuthError::ApiError {
         code: status.as_u16(),
         message: format!(
-            "2FA push notification rejected (HTTP {status}). {}",
+            "Apple did not send a two-factor code. {}",
             crate::redact::response_body(&text)
         ),
     }
@@ -326,7 +326,7 @@ async fn submit_2fa_code_inner(
     retry_config: &RetryConfig,
 ) -> Result<bool> {
     let Some(code) = normalize_2fa_code(code) else {
-        tracing::error!(
+        tracing::debug!(
             expected_length = TWO_FA_CODE_LENGTH,
             "Invalid 2FA code: must contain exactly {TWO_FA_CODE_LENGTH} digits"
         );
@@ -350,14 +350,14 @@ async fn submit_2fa_code_inner(
             )
         },
         retry_config,
-        "2FA code submit",
+        "Checking the two-factor code",
     )
     .await?;
 
     if !status.is_success() {
         // -21669 = incorrect verification code
         if text.contains("-21669") {
-            tracing::error!("Code verification failed: wrong code");
+            tracing::debug!("Code verification failed: wrong code");
             return Ok(false);
         }
         if status.as_u16() == 409 && security_code_valid(&text) {
@@ -377,7 +377,10 @@ async fn submit_2fa_code_inner(
     if let Ok(body) = serde_json::from_str::<Value>(&text)
         && let Err(e) = check_apple_service_errors(&body)
     {
-        tracing::error!(error = %e, "2FA verification returned service error");
+        tracing::warn!(
+            error = %e,
+            "Apple reported an error while checking the two-factor code"
+        );
         return Ok(false);
     }
 
@@ -422,10 +425,9 @@ pub async fn trust_session(
     let headers = get_auth_headers(domain, client_id, &session.session_data, None)?;
     let url = format!("{}/2sv/trust", endpoints.auth);
 
-    session
-        .get(&url, Some(headers))
-        .await
-        .context("Could not mark the iCloud session trusted")?;
+    session.get(&url, Some(headers)).await.context(
+        "Could not finish two-factor sign-in: Apple did not confirm this device as trusted",
+    )?;
     tracing::debug!("Session trusted successfully");
     Ok(true)
 }
@@ -453,13 +455,16 @@ pub async fn validate_token(
     let status = response.status();
     if !status.is_success() {
         let text = read_response_body(response, "validate_token error").await;
-        return Err(
-            classify_auth_http_error(status.as_u16(), &text, "validation", || {
+        return Err(classify_auth_http_error(
+            status.as_u16(),
+            &text,
+            "checking the saved session",
+            || {
                 tracing::debug!("Invalid authentication token");
                 AuthError::InvalidToken(crate::redact::response_body(&text))
-            })
-            .into(),
-        );
+            },
+        )
+        .into());
     }
 
     let response = reject_on_rscd(response).await?;
@@ -468,7 +473,7 @@ pub async fn validate_token(
     let text = read_response_body(response, "validate_token body").await;
     let data: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
         format!(
-            "Apple session validation returned an unexpected response. {}",
+            "iCloud sent an unexpected reply while checking the saved session. {}",
             crate::redact::response_body(&text)
         )
     })?;
@@ -502,9 +507,9 @@ pub async fn authenticate_with_token(
     if !status.is_success() {
         let text = read_response_body(response, "accountLogin error").await;
         return Err(
-            classify_auth_http_error(status.as_u16(), &text, "login", || {
+            classify_auth_http_error(status.as_u16(), &text, "signing in", || {
                 AuthError::FailedLogin(format!(
-                    "Invalid authentication token. {}",
+                    "iCloud did not accept the saved session. {}",
                     crate::redact::response_body(&text)
                 ))
             })
@@ -517,7 +522,7 @@ pub async fn authenticate_with_token(
     let text = read_response_body(response, "accountLogin body").await;
     let body: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
         format!(
-            "Apple account login returned an unexpected response. {}",
+            "iCloud sent an unexpected reply while signing in. {}",
             crate::redact::response_body(&text)
         )
     })?;
@@ -528,12 +533,31 @@ pub async fn authenticate_with_token(
     // Apple redirects China mainland accounts to .com.cn — users must
     // re-run with auth.domain = "cn" to use the correct regional endpoint.
     if let Some(domain_to_use) = &body.domain_to_use {
-        return Err(anyhow::anyhow!(
-            "Apple requires iCloud domain `{domain_to_use}` for this account. Set [auth].domain in the config file."
-        ));
+        return Err(anyhow::anyhow!(domain_mismatch_message(domain_to_use)));
     }
 
     Ok(body)
+}
+
+/// Tell the user which `[auth].domain` value matches the iCloud domain Apple
+/// asked for. Apple names the web domain (`icloud.com.cn`), but the setting
+/// takes `cn` or `com`.
+fn domain_mismatch_message(domain_to_use: &str) -> String {
+    let setting = if domain_to_use.trim_end_matches('.').ends_with(".cn") || domain_to_use == "cn" {
+        Some("cn")
+    } else if domain_to_use == "icloud.com" || domain_to_use == "com" {
+        Some("com")
+    } else {
+        None
+    };
+    match setting {
+        Some(setting) => format!(
+            "This Apple ID uses {domain_to_use}. Set [auth].domain = \"{setting}\" in your config file, then run kei again."
+        ),
+        None => format!(
+            "This Apple ID uses {domain_to_use}, which kei does not support. [auth].domain takes \"com\" (icloud.com) or \"cn\" (icloud.com.cn)."
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -803,11 +827,11 @@ mod tests {
         assert!(err.is_misdirected_request());
         let msg = err.to_string();
         assert!(
-            msg.contains("Misdirected Request"),
-            "421 should say misdirected, got: {msg}"
+            msg.contains("wrong server") && msg.contains("HTTP 421"),
+            "421 should say wrong server and keep the code, got: {msg}"
         );
         assert!(
-            !msg.contains("re-authenticate"),
+            !msg.contains("sign in to this account again"),
             "421 should not suggest re-auth, got: {msg}"
         );
     }
@@ -820,7 +844,7 @@ mod tests {
         assert!(!err.is_misdirected_request());
         let msg = err.to_string();
         assert!(
-            msg.contains("re-authenticate"),
+            msg.contains("sign in to this account again"),
             "450 should suggest re-auth, got: {msg}"
         );
     }
@@ -842,8 +866,19 @@ mod tests {
             panic!("fallback should not be called for 5xx")
         });
         let msg = err.to_string();
-        assert!(msg.contains("503"));
-        assert!(msg.contains("server error"));
+        assert!(msg.contains("HTTP 503"), "{msg}");
+        assert!(msg.contains("server had a problem"), "{msg}");
+    }
+
+    #[test]
+    fn domain_mismatch_names_the_setting_value() {
+        let cn = domain_mismatch_message("icloud.com.cn");
+        assert!(cn.contains("[auth].domain = \"cn\""), "{cn}");
+        assert!(cn.contains("icloud.com.cn"), "{cn}");
+        let com = domain_mismatch_message("icloud.com");
+        assert!(com.contains("[auth].domain = \"com\""), "{com}");
+        let other = domain_mismatch_message("icloud.example");
+        assert!(other.contains("does not support"), "{other}");
     }
 
     #[test]

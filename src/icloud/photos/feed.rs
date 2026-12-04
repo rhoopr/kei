@@ -100,7 +100,7 @@ pub(crate) struct SparseLink {
 pub(crate) enum FeedError {
     /// iCloud no longer accepts the saved sync position. A full listing
     /// from no position can establish a new one.
-    #[error("iCloud rejected the saved sync position: {0}")]
+    #[error("{0}")]
     PositionRejected(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
@@ -128,11 +128,11 @@ impl PhotoLibrary {
             self.retry_config(),
         )
         .await?;
-        let mut response: ChangesZoneResponse =
-            serde_json::from_value(response).context("iCloud returned a malformed changes page")?;
+        let mut response: ChangesZoneResponse = serde_json::from_value(response)
+            .context("iCloud sent an unreadable list of library changes")?;
         if response.zones.len() != 1 {
             return Err(anyhow::anyhow!(
-                "iCloud returned {} zones for a single-zone changes request",
+                "iCloud sent changes for {} libraries when kei asked for one",
                 response.zones.len()
             )
             .into());
@@ -235,7 +235,7 @@ impl PhotoLibrary {
         // what one read may take before any range is built.
         anyhow::ensure!(
             expected.unwrap_or(0).div_ceil(INDEX_PAGE) <= u64::try_from(MAX_INDEX_PAGES)?,
-            "iCloud's index has more pages than kei reads"
+            "iCloud's photo list is longer than kei can read"
         );
         let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
         let mut start = 0;
@@ -263,7 +263,7 @@ impl PhotoLibrary {
             let listed = add_index_page(&mut members, page, &mut pages)?;
             anyhow::ensure!(
                 listed > 0,
-                "iCloud's index ended at rank {start} of the {} photos it counts",
+                "iCloud's photo list stopped after {start} of the {} photos it counts",
                 expected.unwrap_or(0)
             );
             on_page(members.len());
@@ -374,14 +374,14 @@ impl PhotoLibrary {
         let records = response
             .get("records")
             .and_then(Value::as_array)
-            .context("iCloud returned a malformed lookup response")?;
+            .context("iCloud sent unreadable photo details")?;
         let mut found = Vec::with_capacity(records.len());
         for record in records {
             if record.get("serverErrorCode").is_some() {
                 continue;
             }
             let record: Record = serde_json::from_value(record.clone())
-                .context("iCloud returned a malformed lookup record")?;
+                .context("iCloud sent unreadable details for a photo")?;
             if record.deleted != Some(true) && !record.record_name.is_empty() {
                 found.push(record);
             }
@@ -401,7 +401,7 @@ fn add_index_page(
     *pages += 1;
     anyhow::ensure!(
         *pages <= MAX_INDEX_PAGES,
-        "iCloud's index has more pages than kei reads"
+        "iCloud's photo list is longer than kei can read"
     );
     let listed = u64::try_from(page.len())?;
     let before = members.len();
@@ -462,8 +462,10 @@ pub(crate) fn in_derived_smart_folder(
 
 /// Build an asset from two stored catalog bodies. Its versions have no URLs.
 pub(crate) fn stored_asset(master: &str, asset: &str) -> anyhow::Result<PhotoAsset> {
-    let master: Record = serde_json::from_str(master).context("Corrupt stored master record")?;
-    let asset: Record = serde_json::from_str(asset).context("Corrupt stored asset record")?;
+    let master: Record = serde_json::from_str(master)
+        .context("kei's saved iCloud details for a photo are damaged")?;
+    let asset: Record = serde_json::from_str(asset)
+        .context("kei's saved iCloud details for a photo are damaged")?;
     Ok(PhotoAsset::from_stored_records(master, &asset))
 }
 
@@ -488,7 +490,7 @@ fn observe_page(records: Vec<Record>) -> (Vec<Observation>, u64) {
                 tracing::warn!(
                     record_type = %record_type,
                     error = %format!("{error:#}"),
-                    "Skipping a malformed iCloud record"
+                    "Skipping an item iCloud sent with missing details; nothing changes locally for it"
                 );
             }
         }
@@ -499,7 +501,7 @@ fn observe_page(records: Vec<Record>) -> (Vec<Observation>, u64) {
 fn observe(record: Record) -> anyhow::Result<Option<Observation>> {
     anyhow::ensure!(
         !record.record_name.trim().is_empty(),
-        "iCloud returned a record without a name"
+        "iCloud sent an item without an ID"
     );
     let reason = classify_change_reason(&record);
     if reason == ChangeReason::HardDeleted {
@@ -941,7 +943,7 @@ mod tests {
     async fn an_incomplete_library_view_read_fails() {
         let shorter = FakeIndex::new(500, |state| state.count = Some(700));
         let error = shorter.library().library_view_members(&mut |_, _| {}).await;
-        assert!(format!("{:#}", error.unwrap_err()).contains("ended at rank"));
+        assert!(format!("{:#}", error.unwrap_err()).contains("stopped after"));
 
         // The index holds every counted photo, but one page comes back
         // empty: only that page can fail the read.
@@ -954,13 +956,13 @@ mod tests {
             .library_view_members(&mut |_, _| {})
             .await;
         assert!(
-            format!("{:#}", error.unwrap_err()).contains("ended at rank 400"),
+            format!("{:#}", error.unwrap_err()).contains("stopped after 400"),
             "a page that ends early is not the end"
         );
 
         let absurd = FakeIndex::new(10, |state| state.count = Some(u64::MAX));
         let error = absurd.library().library_view_members(&mut |_, _| {}).await;
-        assert!(format!("{:#}", error.unwrap_err()).contains("more pages than kei reads"));
+        assert!(format!("{:#}", error.unwrap_err()).contains("longer than kei can read"));
 
         let failed = FakeIndex::new(1_000, |state| {
             state.fails.insert(600);

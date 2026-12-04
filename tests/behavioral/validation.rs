@@ -69,7 +69,7 @@ fn login_requires_username() {
         .args(["login"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn list_albums_requires_username() {
         .args(["list", "albums"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn password_set_requires_username() {
         .args(["password", "set"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn password_clear_requires_username() {
         .args(["password", "clear"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn password_backend_requires_username() {
         .args(["password", "backend"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn sync_requires_username() {
         .args(["sync", "--config", config_path.to_str().unwrap()])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 #[test]
@@ -141,11 +141,11 @@ fn service_run_uses_sync_worker_path_and_requires_username() {
         ])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("starting kei service worker"))
+        .stderr(predicate::str::contains("Starting the kei service"))
         .stderr(predicate::str::contains(
             "service mode: applied default watch interval",
         ))
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn sync_unwritable_download_directory_errors_before_auth() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
-            "Cannot write to download directory",
+            "kei cannot write to the download folder",
         ));
 
     std::fs::set_permissions(&download_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -289,7 +289,7 @@ fn sync_unwritable_download_directory_errors_before_auth() {
     for private in [
         "test@example.com",
         "not-used-before-auth",
-        "Cannot write to download directory",
+        "kei cannot write to the download folder",
         download_dir.to_str().unwrap(),
     ] {
         assert!(!evidence.contains(private));

@@ -63,7 +63,7 @@ impl HealthStatus {
         .map_err(std::io::Error::other)
         .and_then(|result| result);
         if let Err(e) = written {
-            tracing::warn!(error = %e, path = %path.display(), "Failed to write health file");
+            tracing::warn!(error = %e, path = %path.display(), "Could not update health.json; container health checks may see an old status");
         }
     }
 }

@@ -494,7 +494,7 @@ kei_preflight_session() {
     cookies="$(kei_cookie_dir)"
     out=$(KEI_DATA_DIR="$cookies" "$bin" login \
         --password "$ICLOUD_PASSWORD" 2>&1)
-    if echo "$out" | grep -q "Authentication completed\|Session OK\|already authenticated"; then
+    if echo "$out" | grep -q "Signed in to iCloud\|Session OK\|already signed in"; then
         kei_check "session valid" 0
         kei_preflight_selection || exit 1
         return 0

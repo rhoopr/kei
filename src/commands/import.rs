@@ -24,7 +24,7 @@ pub(crate) async fn run_import_existing(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         args.recent.is_none(),
-        "`--recent` is no longer supported: import-existing now checks the whole selected library in one listing."
+        "`--recent` is no longer supported. import-existing now checks the whole selected library; run it without --recent."
     );
     let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let shutdown_token = crate::shutdown::install_signal_handler(

@@ -132,7 +132,9 @@ pub(super) fn export(
     });
     let bytes = serde_json::to_vec_pretty(&bundle)?;
     if bytes.len() > OUTPUT_BYTES {
-        anyhow::bail!("support export exceeds its output limit");
+        anyhow::bail!(
+            "The support file would be too large. Please report this at https://github.com/rhoopr/kei/issues"
+        );
     }
     // Never replace any existing path, including media, state, config or symlinks.
     let mut options = std::fs::OpenOptions::new();
@@ -143,12 +145,16 @@ pub(super) fn export(
         options.mode(0o600);
     }
     let mut file = options.open(output).map_err(|_excluded| {
-        anyhow::anyhow!("cannot create support export; choose a new writable output filename")
+        anyhow::anyhow!(
+            "Could not create the support file. It may already exist, or the folder is not writable. Choose another name with --output."
+        )
     })?;
     file.write_all(&bytes)
         .and_then(|()| file.sync_all())
         .map_err(|_excluded| {
-            anyhow::anyhow!("support export write failed; the output may be incomplete")
+            anyhow::anyhow!(
+                "Could not finish writing the support file; it may be incomplete. Delete it and run `kei support-export` again."
+            )
         })?;
     Ok((cycles, partial))
 }

@@ -264,7 +264,7 @@ fn extract_versions_with(
             tracing::warn!(
                 asset = %crate::redact::alias(record_name),
                 field = format_args!("{res_field}.size"),
-                "Missing size, skipping version"
+                "iCloud left out the file size for one version of a photo or video; skipping that version"
             );
             malformed_resources.push(MalformedResource {
                 version_size: *key,
@@ -283,7 +283,7 @@ fn extract_versions_with(
                         field = format_args!("{res_field}.downloadURL"),
                         host = %crate::redact::host(u),
                         reason,
-                        "Rejected downloadURL, skipping version"
+                        "iCloud gave an unexpected download link for one version of a photo or video; skipping that version"
                     );
                     malformed_resources.push(MalformedResource {
                         version_size: *key,
@@ -298,7 +298,7 @@ fn extract_versions_with(
                 tracing::warn!(
                     asset = %crate::redact::alias(record_name),
                     field = format_args!("{res_field}.downloadURL"),
-                    "Missing downloadURL, skipping version"
+                    "iCloud left out the download link for one version of a photo or video; skipping that version"
                 );
                 malformed_resources.push(MalformedResource {
                     version_size: *key,
@@ -315,7 +315,7 @@ fn extract_versions_with(
                 tracing::warn!(
                     asset = %crate::redact::alias(record_name),
                     field = format_args!("{res_field}.fileChecksum"),
-                    "Empty fileChecksum, skipping version"
+                    "iCloud left out the checksum for one version of a photo or video; skipping that version"
                 );
                 malformed_resources.push(MalformedResource {
                     version_size: *key,
@@ -328,7 +328,7 @@ fn extract_versions_with(
                 tracing::warn!(
                     asset = %crate::redact::alias(record_name),
                     field = format_args!("{res_field}.fileChecksum"),
-                    "Missing fileChecksum, skipping version"
+                    "iCloud left out the checksum for one version of a photo or video; skipping that version"
                 );
                 malformed_resources.push(MalformedResource {
                     version_size: *key,
@@ -349,7 +349,7 @@ fn extract_versions_with(
                 tracing::warn!(
                     asset = %crate::redact::alias(record_name),
                     field = %type_field,
-                    "Missing or empty asset type, skipping version"
+                    "iCloud left out the file type for one version of a photo or video; skipping that version"
                 );
                 malformed_resources.push(MalformedResource {
                     version_size: *key,
@@ -1328,7 +1328,10 @@ mod tests {
         assert!(!format!("{events:?}").contains(CANARY), "{events:?}");
         let rejected = events
             .iter()
-            .find(|event| event.message() == Some("Rejected downloadURL, skipping version"))
+            .find(|event| event.message()
+                    == Some(
+                        "iCloud gave an unexpected download link for one version of a photo or video; skipping that version",
+                    ))
             .expect("rejection logged");
         assert_eq!(rejected.field("host"), Some("https://attacker.example.com"));
         assert_eq!(

@@ -92,8 +92,7 @@ impl Notifier {
         // and warn once at construction time.
         if script.is_some() && cfg!(windows) {
             tracing::warn!(
-                "--notification-script is unix-only (kei invokes scripts via /bin/sh). \
-                 Ignoring the configured script on Windows."
+                "Notification scripts do not run on Windows; ignoring [notifications].script"
             );
             return Self {
                 script: None,
@@ -123,7 +122,7 @@ impl Notifier {
         if !script.exists() {
             tracing::warn!(
                 path = %script.display(),
-                "Notification script does not exist"
+                "Notification script not found; check [notifications].script"
             );
             return;
         }
@@ -147,7 +146,7 @@ impl Notifier {
                 tracing::warn!(
                     event = event_str,
                     in_flight = NOTIFIER_MAX_INFLIGHT,
-                    "Notifier saturated, dropping event"
+                    "Too many notification scripts are still running; skipping this notification"
                 );
                 return;
             }
@@ -232,10 +231,9 @@ async fn run_script(
     if let Ok(result) = tokio::time::timeout(SCRIPT_TIMEOUT, child.wait()).await {
         Ok(result?)
     } else {
-        tracing::warn!("Notification script timed out, killing");
         let _ = child.kill().await;
         anyhow::bail!(
-            "Notification script timed out after {} seconds.",
+            "it ran longer than {} seconds, so kei stopped it",
             SCRIPT_TIMEOUT.as_secs()
         )
     }
@@ -509,7 +507,10 @@ mod tests {
             .iter()
             .find(|event| {
                 event.level == tracing::Level::WARN
-                    && event.message() == Some("Notifier saturated, dropping event")
+                    && event.message()
+                        == Some(
+                            "Too many notification scripts are still running; skipping this notification"
+                        )
             })
             .unwrap_or_else(|| panic!("missing notifier saturation warning: {events:?}"));
         assert_eq!(saturated.field("event"), Some(Event::SyncStarted.as_str()));

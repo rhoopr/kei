@@ -238,7 +238,7 @@ fn warn_if_permissive_mode(path: &Path) {
     tracing::warn!(
         path = %path.display(),
         message = %msg,
-        "Permissive password file mode"
+        "Password file can be read by other users"
     );
 }
 
@@ -289,7 +289,7 @@ fn run_password_command_with_timeout(
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::inherit())
             .spawn()
-            .with_context(|| format!("Could not run password command: {cmd}"))?;
+            .context("Could not run the password command")?;
 
         // Poll with 5ms → 50ms backoff; clamp each sleep to the remaining
         // deadline so we never overshoot the timeout budget.
@@ -305,7 +305,7 @@ fn run_password_command_with_timeout(
                         let _ = child.kill();
                         let _ = child.wait();
                         anyhow::bail!(
-                            "Password command timed out after {} seconds: {cmd}",
+                            "The password command did not finish within {} seconds, so kei stopped it.",
                             timeout.as_secs()
                         );
                     }
@@ -313,29 +313,27 @@ fn run_password_command_with_timeout(
                     poll = (poll * 2).min(cap);
                 }
                 Err(e) => {
-                    return Err(anyhow::Error::from(e)
-                        .context(format!("waiting on password command: {cmd}")));
+                    return Err(
+                        anyhow::Error::from(e).context("Could not wait for the password command")
+                    );
                 }
             }
         };
 
-        anyhow::ensure!(
-            status.success(),
-            "Password command exited with status {status}: {cmd}"
-        );
+        anyhow::ensure!(status.success(), "The password command failed ({status}).");
 
         let mut buf = Vec::new();
         if let Some(mut stdout) = child.stdout.take() {
             stdout
                 .read_to_end(&mut buf)
-                .with_context(|| format!("Could not read password command output: {cmd}"))?;
+                .context("Could not read the password command's output")?;
         }
-        let stdout =
-            String::from_utf8(buf).context("Password command output is not valid UTF-8")?;
+        let stdout = String::from_utf8(buf)
+            .context("The password command printed text kei cannot read (not UTF-8)")?;
         let trimmed = strip_trailing_newline(&stdout);
         anyhow::ensure!(
             !trimmed.is_empty(),
-            "Password command did not print a password: {cmd}"
+            "The password command did not print a password."
         );
         Ok(SecretString::from(trimmed.to_string()))
     }
@@ -468,7 +466,28 @@ mod tests {
     #[test]
     fn run_password_command_failure() {
         let err = run_password_command("false").unwrap_err();
-        assert!(err.to_string().contains("exited with status"), "{err}");
+        assert!(err.to_string().contains("failed (exit status"), "{err}");
+    }
+
+    /// A password command can contain the password itself, so its errors
+    /// must never repeat the command text.
+    #[cfg(unix)]
+    #[test]
+    fn run_password_command_errors_do_not_show_the_command() {
+        const CANARY: &str = "CANARY-SECRET-1234";
+        let errors = [
+            run_password_command(&format!("false # {CANARY}")).unwrap_err(),
+            run_password_command(&format!("printf '' # {CANARY}")).unwrap_err(),
+            run_password_command_with_timeout(
+                &format!("sleep 30 # {CANARY}"),
+                std::time::Duration::from_millis(100),
+            )
+            .unwrap_err(),
+        ];
+        for err in errors {
+            let shown = format!("{err:#}");
+            assert!(!shown.contains(CANARY), "{shown}");
+        }
     }
 
     #[cfg(unix)]
@@ -486,7 +505,7 @@ mod tests {
     fn run_password_command_rejects_non_utf8_stdout() {
         let err = run_password_command("printf '\\377\\376'").unwrap_err();
         assert!(
-            err.to_string().contains("not valid UTF-8"),
+            err.to_string().contains("not UTF-8"),
             "expected invalid UTF-8 error; got: {err}"
         );
     }
@@ -513,7 +532,7 @@ mod tests {
                 .unwrap_err();
         let elapsed = start.elapsed();
         assert!(
-            err.to_string().contains("timed out"),
+            err.to_string().contains("did not finish within"),
             "expected timeout error; got: {err}"
         );
         assert!(
@@ -772,7 +791,7 @@ mod tests {
                 event.level == tracing::Level::WARN
                     && event.field("message").is_some_and(|message| {
                         message.contains("readable by other users")
-                            || message == "Permissive password file mode"
+                            || message == "Password file can be read by other users"
                     })
                     && event.field("path") == Some(path.to_string_lossy().as_ref())
             }),

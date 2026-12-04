@@ -22,12 +22,12 @@ pub enum ICloudError {
     /// not caught earlier), or - rarely - another 4xx that maps to the same
     /// recovery path. The caller should invalidate any cached session data
     /// and re-authenticate with SRP before retrying.
-    #[error("Your iCloud session expired (CloudKit HTTP {status})")]
+    #[error("iCloud Photos rejected the saved session (HTTP {status})")]
     SessionExpired { status: u16 },
     /// CloudKit returned HTTP 421 Misdirected Request. The HTTP/2 connection
     /// was routed to the wrong CloudKit partition; the caller should reset
     /// the connection pool and retry on a fresh connection.
-    #[error("Apple routed the iCloud request to the wrong CloudKit partition (HTTP 421)")]
+    #[error("iCloud sent the request to the wrong server (HTTP 421)")]
     MisdirectedRequest,
     #[error(transparent)]
     Http(Box<reqwest::Error>),

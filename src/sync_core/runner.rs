@@ -683,7 +683,7 @@ mod tests {
         let mut report = CycleReport::default();
         report.zones.push(ZoneReport {
             zone: "PrimarySync".into(),
-            error: Some("iCloud returned a malformed changes page".into()),
+            error: Some("iCloud sent an unreadable list of library changes".into()),
             ..ZoneReport::default()
         });
         let message = exit_problem(&report).unwrap();
@@ -691,7 +691,10 @@ mod tests {
             message.contains("Sync of PrimarySync did not finish"),
             "{message}"
         );
-        assert!(message.contains("malformed changes page"), "{message}");
+        assert!(
+            message.contains("unreadable list of library changes"),
+            "{message}"
+        );
         assert!(!message.contains("failed downloads"), "{message}");
 
         report.zones[0].error = None;
@@ -734,7 +737,7 @@ mod tests {
         report.completeness.failed = 0;
         report.zones.push(ZoneReport {
             zone: "PrimarySync".into(),
-            error: Some("iCloud returned a malformed changes page".into()),
+            error: Some("iCloud sent an unreadable list of library changes".into()),
             ..ZoneReport::default()
         });
         assert_eq!(code(&report, false), 5);

@@ -27,7 +27,7 @@ pub(crate) async fn run(globals: &config::GlobalArgs, args: sync_loop::SyncArgs)
         .with_context(|| format!("Could not resolve executable path {}", raw.display()))?;
     tracing::info!(
         executable = %exe.display(),
-        "starting kei service worker",
+        "Starting the kei service",
     );
 
     Box::pin(sync_loop::run_sync(globals, args)).await

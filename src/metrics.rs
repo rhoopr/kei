@@ -423,7 +423,7 @@ pub(crate) fn spawn_server(
 
     let addr = SocketAddr::new(bind, port);
     let std_listener = std::net::TcpListener::bind(addr)
-        .map_err(|e| anyhow::anyhow!("Could not start the HTTP server on {bind}:{port}: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("Could not start the /metrics and /healthz server on {bind}:{port}: {e}. If another program uses the port, set [server].port to a free one."))?;
     let local_addr = std_listener.local_addr()?;
     std_listener.set_nonblocking(true)?;
     let listener = tokio::net::TcpListener::from_std(std_listener)?;
@@ -439,7 +439,7 @@ pub(crate) fn spawn_server(
             .with_graceful_shutdown(async move { shutdown_token.cancelled().await })
             .await
         {
-            tracing::warn!(error = %e, "HTTP server error");
+            tracing::warn!(error = %e, "The /metrics and /healthz server stopped with an error");
         }
         tracing::info!(port = local_addr.port(), "HTTP server stopped");
     });
