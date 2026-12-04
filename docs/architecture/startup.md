@@ -36,7 +36,7 @@ src/main.rs
   -> kei::main_inner
   -> src/lib.rs::run
   -> src/cli.rs
-  -> command owner, service owner, or src/sync_loop.rs
+  -> command owner, service owner, or src/startup.rs
 ```
 
 `run` composes private phases in `src/lib.rs`: `load_startup_config`,

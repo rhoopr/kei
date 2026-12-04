@@ -1,4 +1,6 @@
-//! Sync command facade. Keeps command-facing paths stable.
+//! Sync startup: everything before the first cycle. Signs in, sets up the
+//! Photos service and picks libraries, then hands off to
+//! [`crate::sync_core::runner`], which owns the cycle loop.
 //!
 //! Ownership: session authentication and recovery (`session`), Photos service
 //! setup and library selection (`photos`), 2FA waits (`two_factor`), and watch

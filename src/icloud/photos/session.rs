@@ -236,7 +236,7 @@ fn error_reason(status: u16, body: &str) -> &'static str {
 ///
 /// The decision reads typed statuses only, never provider text or URLs.
 /// Callers keep their checkpoint and route a `true` through the bounded
-/// re-authentication in `crate::sync_loop::session`.
+/// re-authentication in `crate::startup::session`.
 #[must_use]
 pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
     use crate::icloud::error::ICloudError;

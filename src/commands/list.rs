@@ -9,7 +9,7 @@ use crate::config;
 use crate::retry;
 use std::collections::BTreeSet;
 
-use crate::sync_loop::{init_photos_service, retry_on_lock_contention};
+use crate::startup::{init_photos_service, retry_on_lock_contention};
 
 /// Run the list command: list albums or libraries.
 pub(crate) async fn run_list(

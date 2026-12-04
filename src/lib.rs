@@ -51,7 +51,7 @@ mod shutdown;
 mod state;
 mod support;
 mod sync_core;
-mod sync_loop;
+mod startup;
 mod sync_stats;
 mod systemd;
 mod types;
@@ -1170,7 +1170,7 @@ async fn dispatch_command(
                 let cli::ServiceRunArgs { password, sync } = *args;
                 return Box::pin(service::run::run(
                     globals,
-                    sync_loop::SyncArgs {
+                    startup::SyncArgs {
                         is_one_shot: false,
                         service_mode: true,
                         pw: password,
@@ -1189,9 +1189,9 @@ async fn dispatch_command(
         },
         Command::Sync { password, sync, .. } => (false, password, sync),
     };
-    Box::pin(sync_loop::run_sync(
+    Box::pin(startup::run_sync(
         globals,
-        sync_loop::SyncArgs {
+        startup::SyncArgs {
             is_one_shot,
             service_mode: false,
             pw,

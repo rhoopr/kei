@@ -847,7 +847,7 @@ async fn sign_in_with_password(
 
     // Post-SRP cookies are fresh, so a 421 here is narrow (HTTP/2 pool still
     // pinned to the wrong partition). Reset the pool once and retry so the
-    // caller doesn't see an AuthError::ServiceError that the sync_loop
+    // caller doesn't see an AuthError::ServiceError that the session
     // init-retry (which matches on ICloudError) would miss.
     let data = match twofa::authenticate_with_token(session, endpoints).await {
         Ok(data) => data,
