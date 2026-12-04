@@ -2,9 +2,7 @@
 
 use crate::notifications::Notifier;
 use crate::password::{ExposeSecret, SecretString};
-use crate::startup::watch::{
-    refresh_metadata_forces_one_shot, validate_capture_timestamp_repair,
-};
+use crate::startup::watch::{refresh_metadata_forces_one_shot, validate_capture_timestamp_repair};
 use crate::startup::{SyncArgs, service_mode_default_interval};
 use crate::systemd::SystemdNotifier;
 use crate::{

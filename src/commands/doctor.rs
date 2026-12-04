@@ -12,7 +12,11 @@ use serde::Serialize;
 use crate::auth;
 use crate::cli;
 use crate::config;
+use crate::redact;
 use crate::state;
+
+/// Name of the check that reports the config file's parse error.
+const CONFIG_PARSE: &str = "config_parse";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,181 +44,47 @@ struct DoctorReport {
     checks: Vec<DoctorCheck>,
 }
 
-#[derive(Debug, Default)]
-struct Redactor {
-    secrets: Vec<String>,
-}
-
-impl Redactor {
-    fn from_config(globals: &config::GlobalArgs, toml: Option<&config::TomlConfig>) -> Self {
-        let mut redactor = Self::default();
-        if let Some(username) = &globals.username {
-            redactor.add(username);
-        }
-        if let Some(auth) = toml.and_then(|t| t.auth.as_ref()) {
-            if let Some(username) = &auth.username {
-                redactor.add(username);
-            }
-            if let Some(password) = &auth.password {
-                redactor.add(password);
-            }
-            if let Some(password_file) = &auth.password_file {
-                redactor.add(password_file);
-            }
-            if let Some(password_command) = &auth.password_command {
-                redactor.add(password_command);
-            }
-        }
-        redactor
+/// The config's Apple ID and password settings, for [`redact_report`] to
+/// remove wherever they appear.
+fn scrubber_from_config(
+    globals: &config::GlobalArgs,
+    toml: Option<&config::TomlConfig>,
+) -> redact::Scrubber {
+    let mut scrubber = redact::Scrubber::default();
+    if let Some(username) = &globals.username {
+        scrubber.add(username);
     }
-
-    fn add(&mut self, value: &str) {
-        if value.len() >= 3 && !self.secrets.iter().any(|s| s == value) {
-            self.secrets.push(value.to_string());
+    if let Some(auth) = toml.and_then(|t| t.auth.as_ref()) {
+        for value in [
+            &auth.username,
+            &auth.password,
+            &auth.password_file,
+            &auth.password_command,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            scrubber.add(value);
         }
     }
-
-    fn redact(&self, input: &str) -> String {
-        let mut out = input.to_string();
-        for secret in &self.secrets {
-            out = out.replace(secret, "<redacted>");
-        }
-        out = redact_sensitive_assignment_lines(&out);
-        out = redact_inline_secret_values(&out);
-        redact_email_like_values(&out)
-    }
-
-    fn redact_report(&self, mut report: DoctorReport) -> DoctorReport {
-        report.config_path = self.redact(&report.config_path);
-        report.data_dir = self.redact(&report.data_dir);
-        report.report_path = report.report_path.map(|p| self.redact(&p));
-        for check in &mut report.checks {
-            check.message = self.redact(&check.message);
-        }
-        report
-    }
+    scrubber
 }
 
-fn redact_inline_secret_values(input: &str) -> String {
-    let mut out = input.to_string();
-    for key in [
-        "password",
-        "session_token",
-        "session",
-        "cookie",
-        "bearer",
-        "token",
-        "trust_token",
-    ] {
-        out = redact_after_marker(&out, key, '=');
-        out = redact_after_marker(&out, key, ':');
-    }
-    redact_bearer_values(&out)
-}
-
-fn redact_sensitive_assignment_lines(input: &str) -> String {
-    const SENSITIVE_KEYS: [&str; 12] = [
-        "apple_id", "bearer", "cookie", "password", "private", "record", "session", "token",
-        "trust", "url", "username", "webhook",
-    ];
-    input
-        .lines()
-        .map(|line| {
-            let lower = line.to_ascii_lowercase();
-            if !SENSITIVE_KEYS.iter().any(|key| lower.contains(key)) {
-                return line.to_string();
-            }
-            let Some(separator) = line.find('=').or_else(|| line.find(':')) else {
-                return line.to_string();
-            };
-            let (prefix, _) = line.split_at(separator + 1);
-            format!("{prefix} <redacted>")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn redact_after_marker(input: &str, key: &str, separator: char) -> String {
-    let marker = format!("{key}{separator}");
-    let lower = input.to_ascii_lowercase();
-    let Some(start) = lower.find(&marker) else {
-        return input.to_string();
-    };
-    let value_start = start + marker.len();
-    let Some(tail) = input.get(value_start..) else {
-        return input.to_string();
-    };
-    let value_end = tail
-        .find(|c: char| c.is_whitespace() || c == ',' || c == '}')
-        .map_or(input.len(), |offset| value_start + offset);
-    let Some(prefix) = input.get(..value_start) else {
-        return input.to_string();
-    };
-    let Some(suffix) = input.get(value_end..) else {
-        return input.to_string();
-    };
-    let mut out = String::with_capacity(input.len());
-    out.push_str(prefix);
-    out.push_str("<redacted>");
-    out.push_str(suffix);
-    out
-}
-
-fn redact_email_like_values(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut word = String::new();
-    for ch in input.chars() {
-        if ch.is_whitespace() {
-            push_redacted_email_word(&mut out, &word);
-            word.clear();
-            out.push(ch);
+/// Remove secrets from everything the report prints. Only the config check
+/// quotes the config file, so only it loses whole lines that name a
+/// sensitive key.
+fn redact_report(scrubber: &redact::Scrubber, mut report: DoctorReport) -> DoctorReport {
+    report.config_path = scrubber.scrub(&report.config_path);
+    report.data_dir = scrubber.scrub(&report.data_dir);
+    report.report_path = report.report_path.map(|p| scrubber.scrub(&p));
+    for check in &mut report.checks {
+        check.message = if check.name == CONFIG_PARSE {
+            scrubber.scrub_config(&check.message)
         } else {
-            word.push(ch);
-        }
+            scrubber.scrub(&check.message)
+        };
     }
-    push_redacted_email_word(&mut out, &word);
-    out
-}
-
-fn push_redacted_email_word(out: &mut String, word: &str) {
-    let trimmed = word.trim_matches(|c: char| c.is_ascii_punctuation() && c != '@' && c != '.');
-    if trimmed.contains('@') && trimmed.contains('.') {
-        out.push_str("<redacted>");
-    } else {
-        out.push_str(word);
-    }
-}
-
-fn redact_bearer_values(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut word = String::new();
-    let mut redact_next = false;
-    for ch in input.chars() {
-        if ch.is_whitespace() {
-            push_redacted_bearer_word(&mut out, &word, &mut redact_next);
-            word.clear();
-            out.push(ch);
-        } else {
-            word.push(ch);
-        }
-    }
-    push_redacted_bearer_word(&mut out, &word, &mut redact_next);
-    out
-}
-
-fn push_redacted_bearer_word(out: &mut String, word: &str, redact_next: &mut bool) {
-    if word.is_empty() {
-        return;
-    }
-    if *redact_next {
-        out.push_str("<redacted>");
-        *redact_next = false;
-        return;
-    }
-    out.push_str(word);
-    if word.eq_ignore_ascii_case("bearer") {
-        *redact_next = true;
-    }
+    report
 }
 
 pub(crate) async fn run_doctor(
@@ -230,8 +100,8 @@ pub(crate) async fn run_doctor(
         .and_then(|t| t.report.as_ref())
         .and_then(|r| r.json.as_deref())
         .map(config::expand_tilde);
-    let mut redactor = Redactor::from_config(globals, toml);
-    redactor.add(&username);
+    let mut scrubber = scrubber_from_config(globals, toml);
+    scrubber.add(&username);
 
     let mut checks = Vec::new();
     checks.push(check_config_parse(
@@ -270,7 +140,7 @@ pub(crate) async fn run_doctor(
         report_path: report_path.as_ref().map(|p| p.display().to_string()),
         checks,
     };
-    let report = redactor.redact_report(report);
+    let report = redact_report(&scrubber, report);
     let has_error = report
         .checks
         .iter()
@@ -350,17 +220,17 @@ async fn check_password_source(direct: bool, toml: Option<&config::TomlConfig>) 
 fn check_config_parse(error: Option<&str>, loaded: bool) -> DoctorCheck {
     match error {
         Some(error) => DoctorCheck {
-            name: "config_parse",
+            name: CONFIG_PARSE,
             status: CheckStatus::Error,
             message: error.to_string(),
         },
         None if !loaded => DoctorCheck {
-            name: "config_parse",
+            name: CONFIG_PARSE,
             status: CheckStatus::Skipped,
             message: "config file absent; no file parsed".to_string(),
         },
         None => DoctorCheck {
-            name: "config_parse",
+            name: CONFIG_PARSE,
             status: CheckStatus::Ok,
             message: "config parsed".to_string(),
         },
@@ -633,57 +503,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redaction_removes_known_secrets_and_inline_tokens() {
-        let mut redactor = Redactor::default();
-        redactor.add("user@example.com");
-        redactor.add("secret-password");
-        let text = "user@example.com password=secret-password session_token=abc123 cookie:jar-value\nAuthorization: Bearer header-token";
-        let redacted = redactor.redact(text);
-
-        assert!(!redacted.contains("user@example.com"));
-        assert!(!redacted.contains("secret-password"));
-        assert!(!redacted.contains("abc123"));
-        assert!(!redacted.contains("jar-value"));
-        assert!(!redacted.contains("header-token"));
-        assert!(redacted.contains('\n'));
-        assert!(redacted.contains("<redacted>"));
-    }
-
-    #[test]
-    fn redaction_handles_invalid_config_snippets_without_parsed_toml() {
-        let redactor = Redactor::default();
-        let text = "TOML parse error\n4 | username = \"user@example.com\"\n5 | password = \"secret\"\n6 | webhook_url = \"https://hooks.example/token\"";
-        let redacted = redactor.redact(text);
-
-        assert!(!redacted.contains("user@example.com"));
-        assert!(!redacted.contains("secret"));
-        assert!(!redacted.contains("hooks.example"));
-        assert!(redacted.matches("<redacted>").count() >= 3);
-    }
-
-    #[test]
     fn json_report_redaction_removes_secrets() {
-        let mut redactor = Redactor::default();
-        redactor.add("user@example.com");
+        let mut scrubber = redact::Scrubber::default();
+        scrubber.add("user@example.com");
         let report = DoctorReport {
             version: "test",
             install_method: "unknown",
             config_path: "/tmp/user@example.com/config.toml".to_string(),
             data_dir: "/tmp/user@example.com/data".to_string(),
             report_path: Some("/tmp/user@example.com/report.json".to_string()),
-            checks: vec![DoctorCheck {
-                name: "session",
-                status: CheckStatus::Ok,
-                message: "session_token=abc123 for user@example.com".to_string(),
-            }],
+            checks: vec![
+                DoctorCheck {
+                    name: "session",
+                    status: CheckStatus::Ok,
+                    message: "session_token=abc123 for user@example.com".to_string(),
+                },
+                DoctorCheck {
+                    name: CONFIG_PARSE,
+                    status: CheckStatus::Error,
+                    message: "TOML parse error\n5 | password = \"secret-value\"".to_string(),
+                },
+            ],
         };
 
-        let report = redactor.redact_report(report);
+        let report = redact_report(&scrubber, report);
         let json = serde_json::to_string(&report).expect("serialize report");
 
         assert!(!json.contains("user@example.com"));
         assert!(!json.contains("abc123"));
+        assert!(!json.contains("secret-value"));
         assert!(json.contains("<redacted>"));
+    }
+
+    /// Before, every message lost the rest of a line that mentioned a
+    /// session, so a busy Apple's HTTP status never reached the report.
+    #[test]
+    fn report_redaction_keeps_the_status_in_check_messages() {
+        let message = "live iCloud session validation failed: iCloud is busy (HTTP 503)";
+        let report = DoctorReport {
+            version: "test",
+            install_method: "unknown",
+            config_path: "/home/me/Private/kei/config.toml".to_string(),
+            data_dir: "/home/me/.config/kei".to_string(),
+            report_path: None,
+            checks: vec![DoctorCheck {
+                name: "live_session",
+                status: CheckStatus::Warning,
+                message: message.to_string(),
+            }],
+        };
+
+        let report = redact_report(&redact::Scrubber::default(), report);
+
+        assert_eq!(report.checks[0].message, message);
+        assert_eq!(report.config_path, "/home/me/Private/kei/config.toml");
     }
 
     #[tokio::test]
