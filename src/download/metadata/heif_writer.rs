@@ -737,7 +737,10 @@ mod tests {
             "the caller must preserve checksum evidence for a concurrent edit"
         );
         let error_chain = format!("{error:#}");
-        assert!(error_chain.contains("bytes changed"), "{error_chain}");
+        assert!(
+            error_chain.contains("changed since kei last checked it"),
+            "{error_chain}"
+        );
         assert_eq!(
             fs::read(&path).unwrap(),
             external,

@@ -378,14 +378,14 @@ fn plan_embed_blocking(
         .then(|| offset_time_original(payload))
         .flatten();
     if repair_requested && repair_offset.is_none() {
-        tracing::warn!(path = %path.display(), "Capture timestamp repair has no usable offset; leaving the file as it is");
+        tracing::warn!(path = %path.display(), "--repair-capture-timestamps skipped this photo because iCloud has no time zone for it; kei leaves the file as it is");
         return Outcome::Failed;
     }
     let mut probe = match super::metadata::probe_exif(path) {
         Ok(probe) => probe,
         Err(error) => {
             crate::support::metadata_error(path, "metadata_probe", &error, Some(false));
-            tracing::warn!(path = %path.display(), error = %error, "Failed to read EXIF");
+            tracing::warn!(path = %path.display(), error = %error, "Could not read the photo's existing EXIF metadata");
             #[cfg(feature = "xmp")]
             if super::heif::classify_heif_metadata_limit(&error) {
                 return Outcome::Failed;
@@ -418,7 +418,7 @@ fn plan_embed_blocking(
             }
             Ok(None) => {}
             Err(reason) => {
-                tracing::warn!(path = %path.display(), reason, "Cannot safely repair the native HEIF capture timestamp; leaving the file as it is");
+                tracing::warn!(path = %path.display(), reason, "Could not safely fix the capture time in this HEIC photo; kei leaves the file as it is");
                 return Outcome::Failed;
             }
         }
@@ -490,7 +490,7 @@ fn prepare_embed_blocking(
                 path = %path.display(),
                 error = %format!("{error:#}"),
                 retained_paths = ?disposition.retained_paths,
-                "Failed to prepare metadata"
+                "Could not write metadata into the file; it is left unchanged"
             );
             return if disposition.target_changed {
                 Outcome::Changed
@@ -516,7 +516,7 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
     match published {
         Ok(Ok(output)) => {
             if let Err(error) = crate::fs_util::fsync_parent_dir_async(path).await {
-                tracing::warn!(path = %path.display(), error = %error, "Could not sync the folder after a metadata write");
+                tracing::warn!(path = %path.display(), error = %error, "Could not flush the folder to disk after writing metadata");
                 return Outcome::Failed;
             }
             crate::kill_point::reached("embedded-published-before-recorded");
@@ -529,7 +529,7 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
                 path = %path.display(),
                 error = %format!("{error:#}"),
                 retained_paths = ?disposition.retained_paths,
-                "Failed to publish metadata"
+                "Could not save the metadata changes into the file"
             );
             if disposition.target_changed {
                 Outcome::Changed
@@ -600,7 +600,7 @@ pub(crate) async fn write_sidecar(
         Ok(false) => Outcome::Unchanged,
         Err(error) => {
             crate::support::metadata_error(path, "sidecar_write", &error, None);
-            tracing::warn!(path = %path.display(), error = %format!("{error:#}"), "Failed to write XMP sidecar");
+            tracing::warn!(path = %path.display(), error = %format!("{error:#}"), "Could not write the XMP sidecar; will retry");
             Outcome::Failed
         }
     }

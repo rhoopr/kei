@@ -11,10 +11,9 @@ use super::replacement::FinalPublication;
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "Refusing to deduplicate {part_path} with {final_path} because their verified bytes differ"
+    "Did not save the download as {final_path}: a different file is already there, and kei leaves it alone"
 )]
 pub(in crate::download) struct FinalPathCollision {
-    part_path: PathBuf,
     final_path: PathBuf,
 }
 
@@ -52,13 +51,12 @@ pub(in crate::download) async fn publish_part_to_final(
             // CONTRACT: FILE_PUBLISH_NO_OVERWRITE
             let part_fingerprint = fingerprint_regular_file(part_path)
                 .await
-                .with_context(|| format!("Could not verify {}", part_path.display()))?;
+                .context("Could not check the new download before saving it")?;
             let final_fingerprint = fingerprint_regular_file(final_path)
                 .await
-                .with_context(|| format!("Could not verify {}", final_path.display()))?;
+                .context("Could not compare the download with the file already at its name")?;
             if part_fingerprint != final_fingerprint {
                 return Err(FinalPathCollision {
-                    part_path: part_path.to_path_buf(),
                     final_path: final_path.to_path_buf(),
                 }
                 .into());
@@ -70,7 +68,7 @@ pub(in crate::download) async fn publish_part_to_final(
             );
             fs::remove_file(part_path).await.with_context(|| {
                 format!(
-                    "Could not remove redundant completed download {}",
+                    "The same file is already saved, but kei could not remove the temporary copy {}",
                     part_path.display()
                 )
             })?;
@@ -210,7 +208,7 @@ async fn probe_publication(directory: &Path) -> FolderPublication {
 
 fn untested(directory: &Path, error: &dyn std::fmt::Display) -> FolderPublication {
     tracing::warn!(
-        "Could not test-publish in the download folder {}: {error}",
+        "Could not check that kei can save files safely in the download folder {} ({error}); the sync continues",
         directory.display()
     );
     FolderPublication::Untested

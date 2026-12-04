@@ -144,7 +144,11 @@ fn concurrent_edit_before_displacement_is_restored_and_retained() {
         Ok(())
     })
     .unwrap_err();
-    assert!(error.to_string().contains("bytes changed"));
+    assert!(
+        error
+            .to_string()
+            .contains("changed since kei last checked it")
+    );
     assert!(journal.recover().is_err());
     assert_eq!(fs::read(&target).unwrap(), b"user edit");
     assert_eq!(fs::read(journal.original.path()).unwrap(), b"user edit");

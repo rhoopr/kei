@@ -60,7 +60,7 @@ pub(crate) fn remove_displaced_copies_blocking(
                 tracing::warn!(target: "kei::download::file",
                     path = %candidate.display(),
                     error = %format!("{error:#}"),
-                    "Could not check a file an interrupted replacement may have left; it stays");
+                    "Could not check a file an interrupted replacement may have left; kei leaves it in place");
             }
         }
     }
@@ -124,7 +124,7 @@ fn remove_checked(
         }
     }
     crate::fs_util::fsync_parent_dir(path)
-        .with_context(|| format!("Could not sync the folder of {}", path.display()))?;
+        .with_context(|| format!("Could not flush the folder of {} to disk", path.display()))?;
     Ok(RecordedTemp::Removed)
 }
 

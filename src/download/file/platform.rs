@@ -13,7 +13,7 @@ pub(super) fn fsync_parent_dir_best_effort_blocking(path: &Path) {
         tracing::warn!(target: "kei::download::file",
             path = %path.display(),
             %error,
-            "parent-dir fsync failed; durability of rename not guaranteed"
+            "Could not write a folder's latest change to disk; a power cut soon after could undo it"
         );
     }
 }
@@ -214,7 +214,7 @@ async fn publish_part_by_hard_link(
                 tracing::warn!(target: "kei::download::file",
                     path = %part_path.display(),
                     error = %rm_err,
-                    "Failed to remove published .part file after no-overwrite hard link"
+                    "Saved the file, but could not remove its temporary copy; it is safe to delete while kei is not running"
                 );
             }
             Ok(PublishResult::Published)

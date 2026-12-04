@@ -17,22 +17,33 @@ use super::platform::{move_file_no_replace_blocking, replace_file_with_backup_bl
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::download) enum ConditionalPublishTargetChanged {
-    #[error("Refusing to replace {path} because its bytes changed after write planning")]
+    #[error("Did not replace {path}: it changed since kei last checked it")]
     AfterPlanning { path: PathBuf },
     #[error(
-        "Refusing to replace {path} because its bytes changed during conditional publication; the original target was restored"
+        "Did not replace {path}: it changed while kei was replacing it, and kei keeps the changed file"
     )]
     DuringPublication { path: PathBuf },
-    #[error(
-        "Refusing to replace {path} because the target changed or could not be verified after write planning"
-    )]
+    #[error("Could not safely replace {path}: it changed, or kei could not check it")]
     Unverifiable { path: PathBuf },
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("Conditional publication must retain paths: {paths:?}")]
+#[error("kei kept {} so nothing is lost", list_paths(paths))]
 pub(super) struct ConditionalPublishMustRetainPaths {
     pub(super) paths: Vec<PathBuf>,
+}
+
+/// `a`, `a and b`, or `a, b and c`, for a message.
+fn list_paths(paths: &[PathBuf]) -> String {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,12 +110,12 @@ pub(in crate::download) async fn publish_file_if_unchanged(
             Ok(())
         }
         Ok(PublishResult::DestinationExists) => anyhow::bail!(
-            "Refusing to publish {} because it appeared after write planning",
+            "Did not save {}: another file appeared there after kei checked it",
             final_path.display()
         ),
         Err(error) => Err(error).with_context(|| {
             format!(
-                "Could not publish prepared file {} -> {}",
+                "Could not move the new file {} into place at {}",
                 part_path.display(),
                 final_path.display()
             )
@@ -192,7 +203,10 @@ fn replace_file_if_unchanged_blocking(
         Err(error) => {
             return Err(error)
                 .with_context(|| {
-                    format!("Could not verify replacement file {}", part_path.display())
+                    format!(
+                        "Could not check the new version before replacing {}",
+                        final_path.display()
+                    )
                 })
                 .context(ConditionalPublishMustRetainPaths {
                     paths: vec![part_path.to_path_buf()],
@@ -201,8 +215,8 @@ fn replace_file_if_unchanged_blocking(
     };
     if expected_replacement.is_some_and(|approved| approved != replacement) {
         return Err(anyhow::anyhow!(
-            "Refusing to publish {} because its bytes changed after validation",
-            part_path.display()
+            "Did not replace {}: the new version changed after kei checked it",
+            final_path.display()
         ))
         .context(ConditionalPublishMustRetainPaths {
             paths: vec![part_path.to_path_buf()],
@@ -254,8 +268,7 @@ fn replace_file_if_unchanged_blocking(
             Ok(installed) if installed == expected_replacement => {}
             Ok(_) => {
                 return Err(anyhow::anyhow!(
-                    "Published replacement at {} no longer matches the validated bytes",
-                    final_path.display()
+                    "The new version changed right after kei saved it"
                 ))
                 .context(ConditionalPublishTargetChanged::Unverifiable {
                     path: final_path.to_path_buf(),
@@ -266,12 +279,7 @@ fn replace_file_if_unchanged_blocking(
             }
             Err(error) => {
                 return Err(error)
-                    .with_context(|| {
-                        format!(
-                            "Could not verify the published replacement at {}",
-                            final_path.display()
-                        )
-                    })
+                    .context("Could not check the new version after saving it")
                     .context(ConditionalPublishTargetChanged::Unverifiable {
                         path: final_path.to_path_buf(),
                     })
@@ -306,8 +314,7 @@ fn replace_file_if_unchanged_blocking(
                 Err(restore_error) => Err(restore_error)
                     .with_context(|| {
                         format!(
-                            "Could not restore {} after displaced-target verification failed: {error:#}",
-                            final_path.display()
+                            "Could not check the old version ({error:#}), then hit a problem putting it back"
                         )
                     })
                     .context(ConditionalPublishTargetChanged::Unverifiable {
@@ -336,8 +343,7 @@ fn replace_file_if_unchanged_blocking(
             }
             .into()),
             Ok(false) => Err(anyhow::anyhow!(
-                "Refusing to replace {} because its bytes changed during conditional publication",
-                final_path.display()
+                "The file changed while kei was replacing it"
             ))
             .context(ConditionalPublishTargetChanged::Unverifiable {
                 path: final_path.to_path_buf(),
@@ -346,12 +352,7 @@ fn replace_file_if_unchanged_blocking(
                 paths: vec![displaced_path],
             }),
             Err(error) => Err(error)
-                .with_context(|| {
-                    format!(
-                        "Could not restore {} after its bytes changed during conditional publication",
-                        final_path.display()
-                    )
-                })
+                .context("The file changed during the replacement, and kei hit a problem putting it back")
                 .context(ConditionalPublishTargetChanged::Unverifiable {
                     path: final_path.to_path_buf(),
                 }),
@@ -362,7 +363,7 @@ fn replace_file_if_unchanged_blocking(
         tracing::warn!(target: "kei::download::file",
             path = %displaced_path.display(),
             %error,
-            "Failed to remove displaced file after verified replacement"
+            "Replaced the file, but could not remove the old version kei moved aside"
         );
     }
     fsync_parent_dir_best_effort_blocking(final_path);
@@ -405,8 +406,7 @@ fn restore_repair_target_if_unchanged_with(
             Ok(displaced_replacement) if displaced_replacement == replacement => {}
             Ok(_) => {
                 return Err(anyhow::anyhow!(
-                    "Restoring {} displaced different bytes to {}",
-                    final_path.display(),
+                    "Put the old version back, but the file moved aside to {} is not the one kei expected; kei keeps both",
                     part_path.display()
                 ))
                 .context(ConditionalPublishTargetChanged::Unverifiable {
@@ -418,12 +418,9 @@ fn restore_repair_target_if_unchanged_with(
             }
             Err(error) => {
                 return Err(error)
-                    .with_context(|| {
-                        format!(
-                            "Could not verify the entry displaced while restoring {}",
-                            final_path.display()
-                        )
-                    })
+                    .context(
+                        "Could not check the file moved aside while putting the old version back",
+                    )
                     .context(ConditionalPublishTargetChanged::Unverifiable {
                         path: final_path.to_path_buf(),
                     })
@@ -571,15 +568,14 @@ fn finish_windows_repair_exchange_blocking(
                 .and_then(|code| u32::try_from(code).ok())
                 == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) =>
         {
-            let source_message = source.to_string();
             let displaced = match fingerprint_regular_file_blocking(backup_path) {
                 Ok(displaced) => displaced,
                 Err(error) => {
                     return Err(error)
                         .with_context(|| {
                             format!(
-                                "Could not verify the partially displaced repair target; it remains at {}",
-                                backup_path.display()
+                                "Could not check the original of {} after Windows could not finish replacing it",
+                                final_path.display()
                             )
                         })
                         .context(ConditionalPublishMustRetainPaths {
@@ -600,8 +596,7 @@ fn finish_windows_repair_exchange_blocking(
                 return Err(error)
                     .with_context(|| {
                         format!(
-                            "Could not restore {}; the original bytes remain at {}",
-                            final_path.display(),
+                            "Could not put the original back; it is at {}",
                             backup_path.display()
                         )
                     })
@@ -615,7 +610,7 @@ fn finish_windows_repair_exchange_blocking(
             fsync_parent_dir_best_effort_blocking(final_path);
             Err(source).with_context(|| {
                 format!(
-                    "Windows file replacement partially failed after moving {}; the original target was restored: {source_message}",
+                    "Windows could not finish replacing {}; kei put the original back",
                     final_path.display()
                 )
             })

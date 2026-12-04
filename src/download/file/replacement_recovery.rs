@@ -66,7 +66,7 @@ impl Drop for Journal {
         if let Some(lock) = &self.lock
             && let Err(error) = FileExt::unlock(lock)
         {
-            tracing::warn!(%error, "Could not release replacement journal lock");
+            tracing::warn!(%error, "Could not unlock a replacement's recovery folder; this is safe to ignore");
         }
     }
 }
@@ -108,7 +108,7 @@ pub(super) fn cleanup_prepared(
     path.validate_identity(expected_identity)?;
     anyhow::ensure!(
         read_fingerprint(&path)? == Some(expected.into()),
-        "Prepared sidecar bytes changed; retaining file"
+        "The temporary sidecar file changed, so kei keeps it"
     );
     path.validate_identity(expected_identity)?;
     unlink(&path, 0)?;
@@ -159,14 +159,14 @@ fn remove_empty_directory(directory: &ConfinedPath, manifest: &ConfinedPath) -> 
     let verify_empty = || -> Result<()> {
         anyhow::ensure!(
             manifest.open_optional_regular()?.is_none(),
-            "Replacement manifest reappeared"
+            "The recovery folder changed while kei was cleaning it up; kei keeps it"
         );
         anyhow::ensure!(
             std::fs::read_dir(format!("/proc/self/fd/{}", manifest.parent_fd()))?
                 .next()
                 .transpose()?
                 .is_none(),
-            "Unknown entry in terminal replacement journal; retaining all bytes"
+            "The recovery folder holds a file kei did not put there; kei keeps everything in it"
         );
         Ok(())
     };
@@ -181,7 +181,7 @@ fn remove_empty_directory(directory: &ConfinedPath, manifest: &ConfinedPath) -> 
             return Err(error.into());
         }
         verify_empty()?;
-        tracing::warn!("Empty replacement journal directory removal deferred");
+        tracing::warn!(path = %directory.path().display(), "Could not remove an empty recovery folder; kei leaves it in place");
     }
     directory.sync_parent()?;
     Ok(())
@@ -191,7 +191,7 @@ fn move_to_owned_slot(source: &ConfinedPath, destination: &ConfinedPath) -> Resu
     let _source = source.open_regular()?;
     anyhow::ensure!(
         destination.open_optional_regular()?.is_none() && !destination.entry_exists()?,
-        "Replacement recovery slot already exists: {}",
+        "{} already exists; kei keeps it",
         destination.path().display()
     );
     // SAFETY: both retained parents and names outlive renameat. The destination
@@ -250,14 +250,17 @@ impl Journal {
         {
             return Err(std::io::Error::last_os_error()).with_context(|| {
                 format!(
-                    "Replacement journal already exists or cannot be created: {}",
+                    "Could not create the recovery folder {}; an earlier one may still be there",
                     directory.path().display()
                 )
             });
         }
         let manifest = confined(&directory.path().join("manifest.json"))?;
         let mut lock = manifest.create_new_regular()?;
-        anyhow::ensure!(lock.try_lock_exclusive()?, "Replacement journal is busy");
+        anyhow::ensure!(
+            lock.try_lock_exclusive()?,
+            "The recovery folder is in use, perhaps by another kei on this download folder"
+        );
         let evidence = Manifest {
             version: FORMAT_VERSION,
             target: target
@@ -279,7 +282,8 @@ impl Journal {
         journal.replacement.sync_parent()?;
         anyhow::ensure!(
             read_fingerprint(&journal.replacement)?.as_ref() == Some(&journal.evidence.replacement),
-            "Prepared replacement changed before displacement"
+            "The new version of {} changed before kei could replace it",
+            journal.target.path().display()
         );
         Ok(journal)
     }
@@ -312,12 +316,11 @@ impl Journal {
         let mut lock = unsafe { std::fs::File::from_raw_fd(raw) };
         anyhow::ensure!(
             file_identity(&lock)? == expected_identity,
-            "Replacement manifest changed while opening"
+            "The recovery folder changed while kei was reading it"
         );
         anyhow::ensure!(
             lock.try_lock_exclusive()?,
-            "Replacement journal is busy: {}",
-            directory.path().display()
+            "The recovery folder is in use, perhaps by another kei on this download folder"
         );
         manifest.validate_identity(expected_identity)?;
         drop(read);
@@ -327,13 +330,13 @@ impl Journal {
             .read_to_end(&mut bytes)?;
         anyhow::ensure!(
             bytes.len() as u64 <= MAX_MANIFEST_BYTES,
-            "Replacement manifest is too large"
+            "The recovery folder's record file is too large to be one kei wrote; kei leaves the folder as it is"
         );
         if bytes.is_empty() {
             for entry in std::fs::read_dir(format!("/proc/self/fd/{}", manifest.parent_fd()))? {
                 anyhow::ensure!(
                     entry?.file_name() == "manifest.json",
-                    "Incomplete manifest has recovery entries; retaining all bytes"
+                    "The recovery folder's record file is empty, but the folder holds other files; kei keeps them all"
                 );
             }
             unlink(&manifest, 0)?;
@@ -345,7 +348,7 @@ impl Journal {
         let evidence: Manifest = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(
             evidence.version == FORMAT_VERSION,
-            "Unsupported replacement journal version"
+            "A newer version of kei left this interrupted replacement; run that version to finish it"
         );
         anyhow::ensure!(
             !evidence.target.is_empty()
@@ -353,13 +356,13 @@ impl Journal {
                 && !evidence.target.contains(&0)
                 && evidence.target != b"."
                 && evidence.target != b"..",
-            "Invalid replacement journal target"
+            "The recovery folder's record file names an invalid file; kei leaves the folder as it is"
         );
         let name = std::ffi::OsString::from_vec(evidence.target.clone());
         let target_path = directory.path().with_file_name(name);
         anyhow::ensure!(
             directory_path(&target_path)? == directory.path(),
-            "Replacement journal target does not match its directory"
+            "The recovery folder's record file names a file the folder does not belong to; kei leaves the folder as it is"
         );
         Self::paths(directory.sibling(&target_path)?, directory, lock, evidence).map(Some)
     }
@@ -378,7 +381,7 @@ impl Journal {
         file.take(32).read_to_end(&mut bytes)?;
         anyhow::ensure!(
             bytes.is_empty() || bytes == b"committed\n",
-            "Unknown commit-marker bytes retained"
+            "The recovery folder holds an unexpected 'committed' file; kei keeps everything in it"
         );
         Ok(!bytes.is_empty())
     }
@@ -387,7 +390,7 @@ impl Journal {
         if self.committed()? {
             anyhow::ensure!(
                 read_fingerprint(&self.target)?.as_ref() == Some(&self.evidence.replacement),
-                "Committed replacement target changed; retaining recovery bytes"
+                "The file changed after kei finished replacing it; kei keeps the recovery folder"
             );
         }
         for entry in std::fs::read_dir(format!("/proc/self/fd/{}", self.manifest.parent_fd()))? {
@@ -402,7 +405,7 @@ impl Journal {
                 ]
                 .iter()
                 .any(|expected| name == *expected),
-                "Unknown entry in replacement journal; retaining all bytes"
+                "The recovery folder holds a file kei did not put there; kei keeps everything in it"
             );
         }
         // Delete only byte-verified journal entries. Changed entries, links,
@@ -415,7 +418,7 @@ impl Journal {
             if let Some(actual) = read_fingerprint(path)? {
                 anyhow::ensure!(
                     actual == *expected,
-                    "Changed replacement recovery bytes retained at {}",
+                    "A file in the recovery folder changed; kei keeps it at {}",
                     path.path().display()
                 );
             }
@@ -449,7 +452,7 @@ impl Journal {
         if self.committed()? {
             anyhow::ensure!(
                 read_fingerprint(&self.target)?.as_ref() == Some(&self.evidence.replacement),
-                "Committed replacement target changed; retaining recovery bytes"
+                "The file changed after kei finished replacing it; kei keeps the recovery folder"
             );
             return self.finish();
         }
@@ -458,7 +461,7 @@ impl Journal {
             anyhow::ensure!(
                 target.as_ref() == Some(&self.evidence.original)
                     || target.as_ref() == Some(&self.evidence.replacement),
-                "Original target cannot be verified; retaining journal"
+                "The file is missing or matches neither the old nor the new version; kei keeps the recovery folder"
             );
             return self.finish();
         }
@@ -471,7 +474,7 @@ impl Journal {
                 super::platform::hard_link_confined(&self.rollback, &self.target)?;
                 self.sync()?;
                 anyhow::bail!(
-                    "Concurrent edit restored during rollback; retaining all recovery bytes"
+                    "The file changed while kei was undoing a replacement; kei put the changed file back and keeps the recovery folder"
                 );
             }
         }
@@ -482,7 +485,7 @@ impl Journal {
         }
         anyhow::ensure!(
             same_entry(&self.target, &self.original)?,
-            "Concurrent replacement target preserved; original retained at {}",
+            "A different file is now at this path; kei keeps it, and the original is at {}",
             self.original.path().display()
         );
         // A changed original is restored but not deleted by fingerprint-based
@@ -504,7 +507,7 @@ pub(super) fn publish_with_mtime(
         if let Err(recovery_error) = journal.recover() {
             return Err(retain_recovery_error(
                 error.context(format!(
-                    "Replacement recovery incomplete: {recovery_error:#}"
+                    "Could not undo the replacement after it failed ({recovery_error:#})"
                 )),
                 &journal,
                 part,
@@ -530,7 +533,7 @@ fn finish_publication(journal: &mut Journal, part: &Path) -> Result<()> {
     journal.finish()?;
     anyhow::ensure!(
         read_fingerprint(&journal.target)?.as_ref() == Some(&journal.evidence.replacement),
-        "Published replacement target changed during cleanup"
+        "The file changed right after kei replaced it"
     );
     let part = confined(part)?;
     if same_entry(&part, &journal.target)?
@@ -579,7 +582,7 @@ fn publish_journal_with_mtime(
     }
     anyhow::ensure!(
         read_fingerprint(&journal.replacement)?.as_ref() == Some(&journal.evidence.replacement),
-        "Prepared replacement changed after displacement"
+        "The new version changed while kei was replacing the file"
     );
     super::platform::hard_link_confined(&journal.replacement, &journal.target)?;
     journal.sync()?;
@@ -589,7 +592,7 @@ fn publish_journal_with_mtime(
     anyhow::ensure!(
         read_fingerprint(&journal.target)?.as_ref() == Some(&journal.evidence.replacement)
             && original_matches(journal, modified)?,
-        "Replacement bytes changed during publication"
+        "The file changed while kei was replacing it"
     );
     let mut commit = journal.commit.create_new_regular()?;
     commit.write_all(b"committed\n")?;

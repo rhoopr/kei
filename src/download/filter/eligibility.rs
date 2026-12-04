@@ -23,7 +23,7 @@ pub(crate) fn is_asset_filtered(
     config: &PathDerivationConfig,
 ) -> Option<FilterReason> {
     if !asset.has_valid_id() {
-        tracing::warn!(target: "kei::download::filter", "Skipping malformed asset with empty CloudKit recordName");
+        tracing::warn!(target: "kei::download::filter", "Skipping an item iCloud sent without an ID; kei cannot download it");
         return Some(FilterReason::MalformedAsset);
     }
     if asset.is_live_photo() && !config.media.live_photos {

@@ -552,7 +552,12 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(error.to_string().contains("bytes changed"), "{error:#}");
+        assert!(
+            error
+                .to_string()
+                .contains("changed since kei last checked it"),
+            "{error:#}"
+        );
         assert_eq!(
             std::fs::read(&sidecar_path).unwrap(),
             external,
