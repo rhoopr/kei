@@ -4816,6 +4816,46 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), before);
     }
 
+    /// A failed embedded write still writes the sidecar, and leaves the
+    /// media as it was with the write owed for the next cycle.
+    #[tokio::test]
+    async fn a_failed_embedded_write_still_writes_the_sidecar() {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(|config| {
+            rating(config);
+            config.metadata.as_mut().unwrap().sidecar = MetadataFlags::RATING;
+        });
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        let relative = "2023/IMG_0001.JPG";
+        let destination = h.photos().join(relative);
+        // A folder takes the prepared copy's place: kei cannot read it back.
+        let block = |_: &Path, temp: &Path| {
+            std::fs::remove_file(temp).unwrap();
+            std::fs::create_dir(temp).unwrap();
+        };
+        crate::download::metadata::after_toolkit_write(&destination, Box::new(block));
+
+        let failed = h.run().await;
+        let m = failed.zones[0].metadata;
+        assert_eq!((m.failed, m.written, m.refused), (1, 0, 0), "{failed:?}");
+        assert_eq!(h.file(relative).unwrap(), small_jpeg());
+        let sidecar = String::from_utf8(h.file("2023/IMG_0001.JPG.xmp").unwrap()).unwrap();
+        assert!(sidecar.contains("Rating"), "{sidecar}");
+        let folder = h.photos().join("2023");
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap().path();
+            if entry.is_dir() {
+                std::fs::remove_dir(entry).unwrap();
+            }
+        }
+
+        let retried = h.run().await;
+        assert_eq!(retried.zones[0].metadata.written, 1, "{retried:?}");
+        assert_ne!(h.file(relative).unwrap(), small_jpeg());
+    }
+
     #[tokio::test]
     async fn metadata_less_png_gets_embedded_metadata_and_sidecar_then_stays_quiet() {
         fn png_metadata(config: &mut CoreConfig) {

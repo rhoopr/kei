@@ -2,7 +2,7 @@
 
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, handle_identity,
-    keep_source_mtime,
+    keep_source_mtime, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -53,18 +53,24 @@ pub(super) fn prepare_metadata_heif<'a>(
             .with_context(|| format!("Could not inspect existing XMP in {}", path.display()))?;
         let mut meta = match existing.as_deref() {
             Some(bytes) => {
-                let text = std::str::from_utf8(bytes).with_context(|| {
-                    format!(
-                        "The XMP metadata in {} is damaged (not UTF-8). Repair it with a metadata editor so kei can update this file",
-                        path.display()
-                    )
-                })?;
-                text.parse::<XmpMeta>().with_context(|| {
-                    format!(
-                        "The XMP metadata in {} is damaged. Repair it with a metadata editor so kei can update this file",
-                        path.display()
-                    )
-                })?
+                // The same bytes give the same answer, so these are recorded
+                // as refusals rather than retried every sync.
+                let text = std::str::from_utf8(bytes)
+                    .with_context(|| {
+                        format!(
+                            "The XMP metadata in {} is damaged (not UTF-8), so kei cannot update it",
+                            path.display()
+                        )
+                    })
+                    .map_err(lasting_unless_io)?;
+                text.parse::<XmpMeta>()
+                    .with_context(|| {
+                        format!(
+                            "The XMP metadata in {} is damaged, so kei cannot update it",
+                            path.display()
+                        )
+                    })
+                    .map_err(lasting_unless_io)?
             }
             None => XmpMeta::new().context("Could not create XMP metadata")?,
         };
@@ -305,6 +311,31 @@ mod tests {
     use crate::test_helpers::heif_ftyp_without_meta_bytes;
     use std::fs;
     use xmp_toolkit::{XmpMeta, xmp_ns};
+
+    /// Damaged XMP in a HEIC file gives the same answer every time, so the
+    /// metadata pass records a refusal instead of failing every sync.
+    #[test]
+    fn damaged_heic_xmp_is_a_lasting_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.heic");
+        let original = heif::apple_multi_xmp_heic(Some(b"\xff\xfe<x:xmpmeta"), b"<x:xmpmeta/>");
+        fs::write(&path, &original).unwrap();
+        let error = prepare_metadata_heif(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            current_fingerprint(&path),
+        )
+        .err()
+        .expect("damaged XMP cannot be updated");
+        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
+        assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
 
     /// MS-6: validate_heif_post_rewrite must accept a real HEIC head and
     /// reject anything that doesn't begin with an ISO-BMFF ftyp/HEIF

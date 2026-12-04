@@ -493,10 +493,12 @@ pub enum Command {
         #[command(flatten)]
         password: PasswordArgs,
 
-        /// Has no effect: `kei list albums` lists the albums of every library kei has synced
+        /// Library whose albums to list; repeat for more (default: every library)
         ///
-        /// Still accepted so older scripts keep working. `kei list libraries`
-        /// always lists every library on the account.
+        /// Use primary, shared, a library name as `kei list libraries` shows
+        /// it, or !name to leave one out. Same values as [filters].libraries.
+        /// Only `kei list albums` uses it; `kei list libraries` always lists
+        /// every library on the account.
         #[arg(long = "library", env = "KEI_LIBRARY", value_parser = non_empty_string)]
         libraries: Vec<String>,
 

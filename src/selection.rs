@@ -162,7 +162,7 @@ impl Default for Selection {
 
 /// Where a selector's raw values came from. Parse and match errors name it,
 /// so a value from the config file is reported under its key and a value
-/// from `kei import-existing --library` under the flag.
+/// from `--library` on `kei import-existing` or `kei list` under the flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SelectorSource {
     /// `[filters].albums`.
@@ -171,7 +171,7 @@ pub(crate) enum SelectorSource {
     SmartFolders,
     /// `[filters].libraries`.
     Libraries,
-    /// `kei import-existing --library`.
+    /// `--library` on `kei import-existing` or `kei list`.
     LibraryFlag,
 }
 

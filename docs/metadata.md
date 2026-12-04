@@ -41,9 +41,11 @@ it, up to `[download] threads` copies at a time. A changed setting makes every
 saved copy due once. The pass never holds back the sync position or download
 completion, and a failed write leaves only that copy to retry next cycle. A failed
 write makes the cycle a partial failure and a one-time sync exit 5 until it
-succeeds; the copy itself stays saved. When a writer refuses the file's own
-layout, the copy is reported as refused each cycle, not as failed, and the write
-is retried only after the file, its iCloud values, the settings or kei change.
+succeeds; the copy itself stays saved, and its sidecar is still written. When a
+writer refuses the file as it is (its format or layout, XMP it cannot read, or a
+format a build without `xmp` does not write), the copy is reported as refused
+each cycle, not as failed, its sidecar is still written, and the write is
+retried only after the file, its iCloud values, the settings or kei change.
 
 Only copies that still hold the bytes kei recorded are written. A copy that
 changed locally is left alone and counted as locally modified. Embedded metadata
@@ -112,7 +114,7 @@ filename: `IMG_0001.HEIC.xmp`.
 | JPEG, TIFF | XMP Toolkit | XMP packet | Reconciles matching native EXIF and IPTC fields |
 | JPEG, TIFF without `xmp` | little_exif | No XMP | Native EXIF date, offset, GPS, description, rating and orientation |
 | PNG | XMP Toolkit | XMP text chunk | Every non-XMP chunk is compared byte for byte; trailing data after `IEND`, duplicate XMP chunks and an unreadable XMP packet refuse the embed but keep the sidecar |
-| HEIC, HEIF, AVIF | kei's item writer | XMP item of the primary image | Native Exif capture time only under capture repair; every other item is checked byte for byte |
+| HEIC, HEIF, AVIF | kei's item writer | XMP item of the primary image | Native Exif capture time only under capture repair; every other item is checked byte for byte; existing XMP that is not UTF-8 refuses the embed but keeps the sidecar |
 | MOV | XMP Toolkit | `moov/udta/XMP_` | May move `moov` to the end of the file; `Cr8r` and `cprt` follow `xmp:CreatorTool` and `dc:rights` |
 | MP4 | XMP Toolkit | Top-level XMP `uuid` box | May move `moov` to the end of the file |
 | Camera raw (DNG, CR2, NEF, ARW and other TIFF-based raw), anything else | None | Sidecar only | |
