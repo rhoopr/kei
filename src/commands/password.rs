@@ -18,11 +18,7 @@ pub(crate) fn run_password(
 ) -> anyhow::Result<()> {
     let (username, password, domain, cookie_directory) = config::resolve_auth(globals, pw, toml)?;
 
-    if username.is_empty() {
-        anyhow::bail!(
-            "Set your iCloud username with ICLOUD_USERNAME or [auth].username before managing a password."
-        );
-    }
+    crate::config::require_apple_id(&username)?;
 
     let store = credential::CredentialStore::new(&username, &cookie_directory, domain.as_str());
 

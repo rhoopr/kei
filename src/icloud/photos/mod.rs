@@ -384,7 +384,7 @@ impl PhotosService {
         let zones = response
             .get("zones")
             .and_then(Value::as_array)
-            .context("Missing or invalid library zone list")?;
+            .context("iCloud sent an unreadable list of photo libraries")?;
         anyhow::ensure!(
             response
                 .get("moreComing")
@@ -392,22 +392,24 @@ impl PhotosService {
                 && response
                     .get("continuationMarker")
                     .is_none_or(Value::is_null),
-            "Unsupported library zone list continuation"
+            "iCloud sent more photo libraries than kei can read in one list"
         );
         anyhow::ensure!(
             zones
                 .iter()
                 .all(|zone| zone.get("serverErrorCode").is_none_or(Value::is_null)),
-            "Library zone discovery failed"
+            "iCloud could not list one of your photo libraries. Try again later."
         );
-        let zone_list: cloudkit::ZoneListResponse = serde_json::from_value(response)
-            .map_err(|_invalid| anyhow::anyhow!("Invalid library zone list shape"))?;
+        let zone_list: cloudkit::ZoneListResponse =
+            serde_json::from_value(response).map_err(|_invalid| {
+                anyhow::anyhow!("iCloud sent an unreadable list of photo libraries")
+            })?;
         let mut names = std::collections::HashSet::with_capacity(zone_list.zones.len());
         for zone in &zone_list.zones {
             anyhow::ensure!(
                 !zone.zone_id.zone_name.trim().is_empty()
                     && names.insert(zone.zone_id.zone_name.as_str()),
-                "Ambiguous library zone discovery"
+                "iCloud listed two photo libraries with the same name, or one without a name"
             );
         }
 
@@ -444,8 +446,8 @@ impl PhotosService {
         )
         .await
         .map_err(|error| {
-            tracing::error!(zone = %zone_name, error = %error, "Failed to load library zone");
-            anyhow::anyhow!("Could not load iCloud Photos library zone {zone_name}: {error}")
+            tracing::debug!(zone = %zone_name, error = %error, "Failed to load library zone");
+            anyhow::anyhow!("Could not load iCloud Photos library {zone_name}: {error}")
         })?;
         if library_type == "private" && zone_name == PRIMARY_ZONE_NAME {
             library.retain_provisional_readiness_from(&self.primary_library);
@@ -815,7 +817,7 @@ mod tests {
         let err = svc.fetch_private_libraries().await.unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("Could not load iCloud Photos library zone PrimarySync"),
+            msg.contains("Could not load iCloud Photos library PrimarySync"),
             "regular non-deleted zone failure must fail discovery: {msg}"
         );
         assert!(

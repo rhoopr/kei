@@ -75,7 +75,7 @@ impl CredentialStore {
             Err(e) => {
                 tracing::warn!(
                     error = %e,
-                    "Keyring unavailable; falling back to encrypted file in config directory"
+                    "The system keyring is unavailable; saving the password to an encrypted file in kei's data folder instead"
                 );
                 self.file_store(password)?;
                 tracing::debug!(backend = "encrypted-file", "Credential stored");
@@ -95,7 +95,7 @@ impl CredentialStore {
             Err(e) => {
                 tracing::warn!(
                     error = %e,
-                    "Keyring unavailable; trying encrypted file in config directory"
+                    "The system keyring is unavailable; reading the password from the encrypted file in kei's data folder instead"
                 );
             }
         }
@@ -191,7 +191,7 @@ impl CredentialStore {
             })?;
             anyhow::ensure!(
                 data.len() == 32,
-                "Credential key file is corrupt: expected 32 bytes, got {}.",
+                "The key for kei's encrypted password file is damaged ({} bytes instead of 32). Delete .kei-state in kei's data folder, then run `kei password set`.",
                 data.len()
             );
             let mut key = [0u8; 32];
@@ -207,7 +207,7 @@ impl CredentialStore {
     fn file_store(&self, password: &str) -> Result<()> {
         std::fs::create_dir_all(&self.config_dir).with_context(|| {
             format!(
-                "Could not create config directory {}",
+                "Could not create kei's data folder {}",
                 self.config_dir.display()
             )
         })?;
@@ -237,7 +237,7 @@ impl CredentialStore {
         let key_path = self.key_file_path();
         anyhow::ensure!(
             key_path.exists(),
-            "Credential file exists but key file is missing: {}",
+            "The key for kei's encrypted password file is missing ({}). Run `kei password set` to store the password again.",
             key_path.display()
         );
 
@@ -247,7 +247,7 @@ impl CredentialStore {
 
         anyhow::ensure!(
             data.len() > 12,
-            "Credential file is corrupt or incomplete: {}",
+            "kei's encrypted password file is damaged ({}). Run `kei password set` to store the password again.",
             cred_path.display()
         );
 
@@ -256,11 +256,11 @@ impl CredentialStore {
         let cipher = Aes256Gcm::new_from_slice(&key_bytes)
             .context("Could not initialize credential decryption")?;
         let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|_e| {
-            anyhow::anyhow!("Could not decrypt stored credential. The key may be wrong or the credential file may be corrupt.")
+            anyhow::anyhow!("Could not decrypt the stored password; its file or key is damaged. Run `kei password set` to store it again.")
         })?;
 
-        let password =
-            String::from_utf8(plaintext).context("Stored credential is not valid UTF-8")?;
+        let password = String::from_utf8(plaintext)
+            .context("The stored password is damaged. Run `kei password set` to store it again.")?;
         Ok(Some(SecretString::from(password)))
     }
 
@@ -308,12 +308,12 @@ fn finish_delete(keyring: DeleteOutcome, encrypted_file: DeleteOutcome) -> Resul
     };
     match (&keyring, &encrypted_file) {
         (DeleteOutcome::Failed(_), _) | (_, DeleteOutcome::Failed(_)) => anyhow::bail!(
-            "Credential removal incomplete. keyring: {}; encrypted-file: {}.",
+            "Could not remove the stored password everywhere. keyring: {}; encrypted-file: {}. Unlock the keyring if needed, then run `kei password clear` again.",
             describe(keyring),
             describe(encrypted_file)
         ),
         (DeleteOutcome::NotFound, DeleteOutcome::NotFound) => {
-            anyhow::bail!("No stored credential was found.")
+            anyhow::bail!("No stored password was found for this Apple ID.")
         }
         _ => Ok(()),
     }
@@ -344,7 +344,7 @@ fn atomic_write_sync(path: &Path, data: &[u8]) -> Result<()> {
         f.write_all(data)
             .with_context(|| format!("Failed to write temp file: {}", tmp.display()))?;
         f.sync_all()
-            .with_context(|| format!("Failed to fsync temp file: {}", tmp.display()))?;
+            .with_context(|| format!("Could not save temporary file {} to disk", tmp.display()))?;
     }
     #[cfg(unix)]
     {
@@ -357,7 +357,7 @@ fn atomic_write_sync(path: &Path, data: &[u8]) -> Result<()> {
         tracing::warn!(
             path = %path.display(),
             error = %e,
-            "fsync of parent directory failed after atomic_write_sync"
+            "Saved the password file, but could not confirm it is on disk. If the system crashes soon, run `kei password set` again."
         );
     }
     Ok(())
@@ -465,7 +465,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            missing.contains("No stored credential was found"),
+            missing.contains("No stored password was found"),
             "two missing backends must not be treated as file-only success: {missing}"
         );
     }
@@ -474,7 +474,7 @@ mod tests {
     fn delete_outcome_both_missing_reports_no_stored_credential() {
         let err = finish_delete(DeleteOutcome::NotFound, DeleteOutcome::NotFound).unwrap_err();
         assert!(
-            err.to_string().contains("No stored credential was found"),
+            err.to_string().contains("No stored password was found"),
             "expected no-credential error, got: {err}"
         );
     }
@@ -542,7 +542,7 @@ mod tests {
         // Overwrite credential with garbage (too short)
         std::fs::write(store.credential_file_path(), b"short").unwrap();
         let err = store.file_retrieve().unwrap_err();
-        assert!(err.to_string().contains("corrupt"), "{err}");
+        assert!(err.to_string().contains("damaged"), "{err}");
     }
 
     #[test]
@@ -577,7 +577,7 @@ mod tests {
 
         let err = store.file_retrieve().unwrap_err();
         assert!(
-            err.to_string().contains("valid UTF-8"),
+            err.to_string().contains("stored password is damaged"),
             "invalid UTF-8 plaintext must be rejected loudly, got: {err}"
         );
     }
@@ -656,7 +656,8 @@ mod tests {
         let delete_result = store.delete();
         if let Err(err) = delete_result {
             assert!(
-                err.to_string().contains("removal incomplete")
+                err.to_string()
+                    .contains("remove the stored password everywhere")
                     && err.to_string().contains("encrypted-file: deleted"),
                 "headless keyring failures should surface as partial deletion, got: {err}"
             );

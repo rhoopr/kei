@@ -225,6 +225,15 @@ pub(crate) fn resolve_metadata(
     Ok(metadata)
 }
 
+/// The error for a command that needs an Apple ID when none is set.
+pub(crate) const MISSING_APPLE_ID: &str = "No Apple ID is set. Set [auth].username in your config file or ICLOUD_USERNAME, then run kei again.";
+
+/// Fail with [`MISSING_APPLE_ID`] when `username` is empty.
+pub(crate) fn require_apple_id(username: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(!username.is_empty(), MISSING_APPLE_ID);
+    Ok(())
+}
+
 pub(crate) fn resolve_account(globals: &GlobalArgs, toml: Option<&TomlConfig>) -> (String, Domain) {
     let toml_auth = toml.and_then(|t| t.auth.as_ref());
 
@@ -366,7 +375,10 @@ impl Config {
                 .and_then(|t| t.auth.as_ref()?.username.as_ref())
                 .is_some()
         {
-            anyhow::ensure!(!username.is_empty(), "The iCloud username cannot be empty.");
+            anyhow::ensure!(
+                !username.is_empty(),
+                "The Apple ID cannot be empty. Set [auth].username in your config file or ICLOUD_USERNAME."
+            );
         }
         if let Some(pw_str) = &password_str {
             anyhow::ensure!(!pw_str.is_empty(), "The iCloud password cannot be empty.");

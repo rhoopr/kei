@@ -230,7 +230,7 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         write_private(&temp_path, json.as_bytes())
             .with_context(|| format!("Could not write report to {}", temp_path.display()))?;
         atomic_install(&temp_path, &path)
-            .with_context(|| format!("Could not install report at {}", path.display()))?;
+            .with_context(|| format!("Could not save the JSON report to {}", path.display()))?;
 
         tracing::debug!(path = %path.display(), "Wrote JSON report");
         Ok(())

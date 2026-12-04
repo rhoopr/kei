@@ -1341,7 +1341,7 @@ fn exit_code_1_on_missing_username() {
         .timeout(std::time::Duration::from_secs(30))
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 /// Exit code 3 (auth failure) when password file is empty.
@@ -1677,8 +1677,9 @@ fn reconcile_help_explains_explicit_damage_confirmation() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "fingerprint-pinned repair of one destination",
+            "queue them to download again on the next sync",
         ))
+        .stdout(predicate::str::contains("once you confirm it is damaged"))
         .stdout(predicate::str::contains("--confirm-damage"));
 }
 
@@ -1748,7 +1749,7 @@ fn submit_code_fails_without_username() {
         .timeout(std::time::Duration::from_secs(30))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Set your iCloud username"));
+        .stderr(predicate::str::contains("No Apple ID is set"));
 }
 
 // ── --report-json removed from public sync CLI ───────────────────────
@@ -1793,7 +1794,7 @@ fn missing_reference_inventory_is_refused_with_its_explanation_and_hidden_from_h
             .args(args)
             .assert()
             .code(1)
-            .stderr(predicate::str::contains("no longer available"));
+            .stderr(predicate::str::contains("was removed from `kei doctor`"));
     }
     common::cmd()
         .args(["doctor", "--help"])
@@ -1841,7 +1842,7 @@ fn missing_reference_inventory_actual_cli_is_refused_without_credentials_or_writ
     // The inventory is retired; the refusal still reads no credentials and
     // touches no media or state.
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("no longer available"),
+        String::from_utf8_lossy(&output.stderr).contains("was removed from `kei doctor`"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

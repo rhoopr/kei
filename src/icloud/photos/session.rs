@@ -130,7 +130,7 @@ async fn post_response(
                 status = %status,
                 endpoint = %url,
                 reason,
-                "CloudKit 421 Misdirected Request"
+                "iCloud sent a request to the wrong server (HTTP 421); kei retries"
             );
         } else {
             tracing::debug!(
@@ -320,7 +320,7 @@ const SERVICE_NOT_ACTIVATED_ERRORS: &[&str] = &["ZONE_NOT_FOUND", "AUTHENTICATIO
 /// Error type for `CloudKit` server errors embedded in the JSON response body.
 /// These are distinct from HTTP-level errors and represent API-level failures.
 #[derive(Debug, thiserror::Error)]
-#[error("Apple CloudKit reported {code}: {reason}")]
+#[error("iCloud returned an error ({code}): {reason}")]
 pub struct CloudKitServerError {
     pub(crate) code: Box<str>,
     pub(crate) reason: Box<str>,
@@ -360,7 +360,7 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
             error_code = code,
             retryable,
             service_not_activated,
-            "CloudKit server error: {reason}"
+            "iCloud returned an error: {reason}"
         );
         return Err(CloudKitServerError {
             code: code.into(),
@@ -402,7 +402,7 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
                             error_code = code,
                             retryable,
                             service_not_activated,
-                            "CloudKit per-record error (retryable): {reason}"
+                            "iCloud could not return one item; retrying: {reason}"
                         );
                         first_retryable.get_or_insert_with(|| CloudKitServerError {
                             code: code.into(),
@@ -416,7 +416,7 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
                             error_code = code,
                             retryable,
                             service_not_activated,
-                            "CloudKit per-record error (permanent): {reason}"
+                            "iCloud could not return one item: {reason}"
                         );
                         first_permanent.get_or_insert_with(|| CloudKitServerError {
                             code: code.into(),
@@ -431,10 +431,7 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
             if let Some(err) = first_retryable.or(first_permanent) {
                 return Err(err.into());
             }
-            anyhow::bail!(
-                "CloudKit response contained per-record errors, \
-                 but no per-record server error was available"
-            );
+            anyhow::bail!("iCloud reported errors for some items without saying what went wrong");
         }
     }
 
@@ -515,14 +512,16 @@ pub(crate) async fn retry_post_allowing_record_errors(
 #[derive(Debug, thiserror::Error)]
 pub enum SyncTokenError {
     /// Token is invalid/corrupted — fall back to full enumeration
-    #[error("The saved iCloud sync token is no longer valid: {reason}")]
+    #[error("iCloud rejected the saved sync position: {reason}")]
     InvalidToken { reason: Box<str> },
     /// Zone no longer exists — stop syncing this zone
-    #[error("Apple no longer reports iCloud Photos zone {zone_name}")]
+    #[error(
+        "iCloud Photos library {zone_name} no longer exists. Run `kei list libraries` to see your libraries."
+    )]
     ZoneNotFound { zone_name: Box<str> },
     /// Unexpected zone-level error (e.g. `RETRY_LATER`, THROTTLED) —
     /// treat as transient; do NOT advance the sync token.
-    #[error("Apple returned an unexpected iCloud Photos zone error for {zone_name}: {error_code}")]
+    #[error("iCloud could not read library {zone_name} ({error_code}). Try again later.")]
     UnexpectedZoneError {
         zone_name: Box<str>,
         error_code: Box<str>,
@@ -1097,7 +1096,7 @@ mod tests {
         };
         assert_eq!(
             err.to_string(),
-            "The saved iCloud sync token is no longer valid: bad token"
+            "iCloud rejected the saved sync position: bad token"
         );
     }
 
@@ -1108,7 +1107,7 @@ mod tests {
         };
         assert_eq!(
             err.to_string(),
-            "Apple no longer reports iCloud Photos zone SharedSync-ABC"
+            "iCloud Photos library SharedSync-ABC no longer exists. Run `kei list libraries` to see your libraries."
         );
     }
 
@@ -1122,17 +1121,14 @@ mod tests {
         assert!(downcasted.is_some());
         assert_eq!(
             downcasted.unwrap().to_string(),
-            "The saved iCloud sync token is no longer valid: expired"
+            "iCloud rejected the saved sync position: expired"
         );
     }
 
     #[test]
     fn test_sync_token_error_display_empty_reason() {
         let err = SyncTokenError::InvalidToken { reason: "".into() };
-        assert_eq!(
-            err.to_string(),
-            "The saved iCloud sync token is no longer valid: "
-        );
+        assert_eq!(err.to_string(), "iCloud rejected the saved sync position: ");
     }
 
     /// T-2: Mock session returns HTTP 503 on first call, 200 on second.

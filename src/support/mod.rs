@@ -54,14 +54,15 @@ pub(crate) async fn export(
     let (config_path, _) = crate::config::bootstrap_config(raw_config)?;
     let explicit = raw_config.is_some();
     let output = args.output;
+    let shown = output.display().to_string();
     let result =
         tokio::task::spawn_blocking(move || collect::export(&config_path, explicit, &output))
             .await?;
     let (cycles, partial) = result?;
     println!(
-        "Support export saved: {cycles} retained operation/cycle records{}.",
+        "Saved the support file to {shown} with {cycles} records of recent kei runs{}.",
         if partial {
-            "; some evidence unavailable or truncated"
+            "; some details were missing or cut short"
         } else {
             ""
         }

@@ -495,7 +495,7 @@ fn ensure_session(username: &str, password: &str, cookie_dir: &Path) {
             std::process::exit(1);
         }
 
-        if stderr.contains("2FA") || stderr.contains("Two-factor") {
+        if stderr.contains("2FA") || stderr.contains("two-factor") || stderr.contains("Two-factor") {
             eprintln!(
                 "\n*** ABORTING: 2FA required but not available in test mode ***\n\
                  Complete 2FA first: ICLOUD_USERNAME={username} KEI_DATA_DIR={} kei login get-code\n\

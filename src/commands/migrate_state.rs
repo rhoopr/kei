@@ -17,10 +17,7 @@ pub(crate) async fn run_migrate_state(
     let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let (username, password, domain, directory) =
         config::resolve_auth(globals, &args.password, toml)?;
-    anyhow::ensure!(
-        !username.is_empty(),
-        "Set your iCloud username with ICLOUD_USERNAME or [auth].username."
-    );
+    crate::config::require_apple_id(&username)?;
     let destination = directory.join(format!(
         "{}.db",
         crate::account::namespace(&username, domain.as_str())

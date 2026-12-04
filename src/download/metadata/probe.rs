@@ -267,7 +267,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
                 }
             },
             Err(_) => {
-                tracing::warn!(target: "kei::download::metadata", path = %path.display(), "HEIF XMP packet is not UTF-8; treating it as absent");
+                tracing::warn!(target: "kei::download::metadata", path = %path.display(), "This HEIC file's XMP metadata is damaged (not UTF-8); kei cannot read it or write metadata into this file");
                 ExifProbe::default()
             }
         },

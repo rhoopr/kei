@@ -20,11 +20,7 @@ pub(crate) async fn run_login(
     let sources = config::resolve_password_sources(globals, pw, toml)?;
     let (username, password, domain, cookie_directory) = config::resolve_auth(globals, pw, toml)?;
 
-    if username.is_empty() {
-        anyhow::bail!(
-            "Set your iCloud username with ICLOUD_USERNAME or [auth].username before logging in."
-        );
-    }
+    crate::config::require_apple_id(&username)?;
 
     let password_provider = super::super::make_provider_from_auth(
         password,
@@ -46,7 +42,9 @@ pub(crate) async fn run_login(
                 )
             })
             .await?;
-            println!("2FA code requested. Check your trusted devices, then run:");
+            println!(
+                "Asked Apple for a two-factor code. Check your trusted Apple devices, then run:"
+            );
             println!(
                 "  {}",
                 cli::command_for_config(
@@ -70,9 +68,9 @@ pub(crate) async fn run_login(
             })
             .await?;
             if result.requires_2fa {
-                println!("2FA code accepted. Session is now authenticated.");
+                println!("Two-factor code accepted. Signed in to iCloud.");
             } else {
-                println!("Session is already authenticated.");
+                println!("Already signed in to iCloud. No two-factor code was needed.");
             }
         }
         None => {
@@ -90,7 +88,7 @@ pub(crate) async fn run_login(
                 )
             })
             .await?;
-            println!("Authentication completed successfully.");
+            println!("Signed in to iCloud.");
         }
     }
     Ok(())

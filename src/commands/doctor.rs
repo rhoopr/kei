@@ -409,7 +409,8 @@ async fn check_state_db(
         return DoctorCheck {
             name: "state_db",
             status: CheckStatus::Skipped,
-            message: "no username configured, so no state DB path could be derived".to_string(),
+            message: "no Apple ID set ([auth].username), so kei could not find the state database"
+                .to_string(),
         };
     }
     let location =
@@ -465,7 +466,8 @@ fn check_session_presence(username: &str, cookie_dir: &Path, realm: &str) -> Doc
         return DoctorCheck {
             name: "session",
             status: CheckStatus::Skipped,
-            message: "no username configured, so no session path could be derived".to_string(),
+            message: "no Apple ID set ([auth].username), so kei could not find the saved session"
+                .to_string(),
         };
     }
     let session_path = auth::session_file_path(cookie_dir, username, realm);
@@ -491,7 +493,7 @@ async fn check_live_session(username: &str, domain: &str, cookie_dir: &Path) -> 
         return DoctorCheck {
             name: "live_session",
             status: CheckStatus::Skipped,
-            message: "no username configured, so live session validation was skipped".to_string(),
+            message: "no Apple ID set ([auth].username), so the saved session was not checked with iCloud".to_string(),
         };
     }
 
@@ -714,6 +716,6 @@ mod tests {
 
         assert_eq!(check.name, "live_session");
         assert_eq!(check.status, CheckStatus::Skipped);
-        assert!(check.message.contains("no username configured"));
+        assert!(check.message.contains("no Apple ID set"));
     }
 }

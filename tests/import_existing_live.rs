@@ -607,7 +607,8 @@ fn import_recent_count_is_refused() {
     );
 }
 
-/// Retired date windows fail at CLI parsing without credentials or provider I/O.
+/// Any other `--recent` form gives the same "no longer supported" error,
+/// without credentials or provider I/O.
 #[test]
 fn import_recent_days_form_is_rejected() {
     let test_root = tempdir().unwrap();
@@ -618,12 +619,11 @@ fn import_recent_days_form_is_rejected() {
         .args(["import-existing", "--recent", "30d"])
         .timeout(Duration::from_secs(10))
         .assert()
-        .code(2)
+        .failure()
         .stderr(predicate::str::contains(
-            "import-existing --recent requires a positive count",
+            "`--recent` is no longer supported",
         ))
-        .stderr(predicate::str::contains("omit --recent"))
-        .stderr(predicate::str::contains("--recent 100"));
+        .stderr(predicate::str::contains("positive count").not());
     assert!(
         std::fs::read_dir(test_root.path())
             .unwrap()

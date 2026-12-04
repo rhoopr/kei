@@ -59,13 +59,6 @@ pub struct MigrateStateArgs {
     pub password: PasswordArgs,
 }
 
-/// Import-only provider sampling. Sync has no count-selection policy.
-fn parse_import_sample_count(s: &str) -> Result<u32, String> {
-    s.parse::<u32>().ok().filter(|count| *count > 0).ok_or_else(|| {
-        "import-existing --recent requires a positive count, such as --recent 100. Date windows are not supported by import-existing; omit --recent to scan all selected existing files.".to_owned()
-    })
-}
-
 /// Password arguments shared across commands that authenticate.
 /// Flattened only onto commands that actually need a password (sync, login,
 /// list, import-existing, password).
@@ -273,9 +266,16 @@ pub struct ImportArgs {
     #[arg(long = "library", value_parser = non_empty_string)]
     pub libraries: Vec<String>,
 
-    /// Number of recent photos to check (`--recent 100`).
-    #[arg(long, value_parser = parse_import_sample_count)]
-    pub recent: Option<u32>,
+    /// Retired. Accepted with any value, or none, only so that
+    /// `import-existing` can say it is no longer supported.
+    #[arg(
+        long,
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        allow_negative_numbers = true
+    )]
+    pub recent: Option<String>,
 
     /// Scan and report matches without writing to the state DB. Useful for
     /// verifying that TOML path and filename settings match the tree you're
@@ -287,14 +287,11 @@ pub struct ImportArgs {
     #[arg(long)]
     pub no_progress_bar: bool,
 
-    /// Override the empty-library safety guard. Without this flag,
-    /// `import-existing` aborts when a selected library returns zero
-    /// assets while the state DB has prior asset rows -- often a
-    /// transient iCloud permissions glitch or stale auth, where
-    /// scanning would silently produce a misleading `matched: 0`
-    /// report. Set this if you genuinely emptied the library, or if
-    /// you're attaching a new sub-library to an account that already
-    /// has data (the prior-row check is global, not per-zone).
+    /// Continue when iCloud lists no photos in the selected libraries.
+    ///
+    /// Without this flag, import-existing stops when the selected libraries
+    /// come back empty, because that is often a temporary iCloud or sign-in
+    /// problem. Set it if the libraries really are empty.
     #[arg(long, env = "KEI_FORCE_EMPTY")]
     pub force_empty: bool,
 }
@@ -543,9 +540,10 @@ pub enum Command {
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Verify")]
     Verify(VerifyArgs),
 
-    /// Reconcile state database with files on disk: mark assets as
-    /// failed when their local file is missing. Inspect and explicitly confirm
-    /// damage to queue fingerprint-pinned repair of one destination.
+    /// Find missing files and queue them to download again on the next sync.
+    ///
+    /// Also inspects one file (--inspect-path) and, once you confirm it is
+    /// damaged (--confirm-damage), queues it to be replaced on the next sync.
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Reconcile")]
     Reconcile(ReconcileArgs),
 
@@ -586,7 +584,7 @@ pub struct Cli {
     #[arg(long, value_enum, global = true, env = "KEI_LOG_LEVEL")]
     pub log_level: Option<LogLevel>,
 
-    /// Verbose output (alias for --log-level info, restores full target+timestamp format)
+    /// Show plain INFO log lines instead of the friendly terminal display (same as --log-level info)
     #[arg(long, short = 'v', global = true)]
     pub verbose: bool,
 
@@ -1004,27 +1002,28 @@ mod tests {
         }
     }
 
+    /// `import-existing --recent` parses with any value, or none, so the
+    /// command can give its one "no longer supported" error, and stays out
+    /// of `--help`.
     #[test]
-    fn import_sample_count_is_positive_and_has_import_only_guidance() {
-        for count in [1, 100, u32::MAX] {
-            assert_eq!(parse_import_sample_count(&count.to_string()), Ok(count));
-        }
-        for value in [
-            "",
-            "0",
-            "-5",
-            "10.5",
-            "30d",
-            "0d",
-            "3w",
-            "abc",
-            "4294967296",
+    fn import_recent_parses_any_value_and_is_hidden() {
+        for args in [
+            vec!["kei", "import-existing", "--recent", "100"],
+            vec!["kei", "import-existing", "--recent", "30d"],
+            vec!["kei", "import-existing", "--recent", "0"],
+            vec!["kei", "import-existing", "--recent", "-5"],
+            vec!["kei", "import-existing", "--recent"],
         ] {
-            let error = parse_import_sample_count(value).unwrap_err();
-            assert!(error.contains("import-existing --recent"));
-            assert!(error.contains("positive count"));
-            assert!(!error.contains("--skip-created"));
+            let cli = Cli::try_parse_from(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            let Command::ImportExisting(import) = cli.command else {
+                panic!("expected import-existing for {args:?}");
+            };
+            assert!(import.recent.is_some(), "{args:?}");
         }
+        let help = Cli::try_parse_from(["kei", "import-existing", "--help"])
+            .unwrap_err()
+            .to_string();
+        assert!(!help.contains("--recent"), "{help}");
     }
 
     #[test]

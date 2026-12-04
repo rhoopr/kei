@@ -21,9 +21,7 @@ pub(crate) async fn run_reset_state(
 ) -> anyhow::Result<()> {
     let (username, _, domain, cookie_dir) =
         config::resolve_auth(globals, &cli::PasswordArgs::default(), toml)?;
-    if username.is_empty() {
-        anyhow::bail!("Set your iCloud username with ICLOUD_USERNAME or [auth].username.");
-    }
+    crate::config::require_apple_id(&username)?;
     let location = Location::resolve(&cookie_dir, &username, domain.as_str()).await?;
     if !location.exists() {
         println!("No state database found at {}", location.current.display());
@@ -171,9 +169,7 @@ pub(crate) async fn run_reset_session(
     let (username, _, domain, cookie_directory) =
         config::resolve_auth(globals, &password_args, toml)?;
 
-    if username.is_empty() {
-        anyhow::bail!("Set your iCloud username with ICLOUD_USERNAME or [auth].username.");
-    }
+    crate::config::require_apple_id(&username)?;
 
     let state_guard =
         auth::session::SessionStateGuard::acquire(&cookie_directory, &username, domain.as_str())

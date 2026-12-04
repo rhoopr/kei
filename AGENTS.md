@@ -20,6 +20,20 @@ Each `CHANGELOG.md` section becomes the GitHub release notes. Write for users, i
 - Give one example instead of listing every flag, key or case, unless users need the full list (removed metrics or config keys, for example).
 - Open each release with one or two sentences: what it is, and whether to read an upgrade guide first.
 
+## User-facing text
+
+Log lines at INFO and above, error messages, prompts, command output and `--help` text are read by people backing up their photos. Write them in plain language.
+
+- Say what happened, what kei does next, and what the user needs to do, if anything. For example, `iCloud rejected the saved session; signing in again from scratch`, not `Apple rejected persisted authentication state; retrying once from clean state`.
+- Use the words users know: iCloud, Apple ID, photo, video, album, library, download folder, saved session, two-factor code. Leave out internal names such as SRP, zones, record names, sync tokens, generations, state rows, types, functions and endpoints like `accountLogin`.
+- Name a setting the way users set it: `--flag`, `[section].key` or `KEI_...`.
+- When something fails, say what the user can do: wait, rerun, run a command or change a setting. If nothing is needed, say that kei retries or that the message is safe to ignore.
+- Keep a standard error code when there is one, such as an HTTP status (`HTTP 503`) or Apple's error code (`-20283`), so users can search for it and report it.
+- Keep sentences short, one idea each.
+- Keep structured field names and metric names stable: JSON log readers and dashboards depend on them. Reword the message, not the fields.
+- DEBUG and TRACE lines, and errors only a bug in kei can cause, may use internal names.
+- When you change a message, update the tests that match its text. Add a changelog entry only when users would notice, for example a message they may search for or alert on.
+
 ## Verification and permissions
 
 - Choose [focused tests](tests/README.md#running). For durable behavior, follow the [state-transition proof](tests/README.md#state-transition-proof). Finish code changes with `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings`.

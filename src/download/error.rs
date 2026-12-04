@@ -5,6 +5,11 @@ use thiserror::Error;
 /// The `is_retryable()` method distinguishes transient failures (server errors,
 /// rate limits, content-length mismatches from truncated transfers) from
 /// permanent ones (auth errors, disk failures) so the retry loop can abort early.
+/// `, expected N bytes` when the server said how large the file is.
+fn expected_size(content_length: Option<u64>) -> String {
+    content_length.map_or_else(String::new, |bytes| format!(", expected {bytes} bytes"))
+}
+
 #[derive(Debug, Error)]
 pub(crate) enum DownloadError {
     #[error("Apple returned HTTP {status} while downloading {path}")]
@@ -21,7 +26,8 @@ pub(crate) enum DownloadError {
     Disk(Box<std::io::Error>),
 
     #[error(
-        "Download failed for {path} after {bytes_written} bytes (HTTP {status}, content length {content_length:?}): {source}"
+        "Download failed for {path} after {bytes_written} bytes (HTTP {status}{}): {source}",
+        expected_size(*content_length)
     )]
     Http {
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -96,6 +102,25 @@ impl DownloadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_error_shows_the_expected_size_only_when_known() {
+        let error = |content_length| DownloadError::Http {
+            source: "connection reset".into(),
+            path: "IMG_0001.JPG".into(),
+            status: 200,
+            content_length,
+            bytes_written: 10,
+        };
+        assert_eq!(
+            error(Some(1234)).to_string(),
+            "Download failed for IMG_0001.JPG after 10 bytes (HTTP 200, expected 1234 bytes): connection reset"
+        );
+        assert_eq!(
+            error(None).to_string(),
+            "Download failed for IMG_0001.JPG after 10 bytes (HTTP 200): connection reset"
+        );
+    }
 
     #[test]
     fn is_rate_limited_429() {

@@ -412,9 +412,7 @@ pub async fn authenticate_srp(
     if response.status == 401 {
         return Err(AuthError::ApiError {
             code: 401,
-            message:
-                "SRP init rejected (HTTP 401). Apple's auth session context is stale; retry shortly."
-                    .into(),
+            message: "Apple turned down the start of sign-in. Try again shortly.".into(),
         }
         .into());
     }
@@ -429,11 +427,7 @@ pub async fn authenticate_srp(
         }
         return Err(AuthError::ApiError {
             code: response.status,
-            message: format!(
-                "HTTP {} from Apple auth service. {}",
-                response.status,
-                crate::redact::response_body(&response.text())
-            ),
+            message: crate::redact::response_body(&response.text()),
         }
         .into());
     }
@@ -441,25 +435,25 @@ pub async fn authenticate_srp(
     let body: super::responses::SrpInitResponse = response.json().with_context(|| {
         let text = response.text();
         format!(
-            "Apple login returned an unexpected response during SRP setup (HTTP {}). {}",
+            "Apple sent an unexpected sign-in response (HTTP {}). {}",
             response.status,
             crate::redact::response_body(&text)
         )
     })?;
 
     let iterations =
-        u32::try_from(body.iteration).context("Apple SRP iteration count is too large")?;
+        u32::try_from(body.iteration).context("Apple sent unexpected sign-in settings")?;
     anyhow::ensure!(
         iterations <= 1_000_000,
-        "Apple SRP iteration count {iterations} exceeds kei's safety limit."
+        "Apple sent unexpected sign-in settings ({iterations} password rounds, above kei's limit)."
     );
 
     let salt = BASE64
         .decode(&body.salt)
-        .context("Could not decode Apple SRP salt")?;
+        .context("Apple sent an unreadable sign-in response")?;
     let b_pub_bytes = BASE64
         .decode(&body.b)
-        .context("Could not decode Apple SRP public key")?;
+        .context("Apple sent an unreadable sign-in response")?;
     let b_pub = BigUint::from_bytes_be(&b_pub_bytes);
 
     let password_key = derive_apple_password(password, &body.protocol, &salt, iterations);
@@ -474,14 +468,13 @@ pub async fn authenticate_srp(
     let u = compute_u(&a_pub, &b_pub, &n);
 
     if u == BigUint::ZERO {
-        return Err(AuthError::FailedLogin(
-            "Apple SRP login returned an invalid challenge.".into(),
-        )
-        .into());
+        return Err(
+            AuthError::FailedLogin("Apple sent an invalid sign-in challenge.".into()).into(),
+        );
     }
     if &b_pub % &n == BigUint::ZERO {
         return Err(AuthError::FailedLogin(
-            "Apple SRP login returned an invalid public key.".into(),
+            "Apple sent an invalid public key during sign-in.".into(),
         )
         .into());
     }
@@ -608,7 +601,7 @@ pub async fn authenticate_srp(
         return Err(AuthError::ApiError {
             code: status,
             message: format!(
-                "Apple returned HTTP {status}. This is usually a temporary Apple server issue; try again in a few minutes.{detail}"
+                "Apple's sign-in service had a problem. This is usually temporary; try again in a few minutes.{detail}"
             ),
         }
         .into());
@@ -620,8 +613,8 @@ pub async fn authenticate_srp(
         return Err(AuthError::ApiError {
             code: 400,
             message: format!(
-                "Apple rejected the SRP payload as malformed (HTTP 400). \
-                 This usually indicates a kei bug or an Apple auth protocol change.{detail}"
+                "Apple said kei's sign-in request was malformed. \
+                 This usually means a kei bug or a change at Apple; please report it at https://github.com/rhoopr/kei/issues.{detail}"
             ),
         }
         .into());
@@ -630,15 +623,14 @@ pub async fn authenticate_srp(
         // password is wrong: Apple's SRP M1 verification rejected the proof.
         let detail = format!(" {}", crate::redact::response_body(&response.text()));
         return Err(AuthError::FailedLogin(format!(
-            "Apple rejected the iCloud username or password.{detail}"
+            "Apple rejected the Apple ID or password.{detail}"
         ))
         .into());
     } else if response.status == 429 {
         return Err(AuthError::ApiError {
             code: 429,
-            message:
-                "Apple is rate limiting authentication (HTTP 429). Wait a few minutes and retry."
-                    .into(),
+            message: "Apple is limiting sign-in attempts. Wait a few minutes, then try again."
+                .into(),
         }
         .into());
     } else if response.is_client_error() {
@@ -649,7 +641,7 @@ pub async fn authenticate_srp(
         let detail = format!(" {}", crate::redact::response_body(&response.text()));
         return Err(AuthError::ApiError {
             code: status,
-            message: format!("SRP complete rejected by Apple (HTTP {status}).{detail}"),
+            message: format!("Apple did not accept the sign-in.{detail}"),
         }
         .into());
     }
@@ -715,8 +707,10 @@ where
                     attempt = backoff.failed_attempts(),
                     total_attempts = backoff.total_attempts(),
                     status = resp.status,
+                    step,
                     retry_delay_secs = delay.as_secs(),
-                    "SRP {step}: transient HTTP failure, retrying"
+                    "Apple's sign-in service is busy (HTTP {}); retrying",
+                    resp.status
                 );
                 tokio::time::sleep(delay).await;
             }
@@ -733,8 +727,9 @@ where
                     attempt = backoff.failed_attempts(),
                     total_attempts = backoff.total_attempts(),
                     error = %e,
+                    step,
                     retry_delay_secs = delay.as_secs(),
-                    "SRP {step}: network error, retrying"
+                    "Network error while signing in to iCloud; retrying"
                 );
                 tokio::time::sleep(delay).await;
             }
@@ -1092,7 +1087,7 @@ mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains("Apple login returned an unexpected response during SRP setup")
+                .contains("Apple sent an unexpected sign-in response")
         );
     }
 

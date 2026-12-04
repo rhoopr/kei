@@ -129,9 +129,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
 
     tracing::info!(concurrency = config.download.threads_num, "Starting kei");
 
-    if config.auth.username.is_empty() {
-        anyhow::bail!("Set your iCloud username with ICLOUD_USERNAME or [auth].username.");
-    }
+    crate::config::require_apple_id(&config.auth.username)?;
 
     // Validate download directory early (before auth) to avoid wasting a 2FA code
     // when the user simply forgot the destination.

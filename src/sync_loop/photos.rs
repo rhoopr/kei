@@ -229,14 +229,14 @@ fn select_libraries(
             .map(icloud::photos::PhotoLibrary::zone_name)
             .collect();
         anyhow::bail!(
-            "`{missed}` in {source} did not match any iCloud Photos library. Available zones: {}. Run `kei list libraries` to see every zone with its truncated form.",
+            "`{missed}` in {source} did not match any iCloud Photos library. Available libraries: {}. Run `kei list libraries` to list them.",
             known.join(", ")
         );
     }
 
     if chosen.is_empty() {
         anyhow::bail!(
-            "{source} did not select any libraries for this account. Choose `primary`, `shared`, or a zone name, and do not exclude everything."
+            "{source} did not select any libraries for this account. Choose `primary`, `shared`, or a library name, and do not exclude everything."
         );
     }
 

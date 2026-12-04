@@ -506,7 +506,7 @@ pub(crate) fn parse_library_selector(
 
     if sel.is_empty() {
         anyhow::bail!(
-            "{source} did not select any libraries. Choose `primary`, `shared`, or a zone name."
+            "{source} did not select any libraries. Choose `primary`, `shared`, or a library name."
         );
     }
     Ok(sel)

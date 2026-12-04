@@ -69,10 +69,10 @@ fn log_cloudkit_auth_hint(http_err: &crate::icloud::photos::session::HttpStatusE
     };
     if body.contains("no auth method found") {
         tracing::warn!(
-            "CloudKit 401 'no auth method found'. Sign in to iCloud.com and check for \
-             updated terms or other account prompts. If you complete a prompt, run \
-             `kei login` again and retry. If your account uses FIDO/WebAuthn security \
-             keys, those are another possible cause (see #221)."
+            "iCloud Photos refused the saved session (HTTP 401, no auth method found). \
+             Sign in at icloud.com and accept any new terms or prompts, then run \
+             `kei login` and try again. Security keys on your Apple ID can also cause \
+             this (see issue #221)."
         );
     }
 }
@@ -141,10 +141,10 @@ impl PhotoLibrary {
         match library.check_indexing_once().await {
             Ok(true) => {}
             Ok(false) => {
-                tracing::warn!("iCloud is still indexing this photo library");
+                tracing::debug!("iCloud is still indexing this photo library");
             }
             Err(ICloudError::IndexingUnavailable(reason)) => {
-                tracing::warn!(
+                tracing::debug!(
                     reason,
                     "Loading the photo library without its indexing state"
                 );
@@ -763,15 +763,12 @@ mod tests {
             "the hint must preserve session recovery, got: {err:?}"
         );
         assert!(logs_contain("no auth method found"));
+        assert!(logs_contain("HTTP 401"));
         assert!(logs_contain(
-            "Sign in to iCloud.com and check for updated terms"
+            "Sign in at icloud.com and accept any new terms or prompts"
         ));
-        assert!(logs_contain(
-            "If you complete a prompt, run `kei login` again"
-        ));
-        assert!(logs_contain(
-            "If your account uses FIDO/WebAuthn security keys"
-        ));
+        assert!(logs_contain("then run `kei login` and try again"));
+        assert!(logs_contain("Security keys on your Apple ID"));
         assert!(!logs_contain("private-body-marker"));
         assert!(!logs_contain("private-url-marker"));
     }

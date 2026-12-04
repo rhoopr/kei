@@ -16,6 +16,8 @@ pub(crate) const APPLE_ACCOUNT_LOCKED_CODE: &str = "-20209";
 /// Apple service error code for credentials rejected by SRP complete.
 pub(crate) const APPLE_INVALID_CREDENTIALS_CODE: &str = "-20101";
 
+const TWO_FACTOR_REQUIRED: &str = "iCloud needs a two-factor code to sign in.";
+
 const ACCOUNT_LOCKED_RECOVERY: &str =
     "Visit https://iforgot.apple.com, update kei's stored password, then restart kei.";
 const INVALID_CREDENTIALS_RECOVERY: &str = "Update kei's stored password, then restart kei.";
@@ -23,19 +25,19 @@ const INVALID_CREDENTIALS_RECOVERY: &str = "Update kei's stored password, then r
 /// Custom error types for iCloud authentication.
 #[derive(Debug, Error)]
 pub enum AuthError {
-    #[error("Could not log in to iCloud: {0}")]
+    #[error("Could not sign in to iCloud: {0}")]
     FailedLogin(String),
 
-    #[error("The saved iCloud login token is no longer valid: {0}")]
+    #[error("iCloud no longer accepts the saved session: {0}")]
     InvalidToken(String),
 
-    #[error("Apple authentication returned HTTP {code}: {message}")]
+    #[error("Apple sign-in failed (HTTP {code}): {message}")]
     ApiError { code: u16, message: String },
 
-    #[error("Two-factor authentication did not complete: {0}")]
+    #[error("Two-factor sign-in did not finish: {0}")]
     TwoFactorFailed(String),
 
-    #[error("Apple authentication service returned {code}: {message}")]
+    #[error("Apple sign-in failed ({}): {message}", service_code_label(code))]
     ServiceError { code: String, message: String },
 
     #[error(
@@ -44,8 +46,13 @@ pub enum AuthError {
     )]
     TerminalAppleAuth { code: String, message: String },
 
-    #[error("Two-factor authentication is required.")]
+    #[error("{TWO_FACTOR_REQUIRED}")]
     TwoFactorRequired,
+
+    /// [`Self::TwoFactorRequired`] with the saved-session generation it was
+    /// raised at, so a later sign-in can wait for that session to change.
+    #[error("{TWO_FACTOR_REQUIRED}")]
+    TwoFactorRequiredAt(crate::auth::session::SessionGeneration),
 
     /// The Apple ID has FIDO/WebAuthn hardware security keys registered.
     /// Apple signals this via `fsaChallenge` / `keyNames` in the 2FA
@@ -61,16 +68,16 @@ pub enum AuthError {
     )]
     FidoNotSupported { key_names: Vec<String> },
 
-    #[error("Another kei process is using the iCloud session: {0}")]
+    #[error("{0}")]
     LockContention(String),
 
     #[error(
-        "The local iCloud session was reset while this process was idle. Restart kei to load fresh authentication state."
+        "Another kei command reset the saved iCloud session while this one was waiting. Restart kei to sign in again."
     )]
     SessionReset,
 
     #[error(
-        "Authenticated account identity changed or became unavailable; stopping before further state or provider work. Restart with the intended account."
+        "iCloud signed in to a different Apple ID than expected, or did not say which one. kei stopped without changing anything. Check [auth].username in your config, then run kei again."
     )]
     AccountIdentityChanged,
 
@@ -109,7 +116,7 @@ const _: () = assert!(std::mem::size_of::<AuthError>() <= 96);
 impl AuthError {
     /// Check if this error indicates that 2FA is required but no code was provided.
     pub const fn is_two_factor_required(&self) -> bool {
-        matches!(self, Self::TwoFactorRequired)
+        matches!(self, Self::TwoFactorRequired | Self::TwoFactorRequiredAt(_))
     }
 
     /// Check if this error indicates lock contention with another kei instance.
@@ -214,6 +221,18 @@ pub(crate) fn is_terminal_apple_auth_code(code: &str) -> bool {
     code == APPLE_ACCOUNT_LOCKED_CODE || code == APPLE_INVALID_CREDENTIALS_CODE
 }
 
+/// Show an Apple sign-in error code the way users read it: `http_421` as
+/// `HTTP 421`, `rscd_401` as `response code 401`, anything else as is.
+fn service_code_label(code: &str) -> String {
+    if let Some(status) = code.strip_prefix("http_") {
+        format!("HTTP {status}")
+    } else if let Some(status) = code.strip_prefix("rscd_") {
+        format!("response code {status}")
+    } else {
+        code.to_owned()
+    }
+}
+
 fn terminal_apple_auth_recovery(code: &str) -> &'static str {
     if code == APPLE_ACCOUNT_LOCKED_CODE {
         ACCOUNT_LOCKED_RECOVERY
@@ -296,13 +315,16 @@ mod tests {
     #[test]
     fn two_factor_required_display() {
         let err = AuthError::TwoFactorRequired;
-        assert_eq!(err.to_string(), "Two-factor authentication is required.");
+        assert_eq!(
+            err.to_string(),
+            "iCloud needs a two-factor code to sign in."
+        );
     }
 
     #[test]
     fn failed_login_display() {
         let err = AuthError::FailedLogin("bad password".into());
-        assert_eq!(err.to_string(), "Could not log in to iCloud: bad password");
+        assert_eq!(err.to_string(), "Could not sign in to iCloud: bad password");
     }
 
     #[test]
@@ -310,7 +332,7 @@ mod tests {
         let err = AuthError::InvalidToken("expired".into());
         assert_eq!(
             err.to_string(),
-            "The saved iCloud login token is no longer valid: expired"
+            "iCloud no longer accepts the saved session: expired"
         );
     }
 

@@ -99,17 +99,6 @@ struct RetryWithCleanAuth {
     generation: session::SessionGeneration,
 }
 
-#[derive(Debug)]
-struct TwoFactorGeneration {
-    generation: session::SessionGeneration,
-}
-
-impl std::fmt::Display for TwoFactorGeneration {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        AuthError::TwoFactorRequired.fmt(f)
-    }
-}
-
 pub(crate) fn two_factor_generation(error: &anyhow::Error) -> Option<session::SessionGeneration> {
     match classify_auth_flow_error(error) {
         AuthFlowErrorClass::TwoFactorAtGeneration(generation) => Some(generation),
@@ -121,12 +110,17 @@ fn is_forbidden(error: &anyhow::Error) -> bool {
     classify_auth_flow_error(error) == AuthFlowErrorClass::PushForbidden
 }
 
+/// Context for a sign-in that Apple refused with a rate limit or server error
+/// after retries. The `AuthError` below it in the chain shows the HTTP status.
+const APPLE_SIGN_IN_BUSY: &str =
+    "Apple's sign-in service is busy or down. Wait a few minutes, then try again";
+
 async fn map_push_error(session: &Session, error: anyhow::Error) -> Result<anyhow::Error> {
     if session.loaded_persisted_auth() && is_forbidden(&error) {
         let removed_files = session
             .discard_persisted_auth()
             .await
-            .map_err(|error| error.context("Could not discard stale iCloud authentication state"))?
+            .map_err(|error| error.context("Could not remove the old saved iCloud session"))?
             .len();
         return Ok(RetryWithCleanAuth {
             removed_files,
@@ -148,7 +142,7 @@ async fn map_srp_error(session: &Session, error: anyhow::Error) -> Result<anyhow
         let removed_files = session
             .discard_persisted_auth()
             .await
-            .map_err(|error| error.context("Could not discard stale iCloud authentication state"))?
+            .map_err(|error| error.context("Could not remove the old saved iCloud session"))?
             .len();
         return Ok(RetryWithCleanAuth {
             removed_files,
@@ -213,9 +207,6 @@ where
 /// preserved. This helper only owns local branch decisions for transient auth
 /// guidance and bounded 421 HTTP-pool recovery.
 fn classify_auth_flow_error(err: &anyhow::Error) -> AuthFlowErrorClass {
-    if let Some(error) = err.downcast_ref::<TwoFactorGeneration>() {
-        return AuthFlowErrorClass::TwoFactorAtGeneration(error.generation);
-    }
     if let Some(error) = err.downcast_ref::<RetryWithCleanAuth>() {
         return AuthFlowErrorClass::RetryWithCleanAuth {
             removed_files: error.removed_files,
@@ -225,7 +216,9 @@ fn classify_auth_flow_error(err: &anyhow::Error) -> AuthFlowErrorClass {
     let Some(auth_err) = err.downcast_ref::<AuthError>() else {
         return AuthFlowErrorClass::Other;
     };
-    if auth_err.is_transient_apple_failure() {
+    if let AuthError::TwoFactorRequiredAt(generation) = auth_err {
+        AuthFlowErrorClass::TwoFactorAtGeneration(*generation)
+    } else if auth_err.is_transient_apple_failure() {
         AuthFlowErrorClass::TransientAppleFailure
     } else if auth_err.is_misdirected_request() {
         AuthFlowErrorClass::MisdirectedRequest
@@ -451,12 +444,10 @@ async fn authenticate_inner(
             }
             Err(e) => match classify_auth_flow_error(&e) {
                 AuthFlowErrorClass::TransientAppleFailure => {
-                    return Err(e.context(
-                        "Apple's authentication service is temporarily failing (HTTP 429/5xx). Wait a few minutes and retry.",
-                    ));
+                    return Err(e.context(APPLE_SIGN_IN_BUSY));
                 }
                 AuthFlowErrorClass::MisdirectedRequest => {
-                    tracing::warn!(
+                    tracing::debug!(
                         error = %e,
                         "validate returned 421 Misdirected Request; resetting HTTP pool \
                          before accountLogin/SRP"
@@ -490,19 +481,17 @@ async fn authenticate_inner(
             }
             Err(e) => match classify_auth_flow_error(&e) {
                 AuthFlowErrorClass::TransientAppleFailure => {
-                    return Err(e.context(
-                        "Apple's auth service is returning transient errors (HTTP 429/5xx). \
-                         Wait a few minutes and retry",
-                    ));
+                    return Err(e.context(APPLE_SIGN_IN_BUSY));
                 }
                 AuthFlowErrorClass::MisdirectedRequest => {
                     if pool_reset {
                         tracing::warn!(
                             error = %e,
-                            "accountLogin also returned 421 Misdirected Request after pool reset"
+                            "iCloud again sent the sign-in to the wrong server (HTTP 421); \
+                             signing in with your password instead"
                         );
                     } else {
-                        tracing::warn!(
+                        tracing::debug!(
                             error = %e,
                             "accountLogin returned 421 Misdirected Request; resetting HTTP pool \
                              before SRP"
@@ -529,7 +518,7 @@ async fn authenticate_inner(
             .await
             .ok_or_else(|| {
                 AuthError::FailedLogin(
-                    "No password was available. Check the password-source error above.".into(),
+                    "No password was available. See the password error above.".into(),
                 )
             })?;
 
@@ -556,7 +545,7 @@ async fn authenticate_inner(
         let account_data = match twofa::authenticate_with_token(&mut session, endpoints).await {
             Ok(d) => d,
             Err(e) if classify_auth_flow_error(&e) == AuthFlowErrorClass::MisdirectedRequest => {
-                tracing::warn!(
+                tracing::debug!(
                     error = %e,
                     "accountLogin returned 421 Misdirected Request after SRP; \
                      resetting HTTP pool and retrying once"
@@ -574,18 +563,14 @@ async fn authenticate_inner(
 
     let requires_2fa = !validated_existing_session && check_requires_2fa(&data);
     if requires_2fa {
-        tracing::info!("Two-factor authentication is required");
-
         // Headless with no code: bail without any Apple API calls.
         // The user triggers the push manually via `get-code`.
         if code.is_none() && !input_mode.can_prompt() {
-            return Err(anyhow::Error::new(AuthError::TwoFactorRequired).context(
-                TwoFactorGeneration {
-                    generation: session.generation(),
-                },
-            ));
+            return Err(AuthError::TwoFactorRequiredAt(session.generation()).into());
         }
+        tracing::info!("iCloud needs a two-factor code to sign in");
 
+        const MAX_WRONG_CODES: u32 = 3;
         let verified = if let Some(c) = code {
             // Headless: code provided directly (e.g. submit-code subcommand).
             // Do NOT trigger a push — it would invalidate the code being submitted.
@@ -607,27 +592,19 @@ async fn authenticate_inner(
                 ) {
                     return Err(error);
                 }
-                tracing::warn!(error = %error, "Failed to trigger push notification");
+                tracing::warn!(
+                    error = %error,
+                    "Could not ask Apple to send a two-factor code to your devices"
+                );
             }
 
-            const MAX_WRONG_CODES: u32 = 3;
             let mut wrong_codes = 0u32;
             let mut verified = false;
             loop {
                 let input = twofa::prompt_2fa_code(mode).await?;
                 if input.is_empty() {
                     // User didn't receive a code - trigger explicit push.
-                    if let Err(e) = twofa::trigger_push_notification(
-                        &mut session,
-                        endpoints,
-                        &client_id,
-                        domain,
-                    )
-                    .await
-                    {
-                        tracing::warn!(error = %e, "Failed to trigger push notification");
-                    }
-                    tracing::info!("Code requested - check your trusted devices");
+                    request_new_code(&mut session, endpoints, &client_id, domain).await;
                     continue;
                 }
                 if twofa::submit_2fa_code(&mut session, endpoints, &client_id, domain, &input)
@@ -643,21 +620,28 @@ async fn authenticate_inner(
                 tracing::warn!(
                     attempt = wrong_codes,
                     max = MAX_WRONG_CODES,
-                    "Wrong code, please try again"
+                    "That two-factor code did not work; try again"
                 );
             }
             verified
         };
 
         if !verified {
-            return Err(AuthError::TwoFactorFailed("2FA verification failed".into()).into());
+            let reason = if code.is_some() {
+                "the code was not accepted. Check the code and try again.".to_owned()
+            } else {
+                format!(
+                    "the code was not accepted {MAX_WRONG_CODES} times. Run the command again to get a new code."
+                )
+            };
+            return Err(AuthError::TwoFactorFailed(reason).into());
         }
 
         twofa::trust_session(&mut session, endpoints, &client_id, domain).await?;
         // Re-authenticate to get fresh account data with 2FA-elevated privileges
         let account_data = twofa::authenticate_with_token(&mut session, endpoints).await?;
 
-        tracing::info!("Authentication completed successfully");
+        tracing::info!("Signed in to iCloud");
         session.save_validation_cache(&account_data).await;
         return Ok(AuthResult {
             session,
@@ -666,7 +650,7 @@ async fn authenticate_inner(
         });
     }
 
-    tracing::info!("Authentication completed successfully");
+    tracing::info!("Signed in to iCloud");
     session.save_validation_cache(&data).await;
     Ok(AuthResult {
         session,
@@ -746,12 +730,10 @@ async fn send_2fa_push_inner(
             }
             Err(e) => match classify_auth_flow_error(&e) {
                 AuthFlowErrorClass::TransientAppleFailure => {
-                    return Err(e.context(
-                        "Apple's authentication service is temporarily failing (HTTP 429/5xx). Wait a few minutes and retry.",
-                    ));
+                    return Err(e.context(APPLE_SIGN_IN_BUSY));
                 }
                 AuthFlowErrorClass::MisdirectedRequest => {
-                    tracing::warn!(
+                    tracing::debug!(
                         error = %e,
                         "validate returned 421 Misdirected Request; resetting HTTP pool \
                          before accountLogin/SRP"
@@ -773,7 +755,7 @@ async fn send_2fa_push_inner(
             }
             Err(e) => match classify_auth_flow_error(&e) {
                 AuthFlowErrorClass::MisdirectedRequest if !pool_reset => {
-                    tracing::warn!(
+                    tracing::debug!(
                         error = %e,
                         "accountLogin returned 421 Misdirected Request; resetting HTTP pool \
                          before SRP"
@@ -795,7 +777,7 @@ async fn send_2fa_push_inner(
             .await
             .ok_or_else(|| {
                 AuthError::FailedLogin(
-                    "No password was available. Check the password-source error above.".into(),
+                    "No password was available. See the password error above.".into(),
                 )
             })?;
         if let Err(error) = srp::authenticate_srp(
@@ -813,7 +795,7 @@ async fn send_2fa_push_inner(
         let account_data = match twofa::authenticate_with_token(&mut session, endpoints).await {
             Ok(d) => d,
             Err(e) if classify_auth_flow_error(&e) == AuthFlowErrorClass::MisdirectedRequest => {
-                tracing::warn!(
+                tracing::debug!(
                     error = %e,
                     "accountLogin returned 421 Misdirected Request after SRP; \
                      resetting HTTP pool and retrying once"
@@ -839,8 +821,30 @@ async fn send_2fa_push_inner(
     }
 }
 
+/// Ask Apple to send a new two-factor code, and say whether that worked.
+async fn request_new_code(
+    session: &mut Session,
+    endpoints: &Endpoints,
+    client_id: &str,
+    domain: &str,
+) {
+    match twofa::trigger_push_notification(session, endpoints, client_id, domain).await {
+        Ok(()) => {
+            tracing::info!(
+                "Asked Apple for a new two-factor code. Check your trusted Apple devices."
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "Could not ask Apple to send a two-factor code to your devices"
+            );
+        }
+    }
+}
+
 fn already_authenticated() -> Result<()> {
-    anyhow::bail!("This iCloud session is already authenticated; no 2FA code is needed.")
+    anyhow::bail!("kei is already signed in to iCloud; no two-factor code is needed.")
 }
 
 /// Check if the current session token is still valid by calling Apple's
@@ -885,7 +889,7 @@ pub async fn validate_session(session: &mut Session, domain: &str) -> Result<boo
                         tracing::info!(
                             old_endpoint = %crate::redact::endpoint(stored),
                             new_endpoint = %crate::redact::endpoint(fresh),
-                            "CloudKit partition changed, forcing full re-auth"
+                            "iCloud moved this account to a different server; signing in again"
                         );
                         return Ok(false);
                     }
@@ -1030,8 +1034,8 @@ mod tests {
         .await
         .expect("session");
         let generation = session.generation();
-        let error = anyhow::Error::new(AuthError::TwoFactorRequired)
-            .context(TwoFactorGeneration { generation });
+        let error =
+            anyhow::Error::new(AuthError::TwoFactorRequiredAt(generation)).context("while syncing");
 
         assert_eq!(two_factor_generation(&error), Some(generation));
         assert!(
@@ -1043,7 +1047,74 @@ mod tests {
             classify_auth_flow_error(&error),
             AuthFlowErrorClass::TwoFactorAtGeneration(generation)
         );
-        assert!(error.to_string().contains("Two-factor authentication"));
+        assert_eq!(
+            format!("{error:#}"),
+            "while syncing: iCloud needs a two-factor code to sign in."
+        );
+    }
+
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn new_code_request_reports_failure_without_claiming_a_code_was_sent() {
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("PUT"))
+            .and(path("/appleauth/auth/verify/trusteddevice/securitycode"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let mut session = Session::new(cookies.path(), "push@example.com", &server.uri(), Some(5))
+            .await
+            .expect("session");
+        let endpoints = Endpoints::for_test_base(&server.uri());
+
+        request_new_code(&mut session, &endpoints, "client-id", "com").await;
+
+        assert!(logs_contain(
+            "Could not ask Apple to send a two-factor code to your devices"
+        ));
+        assert!(!logs_contain("Asked Apple for a new two-factor code"));
+    }
+
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn new_code_request_reports_success() {
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("PUT"))
+            .and(path("/appleauth/auth/verify/trusteddevice/securitycode"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let mut session = Session::new(cookies.path(), "push@example.com", &server.uri(), Some(5))
+            .await
+            .expect("session");
+        let endpoints = Endpoints::for_test_base(&server.uri());
+
+        request_new_code(&mut session, &endpoints, "client-id", "com").await;
+
+        assert!(logs_contain("Asked Apple for a new two-factor code"));
+        assert!(!logs_contain("Could not ask Apple"));
+    }
+
+    #[tokio::test]
+    async fn two_factor_required_error_reads_once() {
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let session = Session::new(
+            cookies.path(),
+            "once@example.com",
+            "https://example.com",
+            None,
+        )
+        .await
+        .expect("session");
+        let error = anyhow::Error::from(AuthError::TwoFactorRequiredAt(session.generation()));
+
+        assert_eq!(
+            format!("{error:#}"),
+            "iCloud needs a two-factor code to sign in."
+        );
+        assert_eq!(two_factor_generation(&error), Some(session.generation()));
     }
 
     #[tokio::test]
@@ -1437,7 +1508,7 @@ mod tests {
             .expect_err("validated session should not need a 2FA push");
 
         assert!(
-            err.to_string().contains("already authenticated"),
+            err.to_string().contains("already signed in"),
             "unexpected error: {err:#}"
         );
         assert!(
@@ -1480,7 +1551,7 @@ mod tests {
             .expect_err("validated session should not need a 2FA push");
 
         assert!(
-            err.to_string().contains("already authenticated"),
+            err.to_string().contains("already signed in"),
             "unexpected error: {err:#}"
         );
         assert!(

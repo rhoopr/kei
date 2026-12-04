@@ -38,9 +38,7 @@ pub(crate) async fn core_state(
 )> {
     let (username, _, domain, cookie_dir) =
         crate::config::resolve_auth(globals, &crate::cli::PasswordArgs::default(), toml)?;
-    if username.is_empty() {
-        anyhow::bail!("Set your iCloud username with ICLOUD_USERNAME or [auth].username.");
-    }
+    crate::config::require_apple_id(&username)?;
     let location =
         crate::sync_core::access::Location::resolve(&cookie_dir, &username, domain.as_str())
             .await?;
