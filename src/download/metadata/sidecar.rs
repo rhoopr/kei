@@ -742,12 +742,35 @@ mod tests {
             description: Some("Owned description".into()),
             keywords: vec!["vacation".into()],
             people: vec!["Alice".into()],
-            is_hidden: true,
-            is_archived: true,
-            media_subtype: Some("portrait".into()),
-            burst_id: Some("burst-1".into()),
         };
         write_sidecar_with_default_suffix(&media_path, &first).unwrap();
+        // Values only earlier kei versions wrote, listed as kei's own.
+        let mut earlier = read_sidecar_meta(&media_path);
+        earlier
+            .set_property_bool(KEI_XMP_NS, "hidden", &XmpValue::new(true))
+            .unwrap();
+        earlier
+            .set_property_bool(KEI_XMP_NS, "archived", &XmpValue::new(true))
+            .unwrap();
+        for (property, value) in [("mediaSubtype", "portrait"), ("burstId", "burst-1")] {
+            earlier
+                .set_property(KEI_XMP_NS, property, &XmpValue::new(value.to_owned()))
+                .unwrap();
+        }
+        let owned = earlier
+            .property(KEI_XMP_NS, KEI_MANAGED_FIELDS)
+            .unwrap()
+            .value;
+        earlier
+            .set_property(
+                KEI_XMP_NS,
+                KEI_MANAGED_FIELDS,
+                &XmpValue::new(format!(
+                    "{owned},kei:hidden,kei:archived,kei:mediaSubtype,kei:burstId"
+                )),
+            )
+            .unwrap();
+        std::fs::write(&sidecar_path, earlier.to_string().into_bytes()).unwrap();
 
         let cleared = MetadataWrite {
             datetime: first.datetime.clone(),

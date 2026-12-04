@@ -1067,7 +1067,6 @@ mod tests {
                 let record = make_record("CPLAsset", json!({(field): {"value": value}}), None);
                 let meta = metadata::extract(&json!({}), &record.fields);
                 assert_eq!(meta.is_deleted, asserted && field == "isDeleted");
-                assert_eq!(meta.is_hidden, asserted && field == "isHidden");
                 let expected = if asserted {
                     reason
                 } else {

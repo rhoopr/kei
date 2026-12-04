@@ -408,7 +408,6 @@ mod tests {
         read_meta, test_tmp_dir,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
-    use super::super::xmp_fields::KEI_XMP_NS;
     use super::prepare_metadata_xmp_toolkit;
     use crate::download::metadata::test_support::current_fingerprint;
     use crate::test_helpers::ur64;
@@ -947,35 +946,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_metadata_kei_namespace_fields() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "kei_ns.jpg");
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                is_hidden: true,
-                is_archived: true,
-                media_subtype: Some("portrait".into()),
-                burst_id: Some("burst_abc".into()),
-                ..MetadataWrite::default()
-            },
-        )
-        .unwrap();
-        let meta = read_meta(&path);
-        assert!(meta.property_bool(KEI_XMP_NS, "hidden").unwrap().value);
-        assert!(meta.property_bool(KEI_XMP_NS, "archived").unwrap().value);
-        assert_eq!(
-            meta.property(KEI_XMP_NS, "mediaSubtype").unwrap().value,
-            "portrait"
-        );
-        assert_eq!(
-            meta.property(KEI_XMP_NS, "burstId").unwrap().value,
-            "burst_abc"
-        );
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
     fn apply_metadata_all_fields_single_pass() {
         let dir = test_tmp_dir("meta_tests");
         let path = fresh_jpeg(&dir, "all.jpg");
@@ -995,10 +965,6 @@ mod tests {
                 description: Some("D".into()),
                 keywords: vec!["k".into()],
                 people: vec!["Alice".into()],
-                is_hidden: false,
-                is_archived: true,
-                media_subtype: Some("live_photo".into()),
-                burst_id: None,
                 ..MetadataWrite::default()
             },
         )

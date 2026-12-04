@@ -163,9 +163,6 @@ impl From<AssetVersionSize> for VersionSizeKey {
 ///
 /// Every field is optional or has a safe default: CloudKit parsing populates
 /// what Apple returns, and consumers handle missing values.
-///
-/// `metadata_hash` is computed from the metadata fields and stored alongside
-/// them so that incremental sync can detect metadata-only changes in O(1).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct AssetMetadata {
     /// Source label for this record. Currently "icloud".
@@ -190,14 +187,6 @@ pub struct AssetMetadata {
     pub keywords: Option<String>,
     /// Longer description / notes.
     pub description: Option<String>,
-    /// Subtype enum: screenshot, panorama, hdr, burst, timelapse, slo_mo, etc.
-    pub media_subtype: Option<String>,
-    /// Groups burst shots together.
-    pub burst_id: Option<String>,
-    /// Hidden from main timeline.
-    pub is_hidden: bool,
-    /// Archived (hidden from main timeline but retained).
-    pub is_archived: bool,
     /// When metadata was last edited at source.
     pub modified_at: Option<DateTime<Utc>>,
     /// Soft-deleted at source.
@@ -208,56 +197,9 @@ pub struct AssetMetadata {
     /// fit the fields above (explicit field absence, original orientation
     /// evidence). Raw provider fields are not copied here.
     pub provider_data: Option<String>,
-    /// SHA-256 of the metadata fields above, for change detection.
-    pub metadata_hash: Option<String>,
 }
 
 impl AssetMetadata {
-    /// Compute a stable SHA-256 hash of metadata fields for change detection.
-    ///
-    /// Does not include `source` (immutable per record) or `metadata_hash`
-    /// itself (the output). Uses a pipe-delimited, tagged encoding so that
-    /// adding None fields or empty strings cannot collide.
-    pub fn compute_hash(&self) -> String {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        let h = &mut hasher;
-        hash_bool(h, "fav", self.is_favorite);
-        // Bind formatted values so their `&str` lives long enough to pass
-        // through `hash_opt`. The String-typed fields below go in directly
-        // as `&str` — no clone.
-        let rat = self.rating.map(|v| v.to_string());
-        let lat = self.latitude.map(format_f64);
-        let lng = self.longitude.map(format_f64);
-        let alt = self.altitude.map(format_f64);
-        let tzo = self.timezone_offset.map(|v| v.to_string());
-        let m_mod = self.modified_at.map(|dt| dt.timestamp().to_string());
-        let delat = self.deleted_at.map(|dt| dt.timestamp().to_string());
-        hash_opt(h, "rat", rat.as_deref());
-        hash_opt(h, "lat", lat.as_deref());
-        hash_opt(h, "lng", lng.as_deref());
-        hash_opt(h, "alt", alt.as_deref());
-        hash_opt(h, "tzo", tzo.as_deref());
-        hash_opt(h, "tit", self.title.as_deref());
-        hash_opt(h, "kw", self.keywords.as_deref());
-        hash_opt(h, "desc", self.description.as_deref());
-        hash_opt(h, "sub", self.media_subtype.as_deref());
-        hash_opt(h, "bur", self.burst_id.as_deref());
-        hash_bool(h, "hid", self.is_hidden);
-        hash_bool(h, "arc", self.is_archived);
-        hash_opt(h, "mod", m_mod.as_deref());
-        hash_bool(h, "del", self.is_deleted);
-        hash_opt(h, "delat", delat.as_deref());
-        hash_opt(h, "pd", self.provider_data.as_deref());
-        let digest = hasher.finalize();
-        data_encoding::HEXLOWER.encode(&digest)
-    }
-
-    /// Populate `metadata_hash` from the current field values.
-    pub fn refresh_hash(&mut self) {
-        self.metadata_hash = Some(self.compute_hash());
-    }
-
     /// Return Apple's offset when it can be represented by chrono.
     pub(crate) fn valid_timezone_offset(&self) -> Option<FixedOffset> {
         self.timezone_offset.and_then(FixedOffset::east_opt)
@@ -273,34 +215,6 @@ impl AssetMetadata {
             |offset| created_at.with_timezone(&offset),
         )
     }
-}
-
-fn hash_opt(hasher: &mut sha2::Sha256, tag: &str, value: Option<&str>) {
-    use sha2::Digest;
-    hasher.update(tag.as_bytes());
-    hasher.update(b"|");
-    match value {
-        Some(v) => {
-            hasher.update(b"S|");
-            hasher.update(v.as_bytes());
-        }
-        None => hasher.update(b"N"),
-    }
-    hasher.update(b"\x1f");
-}
-
-fn hash_bool(hasher: &mut sha2::Sha256, tag: &str, value: bool) {
-    use sha2::Digest;
-    hasher.update(tag.as_bytes());
-    hasher.update(b"|");
-    hasher.update(if value { b"1" } else { b"0" });
-    hasher.update(b"\x1f");
-}
-
-fn format_f64(v: f64) -> String {
-    // Fixed-precision formatting keeps hash stable across runs even when
-    // floats round-trip through SQLite REAL storage.
-    format!("{v:.9}")
 }
 
 #[cfg(test)]
@@ -370,47 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn test_asset_metadata_hash_stable_for_empty() {
-        let a = AssetMetadata::default().compute_hash();
-        let b = AssetMetadata::default().compute_hash();
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn test_asset_metadata_hash_changes_with_favorite() {
-        let before = AssetMetadata::default().compute_hash();
-        let after = AssetMetadata {
-            is_favorite: true,
-            ..AssetMetadata::default()
-        }
-        .compute_hash();
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn test_asset_metadata_hash_changes_with_location() {
-        let base = AssetMetadata::default().compute_hash();
-        let with_gps = AssetMetadata {
-            latitude: Some(37.7749),
-            longitude: Some(-122.4194),
-            ..AssetMetadata::default()
-        }
-        .compute_hash();
-        assert_ne!(base, with_gps);
-    }
-
-    #[test]
-    fn test_asset_metadata_hash_changes_with_timezone_offset() {
-        let base = AssetMetadata::default().compute_hash();
-        let with_offset = AssetMetadata {
-            timezone_offset: Some(39_600),
-            ..AssetMetadata::default()
-        }
-        .compute_hash();
-        assert_ne!(base, with_offset);
-    }
-
-    #[test]
     fn capture_local_uses_asset_offset_or_host_local_fallback() {
         let created_at = Utc.with_ymd_and_hms(2025, 2, 1, 2, 0, 0).unwrap();
         let expected_host_local = created_at.with_timezone(&Local).fixed_offset();
@@ -436,36 +309,6 @@ mod tests {
         let expected = created_at.with_timezone(&offset);
         assert_eq!(resolved.naive_local(), expected.naive_local());
         assert_eq!(resolved.offset(), expected.offset());
-    }
-
-    #[test]
-    fn test_asset_metadata_hash_ignores_source_and_hash() {
-        let a = AssetMetadata {
-            source: Some("icloud".into()),
-            metadata_hash: Some("ignored".into()),
-            is_favorite: true,
-            ..AssetMetadata::default()
-        }
-        .compute_hash();
-        let b = AssetMetadata {
-            source: Some("external-import".into()),
-            metadata_hash: Some("also_ignored".into()),
-            is_favorite: true,
-            ..AssetMetadata::default()
-        }
-        .compute_hash();
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn test_asset_metadata_hash_distinguishes_none_vs_empty_string() {
-        let none_title = AssetMetadata::default().compute_hash();
-        let empty_title = AssetMetadata {
-            title: Some(String::new()),
-            ..AssetMetadata::default()
-        }
-        .compute_hash();
-        assert_ne!(none_title, empty_title);
     }
 
     #[test]
