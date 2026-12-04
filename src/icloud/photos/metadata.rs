@@ -1,7 +1,7 @@
 //! Extract metadata from iCloud CloudKit records.
 //!
 //! Maps iCloud-specific fields (e.g. `isFavorite`, `captionEnc`, `locationEnc`,
-//! `assetSubtype`) into the canonical `AssetMetadata` schema. `provider_data`
+//! `keywordsEnc`) into the canonical `AssetMetadata` schema. `provider_data`
 //! holds only facts kei derives itself (explicit field absence and original
 //! orientation evidence), never raw provider fields.
 
@@ -210,7 +210,12 @@ mod tests {
                 "locationV2Enc":{"value":null},"locationEnc":{"value":null},"locationLatitude":{"value":null},"locationLongitude":{"value":null}
             }),
         );
-        let reopened = serde_json::from_str(&serde_json::to_string(&cleared).unwrap()).unwrap();
+        let reopened: AssetMetadata =
+            serde_json::from_str(&serde_json::to_string(&cleared).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&cleared).unwrap(),
+            serde_json::to_value(&reopened).unwrap()
+        );
         assert_eq!(
             super::explicit_metadata_absence(&reopened),
             embedded_absence::RATING
