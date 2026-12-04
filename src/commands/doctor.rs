@@ -535,7 +535,7 @@ async fn check_live_session(username: &str, domain: &str, cookie_dir: &Path) -> 
         Err(e) => DoctorCheck {
             name: "live_session",
             status: CheckStatus::Warning,
-            message: format!("live iCloud session validation failed: {e}"),
+            message: format!("live iCloud session validation failed: {e:#}"),
         },
     }
 }
@@ -709,6 +709,39 @@ mod tests {
         assert_eq!(check.status, CheckStatus::Ok, "{}", check.message);
         assert!(check.message.contains("0 saved"));
         assert!(path.with_extension("sync.db").exists());
+    }
+
+    /// A busy Apple is reported with its HTTP status, so users can search
+    /// for it, and not as an expired session.
+    #[tokio::test]
+    async fn live_session_check_names_the_status_when_apple_is_busy() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/validate"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let username = "doctor-busy@example.com";
+        tokio::fs::write(
+            auth::session_file_path(dir.path(), username, "com"),
+            r#"{"session_token":"saved-token"}"#,
+        )
+        .await
+        .expect("session file");
+
+        let check = auth::endpoints::with_test_endpoint(
+            &server.uri(),
+            check_live_session(username, "com", dir.path()),
+        )
+        .await;
+
+        assert_eq!(check.status, CheckStatus::Warning, "{}", check.message);
+        assert!(check.message.contains("busy"), "{}", check.message);
+        assert!(check.message.contains("HTTP 503"), "{}", check.message);
     }
 
     #[tokio::test]

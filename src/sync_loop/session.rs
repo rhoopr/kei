@@ -440,23 +440,26 @@ async fn reacquire_session(
 ) -> anyhow::Result<()> {
     reacquire_session_lock_after_idle(shared_session).await?;
 
-    let result = match revalidate_after_idle(shared_session, config).await {
+    let (result, signed_in) = match revalidate_after_idle(shared_session, config).await {
         Ok(true) => {
             tracing::debug!("Session still valid after re-validation");
             return Ok(());
         }
         Ok(false) => {
             tracing::info!("The iCloud session expired while kei waited; signing in again");
-            reauthenticate_in_place(
+            let result = reauthenticate_in_place(
                 shared_session,
                 config,
                 password_provider,
                 notifier,
                 input_mode,
             )
-            .await
+            .await;
+            (result, true)
         }
-        Err(e) => Err(e),
+        // The check itself failed, for example because Apple's sign-in
+        // service is busy. No sign-in was tried.
+        Err(e) => (Err(e), false),
     };
     if let Err(e) = result {
         // Retrying mid-sync would try the same rejected password again.
@@ -466,7 +469,11 @@ async fn reacquire_session(
         ) {
             return Err(e);
         }
-        tracing::warn!(error = %e, "Could not sign in again before this sync; kei tries again during the sync");
+        if signed_in {
+            tracing::warn!(error = %e, "Could not sign in again before this sync; kei tries again during the sync");
+        } else {
+            tracing::warn!(error = %e, "Could not check the saved iCloud session before this sync; kei uses it and signs in again if iCloud refuses it");
+        }
         reacquire_session_lock_after_idle(shared_session).await?;
     }
 
@@ -2024,6 +2031,78 @@ mod tests {
             serde_json::from_slice(&std::fs::read(session_path).expect("session"))
                 .expect("session json");
         saved.get("session_token").cloned()
+    }
+
+    /// When Apple is busy at the check between watch-mode syncs, kei says
+    /// the check failed, not that a sign-in failed, and runs the sync with
+    /// the saved session.
+    #[tokio::test]
+    async fn watch_check_while_apple_is_busy_keeps_the_session_without_signing_in() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let server = crate::start_wiremock_or_skip!(
+            "watch_check_while_apple_is_busy_keeps_the_session_without_signing_in"
+        );
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mock_base = server.uri();
+        let (shared_session, config, session_path) =
+            saved_session_for_recovery(directory.path(), "watch-busy@example.invalid", &mock_base)
+                .await;
+        let password_requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&password_requests);
+        let password_provider: crate::password::PasswordProvider = std::sync::Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(secrecy::SecretString::from("password"))
+        });
+        let notifier = crate::notifications::Notifier::new(None);
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/validate"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
+
+        Box::pin(crate::auth::endpoints::with_test_endpoint(
+            &mock_base,
+            super::reacquire_session(
+                &shared_session,
+                &config,
+                &password_provider,
+                &notifier,
+                crate::InputMode::NoInput,
+            ),
+        ))
+        .await
+        .expect("a busy Apple does not stop watch mode");
+
+        assert!(
+            capture.contains_event(|event| event.level == tracing::Level::WARN
+                && event.message().is_some_and(
+                    |message| message.starts_with("Could not check the saved iCloud session")
+                )
+                && event
+                    .field("error")
+                    .is_some_and(|error| error.contains("busy"))),
+            "{:?}",
+            capture.events()
+        );
+        assert!(
+            !capture.contains_event(|event| event
+                .message()
+                .is_some_and(|message| message.contains("Could not sign in again"))),
+            "{:?}",
+            capture.events()
+        );
+        let requests = server.received_requests().await.expect("requests");
+        let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+        assert_eq!(paths, ["/setup/ws/1/validate"]);
+        assert_eq!(password_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            saved_session_token(&session_path).as_deref(),
+            Some("synthetic-session-token")
+        );
     }
 
     /// A wrong password is rejected the same way on a second try, and each
