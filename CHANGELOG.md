@@ -29,7 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kei import-existing --recent` now always gives the same "no longer supported" error, and the flag is gone from `--help`.
 - When iCloud sent kei to the wrong server (HTTP 421) while opening iCloud Photos, kei logged two warnings for it. It now logs one, and a second warning only if reconnecting does not help.
 - The `--help` text for `kei reconcile`, `import-existing --force-empty` and `--verbose` now describes what they do. For example, `reconcile` queues missing files to download again; it does not mark them failed.
-- Some other `--help` text described behavior kei does not have. For example, `kei list --library` now says it has no effect, because `kei list albums` lists the albums of every library kei has synced.
+- `kei list albums --library` now lists only the albums in the libraries you name, such as `--library primary`. Before, it listed the albums of every library.
+- A HEIC photo with damaged XMP metadata, or a file a kei build without XMP support cannot write into, failed every sync and made a one-time sync exit 5. kei now counts it as refused and tries again only after the photo's iCloud details, your `[metadata]` settings or kei change.
+- When kei could not write metadata into a photo, it also skipped that photo's XMP sidecar. The sidecar is now written either way.
+- In kei builds without XMP support, a photo rotated after kei last checked it was counted as a failed metadata write. It is now counted as locally modified, like other local edits.
 
 ## [0.30.0-rc.1] - 2026-12-03
 

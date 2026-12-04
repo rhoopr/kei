@@ -538,18 +538,15 @@ pub(super) fn copy_fingerprinted(
 /// of it, not because of I/O. The same bytes and values give the same answer,
 /// so the metadata pass records the refusal rather than redoing the work every
 /// cycle. Displays as the error it wraps.
-#[cfg(feature = "xmp")]
 #[derive(Debug)]
 pub(crate) struct LastingRefusal(anyhow::Error);
 
-#[cfg(feature = "xmp")]
 impl std::fmt::Display for LastingRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(&self.0, formatter)
     }
 }
 
-#[cfg(feature = "xmp")]
 impl std::error::Error for LastingRefusal {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.0.source()
@@ -557,7 +554,6 @@ impl std::error::Error for LastingRefusal {
 }
 
 /// Mark `error` as a [`LastingRefusal`] unless an I/O failure caused it.
-#[cfg(feature = "xmp")]
 pub(super) fn lasting_unless_io(error: anyhow::Error) -> anyhow::Error {
     if error.root_cause().is::<std::io::Error>() {
         error
@@ -567,19 +563,13 @@ pub(super) fn lasting_unless_io(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Whether preparing an embedded rewrite failed with a lasting refusal: a
-/// movie the toolkit would change outside its XMP, or a HEIF item layout the
-/// writer cannot rewrite safely.
+/// file whose format or layout the writer cannot rewrite safely, or whose
+/// existing XMP is damaged.
 pub(crate) fn is_lasting_refusal(error: &anyhow::Error) -> bool {
+    let lasting = error.downcast_ref::<LastingRefusal>().is_some();
     #[cfg(feature = "xmp")]
-    {
-        error.downcast_ref::<LastingRefusal>().is_some()
-            || crate::download::heif::classify_heif_layout_refusal(error)
-    }
-    #[cfg(not(feature = "xmp"))]
-    {
-        let _ = error;
-        false
-    }
+    let lasting = lasting || crate::download::heif::classify_heif_layout_refusal(error);
+    lasting
 }
 
 #[cfg(all(test, feature = "xmp"))]

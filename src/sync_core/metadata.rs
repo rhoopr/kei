@@ -3,7 +3,8 @@
 //!
 //! Only copies kei saved and that still hold the bytes kei recorded are
 //! written. The media of a copy kei did not write, or of a read-only copy,
-//! is left as it is; its sidecar is still written. An embedded rewrite
+//! is left as it is; its sidecar is still written, as it is when an
+//! embedded rewrite fails or is refused. An embedded rewrite
 //! changes the file, so its new SHA-256 is recorded as kei's own bytes, with
 //! a receipt written first so a restart can tell kei's write from a local
 //! edit. The temporary file it is prepared in is recorded on the copy's row
@@ -228,6 +229,7 @@ async fn visit(
 
     let mut written = None;
     let mut embed_refused = false;
+    let mut embed_failed = false;
     let mut embed_held: Option<Hold> = None;
     let mut embed_deferred = false;
     if embeds {
@@ -321,10 +323,8 @@ async fn visit(
                 state.mark_modified(row.id).await?;
                 return Ok(Visit::Modified);
             }
-            Outcome::Failed => {
-                return Ok(Visit::Failed);
-            }
             // The sidecar does not depend on the media rewrite; still write it.
+            Outcome::Failed => embed_failed = true,
             Outcome::Refused => embed_refused = true,
         }
     }
@@ -342,6 +342,10 @@ async fn visit(
                 return Ok(Visit::Failed);
             }
         }
+    }
+    if embed_failed {
+        // Still due; the embedded write is retried next cycle.
+        return Ok(Visit::Failed);
     }
     if embed_refused {
         state.metadata_refused(row.id, &refused).await?;

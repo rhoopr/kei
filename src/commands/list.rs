@@ -24,6 +24,15 @@ pub(crate) async fn run_list(
     let (username, password, domain, cookie_directory) = config::resolve_auth(globals, pw, toml)?;
 
     crate::config::require_apple_id(&username)?;
+    // Checked before signing in, so a mistyped value fails fast.
+    let library_filter = (!cli_libraries.is_empty())
+        .then(|| {
+            crate::selection::parse_library_selector(
+                &cli_libraries,
+                crate::selection::SelectorSource::LibraryFlag,
+            )
+        })
+        .transpose()?;
 
     let password_provider = super::super::make_provider_from_auth(
         password,
@@ -71,23 +80,42 @@ pub(crate) async fn run_list(
         cli::ListCommand::Albums => {
             // Album names come from the local catalog, which every sync keeps
             // current; listing them needs no extra iCloud queries.
-            let _ = cli_libraries;
             let (_location, state) = super::core_state(globals, toml).await?;
             let Some(state) = state else {
                 println!("No albums are known yet. Run `kei sync` once, then list them again.");
                 return Ok(());
             };
-            let mut current: Option<String> = None;
-            for (zone, path) in crate::sync_core::plan::album_paths(state.albums().await?) {
-                if current.as_deref() != Some(zone.as_str()) {
-                    println!("Library: {zone}");
-                    current = Some(zone);
-                }
-                println!("  {path}");
-            }
+            let paths = crate::sync_core::plan::album_paths(state.albums().await?);
+            print!("{}", format_albums(paths, library_filter.as_ref()));
         }
     }
     Ok(())
+}
+
+/// Album paths grouped under their library, keeping only the libraries
+/// `filter` selects when one is given.
+fn format_albums(
+    paths: Vec<(String, String)>,
+    filter: Option<&crate::selection::LibrarySelector>,
+) -> String {
+    let mut out = String::new();
+    let mut current: Option<String> = None;
+    for (zone, path) in paths {
+        if filter.is_some_and(|filter| !filter.selects_zone(&zone)) {
+            continue;
+        }
+        if current.as_deref() != Some(zone.as_str()) {
+            out.push_str(&format!("Library: {zone}\n"));
+            current = Some(zone);
+        }
+        out.push_str(&format!("  {path}\n"));
+    }
+    if out.is_empty() && filter.is_some() {
+        out.push_str(
+            "No albums found in the libraries given with --library. Run `kei list libraries` to see the library names.\n",
+        );
+    }
+    out
 }
 
 fn classify_library(zone_name: &str) -> Option<&'static str> {
@@ -131,7 +159,45 @@ fn format_libraries(
 
 #[cfg(test)]
 mod tests {
-    use super::format_libraries;
+    use super::{format_albums, format_libraries};
+
+    #[test]
+    fn format_albums_keeps_only_the_selected_libraries() {
+        let paths = || {
+            vec![
+                ("PrimarySync".to_string(), "Trip".to_string()),
+                ("PrimarySync".to_string(), "Pets".to_string()),
+                (
+                    "SharedSync-A1B2C3D4-0000-0000-0000-000000000000".to_string(),
+                    "Family".to_string(),
+                ),
+            ]
+        };
+        let select = |raw: &[&str]| {
+            let raw: Vec<String> = raw.iter().map(ToString::to_string).collect();
+            crate::selection::parse_library_selector(
+                &raw,
+                crate::selection::SelectorSource::LibraryFlag,
+            )
+            .unwrap()
+        };
+        let every = format_albums(paths(), None);
+        assert!(
+            every.contains("Trip") && every.contains("Family"),
+            "{every}"
+        );
+        let primary = format_albums(paths(), Some(&select(&["primary"])));
+        assert_eq!(primary, "Library: PrimarySync\n  Trip\n  Pets\n");
+        let shared = format_albums(paths(), Some(&select(&["SharedSync-A1B2C3D4"])));
+        assert!(
+            shared.contains("Family") && !shared.contains("Trip"),
+            "{shared}"
+        );
+        let excluded = format_albums(paths(), Some(&select(&["all", "!primary"])));
+        assert!(!excluded.contains("PrimarySync"), "{excluded}");
+        let none = format_albums(paths(), Some(&select(&["SharedSync-FFFFFFFF"])));
+        assert!(none.starts_with("No albums found"), "{none}");
+    }
 
     #[test]
     fn format_libraries_primary_then_shared_with_labels() {

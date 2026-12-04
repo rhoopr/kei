@@ -99,7 +99,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     if write.orientation.is_some() {
         anyhow::ensure!(
             super::probe::original_orientation_missing(&tmp_path)?,
-            "kei can no longer confirm that {} has no orientation; it may have changed since kei checked it",
+            "kei can no longer confirm that {} has no orientation",
             path.display()
         );
     }
@@ -177,10 +177,10 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         let expected_xmp = png.then(|| meta.to_string());
 
         if !file.can_put_xmp(&meta) {
-            anyhow::bail!(
-                "Cannot write XMP metadata into {}: its format or layout does not allow it. This keeps failing until the file or `[metadata].embed` changes",
+            return Err(lasting_unless_io(anyhow::anyhow!(
+                "Cannot write XMP metadata into {}: its format or layout does not allow it",
                 path.display()
-            );
+            )));
         }
         file.put_xmp(&meta).with_context(|| {
             format!(
