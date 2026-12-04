@@ -11,7 +11,7 @@ pub enum AssetItemType {
 /// Live Photo's motion part. `as_str` is the name the state database stores.
 ///
 /// Uses `#[repr(u8)]` to guarantee 1-byte size for better struct packing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum AssetVersionSize {
     Original = 0,

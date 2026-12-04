@@ -492,10 +492,9 @@ fn apply_primary_naming(
             };
             mapped_version_filename(asset.state_id(), &base, &version.asset_type)
         } else {
-            let version = ctx.versions.get(match key {
-                AssetVersionSize::Adjusted => AssetVersionSize::Adjusted,
-                _ => AssetVersionSize::Original,
-            });
+            // Only Original and Adjusted reach here; every other key is a
+            // rendition and was skipped above.
+            let version = ctx.versions.get(key);
             let Some(version) = version else {
                 continue;
             };
