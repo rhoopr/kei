@@ -3112,8 +3112,7 @@ mod selection_tests {
 mod prepare_folders_tests {
     use crate::config::test_support::{default_globals, default_password, default_sync};
 
-    /// Building a config, as `config show` and `status` do, creates no
-    /// folder. Sync creates kei's data folder when it prepares the config.
+    /// Building a config, as `config show` does, creates no folder. Sync creates kei's data folder when it prepares the config.
     #[test]
     fn building_a_config_creates_no_folder_until_sync_prepares_it() {
         let dir = tempfile::tempdir().unwrap();

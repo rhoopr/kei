@@ -770,7 +770,8 @@ mod tests {
     #[test]
     fn test_to_toml_includes_non_default_values() {
         let mut globals = default_globals();
-        let pw = default_password();
+        let mut pw = default_password();
+        pw.password_file = Some("/run/secrets/pw".to_string());
         globals.domain = Some(crate::types::Domain::Cn);
         let input: TomlConfig =
             toml::from_str("[photos]\nfile_match_policy = \"name-id7\"\n").unwrap();
@@ -779,6 +780,10 @@ mod tests {
         assert_eq!(
             toml.auth.as_ref().unwrap().domain,
             Some(crate::types::Domain::Cn)
+        );
+        assert_eq!(
+            toml.auth.as_ref().unwrap().password_file.as_deref(),
+            Some("/run/secrets/pw")
         );
         assert_eq!(
             toml.photos.as_ref().unwrap().file_match_policy,
@@ -1075,21 +1080,19 @@ mod tests {
             | crate::config::MetadataFields::KEYWORDS
             | crate::config::MetadataFields::DESCRIPTION
             | crate::config::MetadataFields::PEOPLE;
-        {
-            let parsed = toml::from_str(&toml::to_string(&config.to_toml()).unwrap()).unwrap();
-            let reopened = Config::build(
-                &default_globals(),
-                &default_password(),
-                default_sync(),
-                Some(&parsed),
-            )
-            .unwrap();
-            assert!(reopened.metadata.switches().embed_xmp);
-            assert!(reopened.metadata.switches().set_exif_description);
-            assert!(reopened.metadata.switches().include_people);
-            assert!(!reopened.metadata.switches().include_albums);
-            assert!(!reopened.metadata.switches().set_exif_datetime);
-        }
+        let parsed = toml::from_str(&toml::to_string(&config.to_toml()).unwrap()).unwrap();
+        let reopened = Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            Some(&parsed),
+        )
+        .unwrap();
+        assert!(reopened.metadata.switches().embed_xmp);
+        assert!(reopened.metadata.switches().set_exif_description);
+        assert!(reopened.metadata.switches().include_people);
+        assert!(!reopened.metadata.switches().include_albums);
+        assert!(!reopened.metadata.switches().set_exif_datetime);
     }
     #[test]
     fn config_show_projection_never_includes_the_password() {

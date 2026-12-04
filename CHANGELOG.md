@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A HEIC photo with damaged XMP metadata, or a file a kei build without XMP support cannot write into, failed every sync and made a one-time sync exit 5. kei now counts it as refused and tries again only after the photo's iCloud details, your `[metadata]` settings or kei change.
 - When kei could not write metadata into a photo, it also skipped that photo's XMP sidecar. The sidecar is now written either way.
 - In kei builds without XMP support, a photo rotated after kei last checked it was counted as a failed metadata write. It is now counted as locally modified, like other local edits.
-- `kei config show` and `kei status` no longer create kei's data folder. Only commands that sync create it.
+- `kei config show` no longer creates kei's data folder. Only commands that sync create it.
 - `kei import-existing` now refuses a folder template that `kei sync` refuses, such as `{album}` in `[download].folder_structure`. Before, import looked for files where sync never puts them.
 - The config file `kei setup` writes showed `# interval = 3600` as the watch interval default. It now shows `86400` and notes that without an interval, `kei sync` runs once and `kei service run` syncs once a day.
 - `example.config.toml` now documents `[photos].edited_as_primary`.
