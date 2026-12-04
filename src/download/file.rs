@@ -8,12 +8,12 @@
 //! these policies. Child dependencies are one-way.
 
 mod fingerprint;
+#[cfg(target_os = "linux")]
+mod move_aside;
 mod platform;
 mod publication;
 mod reconciliation;
 mod replacement;
-#[cfg(target_os = "linux")]
-mod replacement_recovery;
 mod staging;
 mod transfer;
 mod validation;
@@ -57,26 +57,27 @@ pub(super) use transfer::download_file;
 pub(super) use transfer::temp_download_path;
 pub(crate) use validation::is_heif_content;
 
-#[cfg(all(target_os = "linux", feature = "xmp"))]
-pub(super) fn cleanup_prepared_sidecar(
+/// Finish a replacement of `path` that kei stopped during, before `path`
+/// is read: see `move_aside::settle`. `root` is the download folder.
+/// Only Linux has a replacement that a stop can leave half done.
+pub(super) fn settle_replacement_blocking(
+    root: &std::path::Path,
     path: &std::path::Path,
-    expected: ExistingFileFingerprint,
-    identity: crate::fs_util::FileIdentity,
+    recorded: Option<[u8; 32]>,
 ) -> anyhow::Result<()> {
-    replacement_recovery::cleanup_prepared(path, expected, identity)
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn recover_file_replacement(path: &std::path::Path) -> anyhow::Result<()> {
-    use anyhow::Context;
-    replacement_recovery::recover_target(path).with_context(|| {
-        let folder = replacement_recovery::directory_path(path).map_or_else(
-            |_| "beside it".to_owned(),
-            |folder| folder.display().to_string(),
-        );
-        format!(
-            "Could not finish an interrupted replacement of {}; kei keeps its recovery folder {folder}, which may hold the original",
-            path.display()
-        )
-    })
+    #[cfg(target_os = "linux")]
+    {
+        use anyhow::Context;
+        move_aside::settle(root, path, recorded).with_context(|| {
+            format!(
+                "Could not check for an interrupted replacement of {}",
+                path.display()
+            )
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (root, path, recorded);
+        Ok(())
+    }
 }

@@ -28,3 +28,17 @@ pub(crate) fn reached(point: &str) {
 #[cfg(not(feature = "__test_kill_points"))]
 #[inline(always)]
 pub(crate) fn reached(_point: &str) {}
+
+/// Whether a kill test asked replacements to take the Linux path for a
+/// filesystem that cannot swap two files (`KEI_TEST_FORCE_MOVE_ASIDE=1`).
+#[cfg(all(feature = "__test_kill_points", target_os = "linux"))]
+pub(crate) fn force_move_aside() -> bool {
+    std::env::var("KEI_TEST_FORCE_MOVE_ASIDE").as_deref() == Ok("1")
+}
+
+/// Without the `__test_kill_points` feature replacements always try a swap.
+#[cfg(all(not(feature = "__test_kill_points"), target_os = "linux"))]
+#[inline(always)]
+pub(crate) fn force_move_aside() -> bool {
+    false
+}

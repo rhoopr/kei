@@ -31,7 +31,7 @@ class StorageMatrixTests(unittest.TestCase):
         script = SCRIPT.read_text()
         suites = re.search(r"(?ms)^SUITES=\(\n(.*?)^\)", script).group(1).split()
         self.assertEqual(suites, ["download::file::publication::", "download::file::replacement",
-                                  "fs_util::", "sync_core::"])
+                                  "download::file::move_aside::", "fs_util::", "sync_core::"])
         self.assertIn('require_tests "$log" "${SUITES[@]}"', script)
         # The shared zero-match guard wraps every run (#1048 decision 4.2).
         self.assertEqual(len(re.findall(r'scripts/require-tests\.sh "\$', script)), 2)

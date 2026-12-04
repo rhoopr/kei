@@ -265,57 +265,13 @@ pub(crate) struct ConfinedPath {
     parent_identity: FileIdentity,
 }
 
-/// Download folders this process saves copies into.
-fn download_folders() -> &'static std::sync::Mutex<Vec<PathBuf>> {
-    static FOLDERS: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> =
-        std::sync::OnceLock::new();
-    FOLDERS.get_or_init(std::sync::Mutex::default)
-}
-
-/// Record `folder` as a download folder. From then on every
-/// [`ConfinedPath`] below it is opened from it, as with
-/// [`ConfinedRoot::Trusted`]: `folder` may be a link, and every folder
-/// between it and the file must be a real folder. A path that is not valid
-/// for confinement is ignored.
-pub(crate) fn trust_download_folder(folder: &Path) {
-    let Ok(folder) = absolute_confined_path(folder) else {
-        return;
-    };
-    let mut folders = download_folders()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !folders.contains(&folder) {
-        folders.push(folder);
-    }
-}
-
-/// The deepest download folder above `path`, if any.
-fn download_folder_above(path: &Path) -> Option<PathBuf> {
-    download_folders()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .filter(|folder| path.starts_with(folder) && path != folder.as_path())
-        .max_by_key(|folder| folder.components().count())
-        .cloned()
-}
-
 impl ConfinedPath {
-    /// Open `path` below `root`. When `path` is below a
-    /// [download folder](trust_download_folder), it is opened from that
-    /// folder instead, so no folder inside the download folder is followed
-    /// when it is a link, even above `root`, and the download folder itself
-    /// may be one.
+    /// Open `path` below `root`, walking every folder between them without
+    /// following links. Callers below the download folder pass it as `root`
+    /// with [`ConfinedRoot::Trusted`].
     pub(crate) fn open(root: &Path, path: &Path, root_mode: ConfinedRoot) -> std::io::Result<Self> {
         let root = absolute_confined_path(root)?;
         let path = absolute_confined_path(path)?;
-        // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-        // Every confined read, write and removal below the download folder
-        // starts there, wherever its caller rooted it.
-        let (root, root_mode) = match download_folder_above(&path) {
-            Some(folder) if path.starts_with(&root) => (folder, ConfinedRoot::Trusted),
-            _ => (root, root_mode),
-        };
         let relative = path.strip_prefix(&root).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -396,9 +352,8 @@ impl ConfinedPath {
         self.open_regular_with_access(ConfinedAccess::Read)
     }
 
-    // Linux replacement journals and XMP sidecar reconciliation read
-    // optional entries.
-    #[cfg(any(target_os = "linux", feature = "xmp"))]
+    // XMP sidecar reconciliation reads an optional entry.
+    #[cfg(feature = "xmp")]
     pub(crate) fn open_optional_regular(&self) -> std::io::Result<Option<std::fs::File>> {
         // A missing namespace is not a missing leaf in the retained parent.
         self.validate_namespace()?;
@@ -420,38 +375,17 @@ impl ConfinedPath {
         }
     }
 
-    #[cfg(any(all(test, unix), target_os = "linux"))]
+    #[cfg(all(test, unix))]
     pub(crate) fn create_new_regular(&self) -> std::io::Result<std::fs::File> {
+        use std::os::fd::AsRawFd;
+
         self.validate_namespace()?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-
-            Ok(std::fs::File::from(openat_owned(
-                self.parent_dir.as_raw_fd(),
-                &self.name,
-                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                // Keep in-progress and failed copies private before writing bytes.
-                0o600,
-            )?))
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            };
-
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&self.path)?;
-            ensure_windows_regular(&file, &self.path)?;
-            Ok(file)
-        }
+        Ok(std::fs::File::from(openat_owned(
+            self.parent_dir.as_raw_fd(),
+            &self.name,
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        )?))
     }
 
     pub(crate) fn validate_identity(
@@ -491,56 +425,6 @@ impl ConfinedPath {
         Ok(file)
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn entry_exists(&self) -> std::io::Result<bool> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-
-            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-            // SAFETY: the retained parent descriptor and NUL-terminated name
-            // remain live, and `stat` is valid writable output storage.
-            let result = unsafe {
-                libc::fstatat(
-                    self.parent_dir.as_raw_fd(),
-                    self.name.as_ptr(),
-                    stat.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            };
-            if result == 0 {
-                return Ok(true);
-            }
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Ok(false)
-            } else {
-                Err(error)
-            }
-        }
-        #[cfg(windows)]
-        {
-            match open_windows_entry_attributes(&self.path) {
-                Ok(_) => Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(error),
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn sync_parent(&self) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            let file = std::fs::File::from(self.parent_dir.try_clone()?);
-            file.sync_all()
-        }
-        #[cfg(windows)]
-        {
-            Ok(())
-        }
-    }
-
     /// Remove the entry at this path while it is still the regular file
     /// `expected`. On Unix the name is unlinked through the retained parent
     /// directory, which is first checked to still be at its path, so a
@@ -566,19 +450,6 @@ impl ConfinedPath {
         {
             std::fs::remove_file(&self.path)
         }
-    }
-
-    // Only Linux replacement recovery works relative to the parent directory.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn parent_fd(&self) -> std::os::fd::RawFd {
-        use std::os::fd::AsRawFd;
-
-        self.parent_dir.as_raw_fd()
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn name_cstr(&self) -> &std::ffi::CStr {
-        &self.name
     }
 
     fn open_regular_with_access(&self, access: ConfinedAccess) -> std::io::Result<std::fs::File> {
@@ -1661,12 +1532,11 @@ mod tests {
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
     }
 
-    /// Below a recorded download folder every confined open starts there:
-    /// a copy's own folder may then be the linked download folder, and a
-    /// linked folder above the caller's root is refused.
+    /// Opened from a linked download folder, a copy in it is reached, and a
+    /// link to a folder outside, inside the download folder, is refused.
     #[cfg(unix)]
     #[test]
-    fn confined_paths_below_a_download_folder_start_from_it() {
+    fn contract_publish_stays_below_download_folder_refuses_links_below_it() {
         use std::os::unix::fs::symlink;
 
         let base = tempfile::tempdir().unwrap();
@@ -1682,17 +1552,9 @@ mod tests {
         let copy = photos.join("IMG.JPG");
         let linked = photos.join("Albums/Trip/IMG.JPG");
 
-        // Before the folder is recorded, its link refuses a copy in it.
-        assert!(ConfinedPath::open(&photos, &copy, ConfinedRoot::Exact).is_err());
-        trust_download_folder(&photos);
-        for root in [photos.clone(), PathBuf::from("/")] {
-            let confined = ConfinedPath::open(&root, &copy, ConfinedRoot::Exact).unwrap();
-            assert!(confined.open_regular().is_ok(), "{}", root.display());
-        }
-        // Rooted below the linked folder, the link is still refused.
-        let trip = photos.join("Albums/Trip");
-        assert!(ConfinedPath::open(&trip, &linked, ConfinedRoot::Exact).is_err());
-        assert!(ConfinedPath::open(Path::new("/"), &linked, ConfinedRoot::Exact).is_err());
+        let confined = ConfinedPath::open(&photos, &copy, ConfinedRoot::Trusted).unwrap();
+        assert!(confined.open_regular().is_ok());
+        assert!(ConfinedPath::open(&photos, &linked, ConfinedRoot::Trusted).is_err());
     }
 
     /// A download folder that is itself a link is followed only when the

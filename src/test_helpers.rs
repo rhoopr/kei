@@ -706,16 +706,6 @@ pub(crate) fn process_death_point(point: &str) {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn process_death_force_journal() -> bool {
-    std::env::var("KEI_TEST_PROCESS_DEATH_POINT").is_ok_and(|point| {
-        matches!(
-            point.as_str(),
-            "journal-displaced" | "journal-installed" | "journal-committed"
-        )
-    })
-}
-
 // A path-scoped, one-shot seam for the retained-source proof boundary. Other
 // parallel fixtures cannot consume it, and the guard removes unused hooks.
 #[cfg(test)]

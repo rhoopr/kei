@@ -534,12 +534,19 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
         let path = config.directory.join(&row.path);
         if row.sha256.is_some() {
             // Settle a replacement a crash interrupted before comparing bytes.
-            core_io::recover_replacement(&path).await?;
+            core_io::recover_replacement(&config.directory, &path, row.sha256.as_deref()).await?;
             if let Some(receipt) = &row.meta_temp {
                 // A metadata rewrite stopped beside this copy. Its temporary
                 // file goes only while it is still the one kei wrote.
-                if let Err(error) =
-                    super::metadata::settle_temp(state, &path, row.id, &row.path, receipt).await
+                if let Err(error) = super::metadata::settle_temp(
+                    state,
+                    &config.directory,
+                    &path,
+                    row.id,
+                    &row.path,
+                    receipt,
+                )
+                .await
                 {
                     tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle");
                 }
@@ -568,8 +575,13 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
                     // staging path. That copy goes only while it holds the
                     // bytes this row recorded. A failure leaves it, as a
                     // failed removal after a replacement does.
-                    if let Err(error) =
-                        core_io::remove_displaced_copies(&path, &config.temp_suffix, recorded).await
+                    if let Err(error) = core_io::remove_displaced_copies(
+                        &config.directory,
+                        &path,
+                        &config.temp_suffix,
+                        recorded,
+                    )
+                    .await
                     {
                         tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not remove the old copy an interrupted replacement left");
                     }

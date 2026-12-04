@@ -1881,14 +1881,16 @@ impl State {
     }
 
     /// Copies with a receipt for a metadata rewrite's temporary file, as
-    /// `(id, path, receipt)`.
-    pub(crate) async fn temp_receipts(&self) -> anyhow::Result<Vec<(i64, String, String)>> {
+    /// `(id, path, receipt, recorded SHA-256)`.
+    pub(crate) async fn temp_receipts(
+        &self,
+    ) -> anyhow::Result<Vec<(i64, String, String, Option<String>)>> {
         self.with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, path, meta_temp FROM files WHERE meta_temp IS NOT NULL ORDER BY path",
+                "SELECT id, path, meta_temp, sha256 FROM files WHERE meta_temp IS NOT NULL ORDER BY path",
             )?;
             let rows = stmt
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })

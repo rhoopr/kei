@@ -240,6 +240,8 @@ struct Fixture {
     marker: PathBuf,
     fake: FakeICloud,
     _server: MockServer,
+    /// Replace files as on a Linux filesystem that cannot swap two files.
+    move_aside: bool,
 }
 
 impl Fixture {
@@ -296,6 +298,7 @@ impl Fixture {
             config,
             fake,
             _server: server,
+            move_aside: false,
         };
         fixture.refresh_validation();
         fixture
@@ -325,6 +328,9 @@ impl Fixture {
             if key.starts_with("KEI_") || key.starts_with("ICLOUD_") || key == "RUST_LOG" {
                 command.env_remove(key.as_ref());
             }
+        }
+        if self.move_aside {
+            command.env("KEI_TEST_FORCE_MOVE_ASIDE", "1");
         }
         command
             .env("KEI_DATA_DIR", &self.data)
@@ -737,6 +743,86 @@ async fn contract_metadata_completes_after_restart_killed_after_an_embedded_publ
         // treated as a local edit.
         assert_ne!(
             settled[path.as_str()],
+            downloaded,
+            "the rating stays embedded"
+        );
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// The file a replacement moves aside on a Linux filesystem that cannot
+/// swap two files, such as NFS.
+#[cfg(target_os = "linux")]
+fn aside_name(name: &str) -> String {
+    format!(".kei-moved-aside-{}", sha256_hex(name.as_bytes()))
+}
+
+/// On a filesystem that cannot swap two files, killed after the old version
+/// was moved aside and before the new one was in place: nothing is at the
+/// copy's path. The next run puts the old version back, removes the killed
+/// run's temporary file, writes the metadata again and records it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_metadata_completes_after_restart_killed_after_moving_the_old_version_aside() {
+    let mut fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
+    fixture.move_aside = true;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("replacement-moved-aside", |_| true);
+        let downloaded = fixture.photo("one").bytes.clone();
+        let files = fixture.files();
+        let path = fixture.rows()[0].path.clone();
+        assert!(!files.contains_key(&path), "{:?}", files.keys());
+        let (folder, name) = path.rsplit_once('/').unwrap();
+        let aside = format!("{folder}/{}", aside_name(name));
+        assert_eq!(files.get(&aside), Some(&downloaded), "{:?}", files.keys());
+
+        let media_before = fixture.media_requests();
+        fixture.sync();
+        assert_eq!(fixture.media_requests(), media_before);
+        let settled = fixture.assert_settled();
+        assert_ne!(
+            settled[path.as_str()],
+            downloaded,
+            "the rating was embedded"
+        );
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// On a filesystem that cannot swap two files, killed after the new version
+/// was in place and before the old one was removed: the next run removes
+/// the old version, which still holds the bytes the row recorded, and
+/// records the new one.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_metadata_completes_after_restart_killed_before_removing_the_old_version() {
+    let mut fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
+    fixture.move_aside = true;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("replacement-installed", |_| true);
+        let downloaded = fixture.photo("one").bytes.clone();
+        let files = fixture.files();
+        let rows = fixture.rows();
+        let row = &rows[0];
+        let published = files[&row.path].clone();
+        assert_ne!(published, downloaded, "the rewrite was published");
+        assert_eq!(row.pending_sha, Some(sha256_hex(&published)));
+        let (folder, name) = row.path.rsplit_once('/').unwrap();
+        let aside = format!("{folder}/{}", aside_name(name));
+        assert_eq!(files.get(&aside), Some(&downloaded), "{:?}", files.keys());
+
+        let media_before = fixture.media_requests();
+        fixture.sync();
+        assert_eq!(fixture.media_requests(), media_before);
+        let settled = fixture.assert_settled();
+        // As after any interrupted embedded write, kei may write the same
+        // values once more; the copy is never taken for a local edit.
+        assert_ne!(
+            settled[row.path.as_str()],
             downloaded,
             "the rating stays embedded"
         );

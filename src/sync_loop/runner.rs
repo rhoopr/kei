@@ -40,7 +40,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
             personality_mode,
             friendly_request,
         )?;
-        config.prepare_folders()?;
+        config.create_data_folder()?;
         anyhow::Ok(config)
     })
     .await??;

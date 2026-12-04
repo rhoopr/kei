@@ -1,0 +1,272 @@
+//! Linux replacement on a filesystem that cannot swap two files, such as NFS.
+//!
+//! The old file is renamed aside to a fixed name beside it, checked, and the
+//! new file is published without replacing anything. Only then is the old
+//! file removed. A crash leaves at most the file moved aside. The next sync
+//! puts it back when nothing took its place, or removes it once it holds the
+//! bytes the copy's row recorded. Anything else stays where it is.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+
+use super::fingerprint::{ExistingFileFingerprint, fingerprint_regular_file_blocking};
+use super::platform::{PublishResult, fsync_parent_dir_best_effort_blocking};
+use super::reconciliation::{RecordedTemp, remove_checked};
+use super::replacement::{ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged};
+
+const ASIDE_PREFIX: &str = ".kei-moved-aside-";
+/// Folder an earlier kei used for the same job. It is never removed here.
+const LEGACY_JOURNAL_PREFIX: &str = ".kei-replace-";
+
+fn name_digest(target: &Path) -> Result<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = target
+        .file_name()
+        .context("Replacement target has no filename")?;
+    Ok(data_encoding::HEXLOWER.encode(&Sha256::digest(name.as_bytes())))
+}
+
+/// Where a replacement of `target` keeps the old file while it works.
+pub(super) fn aside_path(target: &Path) -> Result<PathBuf> {
+    Ok(target.with_file_name(format!("{ASIDE_PREFIX}{}", name_digest(target)?)))
+}
+
+fn exists(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn modified_matches(path: &Path, modified: Option<SystemTime>) -> bool {
+    modified.is_none_or(|time| {
+        std::fs::symlink_metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            == Some(time)
+    })
+}
+
+fn sync(target: &Path) -> Result<()> {
+    crate::fs_util::fsync_parent_dir(target)
+        .with_context(|| format!("Could not flush the folder of {} to disk", target.display()))
+}
+
+fn retain(error: anyhow::Error, target: &Path, paths: Vec<PathBuf>) -> anyhow::Error {
+    error
+        .context(ConditionalPublishTargetChanged::Unverifiable {
+            path: target.to_path_buf(),
+        })
+        .context(ConditionalPublishMustRetainPaths { paths })
+}
+
+/// Put the file moved aside back at `target`, without replacing anything
+/// that appeared there since.
+fn put_back(aside: &Path, target: &Path) -> Result<bool> {
+    match super::platform::publish_no_replace_blocking(aside, target)? {
+        PublishResult::Published => {
+            sync(target)?;
+            Ok(true)
+        }
+        PublishResult::DestinationExists => Ok(false),
+    }
+}
+
+/// Replace `target` with `part` while `target` holds `expected` (and, with
+/// `modified`, carries that time). With `expected_replacement`, the file
+/// installed must still hold those bytes. Same error types as the swap.
+pub(super) fn replace(
+    part: &Path,
+    target: &Path,
+    expected: ExistingFileFingerprint,
+    expected_replacement: Option<ExistingFileFingerprint>,
+    modified: Option<SystemTime>,
+) -> Result<()> {
+    anyhow::ensure!(
+        part != target,
+        "The new file must differ from the one it replaces"
+    );
+    let aside = aside_path(target)?;
+    if exists(&aside)? {
+        anyhow::bail!(
+            "Did not replace {}: an interrupted replacement left {} beside it, which may hold an earlier version. Check it, then delete it",
+            target.display(),
+            aside.display()
+        );
+    }
+    std::fs::rename(target, &aside)
+        .with_context(|| format!("Could not move {} aside to replace it", target.display()))?;
+    sync(target).map_err(|error| retain(error, target, vec![aside.clone()]))?;
+    crate::kill_point::reached("replacement-moved-aside");
+
+    // The rename moved whatever was at the path, so these are the bytes
+    // that would be lost.
+    let unchanged = fingerprint_regular_file_blocking(&aside).ok() == Some(expected)
+        && modified_matches(&aside, modified);
+    if !unchanged {
+        return match put_back(&aside, target) {
+            Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
+                path: target.to_path_buf(),
+            }
+            .into()),
+            Ok(false) => Err(retain(
+                anyhow::anyhow!(
+                    "The file changed while kei was replacing it, and another file then appeared at its name"
+                ),
+                target,
+                vec![aside],
+            )),
+            Err(error) => Err(retain(
+                error.context(
+                    "The file changed while kei was replacing it, and kei could not put it back",
+                ),
+                target,
+                vec![aside],
+            )),
+        };
+    }
+
+    match super::platform::publish_no_replace_blocking(part, target) {
+        Ok(PublishResult::Published) => {}
+        Ok(PublishResult::DestinationExists) => {
+            return Err(retain(
+                anyhow::anyhow!("Another file appeared at this name while kei was replacing it"),
+                target,
+                vec![aside, part.to_path_buf()],
+            ));
+        }
+        Err(error) => {
+            let error = anyhow::Error::from(error).context(format!(
+                "Could not move the new version of {} into place",
+                target.display()
+            ));
+            return match put_back(&aside, target) {
+                Ok(true) => Err(error),
+                Ok(false) => Err(retain(error, target, vec![aside, part.to_path_buf()])),
+                Err(restore) => Err(retain(
+                    error.context(format!(
+                        "and could not put the old version back ({restore:#})"
+                    )),
+                    target,
+                    vec![aside, part.to_path_buf()],
+                )),
+            };
+        }
+    }
+    sync(target).map_err(|error| retain(error, target, vec![aside.clone()]))?;
+    crate::kill_point::reached("replacement-installed");
+
+    if let Some(expected_replacement) = expected_replacement {
+        match fingerprint_regular_file_blocking(target) {
+            Ok(installed) if installed == expected_replacement => {}
+            Ok(_) => {
+                return Err(retain(
+                    anyhow::anyhow!("The new version changed right after kei saved it"),
+                    target,
+                    vec![aside],
+                ));
+            }
+            Err(error) => {
+                return Err(retain(
+                    error.context("Could not check the new version after saving it"),
+                    target,
+                    vec![aside],
+                ));
+            }
+        }
+    }
+    if let Err(error) = std::fs::remove_file(&aside) {
+        tracing::warn!(target: "kei::download::file",
+            path = %aside.display(),
+            %error,
+            "Replaced the file, but could not remove the old version kei moved aside; kei removes it on the next sync"
+        );
+    }
+    fsync_parent_dir_best_effort_blocking(target);
+    Ok(())
+}
+
+/// Finish a replacement of `target` that kei stopped during, before
+/// `target` is read. `recorded` is the SHA-256 the copy's row held before
+/// the replacement, when there is one.
+///
+/// When nothing is at `target`, the file moved aside goes back. When it
+/// still holds `recorded`, or is `target` itself, it is removed. Anything
+/// else is kept and logged, and kei does not replace `target` while it is
+/// there. An error means `target` or the file moved aside could not be
+/// checked.
+// CONTRACT: TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP
+// The file a stopped replacement moved aside is removed only while it holds
+// the bytes the copy's row recorded before the replacement, or is the very
+// file now at the copy's path. Its folder is synced afterwards.
+pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> Result<()> {
+    let legacy = target.with_file_name(format!("{LEGACY_JOURNAL_PREFIX}{}", name_digest(target)?));
+    if exists(&legacy)? {
+        tracing::warn!(target: "kei::download::file",
+            path = %target.display(),
+            folder = %legacy.display(),
+            "An earlier version of kei stopped while replacing this file and left a folder beside it. It may hold the previous version of the file. Check it, then delete the folder"
+        );
+    }
+    let aside = aside_path(target)?;
+    match std::fs::symlink_metadata(&aside) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            tracing::warn!(target: "kei::download::file",
+                path = %aside.display(),
+                "Left an entry in place: it has the name kei uses while replacing a file, but it is not a file kei wrote. kei does not replace the file beside it until it is gone"
+            );
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    if !exists(target)? && put_back(&aside, target)? {
+        tracing::info!(target: "kei::download::file",
+            path = %target.display(),
+            "Put back a file that an interrupted replacement had moved aside"
+        );
+        return Ok(());
+    }
+    // Put back by a hard link that stopped before the second name went.
+    let current = std::fs::File::open(target)
+        .and_then(|file| crate::fs_util::file_identity(&file))
+        .ok();
+    let same = current.is_some_and(|current| {
+        std::fs::File::open(&aside)
+            .and_then(|file| crate::fs_util::file_identity(&file))
+            .is_ok_and(|aside| aside.same_file_number(current))
+    });
+    let outcome = if same {
+        remove_checked(root, &aside, |_| true, current)?
+    } else if let Some(recorded) = recorded {
+        remove_checked(root, &aside, |actual| actual.sha256 == recorded, None)?
+    } else {
+        RecordedTemp::Kept("nothing records its bytes")
+    };
+    match outcome {
+        RecordedTemp::Removed => {
+            tracing::info!(target: "kei::download::file",
+                path = %aside.display(),
+                "Removed the old version an interrupted replacement left"
+            );
+        }
+        RecordedTemp::Missing => {}
+        RecordedTemp::Kept(reason) => {
+            tracing::warn!(target: "kei::download::file",
+                path = %target.display(),
+                kept = %aside.display(),
+                reason,
+                "An interrupted replacement left a file beside this one that kei cannot identify, so kei keeps it. It may hold an earlier version. Check it, then delete it. kei does not replace this file until then"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

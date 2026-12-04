@@ -43,14 +43,10 @@ The Linux sidecar receipt regression uses a one-byte shared mapping of its priva
   root with `openat_owned` and `O_DIRECTORY | O_NOFOLLOW`, so a folder that
   is a link is never followed. It creates no folders; `create_dir_below`
   creates them and refuses links.
-- `ConfinedPath::entry_exists` uses `fstatat` with `AT_SYMLINK_NOFOLLOW` and
-  reads its output only after success. It never follows a replaced leaf.
 - `ConfinedPath::remove_regular` uses `unlinkat` on the retained parent
   descriptor and NUL-terminated name, after the namespace and the leaf's
   identity were checked through that descriptor. It removes the leaf entry
   without following it, so a swapped parent or a leaf link is never followed.
-- `src/download/file/platform.rs::hard_link_confined` retains both parent
-  descriptors and NUL-terminated names for no-overwrite publication.
 - `src/fs_util.rs::windows_file_information` and Windows attribute probes use
   live handles and correctly sized output storage. Initialization is assumed
   only after the syscall succeeds. The same initialized structure supplies
@@ -70,22 +66,12 @@ The easiest local removals are:
 3. Add a direct `rustix` dependency for process, fs, and termios wrappers. That
    would remove most Unix syscall wrappers while preserving their semantics.
 
-## Journaled Linux replacement
+## Rename-flag fallback test
 
-- `src/download/file/replacement_recovery.rs::unlink`: `unlinkat` uses a
-  retained parent descriptor and a NUL-terminated leaf. It never follows the
-  leaf. Byte checks authorize removal; unknown entries retain the journal.
-- `move_to_owned_slot`: `renameat` moves into a never-used slot inside an
-  exclusively created owner-only journal directory. Both directory descriptors
-  and names outlive the call. Public-target restoration never uses rename.
-- `Journal::create`: `mkdirat` uses a retained parent and refuses an existing
-  leaf. Mode `0700` keeps recovery entries private.
-- `Journal::open`: `openat` uses a retained parent, `O_NOFOLLOW`, and
-  `O_NONBLOCK`. The resulting descriptor becomes one owned `File`; its identity
-  must match the no-follow regular-file check before locking or reading.
-- The replacement recovery test launcher installs a seccomp filter in its
-  child process before exec. The filter lives through `prctl`, rejects only
-  flagged `renameat2` calls, and leaves the parent process unchanged.
+- `src/download/file/move_aside/tests.rs` launches replacement tests in a
+  child process with a seccomp filter installed before exec. The filter lives
+  through `prctl`, rejects only flagged `renameat2` calls, and leaves the
+  parent process unchanged. The move-aside fallback itself has no `unsafe`.
 
 ## Test-only allocation high-water regression
 

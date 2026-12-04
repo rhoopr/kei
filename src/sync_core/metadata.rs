@@ -153,7 +153,7 @@ async fn visit(
 ) -> anyhow::Result<Visit> {
     let path = directory.join(&row.path);
     // Settle an embedded rewrite a crash interrupted before reading bytes.
-    core_io::recover_replacement(&path).await?;
+    core_io::recover_replacement(directory, &path, row.sha256.as_deref()).await?;
     let Some((size, sha256)) = core_io::hash_file(&path).await? else {
         // A missing copy is for `kei reconcile`; check it again later.
         return Ok(Visit::Skipped);
@@ -165,7 +165,7 @@ async fn visit(
     // is written; the embedded write waits for a later cycle.
     let mut temp_unsettled = false;
     if let Some(receipt) = row.meta_temp.take()
-        && let Err(error) = settle_temp(state, &path, row.id, &row.path, &receipt).await
+        && let Err(error) = settle_temp(state, directory, &path, row.id, &row.path, &receipt).await
     {
         tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle and updates this file's embedded metadata once it is cleaned up");
         temp_unsettled = true;
@@ -272,7 +272,10 @@ async fn visit(
                     Outcome::Unchanged
                 }
                 Outcome::Written(planned) => {
-                    prepare_recorded(state, settings, &path, row.id, &row.path, planned).await?
+                    prepare_recorded(
+                        state, settings, directory, &path, row.id, &row.path, planned,
+                    )
+                    .await?
                 }
                 Outcome::Unchanged => Outcome::Unchanged,
                 Outcome::Changed => Outcome::Changed,
@@ -298,14 +301,15 @@ async fn visit(
                     // Publication took the file; only something else can be
                     // there now.
                     if let Err(error) =
-                        settle_receipt(state, &path, row.id, &row.path, &receipt, true).await
+                        settle_receipt(state, directory, &path, row.id, &row.path, &receipt, true)
+                            .await
                     {
                         tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again later");
                     }
                 } else {
                     // A file publication kept is checked on the next visit,
                     // after any interrupted replacement is settled.
-                    forget_temp_if_gone(state, &path, row.id, &row.path, &receipt).await;
+                    forget_temp_if_gone(state, directory, &path, row.id, &row.path, &receipt).await;
                 }
                 match published {
                     Outcome::Written(installed) => written = Some((installed, fields)),
@@ -330,7 +334,15 @@ async fn visit(
     }
     let mut sidecar = false;
     if settings_writes_sidecar(settings) {
-        match writers::write_sidecar(settings, &path, row.source_sha.as_deref(), &payload).await {
+        match writers::write_sidecar(
+            settings,
+            directory,
+            &path,
+            row.source_sha.as_deref(),
+            &payload,
+        )
+        .await
+        {
             Outcome::Written(()) => sidecar = true,
             Outcome::Unchanged => {}
             Outcome::Changed | Outcome::Failed | Outcome::Refused => {
@@ -379,6 +391,7 @@ async fn visit(
 async fn prepare_recorded(
     state: &State,
     settings: &Settings,
+    root: &std::path::Path,
     path: &std::path::Path,
     id: i64,
     copy_rel: &str,
@@ -397,7 +410,7 @@ async fn prepare_recorded(
         Outcome::Written(prepared) => Outcome::Written((prepared, receipt)),
         other => {
             // The writer removes its own file when it fails.
-            forget_temp_if_gone(state, path, id, copy_rel, &receipt).await;
+            forget_temp_if_gone(state, root, path, id, copy_rel, &receipt).await;
             match other {
                 Outcome::Unchanged => Outcome::Unchanged,
                 Outcome::Changed => Outcome::Changed,
@@ -519,19 +532,20 @@ impl TempReceipt {
 }
 
 /// Settle the temporary-file receipt `receipt` on the copy at `copy`
-/// (`copy_rel` relative to the download folder), after any interrupted
+/// (`copy_rel` relative to the download folder `root`), after any interrupted
 /// replacement of the copy was settled. The file is removed only while it
 /// is the one kei recorded; anything else there is left and logged, and the
 /// receipt is forgotten. An error keeps the receipt for a later visit.
 pub(super) async fn settle_temp(
     state: &State,
+    root: &std::path::Path,
     copy: &std::path::Path,
     id: i64,
     copy_rel: &str,
     receipt: &str,
 ) -> anyhow::Result<Settled> {
     match serde_json::from_str::<TempReceipt>(receipt) {
-        Ok(receipt) => settle_receipt(state, copy, id, copy_rel, &receipt, true).await,
+        Ok(receipt) => settle_receipt(state, root, copy, id, copy_rel, &receipt, true).await,
         Err(error) => {
             tracing::warn!(path = %copy_rel, %error, "Could not read kei's record of a temporary metadata file beside this file; nothing was removed");
             state.set_meta_temp(id, None).await?;
@@ -564,18 +578,20 @@ pub(super) enum Settled {
 /// interrupted replacement.
 async fn forget_temp_if_gone(
     state: &State,
+    root: &std::path::Path,
     copy: &std::path::Path,
     id: i64,
     copy_rel: &str,
     receipt: &TempReceipt,
 ) {
-    if let Err(error) = settle_receipt(state, copy, id, copy_rel, receipt, false).await {
+    if let Err(error) = settle_receipt(state, root, copy, id, copy_rel, receipt, false).await {
         tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not check a temporary metadata file beside this file; kei checks it again later");
     }
 }
 
 async fn settle_receipt(
     state: &State,
+    root: &std::path::Path,
     copy: &std::path::Path,
     id: i64,
     copy_rel: &str,
@@ -595,6 +611,7 @@ async fn settle_receipt(
                 return Ok(Settled::Waiting);
             }
             match core_io::remove_recorded_temp(
+                root,
                 &temp,
                 written.size,
                 &written.sha256,

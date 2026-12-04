@@ -2037,6 +2037,62 @@ async fn contract_replace_requires_recorded_bytes_new_versions_replace_only_unto
     assert_eq!(sorted_files(&h.photos()).len(), 2);
 }
 
+/// On a Linux filesystem that cannot swap two files, a new version's
+/// replacement moves the old copy aside first. When a run stopped with it
+/// there, the next cycle finishes the job. With nothing at the copy's path,
+/// the old copy goes back and the new version then replaces it. With the new
+/// version already in place, the old copy goes because it holds the bytes
+/// the row recorded, and the new version is recorded without a request.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn contract_replace_requires_recorded_bytes_a_stopped_move_aside_is_finished_next_cycle() {
+    use sha2::Digest as _;
+    let aside = |copy: &Path| {
+        let name = copy.file_name().unwrap().as_encoded_bytes();
+        copy.with_file_name(format!(".kei-moved-aside-{:x}", sha2::Sha256::digest(name)))
+    };
+    for installed in [false, true] {
+        let h = Harness::new().await;
+        library_with_album(&h).await;
+        h.run().await;
+        let files = sorted_files(&h.photos());
+        let copy = h.photos().join("2023/IMG_0001.JPG");
+        let moved = aside(&copy);
+        std::fs::rename(&copy, &moved).unwrap();
+        if installed {
+            std::fs::write(&copy, jpeg("one v2")).unwrap();
+            edit_state(
+                &h,
+                "UPDATE files SET pending_sha = ?1 WHERE path = '2023/IMG_0001.JPG'",
+                rusqlite::params![sha256_hex(&jpeg("one v2"))],
+            );
+        }
+        let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
+        h.push(m1);
+        let requests = media_requests(&h).await;
+
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        // A replacement found finished counts as saved, with no request.
+        assert_eq!(report.zones[0].drain.downloaded, 1);
+        assert_eq!(
+            media_requests(&h).await - requests,
+            usize::from(!installed),
+            "installed={installed}"
+        );
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+        assert!(!moved.exists(), "installed={installed}");
+        let row = row_at(&h, "2023/IMG_0001.JPG").await;
+        assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one v2"))));
+        assert_eq!(row.pending_sha, None);
+        assert_eq!(sorted_files(&h.photos()), files);
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(sorted_files(&h.photos()), files);
+    }
+}
+
 #[tokio::test]
 async fn contract_sync_never_deletes_album_paths_are_stable_and_departed_copies_stay() {
     let h = Harness::new().await;
@@ -4324,7 +4380,8 @@ mod metadata_pass {
 
     /// #1192: a visit reads a copy whole once before the embedded writer, for
     /// its hash; the writer's checks (one read for XMP, two for HEIF) and
-    /// publication's two follow. Only the writer then proves the copy still
+    /// publication's one, of the old version after the swap, follow. Only
+    /// the writer then proves the copy still
     /// holds those bytes: an edit after the hash leaves the copy as edited,
     /// counted as changed locally with no temporary file, and the next cycle
     /// leaves it alone.
@@ -4363,7 +4420,7 @@ mod metadata_pass {
             let reads = crate::download::file::full_reads::take(path);
             assert_eq!(
                 reads,
-                1 + if heif { 2 } else { 1 } + 2,
+                1 + if heif { 2 } else { 1 } + 1,
                 "{}",
                 path.display()
             );
@@ -7883,9 +7940,9 @@ async fn reset_ready_with_a_temp_receipt(
     temp
 }
 
-/// #1048 review: a reset whose copy is missing, or whose interrupted
-/// replacement cannot be settled, still finishes. The temporary file is left
-/// behind, as the warning says.
+/// #1048 review: a reset whose copy is missing still finishes, and the
+/// temporary file is left behind, as the warning says. Files an interrupted
+/// replacement left that kei cannot identify stay too.
 #[tokio::test]
 async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_cannot_settle_leaves_the_file()
  {
@@ -7899,26 +7956,30 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_canno
         .unwrap();
     assert!(temp.exists(), "left behind");
 
-    // An unknown entry in the copy's replacement journal stops its recovery.
+    // A file an interrupted replacement moved aside that kei cannot
+    // identify, and a folder an earlier kei left, are kept.
     #[cfg(target_os = "linux")]
     {
         use sha2::Digest as _;
         let h = Harness::new().await;
-        let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
-        let journal = h.photos().join("2023").join(format!(
-            ".kei-replace-{:x}",
-            sha2::Sha256::digest(b"IMG_0001.JPG")
-        ));
+        reset_ready_with_a_temp_receipt(&h, &owner).await;
+        let digest = format!("{:x}", sha2::Sha256::digest(b"IMG_0001.JPG"));
+        let aside = h
+            .photos()
+            .join("2023")
+            .join(format!(".kei-moved-aside-{digest}"));
+        let journal = h
+            .photos()
+            .join("2023")
+            .join(format!(".kei-replace-{digest}"));
+        std::fs::write(&aside, b"not kei's").unwrap();
         std::fs::create_dir(&journal).unwrap();
-        std::fs::write(journal.join("unknown"), b"not kei's").unwrap();
+        std::fs::write(journal.join("original"), b"earlier").unwrap();
         upgrade::reset(&harness_location(&h), &owner, None)
             .await
             .unwrap();
-        assert!(temp.exists(), "left behind");
-        assert_eq!(
-            std::fs::read(journal.join("unknown")).unwrap(),
-            b"not kei's"
-        );
+        assert_eq!(std::fs::read(&aside).unwrap(), b"not kei's");
+        assert_eq!(std::fs::read(journal.join("original")).unwrap(), b"earlier");
     }
 }
 

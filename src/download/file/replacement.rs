@@ -49,6 +49,8 @@ fn list_paths(paths: &[PathBuf]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::download) struct ConditionalPublishErrorDisposition {
     pub(in crate::download) target_changed: bool,
+    /// The filesystem cannot swap two files; Linux then moves the old one
+    /// aside instead.
     #[cfg(target_os = "linux")]
     pub(in crate::download) filesystem_unsupported: bool,
     pub(in crate::download) retained_paths: Vec<PathBuf>,
@@ -88,7 +90,21 @@ pub(in crate::download) enum FinalPublication {
     /// Replace one selected local copy only while it still holds these bytes.
     ReplaceLocal {
         fingerprint: ExistingFileFingerprint,
+        /// The new file's bytes, as the download already measured them.
+        replacement: ExistingFileFingerprint,
     },
+}
+
+/// What a replacement knows about the new file's bytes.
+#[derive(Debug, Clone, Copy)]
+enum NewBytes {
+    /// Measured by the caller from the file it still holds open.
+    Known(ExistingFileFingerprint),
+    /// Approved by the caller; the file must still hold them, before and
+    /// after it is installed.
+    Approved(ExistingFileFingerprint),
+    /// Measured here.
+    Unmeasured,
 }
 
 /// Publish a prepared file only while the destination still matches the
@@ -101,7 +117,7 @@ pub(in crate::download) async fn publish_file_if_unchanged(
     expected: Option<ExistingFileFingerprint>,
 ) -> anyhow::Result<()> {
     if let Some(expected) = expected {
-        return replace_file_if_unchanged(part_path, final_path, expected).await;
+        return replace_file_if_unchanged(part_path, final_path, expected, None).await;
     }
 
     match publish_part_no_replace(part_path, final_path).await {
@@ -129,11 +145,13 @@ pub(super) async fn replace_file_if_unchanged(
     part_path: &Path,
     final_path: &Path,
     fingerprint: ExistingFileFingerprint,
+    replacement: Option<ExistingFileFingerprint>,
 ) -> anyhow::Result<()> {
     let part_path = part_path.to_path_buf();
     let final_path = final_path.to_path_buf();
+    let replacement = replacement.map_or(NewBytes::Unmeasured, NewBytes::Known);
     tokio::task::spawn_blocking(move || {
-        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, None, None)
+        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, replacement, None)
     })
     .await?
 }
@@ -148,7 +166,7 @@ pub(in crate::download) fn publish_file_if_unchanged_blocking(
         part_path,
         final_path,
         expected,
-        Some(expected_replacement),
+        NewBytes::Approved(expected_replacement),
         None,
     )
 }
@@ -164,7 +182,7 @@ pub(in crate::download) fn publish_file_if_unchanged_at_mtime_blocking(
         part_path,
         final_path,
         expected,
-        Some(expected_replacement),
+        NewBytes::Approved(expected_replacement),
         Some(modified),
     )
 }
@@ -173,44 +191,51 @@ fn replace_file_if_unchanged_blocking(
     part_path: &Path,
     final_path: &Path,
     expected: ExistingFileFingerprint,
-    expected_replacement: Option<ExistingFileFingerprint>,
+    new_bytes: NewBytes,
     modified: Option<std::time::SystemTime>,
 ) -> anyhow::Result<()> {
-    let current = match fingerprint_regular_file_blocking(final_path) {
-        Ok(current) => current,
+    // A cheap look before the swap. The bytes are proven after it, on the
+    // file the swap displaced, which is put back if they differ.
+    match std::fs::symlink_metadata(final_path) {
+        Ok(meta)
+            if meta.is_file()
+                && meta.len() == expected.size
+                && modified.is_none_or(|time| meta.modified().ok() == Some(time)) => {}
+        Ok(_) => {
+            return Err(ConditionalPublishTargetChanged::AfterPlanning {
+                path: final_path.to_path_buf(),
+            }
+            .into());
+        }
         Err(error) => {
             return Err(error).context(ConditionalPublishTargetChanged::Unverifiable {
                 path: final_path.to_path_buf(),
             });
         }
-    };
-    if current != expected
-        || modified.is_some_and(|time| {
-            std::fs::metadata(final_path)
-                .and_then(|m| m.modified())
-                .ok()
-                != Some(time)
-        })
-    {
-        return Err(ConditionalPublishTargetChanged::AfterPlanning {
-            path: final_path.to_path_buf(),
-        }
-        .into());
     }
 
-    let replacement = match fingerprint_regular_file_blocking(part_path) {
-        Ok(replacement) => replacement,
-        Err(error) => {
-            return Err(error)
-                .with_context(|| {
-                    format!(
-                        "Could not check the new version before replacing {}",
-                        final_path.display()
-                    )
-                })
-                .context(ConditionalPublishMustRetainPaths {
-                    paths: vec![part_path.to_path_buf()],
-                });
+    let expected_replacement = match new_bytes {
+        NewBytes::Approved(approved) => Some(approved),
+        NewBytes::Known(_) | NewBytes::Unmeasured => None,
+    };
+    let replacement = match new_bytes {
+        NewBytes::Known(known) => known,
+        NewBytes::Approved(_) | NewBytes::Unmeasured => {
+            match fingerprint_regular_file_blocking(part_path) {
+                Ok(replacement) => replacement,
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| {
+                            format!(
+                                "Could not check the new version before replacing {}",
+                                final_path.display()
+                            )
+                        })
+                        .context(ConditionalPublishMustRetainPaths {
+                            paths: vec![part_path.to_path_buf()],
+                        });
+                }
+            }
         }
     };
     if expected_replacement.is_some_and(|approved| approved != replacement) {
@@ -222,16 +247,13 @@ fn replace_file_if_unchanged_blocking(
             paths: vec![part_path.to_path_buf()],
         });
     }
-    // Pin the existing fallback lane only in dedicated subprocess tests.
-    #[cfg(all(test, target_os = "linux"))]
-    if crate::test_helpers::process_death_force_journal()
-        || super::replacement_recovery::tests::terminal_fixture_active(part_path)
-    {
-        return super::replacement_recovery::publish_with_mtime(
+    #[cfg(target_os = "linux")]
+    if crate::kill_point::force_move_aside() {
+        return super::move_aside::replace(
             part_path,
             final_path,
             expected,
-            replacement,
+            expected_replacement,
             modified,
         );
     }
@@ -239,11 +261,11 @@ fn replace_file_if_unchanged_blocking(
         Ok(displaced_path) => displaced_path,
         #[cfg(target_os = "linux")]
         Err(error) if classify_conditional_publish_error(&error).filesystem_unsupported => {
-            return super::replacement_recovery::publish_with_mtime(
+            return super::move_aside::replace(
                 part_path,
                 final_path,
                 expected,
-                replacement,
+                expected_replacement,
                 modified,
             );
         }

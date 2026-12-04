@@ -203,12 +203,17 @@ This rule does not expand GPS speed/time or movie-field policy.
 Metadata writers create unique temporary files exclusively, validate stable
 inputs and approved replacement fingerprints, preserve permissions and mtime, and
 fsync before guarded publication. Media replacement uses atomic exchange where
-supported. On Linux, filesystems such as NFS that reject exchange use a journaled
-fallback. This also applies to existing sidecars. It requires hard-link support
-and briefly leaves the final path absent. Interrupted replacements are recovered
-on the next sync. Keep `.kei-replace-*` recovery directories until kei finishes
-recovery; they can contain original user bytes. Conflicting or changed bytes
-stay available and block completion instead of being overwritten.
+supported. On Linux, filesystems such as NFS that reject exchange move the old
+file aside to `.kei-moved-aside-*` and then publish the new one without
+replacing anything. This also applies to existing sidecars. It requires
+hard-link support and briefly leaves the final path absent. The next sync puts
+back or removes a file an interrupted replacement moved aside. If kei stopped
+after the new sidecar was in place, the old one stays moved aside, since
+nothing records a sidecar's bytes, and that sidecar is not updated again until
+you check the old one and delete it. A `.kei-replace-*` folder from an
+earlier kei version is kept and reported; it can contain original user bytes.
+Conflicting or changed bytes stay available and block completion instead of
+being overwritten.
 
 Sidecars have their own existing-packet ownership and byte checks;
 reports do not share all of these rules. A changed input cannot authorize a

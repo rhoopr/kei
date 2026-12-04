@@ -280,7 +280,7 @@ pub(crate) const PREVIOUS_NEEDS_DIRECTORY: &str = "Set [download].directory in t
 /// metadata rewrite's temporary file is settled as the metadata pass
 /// would, since the new state does not carry its receipt.
 async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> {
-    for (id, path, receipt) in state.temp_receipts().await? {
+    for (id, path, receipt, recorded) in state.temp_receipts().await? {
         // The reset state does not carry these receipts, so a file this
         // cannot settle stays unrecorded.
         let left_behind = |error: Option<&anyhow::Error>| {
@@ -288,11 +288,14 @@ async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> 
             tracing::warn!(path = %path, temp = ?temp, error = ?error.map(|error| format!("{error:#}")), "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
         };
         let copy = directory.join(&path);
-        if let Err(error) = crate::download::core_io::recover_replacement(&copy).await {
+        if let Err(error) =
+            crate::download::core_io::recover_replacement(directory, &copy, recorded.as_deref())
+                .await
+        {
             left_behind(Some(&error));
             continue;
         }
-        match super::metadata::settle_temp(state, &copy, id, &path, &receipt).await {
+        match super::metadata::settle_temp(state, directory, &copy, id, &path, &receipt).await {
             Ok(super::metadata::Settled::Done) => {}
             Ok(super::metadata::Settled::Waiting) => left_behind(None),
             Err(error) => left_behind(Some(&error)),

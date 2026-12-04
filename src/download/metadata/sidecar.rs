@@ -43,8 +43,9 @@ impl ReconciledSidecarSnapshot {
 }
 
 /// Write `write` as a `.xmp` sidecar next to the media file with guarded publication.
-/// Unsupported Linux filesystems use a journaled replacement; readers can
-/// briefly observe an absent sidecar.
+/// `root` is the download folder the media file is below. On a Linux
+/// filesystem that cannot swap two files, readers can briefly find no
+/// sidecar while it is replaced.
 ///
 /// If a sidecar already exists (e.g., from Darktable / Lightroom / digiKam),
 /// its existing XMP properties are read and kei's fields are layered on top
@@ -55,15 +56,18 @@ impl ReconciledSidecarSnapshot {
 /// Returns whether a new packet was published; an identical packet already
 /// in place is left untouched.
 pub(crate) async fn write_sidecar(
+    root: &Path,
     media_path: &Path,
     write: &MetadataWrite,
     temp_suffix: &str,
 ) -> Result<bool> {
+    let root = root.to_path_buf();
     let media_path = media_path.to_path_buf();
     let write = write.clone();
     let temp_suffix = temp_suffix.to_owned();
+    let prepare_root = root.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        prepare_sidecar_write(&media_path, &write, &temp_suffix)
+        prepare_sidecar_write(&prepare_root, &media_path, &write, &temp_suffix)
     })
     .await
     .context("XMP sidecar preparation task panicked")??;
@@ -88,20 +92,24 @@ pub(crate) async fn write_sidecar(
     )
     .await;
     if let Err(error) = publication {
-        #[cfg(target_os = "linux")]
-        if crate::download::file::classify_conditional_publish_error(&error).filesystem_unsupported
-            && crate::download::file::classify_conditional_publish_error(&error)
-                .retained_paths
-                .is_empty()
+        if crate::download::file::classify_conditional_publish_error(&error)
+            .retained_paths
+            .is_empty()
         {
-            // Remove only the writer's unchanged output after an unsupported
-            // filesystem operation. Explicit recovery claims always retain it.
+            // Remove the writer's own output while it is still the file and
+            // the bytes kei wrote. A file the publication kept stays.
             let temp = prepared.tmp_path.clone();
             let output = prepared.output;
             let identity = prepared.identity;
             tokio::task::spawn_blocking(move || {
-                if let Err(error) = crate::download::file::cleanup_prepared_sidecar(&temp, output, identity) {
-                    tracing::warn!(path = %temp.display(), error = %format!("{error:#}"), "Could not safely remove a temporary XMP sidecar file, so kei leaves it in place");
+                match crate::download::file::remove_recorded_temp_blocking(&root, &temp, output, Some(identity)) {
+                    Ok(crate::download::file::RecordedTemp::Removed | crate::download::file::RecordedTemp::Missing) => {}
+                    Ok(crate::download::file::RecordedTemp::Kept(reason)) => {
+                        tracing::warn!(path = %temp.display(), reason, "Left a temporary XMP sidecar file in place, because it is not the file kei wrote");
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %temp.display(), error = %format!("{error:#}"), "Could not safely remove a temporary XMP sidecar file, so kei leaves it in place");
+                    }
                 }
             })
             .await
@@ -128,13 +136,12 @@ struct SidecarPublication {
     tmp_path: PathBuf,
     sidecar_path: PathBuf,
     expected: Option<crate::download::file::ExistingFileFingerprint>,
-    #[cfg(target_os = "linux")]
     output: crate::download::file::ExistingFileFingerprint,
-    #[cfg(target_os = "linux")]
     identity: crate::fs_util::FileIdentity,
 }
 
 fn prepare_sidecar_write(
+    root: &Path,
     media_path: &Path,
     write: &MetadataWrite,
     temp_suffix: &str,
@@ -153,17 +160,16 @@ fn prepare_sidecar_write(
     let mut sidecar_name = name.to_os_string();
     sidecar_name.push(".xmp");
     let sidecar_path = media_path.with_file_name(&sidecar_name);
-    #[cfg(target_os = "linux")]
-    crate::download::file::recover_file_replacement(&sidecar_path)?;
+    // Nothing records a sidecar's bytes, so a file a stopped replacement
+    // moved aside goes back only when nothing took its place.
+    crate::download::file::settle_replacement_blocking(root, &sidecar_path, None)?;
     // Seed the packet with any existing sidecar content so user-authored
     // ratings / keywords / develop settings from another tool survive.
-    let parent = sidecar_path
-        .parent()
-        .context("Sidecar has no parent directory")?;
+    // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
     let existing = ReconciledSidecarSnapshot::read(crate::fs_util::ConfinedPath::open(
-        parent,
+        root,
         &sidecar_path,
-        crate::fs_util::ConfinedRoot::Exact,
+        crate::fs_util::ConfinedRoot::Trusted,
     )?)?;
     let mut meta = match &existing {
         Some(snapshot) => {
@@ -220,9 +226,7 @@ fn prepare_sidecar_write(
         tmp_path,
         sidecar_path,
         expected,
-        #[cfg(target_os = "linux")]
         output: fingerprint_bytes(&bytes)?,
-        #[cfg(target_os = "linux")]
         identity: crate::fs_util::file_identity(&temp)?,
     })))
 }
@@ -375,7 +379,11 @@ mod tests {
             title: Some("Owned title".into()),
             ..MetadataWrite::default()
         };
-        assert!(write_sidecar(&media, &write, ".meta-tmp").await.unwrap());
+        assert!(
+            write_sidecar(media.parent().unwrap(), &media, &write, ".meta-tmp")
+                .await
+                .unwrap()
+        );
         let bytes = fs::read(&sidecar).unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("User author"));
         // Windows needs a writable handle to set the fixture timestamp.
@@ -392,7 +400,9 @@ mod tests {
         let identity = crate::fs_util::file_identity(&file).unwrap();
         let modified = file.metadata().unwrap().modified().unwrap();
         assert!(
-            !write_sidecar(&media, &write, ".meta-tmp").await.unwrap(),
+            !write_sidecar(media.parent().unwrap(), &media, &write, ".meta-tmp")
+                .await
+                .unwrap(),
             "an identical packet is not reported as written"
         );
         assert_eq!(fs::read(&sidecar).unwrap(), bytes);
@@ -409,9 +419,14 @@ mod tests {
             2,
             "identical packet creates no temporary publication"
         );
-        write_sidecar(&media, &MetadataWrite::default(), ".meta-tmp")
-            .await
-            .unwrap();
+        write_sidecar(
+            media.parent().unwrap(),
+            &media,
+            &MetadataWrite::default(),
+            ".meta-tmp",
+        )
+        .await
+        .unwrap();
         let cleared = fs::read_to_string(&sidecar).unwrap();
         assert!(cleared.contains("User author"));
         assert!(
@@ -441,12 +456,15 @@ mod tests {
                 fs::write(&other, &bytes).unwrap();
                 fs::remove_file(&sidecar).unwrap();
                 std::os::unix::fs::symlink(&other, &sidecar).unwrap();
-                assert!(prepare_sidecar_write(&media, &write, ".meta-tmp").is_err());
+                assert!(
+                    prepare_sidecar_write(media.parent().unwrap(), &media, &write, ".meta-tmp")
+                        .is_err()
+                );
                 assert_eq!(fs::read(&other).unwrap(), bytes);
                 continue;
             }
             let super::PreparedSidecar::Unchanged(snapshot) =
-                prepare_sidecar_write(&media, &write, ".meta-tmp")
+                prepare_sidecar_write(media.parent().unwrap(), &media, &write, ".meta-tmp")
                     .unwrap()
                     .unwrap()
             else {
@@ -529,6 +547,7 @@ mod tests {
         std::fs::write(&sidecar_path, original.to_string().into_bytes()).unwrap();
 
         let super::PreparedSidecar::Publish(prepared) = prepare_sidecar_write(
+            media_path.parent().unwrap(),
             &media_path,
             &MetadataWrite {
                 rating: Some(4),
@@ -577,6 +596,7 @@ mod tests {
         std::fs::write(&media_path, b"placeholder").unwrap();
 
         let super::PreparedSidecar::Publish(prepared) = prepare_sidecar_write(
+            media_path.parent().unwrap(),
             &media_path,
             &MetadataWrite {
                 rating: Some(4),
@@ -616,6 +636,7 @@ mod tests {
         std::fs::write(&media_path, b"placeholder").unwrap();
 
         let super::PreparedSidecar::Publish(prepared) = prepare_sidecar_write(
+            media_path.parent().unwrap(),
             &media_path,
             &MetadataWrite {
                 rating: Some(4),
@@ -649,6 +670,7 @@ mod tests {
         .unwrap_err();
 
         write_sidecar(
+            media_path.parent().unwrap(),
             &media_path,
             &MetadataWrite {
                 rating: Some(4),
