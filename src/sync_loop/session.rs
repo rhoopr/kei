@@ -338,7 +338,15 @@ async fn retry_persisted_session_after_two_factor(
         .await
     {
         Ok(result) => Ok(Some(result)),
-        Err(e) if classify_auth_error(&e) == AuthErrorClass::SessionReset => Err(e),
+        // A rejected password or locked account is not fixed by a code.
+        Err(e)
+            if matches!(
+                classify_auth_error(&e),
+                AuthErrorClass::SessionReset | AuthErrorClass::NeedsUser
+            ) =>
+        {
+            Err(e)
+        }
         Err(e) => {
             tracing::debug!(
                 error = %e,
@@ -420,8 +428,9 @@ where
 ///
 /// A session that no longer validates goes through [`reauthenticate`], the
 /// same path as startup and mid-cycle recovery. A changed account, a rejected
-/// password or a locked account stops here; any other failure leaves recovery
-/// to the cycle, which retries mid-sync.
+/// password, a locked account or an account that needs a security key stops
+/// here; any other failure leaves recovery to the cycle, which retries
+/// mid-sync.
 async fn reacquire_session(
     shared_session: &auth::SharedSession,
     config: &config::Config,
