@@ -67,7 +67,7 @@ pub(crate) fn resolve_media_selection(
 
     anyhow::ensure!(
         selection.photos || selection.videos || selection.live_photos,
-        "[filters].exclude must leave at least one media component selected."
+        "[filters].exclude excludes every media type. Remove at least one entry so kei has something to download."
     );
 
     Ok(selection)
@@ -329,7 +329,7 @@ impl Config {
         let cookie_directory = &self.auth.cookie_directory;
         std::fs::create_dir_all(cookie_directory).map_err(|e| {
             anyhow::anyhow!(
-                "Could not create cookie directory {}: {e}",
+                "Could not create kei's data directory {} (data_dir or KEI_DATA_DIR): {e}",
                 cookie_directory.display()
             )
         })?;
@@ -351,7 +351,7 @@ impl Config {
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             !sync.repair_truncated,
-            "--repair-truncated cannot distinguish damage from local edits. Use `{}` and confirm that destination's fingerprint with --confirm-damage, then run `{}`.",
+            "--repair-truncated is no longer supported because it cannot tell damage from your own edits. Run `{}`, confirm the file's fingerprint with --confirm-damage, then run `{}`.",
             crate::cli::command_for_config(
                 "reconcile --inspect-path PATH",
                 globals.config_source.recovery_path()
@@ -478,12 +478,16 @@ impl Config {
             .as_deref()
             .map(parse_created_date_filter)
             .transpose()
-            .map_err(|e| anyhow::anyhow!("skip_created_before / --skip-created-before: {e}"))?;
+            .map_err(|e| {
+                anyhow::anyhow!("[filters].skip_created_before or --skip-created-before: {e}")
+            })?;
         let skip_created_after = skip_created_after_str
             .as_deref()
             .map(parse_created_date_filter)
             .transpose()
-            .map_err(|e| anyhow::anyhow!("skip_created_after / --skip-created-after: {e}"))?;
+            .map_err(|e| {
+                anyhow::anyhow!("[filters].skip_created_after or --skip-created-after: {e}")
+            })?;
 
         if let (Some(before), Some(after)) = (&skip_created_before, &skip_created_after)
             && before.is_strictly_after(*after)
@@ -492,7 +496,7 @@ impl Config {
                 target: "kei::config",
                 %before,
                 %after,
-                "skip-created-before is after skip-created-after, no assets can match",
+                "The skip-created-before date is later than the skip-created-after date, so no photo or video matches and nothing is downloaded. Fix the dates on the command line or in [filters]",
             );
         }
 
@@ -500,7 +504,7 @@ impl Config {
         if let Some(n) = watch_with_interval {
             anyhow::ensure!(
                 WATCH_INTERVAL_RANGE.contains(&n),
-                "watch interval must be in {}..={} seconds, got {n}",
+                "[watch].interval must be between {} and {} seconds, got {n}.",
                 WATCH_INTERVAL_RANGE.start(),
                 WATCH_INTERVAL_RANGE.end()
             );
@@ -1116,7 +1120,10 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(
-            result.unwrap_err().to_string().contains("watch interval"),
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("[watch].interval must be between"),
             "Error should mention watch interval"
         );
     }
@@ -1199,7 +1206,10 @@ mod tests {
             );
             assert!(result.is_err(), "interval {interval} should be rejected");
             assert!(
-                result.unwrap_err().to_string().contains("watch interval"),
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("[watch].interval must be between"),
                 "Error should mention watch interval"
             );
         }
@@ -1980,10 +1990,10 @@ mod tests {
                 .to_string();
             assert!(err.contains(&format!("filters.{key}")), "{err}");
             assert!(
-                err.contains("Relative date windows are no longer supported"),
+                err.contains("Relative dates such as 30d are no longer supported"),
                 "{err}"
             );
-            assert!(err.contains("Remove this date limit"), "{err}");
+            assert!(err.contains("remove this date limit"), "{err}");
             assert!(err.contains("YYYY-MM-DD"), "{err}");
         }
     }
@@ -2859,11 +2869,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("skip_created_before / --skip-created-before"),
+            err.contains("[filters].skip_created_before or --skip-created-before"),
             "{err}"
         );
         assert!(
-            err.contains("Relative date windows are no longer supported"),
+            err.contains("Relative dates such as 30d are no longer supported"),
             "{err}"
         );
         assert!(err.contains("YYYY-MM-DD"), "{err}");
@@ -2877,11 +2887,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("skip_created_after / --skip-created-after"),
+            err.contains("[filters].skip_created_after or --skip-created-after"),
             "{err}"
         );
         assert!(
-            err.contains("Relative date windows are no longer supported"),
+            err.contains("Relative dates such as 30d are no longer supported"),
             "{err}"
         );
         assert!(err.contains("YYYY-MM-DD"), "{err}");
@@ -2975,7 +2985,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            err.contains("at least one media component"),
+            err.contains("excludes every media type"),
             "error should explain the outcome; got: {err}"
         );
         assert!(

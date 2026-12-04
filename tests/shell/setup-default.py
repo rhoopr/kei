@@ -44,7 +44,7 @@ def wizard(binary, home, cancel):
             (b"How should kei read the password?", b"\r"),
             (b"Password file path", b"/nonexistent/secret\r"),
             (b"Where should photos be saved?", b"\r"),
-            (b"App data directory", b"\r"),
+            (b"Data directory", b"\r"),
             (b"organized into folders?", b"\r"),
         ]:
             expect(prompt)
@@ -60,7 +60,7 @@ def wizard(binary, home, cancel):
             os.write(fd, b"\r")
             for prompt, answer in [
                 (b"shared or family libraries?", b"\r"),
-                (b"Exclude components", b"\r"),
+                (b"Media types to skip", b"\r"),
                 (b"video part of live photos be named?", b"\r"),
                 (b"fixed capture-date range?", b"\r"),
                 (b"How will you run kei?", b"\r"),

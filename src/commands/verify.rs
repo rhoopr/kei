@@ -26,7 +26,7 @@ pub(crate) async fn run_verify(
     let (location, state) = super::core_state(globals, toml).await?;
     let Some(state) = state else {
         println!("No state database found at {}", location.current.display());
-        println!("Run a sync first to create the database.");
+        println!("Run `kei sync` first to create it.");
         return Ok(());
     };
     let directory = super::state_directory(toml, &state)
@@ -265,7 +265,7 @@ pub(crate) async fn run_verify(
     println!();
     if args.checksums {
         println!(
-            "Scope: compared each local file with the SHA-256 kei recorded when it saved the file, not with iCloud. A file without a recorded checksum is present but unchecked, not verified. A different checksum may be an intentional local edit. This check does not establish cloud completeness."
+            "Scope: compared each file with the checksum kei recorded when it saved it, not with iCloud. Files with no recorded checksum were found but not checked. A different checksum can mean you edited the file. This does not check iCloud for photos kei has not saved."
         );
     } else {
         println!(

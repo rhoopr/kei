@@ -283,7 +283,7 @@ fn sync_skip_all_media_rejected_at_startup() {
     .timeout(Duration::from_secs(TIMEOUT_META))
     .assert()
     .failure()
-    .stderr(predicate::str::contains("at least one media component"));
+    .stderr(predicate::str::contains("excludes every media type"));
 }
 
 // ── Misc flags ──────────────────────────────────────────────────────────

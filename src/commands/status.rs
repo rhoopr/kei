@@ -18,7 +18,7 @@ pub(crate) async fn run_status(
     let (location, state) = super::core_state(globals, toml).await?;
     let Some(state) = state else {
         println!("No state database found at {}", location.current.display());
-        println!("Run a sync first to create the database.");
+        println!("Run `kei sync` first to create it.");
         return Ok(());
     };
     let completeness = state.completeness().await?;
@@ -52,15 +52,15 @@ pub(crate) async fn run_status(
         "  Locally modified: {}",
         noted(
             completeness.modified,
-            "needs you: kei keeps your changes and never overwrites them; to hand one \
-             back, run `kei reconcile --inspect-path PATH`, then confirm its fingerprint \
-             with `--confirm-damage SHA256:SIZE`"
+            "needs you: kei keeps your changes. If a file is damaged rather than edited, \
+             run `kei reconcile --inspect-path PATH`, then add `--confirm-damage` with the \
+             fingerprint it prints; the next sync replaces it"
         )
     );
     print_held_copies(&state).await?;
     if !carried_over.is_empty() {
         println!(
-            "  Carried over:     {} (from the previous state; taken over by the next sync)",
+            "  Carried over:     {} (saved by the previous kei release; the next sync takes them over)",
             carried_over.len()
         );
     }
@@ -86,8 +86,9 @@ pub(crate) async fn run_status(
             "  Refused:          {}",
             noted(
                 metadata.refused,
-                "needs you: the writer refused these files' layout; kei tries again only \
-                 after the file, its iCloud values, the settings or kei change"
+                "needs you: kei cannot write metadata into these files as they are built; \
+                 it tries again only after the file, its iCloud details, your [metadata] \
+                 settings or kei itself change"
             )
         );
     }
@@ -249,7 +250,7 @@ fn backup_line(
     }
 }
 
-const BACKUP_RECORD_BASIS: &str = "Recorded local state only; this does not establish iCloud completeness or verify local media checksums.";
+const BACKUP_RECORD_BASIS: &str = "Based on kei's records only. It does not check iCloud for photos kei has not seen, or check the files on disk (`kei verify --checksums` does that).";
 
 fn backup_record(headline: &str) -> String {
     format!("Backup record: {headline}")
