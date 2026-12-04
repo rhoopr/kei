@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `kei sync --dry-run` now shows how much the sync would download, such as `61.8 GB`, and how many of the files are originals, edits, RAW/JPEG pairs and Live Photo videos. Run it before the first sync after an upgrade: if your old config never saved edits, that sync downloads one more file per edited photo ([#1262](https://github.com/rhoopr/kei/issues/1262)).
-- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match log text in scripts or alerts, check those patterns.
+- Sync and state database messages now use plain language and say what to do next. For example, `Waiting for a two-factor code; follow the steps shown above` replaces `Waiting for 2FA code submission`.
+- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in or sync log text in scripts or alerts, check those patterns.
 
 ### Fixed
 
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a two-factor code was needed, the error said so twice, and pressing Enter at the code prompt logged `Code requested` even when Apple sent nothing. Both now read correctly.
 - Some messages named the wrong setting or folder. For example, the iCloud domain error now names the `[auth].domain` value to set, such as `"cn"`.
 - `kei import-existing --recent` now always gives the same "no longer supported" error, and the flag is gone from `--help`.
+- When iCloud sent kei to the wrong server (HTTP 421) while opening iCloud Photos, kei logged two warnings for it. It now logs one, and a second warning only if reconnecting does not help.
 - The `--help` text for `kei reconcile`, `import-existing --force-empty` and `--verbose` now describes what they do. For example, `reconcile` queues missing files to download again; it does not mark them failed.
 
 ## [0.30.0-rc.1] - 2026-12-03

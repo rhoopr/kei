@@ -298,7 +298,7 @@ fn service_two_factor_required_keeps_waiting_for_submitted_code() {
     child.kill().unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Waiting for 2FA code submission"),
+        String::from_utf8_lossy(&output.stderr).contains("Waiting for a two-factor code"),
         "service did not enter durable 2FA wait:\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
@@ -333,7 +333,7 @@ fn release_two_factor_required_hook_is_ignored() {
             .stderr(predicate::str::contains("Offline 2FA-required test seam").not())
             .stderr(predicate::str::contains("kei login get-code").not())
             .stderr(predicate::str::contains("kei login submit-code <CODE>").not())
-            .stderr(predicate::str::contains("Waiting for 2FA code submission").not());
+            .stderr(predicate::str::contains("Waiting for a two-factor code").not());
     }
 }
 

@@ -891,7 +891,7 @@ pub(crate) fn log_remove(path: &Path) {
         tracing::warn!(
             path = %path.display(),
             error = %e,
-            "Failed to remove file during cleanup"
+            "Could not remove a file kei no longer needs; it is safe to delete while kei is not running"
         );
     }
 }
@@ -905,7 +905,7 @@ pub(crate) async fn log_remove_async(path: &Path) {
         tracing::warn!(
             path = %path.display(),
             error = %e,
-            "Failed to remove file during cleanup"
+            "Could not remove a file kei no longer needs; it is safe to delete while kei is not running"
         );
     }
 }
@@ -977,12 +977,12 @@ pub(crate) async fn fsync_parent_dir_async_best_effort(path: &Path) {
         Ok(Err(e)) => tracing::warn!(
             path = %path.display(),
             error = %e,
-            "parent-dir fsync failed; durability of rename not guaranteed"
+            "Could not write a folder's latest change to disk; a power cut soon after could undo it"
         ),
         Err(join_err) => tracing::warn!(
             path = %path.display(),
             error = %join_err,
-            "parent-dir fsync task panicked; durability of rename not guaranteed"
+            "Could not write a folder's latest change to disk; a power cut soon after could undo it"
         ),
     }
 }
@@ -1391,7 +1391,7 @@ where
                 dst = %dst.display(),
                 rename_err = %rename_err,
                 copy_err = %copy_err,
-                "rename failed and cross-device copy also failed"
+                "Could not move a finished file into place, even by copying it"
             );
             return Err(rename_err);
         }
@@ -1408,7 +1408,7 @@ where
         tracing::warn!(
             path = %dst.display(),
             error = %e,
-            "fsync of parent directory failed after atomic_install"
+            "Could not write the folder's latest change to disk after saving a file"
         );
         return Err(e);
     }

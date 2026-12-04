@@ -338,7 +338,7 @@ async fn account_ownership_overlapping_state_isolated_through_every_cli_path() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            diagnostics.contains("account ownership does not match"),
+            diagnostics.contains("belongs to a different Apple ID"),
             "{args:?}: {diagnostics}"
         );
         assert!(
@@ -1242,7 +1242,7 @@ async fn a_stale_pre_namespace_file_does_not_block_state_after_the_upgrade_finis
     );
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("already has sync state"),
+        String::from_utf8_lossy(&out.stderr).contains("already has its own state database"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

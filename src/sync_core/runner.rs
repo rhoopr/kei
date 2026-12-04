@@ -167,7 +167,7 @@ async fn publish(
     let assets_seen = match state.asset_count().await {
         Ok(count) => count,
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "Could not count saved assets for the report");
+            tracing::warn!(error = %format!("{error:#}"), "Could not count the photos in the state database; this sync reports 0 photos seen");
             if let Some(metrics) = run.metrics {
                 metrics.record_db_summary_failure();
             }
@@ -224,7 +224,7 @@ async fn publish(
         let needs_you = match state.held_copies().await {
             Ok(held) => Some(held),
             Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "Could not count the copies that need you for the report");
+                tracing::warn!(error = %format!("{error:#}"), "Could not count the copies that need you; the report leaves that count out");
                 None
             }
         };
@@ -295,7 +295,7 @@ async fn cycle_scope(
     match state.zones().await {
         Ok(zones) => known.extend(zones.into_iter().map(|zone| zone.zone)),
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "Could not read the recorded libraries for the backup scope");
+            tracing::warn!(error = %format!("{error:#}"), "Could not read which libraries earlier syncs saved; the backup summary may miss a library you stopped selecting");
         }
     }
     config.backup_scope(report.unselected_shared, &known)
@@ -605,7 +605,7 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
             tracing::warn!(
                 zone = %zone.zone,
                 records = zone.skipped_records,
-                "iCloud returned malformed records; they were skipped and the rest of the library synced"
+                "iCloud sent some photo or album entries kei could not read; kei skipped them and synced the rest of the library"
             );
         }
         let m = zone.metadata;
@@ -634,8 +634,8 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
         tracing::warn!(
             photos = report.unselected_shared,
             "Some photos are in a Shared Library this config does not select, so this config \
-             does not save them. To save them here, add the library to [filters] libraries in \
-             the config file, for example libraries = [\"primary\", \"shared\"]."
+             does not save them. To save them here, add the library to [filters].libraries, for \
+             example libraries = [\"primary\", \"shared\"]."
         );
     }
     if report.unlinked_stand_ins > 0 {
@@ -649,13 +649,12 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
     if report.unselected_imported > 0 {
         tracing::warn!(
             copies = report.unselected_imported,
-            "Some copies the previous release saved are not in the selected libraries, so they \
-             are no longer synced. Earlier releases saved selected albums and smart folders from \
-             every library; this release uses only the libraries in [filters] libraries. Some \
-             may also be gone from iCloud. The files stay on disk and are listed as leftovers \
-             once the previous state is removed. To keep syncing a library, add it, for example \
-             libraries = [\"all\"]; files still at the path kei plans for them are adopted, \
-             and the others are downloaded again. `kei list libraries` shows the libraries."
+            "Some copies the previous release saved are in libraries this config does not \
+             select, so kei no longer syncs them. The files stay on disk and are listed as \
+             leftovers once the previous release's state is removed. To keep syncing a library, \
+             add it to [filters].libraries, for example libraries = [\"all\"]. kei keeps files \
+             already where it would save them and downloads the rest again. \
+             `kei list libraries` shows the libraries."
         );
     }
     let c = report.completeness;

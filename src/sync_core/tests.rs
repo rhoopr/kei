@@ -3926,7 +3926,7 @@ async fn an_upgrade_refuses_another_accounts_state() {
         .await
         .unwrap_err();
     assert!(
-        format!("{error:#}").contains("account ownership does not match"),
+        format!("{error:#}").contains("belongs to a different Apple ID"),
         "{error:#}"
     );
     assert_eq!(std::fs::read(&legacy).unwrap(), before);
