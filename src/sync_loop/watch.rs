@@ -2,9 +2,7 @@
 
 use crate::{config, download};
 
-/// Default watch interval applied when `kei service run` enters with no TOML
-/// value set. 24 hours, matching the Docker image's always-on service shape.
-pub(crate) const SERVICE_MODE_DEFAULT_WATCH_INTERVAL: u64 = 86400;
+pub(crate) use crate::config::SERVICE_MODE_DEFAULT_WATCH_INTERVAL;
 
 /// Decide whether to apply the service-mode watch-interval fallback.
 ///

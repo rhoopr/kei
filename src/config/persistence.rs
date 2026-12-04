@@ -1,11 +1,15 @@
 //! Configuration serialization and first-run persistence.
 
+use super::defaults::{
+    DEFAULT_FOLDER_STRUCTURE, DEFAULT_FOLDER_STRUCTURE_ALBUMS,
+    DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS, DEFAULT_HTTP_BIND, DEFAULT_HTTP_PORT,
+    SERVICE_MODE_DEFAULT_WATCH_INTERVAL,
+};
 use super::input::{
     TomlAuth, TomlConfig, TomlDownload, TomlFilters, TomlMetadata, TomlNotifications, TomlPhotos,
     TomlReport, TomlServer, TomlUi, TomlWatch,
 };
 use super::runtime::Config;
-use super::templates::{DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS};
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy};
 use std::path::Path;
 
@@ -311,7 +315,7 @@ fn annotated_sections() -> Vec<AnnotatedSection> {
             "download",
             vec![
                 key("directory", None),
-                key("folder_structure", string("%Y/%m/%d")),
+                key("folder_structure", string(DEFAULT_FOLDER_STRUCTURE)),
                 key(
                     "folder_structure_albums",
                     string(DEFAULT_FOLDER_STRUCTURE_ALBUMS),
@@ -322,7 +326,9 @@ fn annotated_sections() -> Vec<AnnotatedSection> {
                 ),
                 AnnotatedKey {
                     name: "threads",
-                    default: Some(toml::Value::Integer(super::default_threads(false).into())),
+                    default: Some(toml::Value::Integer(
+                        super::defaults::default_threads(false).into(),
+                    )),
                     note: Some("threads defaults to 1 when bandwidth_limit is set."),
                 },
                 AnnotatedKey {
@@ -349,7 +355,7 @@ fn annotated_sections() -> Vec<AnnotatedSection> {
                 key("smart_folders", strings(&["none"])),
                 key(
                     "unfiled",
-                    Some(toml::Value::Boolean(super::unfiled_default())),
+                    Some(toml::Value::Boolean(super::defaults::unfiled_default())),
                 ),
                 key("exclude", strings(&[])),
                 key("skip_created_before", string("")),
@@ -371,7 +377,15 @@ fn annotated_sections() -> Vec<AnnotatedSection> {
         section(
             "watch",
             vec![
-                key("interval", Some(toml::Value::Integer(3600))),
+                AnnotatedKey {
+                    name: "interval",
+                    default: Some(toml::Value::Integer(
+                        SERVICE_MODE_DEFAULT_WATCH_INTERVAL as i64,
+                    )),
+                    note: Some(
+                        "Without an interval, kei sync runs once and kei service run syncs once a day.",
+                    ),
+                },
                 key("notify_systemd", Some(toml::Value::Boolean(false))),
             ],
         ),
@@ -382,8 +396,8 @@ fn annotated_sections() -> Vec<AnnotatedSection> {
         section(
             "server",
             vec![
-                key("port", Some(toml::Value::Integer(9090))),
-                key("bind", string("0.0.0.0")),
+                key("port", Some(toml::Value::Integer(DEFAULT_HTTP_PORT.into()))),
+                key("bind", string(&DEFAULT_HTTP_BIND.to_string())),
             ],
         ),
         section(
@@ -1696,6 +1710,53 @@ mod tests {
         assert!(empty.contains("# threads = 10\n"), "{empty}");
         assert!(empty.contains("[metadata]\n# A listed field"), "{empty}");
         assert!(toml::from_str::<TomlConfig>(&empty).is_ok(), "{empty}");
+    }
+
+    /// `example.config.toml` and the file `kei setup` writes show the same
+    /// default for every setting that has a fixed one.
+    #[test]
+    fn example_config_matches_defaults() {
+        let raw = include_str!("../../example.config.toml");
+        let mut documented = std::collections::BTreeMap::new();
+        let mut option = None;
+        for line in raw.lines() {
+            if let Some(name) = line.strip_prefix("# Option: ") {
+                option = Some(name.trim().to_owned());
+            } else if let Some(value) = line.strip_prefix("# Default value: ")
+                && let Some(name) = option.take()
+            {
+                let value = value.split(';').next().unwrap_or_default().trim();
+                documented.insert(name, value.to_owned());
+            }
+        }
+
+        let mut compared = 0;
+        for section in super::annotated_sections() {
+            for key in section.keys {
+                let name = match section.name {
+                    Some(section) => format!("{section}.{}", key.name),
+                    None => key.name.to_owned(),
+                };
+                let documented = documented
+                    .get(&name)
+                    .unwrap_or_else(|| panic!("example.config.toml does not document {name}"));
+                // Settings with no fixed default: the annotated file shows
+                // an example value for these instead.
+                if documented.starts_with("unset") || documented.starts_with("auto") {
+                    continue;
+                }
+                let Some(default) = key.default else {
+                    continue;
+                };
+                let shown = match default {
+                    toml::Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                assert_eq!(&shown, documented, "default for {name}");
+                compared += 1;
+            }
+        }
+        assert!(compared >= 15, "only {compared} defaults compared");
     }
 
     #[test]

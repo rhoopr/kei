@@ -6,6 +6,7 @@
 //! and `persistence` writes the supported TOML projection.
 
 mod bandwidth;
+mod defaults;
 mod input;
 mod metadata;
 mod paths;
@@ -16,6 +17,7 @@ mod source;
 mod templates;
 
 pub(crate) use bandwidth::parse_bandwidth_limit;
+pub(crate) use defaults::{DEFAULT_FOLDER_STRUCTURE, SERVICE_MODE_DEFAULT_WATCH_INTERVAL};
 pub(crate) use input::load_toml_config_with_source;
 pub(crate) use source::ConfigSource;
 

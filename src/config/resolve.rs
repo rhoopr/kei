@@ -1,5 +1,10 @@
 //! Configuration precedence and runtime policy assembly.
 
+use super::defaults::{
+    DEFAULT_FOLDER_STRUCTURE, DEFAULT_FOLDER_STRUCTURE_ALBUMS,
+    DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS, DEFAULT_HTTP_BIND, DEFAULT_HTTP_PORT,
+};
+pub(crate) use super::defaults::{default_threads, unfiled_default};
 use super::input::{TomlConfig, TomlFilters};
 use super::metadata::{MetadataField, MetadataFields};
 use super::paths::{
@@ -11,10 +16,7 @@ use super::runtime::{
     MetadataConfig, NotificationConfig, PhotoConfig, ReportConfig, RuntimeConfig, ServerConfig,
     UiConfig, WatchConfig, parse_created_date_filter,
 };
-use super::templates::{
-    DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS, TemplateKind,
-    validate_template_tokens,
-};
+use super::templates::{TemplateKind, validate_template_tokens};
 use crate::password::SecretString;
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 use std::collections::BTreeSet;
@@ -73,14 +75,6 @@ pub(crate) fn resolve_media_selection(
     Ok(selection)
 }
 
-/// Default for `Selection.unfiled` when `[filters].unfiled` is not set:
-/// always `true`. The unfiled pass is independent of `[filters].albums`: a
-/// named album selection runs the album passes *and* the unfiled pass unless
-/// the config sets `unfiled = false`.
-pub(crate) const fn unfiled_default() -> bool {
-    true
-}
-
 /// Pick CLI value, then TOML value, then hardcoded default.
 fn resolve<T>(cli: Option<T>, toml: Option<T>, default: T) -> T {
     cli.or(toml).unwrap_or(default)
@@ -130,7 +124,7 @@ pub(crate) fn resolve_path_derivation_fields(
 
     let folder_structure = toml_dl
         .and_then(|d| d.folder_structure.clone())
-        .unwrap_or_else(|| "%Y/%m/%d".to_string());
+        .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE.to_string());
     let folder_structure_albums = toml_dl
         .and_then(|d| d.folder_structure_albums.clone())
         .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE_ALBUMS.to_string());
@@ -170,13 +164,6 @@ pub(crate) fn resolve_path_derivation_fields(
         file_match_policy,
         keep_unicode_in_filenames,
     })
-}
-
-/// Download concurrency when the config file does not set it. When a
-/// bandwidth limit is set, the default is 1: many connections starving for a
-/// capped total budget just fragment downloads and add connection overhead.
-pub(crate) const fn default_threads(bandwidth_limited: bool) -> u16 {
-    if bandwidth_limited { 1 } else { 10 }
 }
 
 /// The `[download].threads` values kei accepts.
@@ -528,18 +515,9 @@ impl Config {
             .and_then(|r| r.json.as_deref())
             .map(expand_tilde);
 
-        // HTTP server port - [server] TOML > default 9090.
-        const DEFAULT_HTTP_PORT: u16 = 9090;
         let http_port = toml_server
             .and_then(|s| s.port)
             .unwrap_or(DEFAULT_HTTP_PORT);
-
-        // HTTP server bind address — [server] bind TOML > default 0.0.0.0.
-        // 0.0.0.0 preserves the historical behavior and keeps Docker's `-p 9090:9090`
-        // working out of the box; desktop users can set 127.0.0.1 to restrict
-        // /healthz and /metrics to loopback.
-        const DEFAULT_HTTP_BIND: std::net::IpAddr =
-            std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0));
         let http_bind = match toml_server.and_then(|s| s.bind.as_deref()) {
             Some(raw) => raw.parse::<std::net::IpAddr>().map_err(|e| {
                 anyhow::anyhow!("[server].bind must be an IP address, but got {raw:?}: {e}")
@@ -620,12 +598,12 @@ mod tests {
         resolve_auth, resolve_library_selector, resolve_notify_systemd,
         resolve_path_derivation_fields,
     };
+    use crate::config::defaults::{
+        DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS,
+    };
     use crate::config::input::{TomlConfig, TomlFilters, TomlUi};
     use crate::config::paths::GlobalArgs;
     use crate::config::runtime::{Config, CreatedDateFilter, MediaKind};
-    use crate::config::templates::{
-        DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS,
-    };
     use crate::config::test_support::{
         assert_album_raw, build_from_toml, default_globals, default_password, default_sync, strings,
     };
