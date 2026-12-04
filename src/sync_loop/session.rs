@@ -21,6 +21,13 @@ pub(super) enum AuthErrorClass {
     LockContention,
     SessionReset,
     AccountChanged,
+    /// Signing in again cannot help: Apple rejected the password, locked the
+    /// account, or wants a security key. Another attempt with the same
+    /// password counts toward Apple's lockout.
+    NeedsUser,
+    /// Apple's sign-in service is rate limiting or failing (HTTP 429 or
+    /// 5xx). Another sign-in now would only add to Apple's limit.
+    AppleBusy,
     Other,
 }
 
@@ -40,6 +47,12 @@ pub(super) fn classify_auth_error(err: &anyhow::Error) -> AuthErrorClass {
         AuthErrorClass::AccountChanged
     } else if auth_err.is_session_reset() {
         AuthErrorClass::SessionReset
+    } else if auth_err.is_terminal_apple_auth()
+        || matches!(auth_err, auth::error::AuthError::FidoNotSupported { .. })
+    {
+        AuthErrorClass::NeedsUser
+    } else if auth_err.is_transient_apple_failure() {
+        AuthErrorClass::AppleBusy
     } else {
         AuthErrorClass::Other
     }
@@ -92,9 +105,10 @@ fn take_scoped_pending_auth(
 /// 1. Remove only the validation cache, so Apple checks the saved session.
 /// 2. Authenticate with the saved session (`/validate`, then `/accountLogin`).
 /// 3. If that fails for a reason other than 2FA, a reset or changed session,
-///    or lock contention, strip the session's routing state and authenticate
-///    again, which runs SRP. Skip this when step 2 already discarded the saved
-///    session and signed in again from a clean state: its error stands.
+///    lock contention, a rejected password or locked account, or a busy
+///    Apple, strip the session's routing state and authenticate again, which
+///    runs SRP. Skip this when step 2 already discarded the saved session and
+///    signed in again from a clean state: its error stands.
 ///
 /// When either attempt needs 2FA, the saved session is retried once, because
 /// the failed attempt may have written trusted state. Then the user is
@@ -148,9 +162,15 @@ async fn reauthenticate(
             )
             .await;
         }
+        // A rejected password or a locked account would only be rejected
+        // again, and each attempt counts toward Apple's lockout. A busy Apple
+        // would only see more sign-ins. Neither is fixed by stripping the
+        // saved session.
         AuthErrorClass::SessionReset
         | AuthErrorClass::LockContention
-        | AuthErrorClass::AccountChanged => return Err(error),
+        | AuthErrorClass::AccountChanged
+        | AuthErrorClass::NeedsUser
+        | AuthErrorClass::AppleBusy => return Err(error),
         AuthErrorClass::Other => {}
     }
 
@@ -318,7 +338,15 @@ async fn retry_persisted_session_after_two_factor(
         .await
     {
         Ok(result) => Ok(Some(result)),
-        Err(e) if classify_auth_error(&e) == AuthErrorClass::SessionReset => Err(e),
+        // A rejected password or locked account is not fixed by a code.
+        Err(e)
+            if matches!(
+                classify_auth_error(&e),
+                AuthErrorClass::SessionReset | AuthErrorClass::NeedsUser
+            ) =>
+        {
+            Err(e)
+        }
         Err(e) => {
             tracing::debug!(
                 error = %e,
@@ -399,8 +427,10 @@ where
 /// Re-acquire the lock after idle sleep, then re-validate the session.
 ///
 /// A session that no longer validates goes through [`reauthenticate`], the
-/// same path as startup and mid-cycle recovery. A failure other than a
-/// changed account leaves recovery to the cycle, which retries mid-sync.
+/// same path as startup and mid-cycle recovery. A changed account, a rejected
+/// password, a locked account or an account that needs a security key stops
+/// here; any other failure leaves recovery to the cycle, which retries
+/// mid-sync.
 async fn reacquire_session(
     shared_session: &auth::SharedSession,
     config: &config::Config,
@@ -429,7 +459,11 @@ async fn reacquire_session(
         Err(e) => Err(e),
     };
     if let Err(e) = result {
-        if classify_auth_error(&e) == AuthErrorClass::AccountChanged {
+        // Retrying mid-sync would try the same rejected password again.
+        if matches!(
+            classify_auth_error(&e),
+            AuthErrorClass::AccountChanged | AuthErrorClass::NeedsUser
+        ) {
             return Err(e);
         }
         tracing::warn!(error = %e, "Could not sign in again before this sync; kei tries again during the sync");
@@ -978,6 +1012,51 @@ mod tests {
 
         let err = anyhow::anyhow!("plain failure");
         assert_eq!(classify_auth_error(&err), AuthErrorClass::Other);
+    }
+
+    #[test]
+    fn classify_auth_error_detects_errors_another_sign_in_cannot_fix() {
+        for code in ["-20101", "-20209"] {
+            assert_eq!(
+                classify_auth_error_for(auth::error::AuthError::TerminalAppleAuth {
+                    code: code.into(),
+                    message: "rejected".into(),
+                }),
+                AuthErrorClass::NeedsUser,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            classify_auth_error_for(auth::error::AuthError::FidoNotSupported { key_names: vec![] }),
+            AuthErrorClass::NeedsUser
+        );
+        for busy in [
+            auth::error::AuthError::ApiError {
+                code: 429,
+                message: "slow down".into(),
+            },
+            auth::error::AuthError::ServiceError {
+                code: "http_503".into(),
+                message: "unavailable".into(),
+            },
+        ] {
+            assert_eq!(classify_auth_error_for(busy), AuthErrorClass::AppleBusy);
+        }
+        let wrapped = anyhow::Error::new(auth::error::AuthError::ApiError {
+            code: 503,
+            message: "unavailable".into(),
+        })
+        .context("Apple's sign-in service is busy or down");
+        assert_eq!(classify_auth_error(&wrapped), AuthErrorClass::AppleBusy);
+        // A 421 means the wrong server, not a busy one: recovery may still
+        // strip routing state and sign in again.
+        assert_eq!(
+            classify_auth_error_for(auth::error::AuthError::ServiceError {
+                code: "http_421".into(),
+                message: "wrong server".into(),
+            }),
+            AuthErrorClass::Other
+        );
     }
 
     #[test]
@@ -1899,5 +1978,199 @@ mod tests {
             "the stale attempt and one clean retry, no third"
         );
         assert_eq!(password_requests.load(Ordering::SeqCst), 1);
+    }
+
+    /// Writes a saved session with a session token and trust token, and
+    /// returns the cycle's shared session and a config pointing at it.
+    async fn saved_session_for_recovery(
+        directory: &std::path::Path,
+        username: &str,
+        mock_base: &str,
+    ) -> (
+        auth::SharedSession,
+        crate::config::Config,
+        std::path::PathBuf,
+    ) {
+        let account_data = synthetic_cloudkit_auth_account(mock_base, "synthetic-principal-a");
+        let session_path = auth::session_file_path(directory, username, "com");
+        tokio::fs::write(
+            &session_path,
+            serde_json::to_vec(&serde_json::json!({
+                "session_token": "synthetic-session-token",
+                "trust_token": "synthetic-trust-token",
+                "client_id": "synthetic-client",
+            }))
+            .expect("session json"),
+        )
+        .await
+        .expect("persisted session");
+        let mut session =
+            auth::session::Session::new(directory, username, "https://www.icloud.com", None)
+                .await
+                .expect("cycle session");
+        session.bind_principal(&account_data, None).unwrap();
+        let shared_session: auth::SharedSession =
+            std::sync::Arc::new(tokio::sync::RwLock::new(session));
+        let mut config = make_run_cycle_config();
+        config.auth.cookie_directory = directory.to_path_buf();
+        config.auth.username = username.to_string();
+        config.auth.domain = crate::types::Domain::Com;
+        config.runtime.dry_run = false;
+        (shared_session, config, session_path)
+    }
+
+    fn saved_session_token(session_path: &std::path::Path) -> Option<String> {
+        let saved: std::collections::HashMap<String, String> =
+            serde_json::from_slice(&std::fs::read(session_path).expect("session"))
+                .expect("session json");
+        saved.get("session_token").cloned()
+    }
+
+    /// A wrong password is rejected the same way on a second try, and each
+    /// try counts toward Apple's lockout. Recovery must send it once.
+    #[tokio::test]
+    async fn mid_cycle_reauth_sends_a_rejected_password_once() {
+        use base64::Engine;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let server =
+            crate::start_wiremock_or_skip!("mid_cycle_reauth_sends_a_rejected_password_once");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mock_base = server.uri();
+        let (shared_session, config, session_path) = saved_session_for_recovery(
+            directory.path(),
+            "rejected-password@example.invalid",
+            &mock_base,
+        )
+        .await;
+        let password_requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&password_requests);
+        let password_provider: crate::password::PasswordProvider = std::sync::Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(secrecy::SecretString::from("old-password"))
+        });
+        let notifier = crate::notifications::Notifier::new(None);
+
+        for endpoint in ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"] {
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
+                .mount(&server)
+                .await;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/init"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "salt": b64.encode(b"salt1234"),
+                "b": b64.encode([2u8]),
+                "c": "challenge-token",
+                "iteration": 1,
+                "protocol": "s2k"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/appleauth/auth/signin/complete"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(
+                r#"{"serviceErrors":[{"code":"-20101","message":"Your Apple Account or password was incorrect."}]}"#,
+            ))
+            .mount(&server)
+            .await;
+
+        let mut attempts = 0;
+        let error = Box::pin(crate::auth::endpoints::with_test_endpoint(
+            &mock_base,
+            super::recover_expired_cycle(
+                &shared_session,
+                &config,
+                &password_provider,
+                &notifier,
+                &mut attempts,
+                crate::InputMode::NoInput,
+            ),
+        ))
+        .await
+        .expect_err("a wrong password must fail");
+
+        assert!(
+            matches!(
+                error.downcast_ref::<auth::error::AuthError>(),
+                Some(auth::error::AuthError::TerminalAppleAuth { .. })
+            ),
+            "expected the wrong-password error, got: {error:#}"
+        );
+        let requests = server.received_requests().await.expect("requests");
+        let completes = requests
+            .iter()
+            .filter(|request| request.url.path() == "/appleauth/auth/signin/complete")
+            .count();
+        assert_eq!(completes, 1, "the rejected password is sent once");
+        assert_eq!(password_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            saved_session_token(&session_path).as_deref(),
+            Some("synthetic-session-token"),
+            "the saved session is not stripped for a wrong password"
+        );
+    }
+
+    /// When Apple's sign-in service is busy, recovery stops instead of
+    /// stripping the saved session and signing in with the password.
+    #[tokio::test]
+    async fn mid_cycle_reauth_stops_while_apple_is_busy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let server = crate::start_wiremock_or_skip!("mid_cycle_reauth_stops_while_apple_is_busy");
+        let directory = tempfile::tempdir().expect("tempdir");
+        let mock_base = server.uri();
+        let (shared_session, config, session_path) =
+            saved_session_for_recovery(directory.path(), "busy@example.invalid", &mock_base).await;
+        let password_requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&password_requests);
+        let password_provider: crate::password::PasswordProvider = std::sync::Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(secrecy::SecretString::from("password"))
+        });
+        let notifier = crate::notifications::Notifier::new(None);
+
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/validate"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("{}"))
+            .mount(&server)
+            .await;
+
+        let mut attempts = 0;
+        let error = Box::pin(crate::auth::endpoints::with_test_endpoint(
+            &mock_base,
+            super::recover_expired_cycle(
+                &shared_session,
+                &config,
+                &password_provider,
+                &notifier,
+                &mut attempts,
+                crate::InputMode::NoInput,
+            ),
+        ))
+        .await
+        .expect_err("a busy Apple must fail recovery");
+
+        assert_eq!(
+            classify_auth_error(&error),
+            AuthErrorClass::AppleBusy,
+            "got: {error:#}"
+        );
+        let requests = server.received_requests().await.expect("requests");
+        let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+        assert_eq!(paths, ["/setup/ws/1/validate"], "no password sign-in");
+        assert_eq!(password_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            saved_session_token(&session_path).as_deref(),
+            Some("synthetic-session-token"),
+            "the saved session is kept for the next attempt"
+        );
     }
 }

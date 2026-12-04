@@ -1855,6 +1855,69 @@ mod tests {
         assert!(session.contains("stale-trust"), "{session}");
     }
 
+    /// HTTP 429 on the saved-session check means Apple is rate limiting. A
+    /// password sign-in would add to the limit, so kei stops as busy, whether
+    /// `/validate` or `/accountLogin` sends it.
+    #[tokio::test]
+    async fn rate_limited_saved_session_check_does_not_sign_in_with_the_password() {
+        if crate::test_helpers::skip_if_loopback_bind_blocked(
+            "rate_limited_saved_session_check_does_not_sign_in_with_the_password",
+        ) {
+            return;
+        }
+        for (validate_status, expected_paths) in [
+            (429, &["/setup/ws/1/validate"][..]),
+            (
+                401,
+                &["/setup/ws/1/validate", "/setup/ws/1/accountLogin"][..],
+            ),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/setup/ws/1/validate"))
+                .respond_with(ResponseTemplate::new(validate_status).set_body_string("{}"))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/setup/ws/1/accountLogin"))
+                .respond_with(ResponseTemplate::new(429).set_body_string("{}"))
+                .mount(&server)
+                .await;
+            let cookies = tempfile::tempdir().expect("tempdir");
+            tokio::fs::write(
+                session_file_path(cookies.path(), "stale-session@example.com", "com"),
+                r#"{"session_token":"saved-token","trust_token":"saved-trust"}"#,
+            )
+            .await
+            .expect("session file");
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&calls);
+            let provider: crate::password::PasswordProvider = Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Some(SecretString::from("password"))
+            });
+
+            let err = sign_in(&server, cookies.path(), &provider)
+                .await
+                .expect_err("a rate limit must stop sign-in");
+
+            assert_eq!(
+                classify_auth_flow_error(&err),
+                AuthFlowErrorClass::TransientAppleFailure,
+                "validate {validate_status}: {err:#}"
+            );
+            assert!(format!("{err:#}").contains(APPLE_SIGN_IN_BUSY), "{err:#}");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "validate {validate_status}"
+            );
+            let requests = server.received_requests().await.expect("requests");
+            let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+            assert_eq!(paths, expected_paths, "validate {validate_status}");
+        }
+    }
+
     #[test]
     fn stale_state_srp_errors_exclude_wrong_password_and_apple_outages() {
         let stale = |error: AuthError| {
