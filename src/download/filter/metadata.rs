@@ -34,14 +34,6 @@ pub(in crate::download) struct MetadataPayload {
     pub(in crate::download) keywords: Vec<String>,
     /// MWG-RS person names for `iptcExt:PersonInImage`.
     pub(in crate::download) people: Vec<String>,
-    /// Hidden from the timeline at the source.
-    pub(in crate::download) is_hidden: bool,
-    /// Archived at the source.
-    pub(in crate::download) is_archived: bool,
-    /// Media subtype (panorama, screenshot, burst, slo_mo, …).
-    pub(in crate::download) media_subtype: Option<String>,
-    /// Opaque source burst grouping id.
-    pub(in crate::download) burst_id: Option<String>,
 }
 
 impl MetadataPayload {
@@ -74,10 +66,6 @@ impl MetadataPayload {
             description,
             keywords,
             people: Vec::new(),
-            is_hidden: meta.is_hidden,
-            is_archived: meta.is_archived,
-            media_subtype: meta.media_subtype.clone(),
-            burst_id: meta.burst_id.clone(),
         }
     }
 

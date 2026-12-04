@@ -1,7 +1,7 @@
 //! Extract metadata from iCloud CloudKit records.
 //!
 //! Maps iCloud-specific fields (e.g. `isFavorite`, `captionEnc`, `locationEnc`,
-//! `assetSubtype`) into the canonical `AssetMetadata` schema. `provider_data`
+//! `keywordsEnc`) into the canonical `AssetMetadata` schema. `provider_data`
 //! holds only facts kei derives itself (explicit field absence and original
 //! orientation evidence), never raw provider fields.
 
@@ -35,7 +35,6 @@ pub fn extract(master_fields: &Value, asset_fields: &Value) -> AssetMetadata {
         // consistently without special-casing iCloud.
         meta.rating = Some(5);
     }
-    meta.is_hidden = change_flag_is_set(asset_fields, "isHidden");
     meta.is_deleted = change_flag_is_set(asset_fields, "isDeleted");
     meta.deleted_at = f64_field(asset_fields, "dateExpunged").and_then(f64_to_millis_datetime);
 
@@ -57,47 +56,8 @@ pub fn extract(master_fields: &Value, asset_fields: &Value) -> AssetMetadata {
         meta.keywords = serde_json::to_string(&keywords).ok();
     }
 
-    meta.media_subtype = map_media_subtype(asset_fields);
-    meta.burst_id = string_field(asset_fields, "burstId");
-
     meta.provider_data = collect_provider_data(master_fields, asset_fields);
-    meta.refresh_hash();
     meta
-}
-
-/// PHAssetMediaSubtype bit flags. Values match Apple's PhotoKit enum as
-/// observed in CloudKit responses.
-mod subtype {
-    pub const PANORAMA: u64 = 1;
-    pub const HDR: u64 = 1 << 1;
-    pub const SCREENSHOT: u64 = 1 << 2;
-    pub const LIVE_PHOTO: u64 = 1 << 3;
-    pub const PORTRAIT: u64 = 1 << 4;
-    pub const VIDEO_HIGH_FRAME_RATE: u64 = 1 << 17;
-    pub const VIDEO_TIMELAPSE: u64 = 1 << 18;
-}
-
-/// Priority-ordered mapping: specific subtypes resolve first so a photo tagged
-/// as both Portrait and HDR reports as Portrait.
-const MEDIA_SUBTYPE_MAP: &[(u64, &str)] = &[
-    (subtype::PORTRAIT, "portrait"),
-    (subtype::LIVE_PHOTO, "live_photo"),
-    (subtype::SCREENSHOT, "screenshot"),
-    (subtype::HDR, "hdr"),
-    (subtype::PANORAMA, "panorama"),
-    (subtype::VIDEO_HIGH_FRAME_RATE, "slo_mo"),
-    (subtype::VIDEO_TIMELAPSE, "timelapse"),
-];
-
-/// Apple's `assetSubtypeV2` / `assetSubtype` integer bit-flag enum mapped to
-/// canonical string values. Unknown values leave `media_subtype` as `None`;
-/// the raw integer is preserved in `provider_data` for downstream use.
-fn map_media_subtype(fields: &Value) -> Option<String> {
-    let raw = u64_field(fields, "assetSubtypeV2").or_else(|| u64_field(fields, "assetSubtype"))?;
-    MEDIA_SUBTYPE_MAP
-        .iter()
-        .find(|(flag, _)| raw & flag != 0)
-        .map(|(_, name)| (*name).into())
 }
 
 fn collect_provider_data(master_fields: &Value, asset_fields: &Value) -> Option<String> {
@@ -231,14 +191,6 @@ fn i64_field(fields: &Value, key: &str) -> Option<i64> {
     fields.get(key)?.get("value")?.as_i64()
 }
 
-fn string_field(fields: &Value, key: &str) -> Option<String> {
-    fields
-        .get(key)?
-        .get("value")?
-        .as_str()
-        .map(std::string::ToString::to_string)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -258,7 +210,12 @@ mod tests {
                 "locationV2Enc":{"value":null},"locationEnc":{"value":null},"locationLatitude":{"value":null},"locationLongitude":{"value":null}
             }),
         );
-        let reopened = serde_json::from_str(&serde_json::to_string(&cleared).unwrap()).unwrap();
+        let reopened: AssetMetadata =
+            serde_json::from_str(&serde_json::to_string(&cleared).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&cleared).unwrap(),
+            serde_json::to_value(&reopened).unwrap()
+        );
         assert_eq!(
             super::explicit_metadata_absence(&reopened),
             embedded_absence::RATING
@@ -267,7 +224,6 @@ mod tests {
                 | embedded_absence::KEYWORDS
                 | embedded_absence::GPS
         );
-        assert_eq!(cleared.compute_hash(), reopened.compute_hash());
     }
     use super::*;
     use base64::Engine;
@@ -308,12 +264,10 @@ mod tests {
         let m = extract(
             &json!({}),
             &json!({
-                "isHidden": {"value": 1},
                 "isDeleted": {"value": 1},
                 "dateExpunged": {"value": 1_700_000_000_000_f64},
             }),
         );
-        assert!(m.is_hidden);
         assert!(m.is_deleted);
         assert!(m.deleted_at.is_some());
     }
@@ -391,43 +345,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_media_subtype_portrait() {
-        let m = extract(&json!({}), &json!({"assetSubtypeV2": {"value": 16}}));
-        assert_eq!(m.media_subtype.as_deref(), Some("portrait"));
-    }
-
-    #[test]
-    fn extract_media_subtype_live_photo() {
-        let m = extract(&json!({}), &json!({"assetSubtypeV2": {"value": 8}}));
-        assert_eq!(m.media_subtype.as_deref(), Some("live_photo"));
-    }
-
-    #[test]
-    fn extract_media_subtype_falls_back_to_v1() {
-        let m = extract(&json!({}), &json!({"assetSubtype": {"value": 4}}));
-        assert_eq!(m.media_subtype.as_deref(), Some("screenshot"));
-    }
-
-    #[test]
-    fn extract_media_subtype_unknown_bit_is_none() {
-        // Bit 5 (value 32) is not one of the canonical subtype flags.
-        let m = extract(&json!({}), &json!({"assetSubtype": {"value": 32}}));
-        assert_eq!(m.media_subtype, None);
-    }
-
-    #[test]
-    fn extract_media_subtype_none_flags_is_none() {
-        let m = extract(&json!({}), &json!({"assetSubtype": {"value": 0}}));
-        assert_eq!(m.media_subtype, None);
-    }
-
-    #[test]
-    fn extract_burst_id_plain() {
-        let m = extract(&json!({}), &json!({"burstId": {"value": "burst_abc"}}));
-        assert_eq!(m.burst_id.as_deref(), Some("burst_abc"));
-    }
-
-    #[test]
     fn extract_provider_data_never_copies_raw_provider_fields() {
         let m = extract(
             &json!({"originalOrientation": {"value": 6}}),
@@ -440,18 +357,11 @@ mod tests {
             }),
         );
         assert_eq!(m.provider_data, None);
-        assert_eq!(m.media_subtype.as_deref(), Some("screenshot"));
     }
 
     #[test]
     fn extract_provider_data_none_when_no_unmapped_fields() {
         let m = extract(&json!({}), &json!({}));
         assert_eq!(m.provider_data, None);
-    }
-
-    #[test]
-    fn extract_populates_metadata_hash() {
-        let m = extract(&json!({}), &json!({"isFavorite": {"value": 1}}));
-        assert!(m.metadata_hash.is_some());
     }
 }

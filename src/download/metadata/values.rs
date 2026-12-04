@@ -81,10 +81,6 @@ pub(crate) struct MetadataWrite {
     pub(crate) keywords: Vec<String>,
     /// MWG-RS person names for `iptcExt:PersonInImage`.
     pub(crate) people: Vec<String>,
-    pub(crate) is_hidden: bool,
-    pub(crate) is_archived: bool,
-    pub(crate) media_subtype: Option<String>,
-    pub(crate) burst_id: Option<String>,
 }
 
 impl MetadataWrite {
@@ -178,9 +174,5 @@ impl MetadataWrite {
             && self.description.is_none()
             && self.keywords.is_empty()
             && self.people.is_empty()
-            && !self.is_hidden
-            && !self.is_archived
-            && self.media_subtype.is_none()
-            && self.burst_id.is_none()
     }
 }

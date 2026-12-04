@@ -121,10 +121,9 @@ impl ManagedXmpField {
             Self::Description => write.description.is_some(),
             Self::Keywords => !write.keywords.is_empty(),
             Self::People => !write.people.is_empty(),
-            Self::Hidden => write.is_hidden,
-            Self::Archived => write.is_archived,
-            Self::MediaSubtype => write.media_subtype.is_some(),
-            Self::BurstId => write.burst_id.is_some(),
+            // Retired: earlier kei versions wrote these. kei no longer does,
+            // and removes them from a sidecar that lists them as its own.
+            Self::Hidden | Self::Archived | Self::MediaSubtype | Self::BurstId => false,
         }
     }
 
@@ -481,19 +480,6 @@ pub(super) fn apply_to_xmp(
                 &XmpValue::new(name.clone()),
             )?;
         }
-    }
-
-    if write.is_hidden {
-        meta.set_property_bool(KEI_XMP_NS, "hidden", &XmpValue::new(true))?;
-    }
-    if write.is_archived {
-        meta.set_property_bool(KEI_XMP_NS, "archived", &XmpValue::new(true))?;
-    }
-    if let Some(subtype) = &write.media_subtype {
-        meta.set_property(KEI_XMP_NS, "mediaSubtype", &XmpValue::new(subtype.clone()))?;
-    }
-    if let Some(burst) = &write.burst_id {
-        meta.set_property(KEI_XMP_NS, "burstId", &XmpValue::new(burst.clone()))?;
     }
 
     Ok(())

@@ -302,7 +302,6 @@ mod tests {
         fresh_heic, heic_with_xmp_packet, minimal_jpeg, test_tmp_dir, write_seeded_heic,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
-    use super::super::xmp_fields::KEI_XMP_NS;
     #[cfg(test)]
     use super::super::xmp_fields::build_xmp_packet;
     use super::{prepare_metadata_heif, validate_heif_post_rewrite};
@@ -613,7 +612,6 @@ mod tests {
             &MetadataWrite {
                 description: Some("Original iOS caption".into()),
                 people: vec!["Casey".into()],
-                media_subtype: Some("portrait".into()),
                 ..MetadataWrite::default()
             },
         );
@@ -658,7 +656,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Casey"]
         );
-        assert!(meta.property(KEI_XMP_NS, "mediaSubtype").is_some());
         assert_eq!(
             count_xmp_items_in_heic(&rewritten),
             1,
