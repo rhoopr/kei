@@ -99,10 +99,6 @@ pub(crate) async fn fetch<C: DownloadClient>(
     request: Fetch<'_, C>,
     before_replace: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
 ) -> Result<Fetched, FetchError> {
-    let publication = match request.replace {
-        Some(fingerprint) => FinalPublication::ReplaceLocal { fingerprint },
-        None => FinalPublication::NoReplace,
-    };
     let result = download_file(
         request.client,
         request.url,
@@ -132,6 +128,13 @@ pub(crate) async fn fetch<C: DownloadClient>(
         .await
         .map_err(FetchError::Failed)?;
     let sha256 = data_encoding::HEXLOWER.encode(&fingerprint.sha256);
+    let publication = match request.replace {
+        Some(recorded) => FinalPublication::ReplaceLocal {
+            fingerprint: recorded,
+            replacement: fingerprint,
+        },
+        None => FinalPublication::NoReplace,
+    };
     if request.replace.is_some() {
         // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
         // Checked again just before the replacement: the copy may have
@@ -167,17 +170,22 @@ pub(crate) struct Fetched {
     pub(crate) bytes: u64,
 }
 
-/// Finish or undo a replacement at `path` that a crash interrupted, so its
-/// bytes can be compared. Does nothing when no replacement was in progress.
-pub(crate) async fn recover_replacement(path: &Path) -> anyhow::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || super::file::recover_file_replacement(&path)).await??;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = path;
-    Ok(())
+/// Finish a replacement of `path` (below the download folder `root`) that a
+/// stop interrupted, so its bytes can be compared: put back the old version
+/// when nothing took its place, or remove it once it holds `recorded`
+/// (lowercase hex SHA-256), the bytes the copy's row recorded. Anything else
+/// is kept and logged. Does nothing when no replacement was in progress.
+pub(crate) async fn recover_replacement(
+    root: &Path,
+    path: &Path,
+    recorded: Option<&str>,
+) -> anyhow::Result<()> {
+    let recorded = recorded.and_then(parse_sha256);
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        super::file::settle_replacement_blocking(&root, &path, recorded)
+    })
+    .await?
 }
 
 /// Test seam: the staging path a download of `checksum` (iCloud's base64
@@ -192,8 +200,9 @@ pub(crate) use super::file::RecordedTemp;
 /// Remove the temporary file at `path` only while it is the file kei
 /// recorded: `identity`, where the filesystem gave one, and `size` and
 /// `sha256` (lowercase hex) of the bytes kei wrote. Its folder is synced
-/// after a removal.
+/// after a removal. `root` is the download folder `path` is below.
 pub(crate) async fn remove_recorded_temp(
+    root: &Path,
     path: &Path,
     size: u64,
     sha256: &str,
@@ -202,9 +211,10 @@ pub(crate) async fn remove_recorded_temp(
     let Some(sha256) = parse_sha256(sha256) else {
         return Ok(RecordedTemp::Kept("its recorded SHA-256 is malformed"));
     };
-    let path = path.to_path_buf();
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
     tokio::task::spawn_blocking(move || {
         super::file::remove_recorded_temp_blocking(
+            &root,
             &path,
             ExistingFileFingerprint { size, sha256 },
             identity,
@@ -217,7 +227,9 @@ pub(crate) async fn remove_recorded_temp(
 /// staging paths and that kei did not get to remove before it stopped:
 /// only those holding `recorded` (lowercase hex SHA-256), the bytes the
 /// copy's row recorded before the replacement. Returns how many went.
+/// `root` is the download folder `path` is below.
 pub(crate) async fn remove_displaced_copies(
+    root: &Path,
     path: &Path,
     temp_suffix: &str,
     recorded: &str,
@@ -225,9 +237,13 @@ pub(crate) async fn remove_displaced_copies(
     let Some(recorded) = parse_sha256(recorded) else {
         return Ok(0);
     };
-    let (path, temp_suffix) = (path.to_path_buf(), temp_suffix.to_owned());
+    let (root, path, temp_suffix) = (
+        root.to_path_buf(),
+        path.to_path_buf(),
+        temp_suffix.to_owned(),
+    );
     tokio::task::spawn_blocking(move || {
-        super::file::remove_displaced_copies_blocking(&path, &temp_suffix, recorded)
+        super::file::remove_displaced_copies_blocking(&root, &path, &temp_suffix, recorded)
     })
     .await?
 }

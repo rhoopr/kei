@@ -26,11 +26,12 @@ pub(crate) enum RecordedTemp {
 // number is compared, not the device or volume number, which can change when
 // a network or removable volume is mounted again; the bytes must still match.
 pub(crate) fn remove_recorded_temp_blocking(
+    root: &Path,
     path: &Path,
     expected: ExistingFileFingerprint,
     expected_identity: Option<FileIdentity>,
 ) -> anyhow::Result<RecordedTemp> {
-    remove_checked(path, |actual| *actual == expected, expected_identity)
+    remove_checked(root, path, |actual| *actual == expected, expected_identity)
 }
 
 // CONTRACT: TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP
@@ -42,13 +43,14 @@ pub(crate) fn remove_recorded_temp_blocking(
 // cannot be checked or removed is logged and stays, and the others are
 // still tried. Returns how many were removed.
 pub(crate) fn remove_displaced_copies_blocking(
+    root: &Path,
     path: &Path,
     suffix: &str,
     recorded: [u8; 32],
 ) -> anyhow::Result<usize> {
     let mut removed = 0;
     for candidate in super::staging::displaced_candidates(path, suffix)? {
-        match remove_checked(&candidate, |actual| actual.sha256 == recorded, None) {
+        match remove_checked(root, &candidate, |actual| actual.sha256 == recorded, None) {
             Ok(RecordedTemp::Removed) => {
                 tracing::info!(target: "kei::download::file",
                     path = %candidate.display(),
@@ -70,15 +72,16 @@ pub(crate) fn remove_displaced_copies_blocking(
 /// Remove the regular file at `path` while `accept` takes its bytes and,
 /// with `expected_identity`, it is that file. The file removed is always
 /// the one whose bytes were checked, where the filesystem gives an id.
-fn remove_checked(
+/// `root` is the download folder `path` is below: no folder between them
+/// is followed when it is a link.
+pub(super) fn remove_checked(
+    root: &Path,
     path: &Path,
     accept: impl FnOnce(&ExistingFileFingerprint) -> bool,
     expected_identity: Option<FileIdentity>,
 ) -> anyhow::Result<RecordedTemp> {
-    let parent = path
-        .parent()
-        .context("A temporary file has no parent folder")?;
-    let confined = match ConfinedPath::open(parent, path, ConfinedRoot::Exact) {
+    // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+    let confined = match ConfinedPath::open(root, path, ConfinedRoot::Trusted) {
         Ok(confined) => confined,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(RecordedTemp::Missing);
@@ -158,7 +161,13 @@ mod tests {
         // The recorded file with changed bytes is kept.
         std::fs::write(&temp, b"prepared and edited").unwrap();
         assert_eq!(
-            remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(recorded)).unwrap(),
+            remove_recorded_temp_blocking(
+                temp.parent().unwrap(),
+                &temp,
+                fingerprint(b"prepared"),
+                Some(recorded)
+            )
+            .unwrap(),
             RecordedTemp::Kept("its bytes changed")
         );
         assert_eq!(std::fs::read(&temp).unwrap(), b"prepared and edited");
@@ -169,7 +178,13 @@ mod tests {
         std::fs::rename(&other, &temp).unwrap();
         assert_ne!(identity(&temp), recorded);
         assert_eq!(
-            remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(recorded)).unwrap(),
+            remove_recorded_temp_blocking(
+                temp.parent().unwrap(),
+                &temp,
+                fingerprint(b"prepared"),
+                Some(recorded)
+            )
+            .unwrap(),
             RecordedTemp::Kept("it is a different file")
         );
         assert_eq!(std::fs::read(&temp).unwrap(), b"prepared");
@@ -177,12 +192,24 @@ mod tests {
         // The recorded file with its bytes is removed, once.
         let recorded = identity(&temp);
         assert_eq!(
-            remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(recorded)).unwrap(),
+            remove_recorded_temp_blocking(
+                temp.parent().unwrap(),
+                &temp,
+                fingerprint(b"prepared"),
+                Some(recorded)
+            )
+            .unwrap(),
             RecordedTemp::Removed
         );
         assert!(!temp.exists());
         assert_eq!(
-            remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(recorded)).unwrap(),
+            remove_recorded_temp_blocking(
+                temp.parent().unwrap(),
+                &temp,
+                fingerprint(b"prepared"),
+                Some(recorded)
+            )
+            .unwrap(),
             RecordedTemp::Missing
         );
     }
@@ -197,7 +224,13 @@ mod tests {
         let recorded = identity(&temp).remounted();
         assert_ne!(recorded, identity(&temp));
         assert_eq!(
-            remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(recorded)).unwrap(),
+            remove_recorded_temp_blocking(
+                temp.parent().unwrap(),
+                &temp,
+                fingerprint(b"prepared"),
+                Some(recorded)
+            )
+            .unwrap(),
             RecordedTemp::Removed
         );
         assert!(!temp.exists());
@@ -212,8 +245,13 @@ mod tests {
         let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
         std::os::unix::fs::symlink(&target, &temp).unwrap();
         assert_eq!(
-            remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(identity(&target)))
-                .unwrap(),
+            remove_recorded_temp_blocking(
+                temp.parent().unwrap(),
+                &temp,
+                fingerprint(b"prepared"),
+                Some(identity(&target))
+            )
+            .unwrap(),
             RecordedTemp::Kept("it is not a file (it may be a folder or a link)")
         );
         assert!(std::fs::symlink_metadata(&temp).is_ok());
@@ -247,7 +285,8 @@ mod tests {
         let recorded: [u8; 32] = Sha256::digest(b"old version").into();
 
         assert_eq!(
-            remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
+            remove_displaced_copies_blocking(copy.parent().unwrap(), &copy, ".kei-part", recorded)
+                .unwrap(),
             1
         );
         assert!(!displaced.exists());
@@ -256,7 +295,8 @@ mod tests {
         #[cfg(unix)]
         assert!(std::fs::symlink_metadata(&linked).is_ok());
         assert_eq!(
-            remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
+            remove_displaced_copies_blocking(copy.parent().unwrap(), &copy, ".kei-part", recorded)
+                .unwrap(),
             0
         );
     }
@@ -271,7 +311,6 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         let photos = base.path().join("photos");
         std::os::unix::fs::symlink(&real, &photos).unwrap();
-        crate::fs_util::trust_download_folder(&photos);
         let copy = photos.join("IMG_0001.JPG");
         std::fs::write(&copy, b"new version").unwrap();
         let displaced =
@@ -280,7 +319,8 @@ mod tests {
 
         let recorded: [u8; 32] = Sha256::digest(b"old version").into();
         assert_eq!(
-            remove_displaced_copies_blocking(&copy, ".kei-part", recorded).unwrap(),
+            remove_displaced_copies_blocking(copy.parent().unwrap(), &copy, ".kei-part", recorded)
+                .unwrap(),
             1
         );
         assert!(!displaced.exists());

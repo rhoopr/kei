@@ -50,7 +50,12 @@ pub(super) fn write_sidecar_with_default_suffix(
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RUNTIME
         .get_or_init(|| tokio::runtime::Runtime::new().expect("sidecar test runtime"))
-        .block_on(write_sidecar(path, write, ".meta-tmp"))
+        .block_on(write_sidecar(
+            path.parent().expect("media has a folder"),
+            path,
+            write,
+            ".meta-tmp",
+        ))
         .map(|_| ())
 }
 

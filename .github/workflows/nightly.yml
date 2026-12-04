@@ -116,7 +116,7 @@ jobs:
         if: steps.evidence.outputs.run != 'false'
         run: cargo test --locked --release --all-features --lib
 
-  # The publication, replacement-recovery, fs_util and sync_core suites on
+  # The publication, replacement, fs_util and sync_core suites on
   # loop-mounted ext4, xfs, btrfs and case-folded ext4, then a full
   # disk, a read-only folder and a lazy unmount. APFS and NTFS are covered by
   # the macOS and Windows platform tests on every main push.

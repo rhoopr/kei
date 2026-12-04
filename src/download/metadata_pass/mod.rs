@@ -563,9 +563,11 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
 
 /// Write or update the `.xmp` sidecar next to `path`. Fields another tool
 /// put in an existing sidecar stay; only kei's fields change.
+/// `root` is the download folder `path` is below.
 #[cfg(feature = "xmp")]
 pub(crate) async fn write_sidecar(
     settings: &Settings,
+    root: &Path,
     path: &Path,
     source_sha256: Option<&str>,
     payload: &Payload,
@@ -607,6 +609,7 @@ pub(crate) async fn write_sidecar(
             "timestamp_planned": write.datetime.is_some()}),
     );
     match Box::pin(super::metadata::write_sidecar(
+        root,
         path,
         &write,
         &settings.temp_suffix,
@@ -626,6 +629,7 @@ pub(crate) async fn write_sidecar(
 #[cfg(not(feature = "xmp"))]
 pub(crate) async fn write_sidecar(
     _settings: &Settings,
+    _root: &Path,
     _path: &Path,
     _source_sha256: Option<&str>,
     _payload: &Payload,

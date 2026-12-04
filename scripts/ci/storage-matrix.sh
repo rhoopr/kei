@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nightly storage matrix: run the publication, replacement-recovery, fs_util
+# Nightly storage matrix: run the publication, replacement, fs_util
 # and sync_core suites on real Linux filesystems, then inject storage faults.
 #
 #   storage-matrix.sh verified     ext4, xfs, btrfs, case-folded ext4
@@ -10,7 +10,7 @@
 # The unverified tier is reported, not blocking. exFAT is there because the
 # suites do not pass on it: run under FUSE exFAT (exfat-fuse), 26 of 162
 # failed. Most failures are test assumptions that exFAT cannot meet: file
-# modes (chmod), symlinked parents, and the replacement journal tests. The
+# modes (chmod), symlinked parents, and the replacement tests. The
 # rest are kei refusing, safely, to replace a copy with a new version
 # ("Refusing to replace ... could not be verified after write planning"): the
 # old copy stays and the new version is not saved.
@@ -33,6 +33,7 @@ UNVERIFIED=(exfat nfs smb)
 SUITES=(
     download::file::publication::
     download::file::replacement
+    download::file::move_aside::
     fs_util::
     sync_core::
 )
@@ -247,7 +248,7 @@ tier() {
     done
     report "$kind"
     if [ "$kind" = unverified ]; then
-        printf '%s\n\n' "Known on exFAT under FUSE: 26 of 162 tests failed. Most are test assumptions (file modes, symlinked parents, the replacement journal tests); the rest are kei safely refusing to replace a copy with a new version, so the new version is not saved. NFS and SMB have no recorded baseline yet." >>"$summary"
+        printf '%s\n\n' "Known on exFAT under FUSE: 26 of 162 tests failed. Most are test assumptions (file modes, symlinked parents, the replacement tests); the rest are kei safely refusing to replace a copy with a new version, so the new version is not saved. NFS and SMB have no recorded baseline yet." >>"$summary"
     fi
     return "$failed"
 }

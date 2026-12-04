@@ -325,23 +325,18 @@ impl Config {
         .map(drop)
     }
 
-    /// Create kei's data folder and register the download folder for
-    /// confined writes. Building a config only checks them, so commands that
-    /// just read the config, such as `config show` and `status`, change
-    /// nothing on disk. Sync calls this before it writes anything.
-    /// Blocking: call through the blocking pool from async code.
-    pub(crate) fn prepare_folders(&self) -> anyhow::Result<()> {
+    /// Create kei's data folder. Building a config only checks it, so
+    /// commands that just read the config, such as `config show` and
+    /// `status`, change nothing on disk. Sync calls this before it writes
+    /// anything. Blocking: call through the blocking pool from async code.
+    pub(crate) fn create_data_folder(&self) -> anyhow::Result<()> {
         let cookie_directory = &self.auth.cookie_directory;
         std::fs::create_dir_all(cookie_directory).map_err(|e| {
             anyhow::anyhow!(
                 "Could not create kei's data directory {} (data_dir or KEI_DATA_DIR): {e}",
                 cookie_directory.display()
             )
-        })?;
-        if !self.download.directory.as_os_str().is_empty() {
-            crate::fs_util::trust_download_folder(&self.download.directory);
-        }
-        Ok(())
+        })
     }
 
     /// Like [`Config::build`], with the personality mode resolved by the
@@ -3109,12 +3104,12 @@ mod selection_tests {
 }
 
 #[cfg(test)]
-mod prepare_folders_tests {
+mod create_data_folder_tests {
     use crate::config::test_support::{default_globals, default_password, default_sync};
 
-    /// Building a config, as `config show` does, creates no folder. Sync creates kei's data folder when it prepares the config.
+    /// Building a config, as `config show` does, creates no folder. Sync creates kei's data folder.
     #[test]
-    fn building_a_config_creates_no_folder_until_sync_prepares_it() {
+    fn building_a_config_creates_no_folder_until_sync_asks() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let mut globals = default_globals();
@@ -3138,7 +3133,7 @@ mod prepare_folders_tests {
             data.display()
         );
 
-        config.prepare_folders().unwrap();
+        config.create_data_folder().unwrap();
         assert!(data.is_dir());
         assert!(!dir.path().join("photos").exists());
     }

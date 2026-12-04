@@ -46,7 +46,10 @@ async fn local_policy_publication_rejects_byte_races() {
     let error = publish_part_to_final(
         &part,
         &target,
-        FinalPublication::ReplaceLocal { fingerprint },
+        FinalPublication::ReplaceLocal {
+            fingerprint,
+            replacement: fingerprint_regular_file_blocking(&part).unwrap(),
+        },
     )
     .await
     .unwrap_err();
