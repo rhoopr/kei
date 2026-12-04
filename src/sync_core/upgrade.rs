@@ -285,7 +285,7 @@ async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> 
         // cannot settle stays unrecorded.
         let left_behind = |error: Option<&anyhow::Error>| {
             let temp = super::metadata::receipt_path(&receipt);
-            tracing::warn!(path = %path, temp = ?temp, error = ?error.map(|error| format!("{error:#}")), "Could not settle a metadata rewrite's temporary file before the reset; it is left behind and is safe to delete while kei is not running");
+            tracing::warn!(path = %path, temp = ?temp, error = ?error.map(|error| format!("{error:#}")), "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
         };
         let copy = directory.join(&path);
         if let Err(error) = crate::download::core_io::recover_replacement(&copy).await {
@@ -323,7 +323,7 @@ async fn remove_companions(path: &Path) -> anyhow::Result<()> {
         let file = PathBuf::from(name);
         match tokio::fs::symlink_metadata(&file).await {
             Ok(meta) if meta.is_file() => tokio::fs::remove_file(&file).await?,
-            Ok(_) => anyhow::bail!("{} is not a regular file", file.display()),
+            Ok(_) => anyhow::bail!("{} is not a regular file, so kei kept it", file.display()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -371,7 +371,7 @@ pub(crate) async fn remove_sqlite_files(path: &Path) -> anyhow::Result<u64> {
                 tokio::fs::remove_file(&file).await?;
                 freed += meta.len();
             }
-            Ok(_) => anyhow::bail!("{} is not a regular file", file.display()),
+            Ok(_) => anyhow::bail!("{} is not a regular file, so kei kept it", file.display()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }

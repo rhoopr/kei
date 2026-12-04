@@ -448,8 +448,8 @@ pub(crate) fn parse_library_selector(
         // users don't get a "not found" surprise after a network round-trip.
         if name.contains(':') {
             anyhow::bail!(
-                "{source} accepts `primary`, `shared`, `all`, or zone names like `PrimarySync` and `SharedSync-XYZ`. \
-                 `{name}` is not supported. Run `kei list libraries` to see the available zone names."
+                "{source} accepts `primary`, `shared`, `all`, or library names like `PrimarySync` and `SharedSync-XYZ`. \
+                 `{name}` is not supported. Run `kei list libraries` to see the library names."
             );
         }
         if name.eq_ignore_ascii_case("all") && !token.escaped {
@@ -506,7 +506,7 @@ pub(crate) fn parse_library_selector(
 
     if sel.is_empty() {
         anyhow::bail!(
-            "{source} did not select any libraries. Choose `primary`, `shared`, or a library name."
+            "{source} did not select any libraries. Choose `primary`, `shared`, or a library name from `kei list libraries`."
         );
     }
     Ok(sel)

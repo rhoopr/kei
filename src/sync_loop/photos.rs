@@ -18,8 +18,9 @@ const ICLOUD_CLIENT_MASTERING_NUMBER: &str = "2522B2";
 /// caller, which [`crate::icloud::photos::session::is_session_error`] treats
 /// as a session error (stale routing state is then the likely cause).
 ///
-/// `mode` controls friendly-mode recovery narration if the retry succeeds;
-/// off-mode callers see the existing `tracing::warn!` events unchanged.
+/// `mode` controls friendly-mode recovery narration if the retry succeeds.
+/// The first 421 is logged at WARN by the HTTP layer; this function adds a
+/// WARN only when the retry also fails.
 pub(crate) async fn init_photos_service(
     mut auth_result: auth::AuthResult,
     api_retry_config: retry::RetryConfig,
@@ -44,7 +45,11 @@ pub(crate) async fn init_photos_service(
         .as_ref()
         .and_then(|ws| ws.ckdatabasews.as_ref())
         .map(|ep| ep.url.clone())
-        .ok_or_else(|| anyhow::anyhow!("Apple did not return the CloudKit Photos service URL."))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "iCloud did not offer iCloud Photos for this Apple ID. Check that iCloud Photos is turned on for it, then run kei again."
+            )
+        })?;
 
     // Persist the active ckdatabasews URL so validate_session can detect
     // partition changes during watch-mode revalidation.
@@ -89,10 +94,11 @@ pub(crate) async fn init_photos_service(
     // the wrong CloudKit partition. Per RFC 9110, the correct response is a
     // fresh connection — not re-auth. Try that once; if the second attempt
     // also 421s, the caller treats `MisdirectedRequest` as a session error
-    // and signs in again.
-    tracing::warn!(
+    // and signs in again. The HTTP layer already logged this 421 at WARN
+    // with its reason, so this line stays at DEBUG.
+    tracing::debug!(
         endpoint = %crate::redact::endpoint(&ckdatabasews_url),
-        "Service returned 421 Misdirected Request, retrying with fresh connection pool"
+        "CloudKit init returned 421 Misdirected Request; resetting HTTP pool and retrying once"
     );
     {
         let mut session = shared_session.write().await;
@@ -120,7 +126,7 @@ pub(crate) async fn init_photos_service(
                 endpoint = %crate::redact::endpoint(&ckdatabasews_url),
                 attempt = 2,
                 error = %e,
-                "init_photos_service retry after pool reset failed"
+                "Reconnected after HTTP 421, but iCloud Photos still did not open"
             );
             return Err(e.into());
         }
@@ -236,7 +242,7 @@ fn select_libraries(
 
     if chosen.is_empty() {
         anyhow::bail!(
-            "{source} did not select any libraries for this account. Choose `primary`, `shared`, or a library name, and do not exclude everything."
+            "{source} did not select any libraries for this account. Choose `primary`, `shared`, or a library name from `kei list libraries`, and do not exclude every library."
         );
     }
 
@@ -262,7 +268,7 @@ fn select_libraries(
         let mut sorted = zones.clone();
         sorted.sort_unstable();
         anyhow::bail!(
-            "Multiple selected libraries would use the same `{{library}}` folder name `{truncated}`: [{full}]. Select one by its full zone name in {source}. Run `kei list libraries` to see the full zone names.",
+            "The selected libraries {full} would share the folder name `{truncated}`. Select only one of them in {source}, by the full name `kei list libraries` shows.",
             full = sorted.join(", "),
         );
     }
@@ -352,7 +358,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            msg.contains("Select one by its full zone name in [filters].libraries."),
+            msg.contains("Select only one of them in [filters].libraries, by the full name"),
             "{msg}"
         );
         assert!(!msg.contains("prefix"), "{msg}");

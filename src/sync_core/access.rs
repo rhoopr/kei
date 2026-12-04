@@ -69,7 +69,7 @@ pub(crate) async fn open(
                 duplicates = import.duplicates,
                 unreadable = import.unreadable,
                 ambiguous = import.ambiguous,
-                "Upgraded sync state; the previous state file is kept until the first full listing completes"
+                "Upgraded the state database; kei keeps the old one until it has read the whole library once"
             );
         }
     }
@@ -108,7 +108,7 @@ pub(crate) fn open_read_only(
 pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow::Result<State> {
     anyhow::ensure!(
         !location.exists(),
-        "Sync state already exists for this account"
+        "A state database already exists for this Apple ID"
     );
     if let Some(parent) = location.current.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -210,7 +210,7 @@ mod tests {
         let error = open(&mine, &signed_in("me@example.invalid", "2"), None)
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("account ownership does not match"));
+        assert!(format!("{error:#}").contains("belongs to a different Apple ID"));
 
         // Another account's file placed at this account's path is refused.
         let theirs = location(root.path(), "them@example.invalid").await;
@@ -222,7 +222,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(format!("{error:#}").contains("account ownership does not match"));
+        assert!(format!("{error:#}").contains("belongs to a different Apple ID"));
         assert!(
             super::super::upgrade::reset(
                 &theirs,

@@ -40,7 +40,7 @@ pub(super) fn refresh_metadata_forces_one_shot(
     );
     anyhow::ensure!(
         !narrows_enumeration,
-        "--refresh-metadata repairs every downloaded asset in the selected libraries and requires a complete library sweep. Select every album (omit [filters].albums or set it to [\"all\"]) and no smart folders, keep unfiled = true, and remove exclude and date limits before retrying."
+        "--refresh-metadata checks every downloaded photo, so no photo in the selected libraries can be filtered out. Remove [filters].albums (or set it to [\"all\"]), [filters].smart_folders, [filters].exclude, [filters].skip_created_before and [filters].skip_created_after, keep [filters].unfiled = true, then run it again."
     );
     Ok(true)
 }

@@ -541,7 +541,7 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
                 if let Err(error) =
                     super::metadata::settle_temp(state, &path, row.id, &row.path, receipt).await
                 {
-                    tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not settle a metadata rewrite's temporary file; it is checked again next cycle");
+                    tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle");
                 }
             }
         }

@@ -529,7 +529,7 @@ pub(crate) async fn run_cycle(
                     // copies the library view would have left out.
                     planned_every_zone = false;
                     report.session_expired = true;
-                    tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while reading the library view");
+                    tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while kei was reading the library; kei signs in again and repeats the sync");
                     continue;
                 }
             };
@@ -800,7 +800,7 @@ pub(crate) async fn unmounted_folder_before_start(
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            tracing::warn!(error = %format!("{error:#}"), "Could not read the sync state before signing in; the download folder is checked once it is open");
+            tracing::warn!(error = %format!("{error:#}"), "Could not read the state database before signing in; kei checks the download folder after signing in");
             FolderAtStart::Unknown
         }
         Err(_join) => FolderAtStart::Unknown,
@@ -1034,7 +1034,7 @@ async fn observe(
         };
         anyhow::ensure!(
             !(page.more_coming && position.as_deref() == Some(page.sync_token.as_str())),
-            "iCloud returned the same position with more changes pending"
+            "iCloud kept sending the same list of changes; kei stops reading this library and tries again on the next sync"
         );
         let caught_up = !page.more_coming;
         let next = page.sync_token.clone();

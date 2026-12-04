@@ -410,7 +410,7 @@ async fn plan_asset(
     let photo = match stored_asset(master, &asset.asset_body) {
         Ok(photo) => photo,
         Err(error) => {
-            tracing::warn!(error = %error, "Could not read a stored photo record");
+            tracing::warn!(error = %error, "Could not read the iCloud details kei saved for a photo; kei tries it again next cycle");
             return Ok(if asset.purged { Some(nothing) } else { None });
         }
     };
@@ -1032,7 +1032,7 @@ async fn choose_path(
             Ok(_) => {}
         }
     }
-    anyhow::bail!("No free path for {relative}")
+    anyhow::bail!("Could not find a free file name for {relative} in the download folder")
 }
 
 fn relative_path(directory: &Path, path: &Path) -> anyhow::Result<String> {

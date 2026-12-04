@@ -48,8 +48,8 @@ async fn read_required_session_signal(session_path: &Path) -> anyhow::Result<Aut
             _ => "unavailable",
         };
         anyhow::anyhow!(
-            "Cannot wait for 2FA submission because session metadata file is {reason}: {path}. \
-             Complete the 2FA steps printed above and restart the service or rerun kei. Error: {e}",
+            "Cannot wait for your two-factor code because the saved session file is {reason}: {path}. \
+             Follow the two-factor steps shown above, then restart the service or run kei again. Error: {e}",
             path = session_path.display()
         )
     })?;
@@ -58,14 +58,14 @@ async fn read_required_session_signal(session_path: &Path) -> anyhow::Result<Aut
         .await
         .with_context(|| {
             format!(
-                "Cannot wait for 2FA submission because session metadata file is unavailable: {}",
+                "Cannot wait for your two-factor code because the saved session file is unavailable: {}",
                 session_path.display()
             )
         })?
         .modified()
         .with_context(|| {
             format!(
-                "Cannot wait for 2FA submission because session metadata timestamp is unavailable: {}",
+                "Cannot wait for your two-factor code because kei cannot read when the saved session file last changed: {}",
                 session_path.display()
             )
         })?;
@@ -123,7 +123,7 @@ async fn wait_for_2fa_submit_until(
         wait_mode = "auth_state_update",
         timeout_secs = config.timeout.as_secs(),
         poll_secs = config.poll_interval.as_secs(),
-        "Waiting for 2FA code submission"
+        "Waiting for a two-factor code; follow the steps shown above"
     );
 
     loop {
@@ -135,11 +135,11 @@ async fn wait_for_2fa_submit_until(
                 session_path = %session_path.display(),
                 wait_mode = "auth_state_update",
                 timeout_secs = config.timeout.as_secs(),
-                "Timed out waiting for 2FA code submission"
+                "No two-factor code arrived in time"
             );
             anyhow::bail!(
-                "Timed out after {timeout_secs}s waiting for 2FA submission via persisted auth \
-                 state under {path}. Complete the 2FA steps printed above and restart the service or rerun kei.",
+                "No two-factor code arrived within {timeout_secs} seconds. Follow the two-factor steps \
+                 shown above with the same data directory ({path}), then restart the service or run kei again.",
                 timeout_secs = config.timeout.as_secs(),
                 path = cookie_dir.display()
             );
