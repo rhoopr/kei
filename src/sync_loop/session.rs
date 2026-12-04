@@ -562,7 +562,6 @@ pub(super) async fn initialize_libraries(
     let expected_principal = auth_result.session.principal().map(str::to_owned);
     let mut pending_auth = Some(auth_result);
     let mut retried_after_session_error = false;
-    let mut discovery_indexing = crate::icloud::photos::DiscoveryIndexing::default();
     let systemd = crate::systemd::SystemdNotifier::new(
         config.watch.notify_systemd && !config.runtime.dry_run,
     );
@@ -590,12 +589,8 @@ pub(super) async fn initialize_libraries(
                     Ok(selected)
                 }
                 .await;
-                discovery_indexing.extend(ps.take_discovery_indexing());
                 match discovery {
-                    Ok(libraries) => {
-                        ps.retain_discovery_indexing(&discovery_indexing, &libraries);
-                        return Ok((ss, ps, libraries));
-                    }
+                    Ok(libraries) => return Ok((ss, ps, libraries)),
                     Err(error) => (error, Some((ss, ps))),
                 }
             }
@@ -1387,12 +1382,11 @@ mod tests {
         let (_, mut service, selected) = initialize.await.unwrap();
         assert_eq!(selected.len(), 1);
         assert!(selected[0].is_qualified_private_primary());
-        assert!(!selected[0].last_indexing_finished());
         let libraries = service.all_libraries().await.unwrap();
         let [primary] = libraries.as_slice() else {
             panic!("expected a single published library");
         };
-        assert!(!primary.last_indexing_finished());
+        assert!(primary.is_qualified_private_primary());
         server.verify().await;
     }
 

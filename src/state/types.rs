@@ -4,8 +4,6 @@ use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset, Local, Utc};
 
-use crate::types::AssetVersionSize;
-
 pub(crate) mod embedded_absence {
     pub(crate) const RATING: u8 = 1;
     pub(crate) const DESCRIPTION: u8 = 2;
@@ -92,73 +90,6 @@ impl EmbeddedMetadataFields {
     }
 }
 
-/// Version size key for state tracking.
-///
-/// This is a 1-byte enum representing the version size, saving ~23 bytes
-/// per `AssetRecord` compared to storing as a String.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[repr(u8)]
-pub enum VersionSizeKey {
-    Original = 0,
-    Medium = 1,
-    Thumb = 2,
-    Adjusted = 3,
-    Alternative = 4,
-    LiveOriginal = 5,
-    LiveMedium = 6,
-    LiveThumb = 7,
-    LiveAdjusted = 8,
-}
-
-impl VersionSizeKey {
-    /// Convert to the string stored in the database.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Original => "original",
-            Self::Medium => "medium",
-            Self::Thumb => "thumb",
-            Self::Adjusted => "adjusted",
-            Self::Alternative => "alternative",
-            Self::LiveOriginal => "live_original",
-            Self::LiveMedium => "live_medium",
-            Self::LiveThumb => "live_thumb",
-            Self::LiveAdjusted => "live_adjusted",
-        }
-    }
-
-    /// Parse from the string stored in the database.
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "original" => Some(Self::Original),
-            "medium" => Some(Self::Medium),
-            "thumb" => Some(Self::Thumb),
-            "adjusted" => Some(Self::Adjusted),
-            "alternative" => Some(Self::Alternative),
-            "live_original" | "liveoriginal" => Some(Self::LiveOriginal),
-            "live_medium" | "livemedium" => Some(Self::LiveMedium),
-            "live_thumb" | "livethumb" => Some(Self::LiveThumb),
-            "live_adjusted" | "liveadjusted" => Some(Self::LiveAdjusted),
-            _ => None,
-        }
-    }
-}
-
-impl From<AssetVersionSize> for VersionSizeKey {
-    fn from(v: AssetVersionSize) -> Self {
-        match v {
-            AssetVersionSize::Original => Self::Original,
-            AssetVersionSize::Medium => Self::Medium,
-            AssetVersionSize::Thumb => Self::Thumb,
-            AssetVersionSize::Adjusted => Self::Adjusted,
-            AssetVersionSize::Alternative => Self::Alternative,
-            AssetVersionSize::LiveOriginal => Self::LiveOriginal,
-            AssetVersionSize::LiveMedium => Self::LiveMedium,
-            AssetVersionSize::LiveThumb => Self::LiveThumb,
-            AssetVersionSize::LiveAdjusted => Self::LiveAdjusted,
-        }
-    }
-}
-
 /// Metadata captured for an asset.
 ///
 /// Every field is optional or has a safe default: CloudKit parsing populates
@@ -221,67 +152,6 @@ impl AssetMetadata {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use std::mem::size_of;
-
-    #[test]
-    fn test_version_size_key_round_trip() {
-        for key in [
-            VersionSizeKey::Original,
-            VersionSizeKey::Medium,
-            VersionSizeKey::Thumb,
-            VersionSizeKey::Adjusted,
-            VersionSizeKey::Alternative,
-            VersionSizeKey::LiveOriginal,
-            VersionSizeKey::LiveMedium,
-            VersionSizeKey::LiveThumb,
-            VersionSizeKey::LiveAdjusted,
-        ] {
-            assert_eq!(VersionSizeKey::from_str(key.as_str()), Some(key));
-        }
-    }
-
-    #[test]
-    fn test_version_size_key_from_str_aliases() {
-        // Test alternate spellings (without underscore)
-        assert_eq!(
-            VersionSizeKey::from_str("liveoriginal"),
-            Some(VersionSizeKey::LiveOriginal)
-        );
-        assert_eq!(
-            VersionSizeKey::from_str("livemedium"),
-            Some(VersionSizeKey::LiveMedium)
-        );
-        assert_eq!(
-            VersionSizeKey::from_str("livethumb"),
-            Some(VersionSizeKey::LiveThumb)
-        );
-        assert_eq!(
-            VersionSizeKey::from_str("liveadjusted"),
-            Some(VersionSizeKey::LiveAdjusted)
-        );
-    }
-
-    #[test]
-    fn test_version_size_key_from_invalid() {
-        assert_eq!(VersionSizeKey::from_str("invalid"), None);
-    }
-
-    #[test]
-    fn test_version_size_key_from_asset_version_size() {
-        assert_eq!(
-            VersionSizeKey::from(AssetVersionSize::Original),
-            VersionSizeKey::Original
-        );
-        assert_eq!(
-            VersionSizeKey::from(AssetVersionSize::LiveOriginal),
-            VersionSizeKey::LiveOriginal
-        );
-    }
-
-    #[test]
-    fn test_version_size_key_size() {
-        assert_eq!(size_of::<VersionSizeKey>(), 1);
-    }
 
     #[test]
     fn capture_local_uses_asset_offset_or_host_local_fallback() {
@@ -309,23 +179,5 @@ mod tests {
         let expected = created_at.with_timezone(&offset);
         assert_eq!(resolved.naive_local(), expected.naive_local());
         assert_eq!(resolved.offset(), expected.offset());
-    }
-
-    #[test]
-    fn test_version_size_key_all_from_asset_version_size() {
-        let conversions = [
-            (AssetVersionSize::Original, VersionSizeKey::Original),
-            (AssetVersionSize::Medium, VersionSizeKey::Medium),
-            (AssetVersionSize::Thumb, VersionSizeKey::Thumb),
-            (AssetVersionSize::Adjusted, VersionSizeKey::Adjusted),
-            (AssetVersionSize::Alternative, VersionSizeKey::Alternative),
-            (AssetVersionSize::LiveOriginal, VersionSizeKey::LiveOriginal),
-            (AssetVersionSize::LiveMedium, VersionSizeKey::LiveMedium),
-            (AssetVersionSize::LiveThumb, VersionSizeKey::LiveThumb),
-            (AssetVersionSize::LiveAdjusted, VersionSizeKey::LiveAdjusted),
-        ];
-        for (avs, expected) in conversions {
-            assert_eq!(VersionSizeKey::from(avs), expected, "{:?}", avs);
-        }
     }
 }

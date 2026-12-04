@@ -1,6 +1,6 @@
 # v0.30 sync core
 
-This is the design for the v0.30 sync engine. It replaces the selection-generation, replay and checkpoint-debt engine with one loop over a small local catalog. It supersedes `implementation_plan.md` for engine work.
+This is the design for the v0.30 sync engine. It replaces the selection-generation, replay and checkpoint-debt engine with one loop over a small local catalog.
 
 ## Product decisions
 

@@ -8,8 +8,9 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+use crate::state::AssetMetadata;
 use crate::state::types::embedded_absence;
-use crate::state::{AssetMetadata, VersionSizeKey};
+use crate::types::AssetVersionSize;
 
 use super::asset::f64_to_millis_datetime;
 use super::enc;
@@ -130,10 +131,10 @@ fn collect_provider_data(master_fields: &Value, asset_fields: &Value) -> Option<
 /// Legacy catalogue orientation alone is not rendition provenance.
 pub(crate) fn original_orientation(
     metadata: &AssetMetadata,
-    version: VersionSizeKey,
+    version: AssetVersionSize,
     checksum: &str,
 ) -> Option<u8> {
-    if version != VersionSizeKey::Original || metadata.source.as_deref() != Some(SOURCE) {
+    if version != AssetVersionSize::Original || metadata.source.as_deref() != Some(SOURCE) {
         return None;
     }
     let data: Value = serde_json::from_str(metadata.provider_data.as_deref()?).ok()?;

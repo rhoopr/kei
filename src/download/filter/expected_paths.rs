@@ -7,7 +7,6 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::download::paths;
 use crate::icloud::photos::types::AssetVersion;
-use crate::state::VersionSizeKey;
 use crate::types::{AssetVersionSize, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 
 use super::config::PathDerivationConfig;
@@ -33,7 +32,7 @@ pub(in crate::download) struct DerivedPath {
     pub(in crate::download) url: Box<str>,
     pub(in crate::download) checksum: Box<str>,
     pub(in crate::download) size: u64,
-    pub(in crate::download) version_size: VersionSizeKey,
+    pub(in crate::download) version_size: AssetVersionSize,
     pub(in crate::download) naming_role: NamingRole,
 }
 
@@ -42,7 +41,7 @@ impl DerivedPath {
     pub(in crate::download) fn primary_slot(&self) -> &'static str {
         let motion = matches!(
             self.version_size,
-            VersionSizeKey::LiveOriginal | VersionSizeKey::LiveAdjusted
+            AssetVersionSize::LiveOriginal | AssetVersionSize::LiveAdjusted
         );
         match (self.naming_role, motion) {
             (NamingRole::Rendition, _) => "",
@@ -263,7 +262,7 @@ pub(in crate::download) fn derive_primary(
         url: version.url.clone(),
         checksum: version.checksum.clone(),
         size: version.size,
-        version_size: VersionSizeKey::from(effective_size),
+        version_size: effective_size,
         naming_role: NamingRole::Rendition,
     })
 }
@@ -295,7 +294,7 @@ fn derive_suffixed_extra(
         url: version.url.clone(),
         checksum: version.checksum.clone(),
         size: version.size,
-        version_size: VersionSizeKey::from(key),
+        version_size: key,
         naming_role: NamingRole::Rendition,
     }
 }
@@ -389,7 +388,7 @@ pub(in crate::download) fn derive_mov_companion(
         url: live_version.url.clone(),
         checksum: live_version.checksum.clone(),
         size: live_version.size,
-        version_size: VersionSizeKey::from(effective_live_size),
+        version_size: effective_live_size,
         naming_role: NamingRole::Rendition,
     })
 }
@@ -460,22 +459,22 @@ fn apply_primary_naming(
     }
     let adjusted_still = paths
         .iter()
-        .any(|p| p.version_size == VersionSizeKey::Adjusted);
+        .any(|p| p.version_size == AssetVersionSize::Adjusted);
     let adjusted_motion = paths
         .iter()
-        .any(|p| p.version_size == VersionSizeKey::LiveAdjusted);
+        .any(|p| p.version_size == AssetVersionSize::LiveAdjusted);
     let video_only = config.live_photo_mode == LivePhotoMode::VideoOnly;
     for p in &mut paths {
         let key = p.version_size;
         let role = match key {
-            VersionSizeKey::Adjusted => NamingRole::Current,
-            VersionSizeKey::Original if adjusted_still => NamingRole::OriginalArchive,
-            VersionSizeKey::Original => NamingRole::Current,
-            VersionSizeKey::LiveOriginal if adjusted_still || (video_only && adjusted_motion) => {
+            AssetVersionSize::Adjusted => NamingRole::Current,
+            AssetVersionSize::Original if adjusted_still => NamingRole::OriginalArchive,
+            AssetVersionSize::Original => NamingRole::Current,
+            AssetVersionSize::LiveOriginal if adjusted_still || (video_only && adjusted_motion) => {
                 NamingRole::OriginalArchive
             }
-            VersionSizeKey::LiveOriginal => NamingRole::Current,
-            VersionSizeKey::LiveAdjusted if adjusted_still || video_only => NamingRole::Current,
+            AssetVersionSize::LiveOriginal => NamingRole::Current,
+            AssetVersionSize::LiveAdjusted if adjusted_still || video_only => NamingRole::Current,
             _ => NamingRole::Rendition,
         };
         if role == NamingRole::Rendition {
@@ -483,23 +482,19 @@ fn apply_primary_naming(
         }
         // Derive from the provider stem, never from a filename with an inferred
         // role. This preserves literal provider names ending in _edited/_original.
-        let base = if key == VersionSizeKey::LiveOriginal || key == VersionSizeKey::LiveAdjusted {
+        let base = if key == AssetVersionSize::LiveOriginal || key == AssetVersionSize::LiveAdjusted
+        {
             let base = usable_asset_base_filename(asset, ctx);
             let base = live_photo_motion_filename_for_primary(&base, config);
-            let version = ctx.versions.get(if key == VersionSizeKey::LiveAdjusted {
-                AssetVersionSize::LiveAdjusted
-            } else {
-                AssetVersionSize::LiveOriginal
-            });
+            let version = ctx.versions.get(key);
             let Some(version) = version else {
                 continue;
             };
             mapped_version_filename(asset.state_id(), &base, &version.asset_type)
         } else {
-            let version = ctx.versions.get(match key {
-                VersionSizeKey::Adjusted => AssetVersionSize::Adjusted,
-                _ => AssetVersionSize::Original,
-            });
+            // Only Original and Adjusted reach here; every other key is a
+            // rendition and was skipped above.
+            let version = ctx.versions.get(key);
             let Some(version) = version else {
                 continue;
             };
