@@ -486,19 +486,29 @@ fn prepare_embed_blocking(
         Err(error) => {
             crate::support::metadata_error(path, "metadata_prepare", &error, Some(false));
             let disposition = super::file::classify_conditional_publish_error(&error);
+            let (outcome, message) = if disposition.target_changed {
+                (
+                    Outcome::Changed,
+                    "Did not write metadata into the file because it changed or kei could not check it; kei leaves it as it is and counts it as locally modified",
+                )
+            } else if super::metadata::is_lasting_refusal(&error) {
+                (
+                    Outcome::Refused,
+                    "Could not write metadata into the file, so it is left unchanged; kei tries again only after the photo's iCloud details, the metadata settings or the kei version change",
+                )
+            } else {
+                (
+                    Outcome::Failed,
+                    "Could not write metadata into the file, so it is left unchanged; kei tries again on the next sync",
+                )
+            };
             tracing::warn!(
                 path = %path.display(),
                 error = %format!("{error:#}"),
                 retained_paths = ?disposition.retained_paths,
-                "Could not write metadata into the file; it is left unchanged"
+                "{message}"
             );
-            return if disposition.target_changed {
-                Outcome::Changed
-            } else if super::metadata::is_lasting_refusal(&error) {
-                Outcome::Refused
-            } else {
-                Outcome::Failed
-            };
+            return outcome;
         }
     };
     let temp_identity = prepared.temp_identity();
@@ -525,17 +535,24 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
         Ok(Err(error)) => {
             crate::support::metadata_error(path, "metadata_publish", &error, None);
             let disposition = super::file::classify_conditional_publish_error(&error);
+            let (outcome, message) = if disposition.target_changed {
+                (
+                    Outcome::Changed,
+                    "Could not save the metadata changes into the file because it changed or kei could not check it; kei counts it as locally modified",
+                )
+            } else {
+                (
+                    Outcome::Failed,
+                    "Could not save the metadata changes into the file; kei tries again on the next sync",
+                )
+            };
             tracing::warn!(
                 path = %path.display(),
                 error = %format!("{error:#}"),
                 retained_paths = ?disposition.retained_paths,
-                "Could not save the metadata changes into the file"
+                "{message}"
             );
-            if disposition.target_changed {
-                Outcome::Changed
-            } else {
-                Outcome::Failed
-            }
+            outcome
         }
         Err(error) => {
             tracing::warn!(error = %error, "Metadata publication task panicked");
@@ -600,7 +617,7 @@ pub(crate) async fn write_sidecar(
         Ok(false) => Outcome::Unchanged,
         Err(error) => {
             crate::support::metadata_error(path, "sidecar_write", &error, None);
-            tracing::warn!(path = %path.display(), error = %format!("{error:#}"), "Could not write the XMP sidecar; will retry");
+            tracing::warn!(path = %path.display(), error = %format!("{error:#}"), "Could not write the XMP sidecar; kei tries again on the next sync");
             Outcome::Failed
         }
     }

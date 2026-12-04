@@ -323,7 +323,7 @@ async fn remove_companions(path: &Path) -> anyhow::Result<()> {
         let file = PathBuf::from(name);
         match tokio::fs::symlink_metadata(&file).await {
             Ok(meta) if meta.is_file() => tokio::fs::remove_file(&file).await?,
-            Ok(_) => anyhow::bail!("{} is not a regular file, so kei kept it", file.display()),
+            Ok(_) => anyhow::bail!("{} is not a file, so kei kept it", file.display()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -371,7 +371,7 @@ pub(crate) async fn remove_sqlite_files(path: &Path) -> anyhow::Result<u64> {
                 tokio::fs::remove_file(&file).await?;
                 freed += meta.len();
             }
-            Ok(_) => anyhow::bail!("{} is not a regular file, so kei kept it", file.display()),
+            Ok(_) => anyhow::bail!("{} is not a file, so kei kept it", file.display()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }

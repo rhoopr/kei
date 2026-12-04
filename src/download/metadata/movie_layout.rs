@@ -37,7 +37,10 @@ impl MovieBox {
 }
 
 fn read_box(file: &mut File, offset: u64, end: u64) -> Result<MovieBox> {
-    ensure!(end - offset >= 8, "Incomplete movie box header");
+    ensure!(
+        end - offset >= 8,
+        "This video's MP4/MOV structure is damaged (a box header is cut short)"
+    );
     file.seek(SeekFrom::Start(offset))?;
     let mut header = [0; 8];
     file.read_exact(&mut header)?;
@@ -46,7 +49,10 @@ fn read_box(file: &mut File, offset: u64, end: u64) -> Result<MovieBox> {
     let (size, header_size) = match u32::from_be_bytes([s0, s1, s2, s3]) {
         0 => (end - offset, 8),
         1 => {
-            ensure!(end - offset >= 16, "Incomplete extended movie box header");
+            ensure!(
+                end - offset >= 16,
+                "This video's MP4/MOV structure is damaged (a large-box header is cut short)"
+            );
             let mut extended = [0; 8];
             file.read_exact(&mut extended)?;
             (u64::from_be_bytes(extended), 16)
@@ -55,7 +61,7 @@ fn read_box(file: &mut File, offset: u64, end: u64) -> Result<MovieBox> {
     };
     ensure!(
         size >= header_size && size <= end - offset,
-        "Invalid movie box bounds"
+        "This video's MP4/MOV structure is damaged (a box runs past the end of its container)"
     );
     Ok(MovieBox {
         kind,
@@ -120,7 +126,10 @@ pub(super) fn is_movie_file(path: &Path) -> Result<bool> {
 fn meta_prefix_len(file: &mut File, movie_box: MovieBox, parent: Option<&[u8; 4]>) -> Result<u64> {
     let available = movie_box.end - movie_box.body;
     if available < 4 {
-        ensure!(parent == Some(b"moov"), "Incomplete movie metadata prefix");
+        ensure!(
+            parent == Some(b"moov"),
+            "This video's MP4/MOV structure is damaged (a metadata box is too short)"
+        );
         return Ok(0);
     }
     let mut head = [0; 12];
@@ -163,7 +172,7 @@ fn validate_movie_boxes(
 ) -> Result<()> {
     ensure!(
         depth <= MAX_DEPTH,
-        "Movie metadata nesting exceeds preservation check limit"
+        "This video's metadata is nested too deeply for kei to check safely"
     );
     while offset < end {
         if udta_terminator(file, offset, end, parent)? {
@@ -171,7 +180,7 @@ fn validate_movie_boxes(
         }
         ensure!(
             *budget > 0,
-            "Movie box count exceeds preservation check limit"
+            "This video has too many parts for kei to check safely (too many MP4/MOV boxes)"
         );
         *budget -= 1;
         let movie_box = read_box(file, offset, end)?;
@@ -215,7 +224,10 @@ fn udta_terminator(
     file.seek(SeekFrom::Start(offset))?;
     let mut terminator = [0; 4];
     file.read_exact(&mut terminator)?;
-    ensure!(terminator == [0; 4], "Invalid movie user-data terminator");
+    ensure!(
+        terminator == [0; 4],
+        "This video's MP4/MOV structure is damaged (unexpected bytes end a user-data box)"
+    );
     Ok(true)
 }
 
@@ -233,7 +245,7 @@ fn children(
         }
         ensure!(
             *budget > 0,
-            "Movie box count exceeds preservation check limit"
+            "This video has too many parts for kei to check safely (too many MP4/MOV boxes)"
         );
         *budget -= 1;
         let movie_box = read_box(file, offset, end)?;
@@ -268,14 +280,22 @@ pub(super) fn validate_movie_rewrite_preserves_media(
     rewritten: &Path,
 ) -> Result<Option<ExistingFileFingerprint>> {
     // CONTRACT: MOVIE_EMBED_REWRITE_PRESERVES_MEDIA
-    let mut before = File::open(original)
-        .with_context(|| format!("Could not open {} for comparison", original.display()))?;
+    let mut before = File::open(original).with_context(|| {
+        format!(
+            "Could not open {} to compare it with its updated copy",
+            original.display()
+        )
+    })?;
     let before_len = before.metadata()?.len();
     if !is_movie(&mut before, before_len)? {
         return Ok(None);
     }
-    let mut after = File::open(rewritten)
-        .with_context(|| format!("Could not open {} for comparison", rewritten.display()))?;
+    let mut after = File::open(rewritten).with_context(|| {
+        format!(
+            "Could not open the updated copy of {} to compare it",
+            original.display()
+        )
+    })?;
     let after_len = after.metadata()?.len();
     let mut before_budget = BOX_BUDGET;
     let mut after_budget = BOX_BUDGET;
@@ -286,18 +306,20 @@ pub(super) fn validate_movie_rewrite_preserves_media(
     let new = split_top_level(&mut after, &new_top)?;
     ensure!(
         old.protected.len() == new.protected.len(),
-        "Refusing embedded metadata rewrite: the XMP toolkit added or removed a top-level movie box"
+        "Writing metadata into this video would add or remove other parts of the file (a top-level box)"
     );
     for (old_box, new_box) in old.protected.iter().zip(&new.protected) {
         ensure!(
             old_box.kind == new_box.kind
                 && old_box.start == new_box.start
                 && old_box.len() == new_box.len(),
-            "Refusing embedded metadata rewrite: the XMP toolkit moved or resized a top-level movie box"
+            "Writing metadata into this video would move or resize other parts of the file (a top-level box)"
         );
     }
     let (Some(old_moov), Some(new_moov)) = (old.moov, new.moov) else {
-        bail!("Refusing embedded metadata rewrite: the movie must keep exactly one `moov` box");
+        bail!(
+            "Writing metadata into this video needs exactly one movie header (`moov` box) before and after the update"
+        );
     };
     let mut buffers = CompareBuffers::new();
     let old_moov = children(
@@ -322,7 +344,7 @@ pub(super) fn validate_movie_rewrite_preserves_media(
         &old_moov.protected,
         &mut after,
         &new_moov.protected,
-        "Refusing embedded metadata rewrite: the XMP toolkit changed movie tracks or metadata",
+        "Writing metadata into this video would change its tracks or other metadata (in the `moov` box)",
     )?;
     require_same_boxes(
         &mut buffers,
@@ -330,7 +352,7 @@ pub(super) fn validate_movie_rewrite_preserves_media(
         &old_moov.user_data,
         &mut after,
         &new_moov.user_data,
-        "Refusing embedded metadata rewrite: the XMP toolkit changed movie user data",
+        "Writing metadata into this video would change other user data in it (in the `udta` box)",
     )?;
     // Last, because it reads the whole file: the protected top-level boxes
     // (ftyp, mdat, ...) sit at the same offsets in both files.
@@ -339,7 +361,7 @@ pub(super) fn validate_movie_rewrite_preserves_media(
             &mut after,
             &mut before,
             &new.protected,
-            "Refusing embedded metadata rewrite: the XMP toolkit changed a top-level movie box",
+            "Writing metadata into this video would change other parts of the file (a top-level box)",
         )
         .map(Some)
 }
@@ -357,7 +379,7 @@ fn split_top_level(file: &mut File, boxes: &[MovieBox]) -> Result<TopLevel> {
         if &movie_box.kind == b"moov" {
             ensure!(
                 moov.replace(*movie_box).is_none(),
-                "Refusing embedded metadata rewrite: the movie must keep exactly one `moov` box"
+                "Writing metadata into this video needs exactly one movie header (`moov` box) before and after the update"
             );
         } else if !is_padding(&movie_box.kind) && !is_xmp_uuid(file, *movie_box)? {
             protected.push(*movie_box);
@@ -575,7 +597,7 @@ mod tests {
     fn refused(before: &[u8], after: &[u8]) -> String {
         let error = check(before, after).unwrap_err().to_string();
         assert!(
-            error.starts_with("Refusing embedded metadata rewrite"),
+            error.starts_with("Writing metadata into this video"),
             "{error}"
         );
         error
@@ -634,7 +656,7 @@ mod tests {
             moov(&mvhd(0, 0, 0, 600), &[]),
             mdat(),
         ]);
-        assert!(refused(&before, &after).contains("moved or resized"));
+        assert!(refused(&before, &after).contains("move or resize"));
     }
 
     #[test]
@@ -642,13 +664,13 @@ mod tests {
         let header = mvhd(0, 0, 0, 600);
         let before = movie(&[ftyp(), mdat(), moov(&header, &[])]);
         let changed_media = movie(&[ftyp(), atom(b"mdat", b"media PAYLOAD"), moov(&header, &[])]);
-        assert!(refused(&before, &changed_media).contains("top-level movie box"));
+        assert!(refused(&before, &changed_media).contains("would change other parts of the file"));
 
         let mut track = header.clone();
         track.extend(atom(b"trak", &atom(b"tkhd", &[1; 84])));
         track.extend(atom(b"udta", &[]));
         let changed_track = movie(&[ftyp(), mdat(), atom(b"moov", &track)]);
-        assert!(refused(&before, &changed_track).contains("tracks or metadata"));
+        assert!(refused(&before, &changed_track).contains("tracks or other metadata"));
     }
 
     #[test]
@@ -662,7 +684,7 @@ mod tests {
                 mvhd(version, 1, 2, 601),
             ] {
                 let after = movie(&[ftyp(), mdat(), moov(&after, &[])]);
-                assert!(refused(&before, &after).contains("tracks or metadata"));
+                assert!(refused(&before, &after).contains("tracks or other metadata"));
             }
         }
     }
@@ -678,7 +700,7 @@ mod tests {
                 moov(&mvhd(0, 0, 0, 600), &[]),
                 atom(b"mdat", b"media PAYLOAD"),
             ]);
-            assert!(refused(&before, &after).contains("top-level movie box"));
+            assert!(refused(&before, &after).contains("would change other parts of the file"));
         }
     }
 
@@ -722,9 +744,9 @@ mod tests {
         let moov_box = moov(&mvhd(0, 0, 0, 600), &[]);
         let before = movie(&[ftyp(), mdat(), moov_box.clone()]);
         let added = movie(&[ftyp(), mdat(), moov_box.clone(), atom(b"junk", b"x")]);
-        assert!(refused(&before, &added).contains("added or removed"));
+        assert!(refused(&before, &added).contains("add or remove"));
         let second = movie(&[ftyp(), mdat(), moov_box.clone(), moov_box]);
-        assert!(refused(&before, &second).contains("exactly one `moov`"));
+        assert!(refused(&before, &second).contains("exactly one movie header (`moov` box)"));
         let truncated = movie(&[ftyp(), mdat(), b"\0\0\0\x40moov".to_vec()]);
         assert!(check(&before, &truncated).is_err());
     }

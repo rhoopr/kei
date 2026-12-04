@@ -92,7 +92,9 @@ fn remove_checked(
             return Ok(RecordedTemp::Missing);
         }
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            return Ok(RecordedTemp::Kept("it is not a regular file"));
+            return Ok(RecordedTemp::Kept(
+                "it is not a file (it may be a folder or a link)",
+            ));
         }
         Err(error) => return Err(error.into()),
     };
@@ -212,7 +214,7 @@ mod tests {
         assert_eq!(
             remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(identity(&target)))
                 .unwrap(),
-            RecordedTemp::Kept("it is not a regular file")
+            RecordedTemp::Kept("it is not a file (it may be a folder or a link)")
         );
         assert!(std::fs::symlink_metadata(&temp).is_ok());
         assert_eq!(std::fs::read(&target).unwrap(), b"prepared");

@@ -119,20 +119,20 @@ pub(in crate::download) fn prepare_metadata_with_expected_fingerprint(
 fn sniff_regular_heif(path: &Path) -> Result<bool> {
     use std::io::Read;
     let metadata = std::fs::symlink_metadata(path)
-        .with_context(|| format!("Could not inspect replacement file {}", path.display()))?;
+        .with_context(|| format!("Could not check {}", path.display()))?;
     anyhow::ensure!(
         metadata.file_type().is_file(),
-        "Replacement path is not a regular file: {}",
+        "{} is not a file (it may be a folder or a link)",
         path.display()
     );
     let mut head = [0u8; 12];
     let mut file = std::fs::File::open(path)
-        .with_context(|| format!("Could not open {} for metadata update", path.display()))?;
+        .with_context(|| format!("Could not open {} to update its metadata", path.display()))?;
     let mut count = 0;
     while count < head.len() {
         let read = file
             .read(head.get_mut(count..).unwrap_or_default())
-            .with_context(|| format!("Could not read {} for metadata update", path.display()))?;
+            .with_context(|| format!("Could not read {} to update its metadata", path.display()))?;
         if read == 0 {
             break;
         }

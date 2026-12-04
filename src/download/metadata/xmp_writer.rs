@@ -71,12 +71,17 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let (mut file, tmp_path) = create_embed_temp(path, temp.into())?;
     let cleanup_permissions = file
         .metadata()
-        .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?
+        .with_context(|| {
+            format!(
+                "Could not check the permissions of the updated copy of {}",
+                path.display()
+            )
+        })?
         .permissions();
     let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
     // One read of the source both copies and fingerprints it, so the copy is
     // exactly the bytes that are checked against the approved fingerprint.
-    let expected = copy_fingerprinted(path, &mut file, &tmp_path)?;
+    let expected = copy_fingerprinted(path, &mut file)?;
     drop(file);
     if expected_fingerprint != expected {
         return Err(
@@ -94,7 +99,8 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     if write.orientation.is_some() {
         anyhow::ensure!(
             super::probe::original_orientation_missing(&tmp_path)?,
-            "Orientation omission is no longer proven"
+            "kei can no longer confirm that {} has no orientation; it may have changed since kei checked it",
+            path.display()
         );
     }
     let clearing = write.clear_embedded != Default::default();
@@ -135,12 +141,17 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
                 OpenFileOptions::default().for_update().use_smart_handler()
             },
         )
-        .with_context(|| format!("Could not open {} for XMP update", tmp_path.display()))?;
+        .with_context(|| {
+            format!(
+                "Could not open a copy of {} to update its metadata",
+                path.display()
+            )
+        })?;
 
         let mut meta = match (png_has_xmp, file.xmp()) {
             (true, None) => {
                 return Err(lasting_unless_io(anyhow::anyhow!(
-                    "PNG XMP packet is not readable"
+                    "This PNG's XMP metadata is unreadable"
                 )));
             }
             (_, Some(meta)) => meta,
@@ -167,14 +178,22 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
 
         if !file.can_put_xmp(&meta) {
             anyhow::bail!(
-                "The XMP format handler cannot write metadata to {}",
-                tmp_path.display()
+                "Cannot write XMP metadata into {}: its format or layout does not allow it. This keeps failing until the file or `[metadata].embed` changes",
+                path.display()
             );
         }
-        file.put_xmp(&meta)
-            .with_context(|| format!("Could not write XMP metadata into {}", tmp_path.display()))?;
-        file.try_close()
-            .with_context(|| format!("Could not close {} after XMP update", tmp_path.display()))?;
+        file.put_xmp(&meta).with_context(|| {
+            format!(
+                "Could not write XMP metadata into a copy of {}",
+                path.display()
+            )
+        })?;
+        file.try_close().with_context(|| {
+            format!(
+                "Could not finish writing the updated copy of {}",
+                path.display()
+            )
+        })?;
         Ok((before, after, expected_xmp))
     })();
 
@@ -285,24 +304,23 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         .read(true)
         .write(true)
         .open(&tmp_path)
-        .with_context(|| {
-            format!(
-                "Could not reopen {} after metadata update",
-                tmp_path.display()
-            )
-        })?;
+        .with_context(|| format!("Could not reopen the updated copy of {}", path.display()))?;
     keep_source_mtime(&temp, path);
-    temp.sync_all()
-        .with_context(|| format!("Could not fsync {}", tmp_path.display()))?;
+    temp.sync_all().with_context(|| {
+        format!(
+            "Could not save the updated copy of {} to disk",
+            path.display()
+        )
+    })?;
     let temp_identity = handle_identity(&temp);
     let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
-        .with_context(|| format!("Could not fingerprint {}", tmp_path.display()))?;
+        .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
     drop(temp);
     // Nothing writes the temp file's bytes after the movie check hashed them.
     anyhow::ensure!(
         checked_output.is_none_or(|checked| checked == output),
-        "Prepared movie {} changed after its layout was checked",
-        tmp_path.display()
+        "The updated copy of {} changed while kei was checking it",
+        path.display()
     );
     Ok(PreparedMetadataFile {
         required_mtime: None,
@@ -1388,7 +1406,7 @@ mod tests {
             assert!(
                 error
                     .to_string()
-                    .contains("Refusing embedded metadata rewrite"),
+                    .contains("Writing metadata into this video"),
                 "{label}: {error:#}"
             );
             assert!(
