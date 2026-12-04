@@ -82,12 +82,14 @@ kei writes names as iCloud sends them, after removing characters that are not al
 
 ### Hard links and read-only files
 
-kei does not check read-only flags or link counts on saved copies. Replacing a copy swaps the folder entry, so on Unix a read-only copy is replaced like any other when its bytes still match what kei recorded. A copy that is hard-linked elsewhere gets a new file at its path when it is replaced; the other links keep the old bytes.
+kei never replaces or rewrites a read-only copy: one without the owner write bit on Unix, or with the read-only attribute on Windows. This holds for a new iCloud version and for metadata written into the file. kei checks before it downloads and again just before it would put the new version in place. A read-only copy is kept as it is, and `kei status` counts it under "Read-only; needs you". Once you make it writable, the next sync updates it. Sidecars beside a read-only copy are still written.
+
+kei does not check link counts. A copy that is hard-linked elsewhere gets a new file at its path when it is replaced; the other links keep the old bytes.
 
 | Tier | What holds |
 |------|------------|
 | Supported | As described. |
-| Unverified | Network filesystems and FUSE layers may refuse a swap over a read-only file; the copy is then reported as failed and retried. exFAT and FAT have no hard links. |
+| Unverified | Filesystems that do not keep Unix permission bits or the Windows read-only attribute, such as some network shares and FUSE layers, may show every copy as writable. exFAT and FAT have no hard links. |
 | Unsupported | Not applicable. |
 
 ### Linked folders

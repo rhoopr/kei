@@ -50,8 +50,6 @@ pub(crate) const DESIRED_KEYS: &[&str] = &[
     "isHidden",
     "importedByDisplayNameEnc",
     "importedByBundleIdentifierEnc",
-    "assetSubtype",
-    "assetSubtypeV2",
     "burstFlags",
     "burstId",
     "captionEnc",
