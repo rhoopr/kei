@@ -28,7 +28,10 @@ pub(super) fn is_png(path: &Path) -> Result<bool> {
 pub(super) fn validate_source(path: &Path) -> Result<bool> {
     let chunks = parse(path, false)?;
     let xmp_count = chunks.iter().filter(|chunk| chunk.xmp).count();
-    anyhow::ensure!(xmp_count <= 1, "PNG has multiple XMP chunks");
+    anyhow::ensure!(
+        xmp_count <= 1,
+        "This PNG has more than one block of XMP metadata (XMP chunk), so kei cannot tell which to update"
+    );
     Ok(xmp_count == 1)
 }
 
@@ -124,7 +127,7 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         let header_end = offset
             .checked_add(8)
             .filter(|end| *end <= file_length)
-            .context("Truncated PNG chunk header")?;
+            .context("This PNG file is cut short (incomplete chunk header)")?;
         file.seek(SeekFrom::Start(offset))?;
         let mut header = [0; 8];
         file.read_exact(&mut header)?;
@@ -134,8 +137,10 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         let crc_start = data_start
             .checked_add(u64::from(length))
             .filter(|crc_start| *crc_start <= file_length.saturating_sub(4))
-            .context("Truncated PNG chunk data")?;
-        let chunk_end = crc_start.checked_add(4).context("PNG chunk overflow")?;
+            .context("This PNG file is cut short (incomplete chunk data)")?;
+        let chunk_end = crc_start
+            .checked_add(4)
+            .context("This PNG file is damaged (a chunk size is out of range)")?;
         let mut keyword = [0; XMP_KEYWORD.len()];
         let xmp = if &kind == b"iTXt" && length as usize >= keyword.len() {
             file.seek(SeekFrom::Start(data_start))?;
@@ -146,12 +151,15 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         };
         if xmp {
             xmp_chunks += 1;
-            anyhow::ensure!(xmp_chunks <= 1, "PNG has multiple XMP chunks");
+            anyhow::ensure!(
+                xmp_chunks <= 1,
+                "This PNG has more than one block of XMP metadata (XMP chunk), so kei cannot tell which to update"
+            );
         } else {
             media_chunks += 1;
             anyhow::ensure!(
                 media_chunks <= MAX_MEDIA_CHUNKS,
-                "PNG has too many non-XMP chunks"
+                "This PNG has too many parts for kei to check safely (too many chunks)"
             );
         }
         if xmp && validate_xmp_crc {
@@ -179,10 +187,13 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         });
         offset = chunk_end;
         if &kind == b"IEND" {
-            anyhow::ensure!(length == 0, "PNG IEND chunk is not empty");
+            anyhow::ensure!(
+                length == 0,
+                "This PNG file is damaged: its end marker (IEND chunk) holds data"
+            );
             anyhow::ensure!(
                 chunk_end == file_length,
-                "PNG has trailing bytes after IEND"
+                "This PNG has extra data after its end marker (IEND chunk)"
             );
             return Ok(chunks);
         }

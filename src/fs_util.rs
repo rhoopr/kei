@@ -727,7 +727,10 @@ fn confined_identity_changed_error(path: &Path) -> std::io::Error {
 fn non_regular_error(path: &Path) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidData,
-        format!("{} is not a regular file", path.display()),
+        format!(
+            "{} is not a file (it may be a folder or a link)",
+            path.display()
+        ),
     )
 }
 

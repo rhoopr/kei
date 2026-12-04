@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kei sync --dry-run` now shows how much the sync would download, such as `61.8 GB`, and how many of the files are originals, edits, RAW/JPEG pairs and Live Photo videos. Run it before the first sync after an upgrade: if your old config never saved edits, that sync downloads one more file per edited photo ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 - Sync and state database messages now use plain language and say what to do next. For example, `Waiting for a two-factor code; follow the steps shown above` replaces `Waiting for 2FA code submission`.
 - Download and file replacement messages now use plain language. For example, `The partial download is more than an hour old; downloading it again from the start` replaces `Stale .part file (>1h old), restarting download`.
-- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync or download log text in scripts or alerts, check those patterns.
+- Metadata messages now use plain language and say what kei does with the photo. For example, `Could not write metadata into the file, so it is left unchanged; kei tries again on the next sync` replaces `Failed to prepare metadata`. Warnings about a photo's GPS data now name the photo.
+- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text in scripts or alerts, check those patterns.
 
 ### Fixed
 

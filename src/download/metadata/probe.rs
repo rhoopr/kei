@@ -78,19 +78,19 @@ impl ExifProbe {
         match &self.native_heif_capture_time {
             HeifNativeCaptureTime::NotApplicable => Ok(None),
             #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Missing => Err("HEIF file has no native Exif item"),
+            HeifNativeCaptureTime::Missing => Err("the file has no EXIF metadata"),
             #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Unreadable => Err("HEIF native Exif item is unreadable"),
+            HeifNativeCaptureTime::Unreadable => Err("its EXIF metadata is unreadable"),
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Present {
                 datetime_original: None,
                 ..
-            } => Err("HEIF native Exif item has no DateTimeOriginal"),
+            } => Err("its EXIF metadata has no capture time"),
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Present {
                 offset_time_original: None,
                 ..
-            } => Err("HEIF native Exif item has no OffsetTimeOriginal"),
+            } => Err("its EXIF metadata has no time zone for the capture time"),
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Present {
                 datetime_original: Some(datetime),
@@ -262,7 +262,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
             Ok(text) => match text.parse::<XmpMeta>() {
                 Ok(meta) => probe_from_meta(&meta),
                 Err(error) => {
-                    tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to parse HEIF XMP packet");
+                    tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "This HEIC file's XMP metadata is damaged; kei cannot read it or write metadata into this file");
                     ExifProbe::default()
                 }
             },
@@ -284,7 +284,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
         Ok(None) => probe.native_heif_capture_time = HeifNativeCaptureTime::Missing,
         Err(error @ heif::HeifError::MetadataLimit { .. }) => return Err(error.into()),
         Err(error) => {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to inspect native HEIF Exif capture time");
+            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
             mark_heif_exif_unreadable(&mut probe);
             return Ok(probe);
         }
@@ -296,14 +296,14 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
                 merge_probe(&mut probe, exif_probe);
             }
             Err(error) => {
-                tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to parse HEIF Exif item");
+                tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
                 mark_heif_exif_unreadable(&mut probe);
             }
         },
         Ok(None) => {}
         Err(error @ heif::HeifError::MetadataLimit { .. }) => return Err(error.into()),
         Err(error) => {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to resolve HEIF Exif item");
+            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
             mark_heif_exif_unreadable(&mut probe);
         }
     }
@@ -640,7 +640,7 @@ mod native_heif_memory_tests {
             )
         });
         let error = result.err().expect("native HEIF remains unsupported");
-        assert!(error.to_string().contains("does not support embedded HEIF"));
+        assert!(error.to_string().contains("it is a HEIC file"));
         assert!(heap.largest_allocation < 64 * 1024, "{heap:?}");
         assert!(heap.peak_growth < 64 * 1024, "{heap:?}");
         let stale = crate::download::file::ExistingFileFingerprint {
