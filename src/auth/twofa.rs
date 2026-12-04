@@ -130,6 +130,8 @@ fn security_code_valid(body: &str) -> bool {
 ///
 /// - 421 → `ServiceError` (Misdirected Request — HTTP/2 routing issue, not auth)
 /// - 450 → `ServiceError` (Authentication required)
+/// - 429 → `ServiceError` (Apple rate limiting; busy, like 5xx, so callers
+///   stop instead of signing in with the password)
 /// - 5xx → `ServiceError` (server error with context)
 /// - anything else → calls `fallback` to produce the default error
 fn classify_auth_http_error(
@@ -149,6 +151,13 @@ fn classify_auth_http_error(
         450 => AuthError::ServiceError {
             code: format!("http_{status}"),
             message: "Apple asked kei to sign in to this account again.".into(),
+        },
+        429 => AuthError::ServiceError {
+            code: format!("http_{status}"),
+            message: format!(
+                "Apple asked kei to slow down while {context}. {}",
+                crate::redact::response_body(text)
+            ),
         },
         s if s >= 500 => AuthError::ServiceError {
             code: format!("http_{s}"),
@@ -868,6 +877,18 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("HTTP 503"), "{msg}");
         assert!(msg.contains("server had a problem"), "{msg}");
+    }
+
+    #[test]
+    fn test_classify_429_is_a_busy_apple() {
+        let err = classify_auth_http_error(429, "Too Many Requests", "validation", || {
+            panic!("fallback should not be called for 429")
+        });
+        assert!(err.is_transient_apple_failure(), "{err:?}");
+        assert!(!err.may_come_from_stale_session(), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("HTTP 429"), "{msg}");
+        assert!(msg.contains("slow down"), "{msg}");
     }
 
     #[test]
