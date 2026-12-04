@@ -400,18 +400,11 @@ async fn authenticate_inner(
         .unwrap_or_else(|| format!("auth-{}", Uuid::new_v4()));
     session.set_client_id(&client_id);
 
-    let mut data: Option<AccountLoginResponse> = None;
-    let mut validated_existing_session = false;
-    let has_session_token = session.session_data.contains_key("session_token");
-
     // Fast path: if we validated recently, skip the Apple /validate call entirely.
     // The cookies and session token are still in the session file; if they've
     // actually gone stale, the first CloudKit call will 421 and trigger re-auth.
-    if has_session_token
-        && code.is_none()
-        && let Some(cached) = session
-            .load_validation_cache(responses::VALIDATION_CACHE_GRACE_SECS)
-            .await
+    if code.is_none()
+        && let Some(cached) = cached_validation(&session).await
     {
         tracing::debug!("Session validated recently, skipping /validate call");
         return Ok(AuthResult {
@@ -421,145 +414,15 @@ async fn authenticate_inner(
         });
     }
 
-    // The 421-recovery flow below is bounded. Each branch takes at most one
-    // action and then advances:
-    //   1. /validate 421  → reset HTTP pool, fall through to /accountLogin
-    //   2. /accountLogin 421 after pool_reset → fall through to SRP (no
-    //      second reset because pool_reset is sticky)
-    //   3. /accountLogin 421 without prior pool_reset → reset pool, fall
-    //      through to SRP
-    //   4. SRP → one final /accountLogin; if that 421s we reset the pool
-    //      and retry /accountLogin exactly once more
-    // Max pool resets across the function: 2. Max /accountLogin calls: 3.
-    // No branch loops back to an earlier stage, so the function cannot
-    // diverge.
-    let mut pool_reset = false;
-    if has_session_token {
-        tracing::debug!("Checking session token validity");
-        match twofa::validate_token(&mut session, endpoints).await {
-            Ok(d) => {
-                tracing::debug!("Existing session token is valid");
-                validated_existing_session = true;
-                data = Some(d);
-            }
-            Err(e) => match classify_auth_flow_error(&e) {
-                AuthFlowErrorClass::TransientAppleFailure => {
-                    return Err(e.context(APPLE_SIGN_IN_BUSY));
-                }
-                AuthFlowErrorClass::MisdirectedRequest => {
-                    tracing::debug!(
-                        error = %e,
-                        "validate returned 421 Misdirected Request; resetting HTTP pool \
-                         before accountLogin/SRP"
-                    );
-                    session.reset_http_clients()?;
-                    pool_reset = true;
-                }
-                _ => {
-                    tracing::debug!(
-                        error = %e,
-                        "Invalid authentication token, will log in from scratch"
-                    );
-                }
-            },
-        }
-    }
-
-    // Try /accountLogin as a fallback before SRP. The /validate endpoint
-    // above is strict and often rejects sessions that /accountLogin accepts
-    // (e.g. post-2FA trusted sessions loaded from disk). /accountLogin
-    // sends dsWebAuthToken + trustToken and is more lenient -- it succeeds
-    // for most persisted sessions, avoiding unnecessary SRP handshakes.
-    // This is critical because Apple rate-limits SRP to ~10 auths per
-    // rolling window.
-    if data.is_none() && has_session_token {
-        tracing::debug!("Session token exists, trying accountLogin before SRP");
-        match twofa::authenticate_with_token(&mut session, endpoints).await {
-            Ok(d) => {
-                tracing::debug!("accountLogin succeeded, skipping SRP");
-                data = Some(d);
-            }
-            Err(e) => match classify_auth_flow_error(&e) {
-                AuthFlowErrorClass::TransientAppleFailure => {
-                    return Err(e.context(APPLE_SIGN_IN_BUSY));
-                }
-                AuthFlowErrorClass::MisdirectedRequest => {
-                    if pool_reset {
-                        tracing::warn!(
-                            error = %e,
-                            "iCloud again sent the sign-in to the wrong server (HTTP 421); \
-                             signing in with your password instead"
-                        );
-                    } else {
-                        tracing::debug!(
-                            error = %e,
-                            "accountLogin returned 421 Misdirected Request; resetting HTTP pool \
-                             before SRP"
-                        );
-                        session.reset_http_clients()?;
-                    }
-                }
-                _ => {
-                    tracing::debug!(
-                        error = %e,
-                        "accountLogin failed, falling back to SRP"
-                    );
-                }
-            },
-        }
-    }
-
-    // If validate and accountLogin both failed (including persistent 421),
-    // fall through to SRP. SRP is the canonical path for re-minting session
-    // cookies, and trust_token is preserved across the session (via
-    // `strip_session_routing_state`) so 2FA is skipped in the common case.
-    if data.is_none() {
-        let password = crate::password::invoke_password_provider(password_provider)
-            .await
-            .ok_or_else(|| {
-                AuthError::FailedLogin(
-                    "No password was available. See the password error above.".into(),
-                )
-            })?;
-
-        tracing::debug!("Authenticating");
-
-        if let Err(error) = srp::authenticate_srp(
-            &mut session,
-            endpoints,
-            apple_id,
-            password.expose_secret(),
-            &client_id,
-            domain,
-        )
-        .await
-        {
-            return Err(map_srp_error(&session, error).await?);
-        }
-        // `password` (SecretString) dropped here, zeroing memory
-
-        // Post-SRP cookies are fresh, so a 421 here is narrow (HTTP/2 pool
-        // still pinned to the wrong partition). Reset the pool once and retry
-        // so the caller doesn't see an AuthError::ServiceError that the
-        // sync_loop init-retry (which matches on ICloudError) would miss.
-        let account_data = match twofa::authenticate_with_token(&mut session, endpoints).await {
-            Ok(d) => d,
-            Err(e) if classify_auth_flow_error(&e) == AuthFlowErrorClass::MisdirectedRequest => {
-                tracing::debug!(
-                    error = %e,
-                    "accountLogin returned 421 Misdirected Request after SRP; \
-                     resetting HTTP pool and retrying once"
-                );
-                session.reset_http_clients()?;
-                twofa::authenticate_with_token(&mut session, endpoints).await?
-            }
-            Err(e) => return Err(e),
-        };
-        data = Some(account_data);
-    }
-
-    let data =
-        data.ok_or_else(|| anyhow::anyhow!("Apple authentication did not return account data."))?;
+    let (data, validated_existing_session) = sign_in(
+        &mut session,
+        endpoints,
+        apple_id,
+        password_provider,
+        &client_id,
+        domain,
+    )
+    .await?;
 
     let requires_2fa = !validated_existing_session && check_requires_2fa(&data);
     if requires_2fa {
@@ -707,109 +570,25 @@ async fn send_2fa_push_inner(
         .unwrap_or_else(|| format!("auth-{}", Uuid::new_v4()));
     session.set_client_id(&client_id);
 
-    let mut data: Option<AccountLoginResponse> = None;
-    let has_session_token = session.session_data.contains_key("session_token");
-
-    if has_session_token
-        && session
-            .load_validation_cache(responses::VALIDATION_CACHE_GRACE_SECS)
-            .await
-            .is_some()
-    {
+    if cached_validation(&session).await.is_some() {
         tracing::debug!("Session validated recently; no 2FA push is needed for cached session");
         return already_authenticated();
     }
 
-    let mut pool_reset = false;
-    if data.is_none() && has_session_token {
-        match twofa::validate_token(&mut session, endpoints).await {
-            Ok(d) => {
-                session.save_validation_cache(&d).await;
-                tracing::debug!("Existing session token is valid; no 2FA push is needed");
-                return already_authenticated();
-            }
-            Err(e) => match classify_auth_flow_error(&e) {
-                AuthFlowErrorClass::TransientAppleFailure => {
-                    return Err(e.context(APPLE_SIGN_IN_BUSY));
-                }
-                AuthFlowErrorClass::MisdirectedRequest => {
-                    tracing::debug!(
-                        error = %e,
-                        "validate returned 421 Misdirected Request; resetting HTTP pool \
-                         before accountLogin/SRP"
-                    );
-                    session.reset_http_clients()?;
-                    pool_reset = true;
-                }
-                _ => {}
-            },
-        }
+    let (data, validated) = sign_in(
+        &mut session,
+        endpoints,
+        apple_id,
+        password_provider,
+        &client_id,
+        domain,
+    )
+    .await?;
+    if validated {
+        session.save_validation_cache(&data).await;
+        tracing::debug!("Existing session token is valid; no 2FA push is needed");
+        return already_authenticated();
     }
-
-    // Try accountLogin before SRP (same rationale as authenticate_inner:
-    // validate_token is strict, accountLogin is lenient).
-    if data.is_none() && has_session_token {
-        match twofa::authenticate_with_token(&mut session, endpoints).await {
-            Ok(d) => {
-                data = Some(d);
-            }
-            Err(e) => match classify_auth_flow_error(&e) {
-                AuthFlowErrorClass::MisdirectedRequest if !pool_reset => {
-                    tracing::debug!(
-                        error = %e,
-                        "accountLogin returned 421 Misdirected Request; resetting HTTP pool \
-                         before SRP"
-                    );
-                    session.reset_http_clients()?;
-                }
-                _ => {
-                    tracing::debug!(
-                        error = %e,
-                        "accountLogin failed during send_2fa_push, falling back to SRP"
-                    );
-                }
-            },
-        }
-    }
-
-    if data.is_none() {
-        let password = crate::password::invoke_password_provider(password_provider)
-            .await
-            .ok_or_else(|| {
-                AuthError::FailedLogin(
-                    "No password was available. See the password error above.".into(),
-                )
-            })?;
-        if let Err(error) = srp::authenticate_srp(
-            &mut session,
-            endpoints,
-            apple_id,
-            password.expose_secret(),
-            &client_id,
-            domain,
-        )
-        .await
-        {
-            return Err(map_srp_error(&session, error).await?);
-        }
-        let account_data = match twofa::authenticate_with_token(&mut session, endpoints).await {
-            Ok(d) => d,
-            Err(e) if classify_auth_flow_error(&e) == AuthFlowErrorClass::MisdirectedRequest => {
-                tracing::debug!(
-                    error = %e,
-                    "accountLogin returned 421 Misdirected Request after SRP; \
-                     resetting HTTP pool and retrying once"
-                );
-                session.reset_http_clients()?;
-                twofa::authenticate_with_token(&mut session, endpoints).await?
-            }
-            Err(e) => return Err(e),
-        };
-        data = Some(account_data);
-    }
-
-    let data =
-        data.ok_or_else(|| anyhow::anyhow!("Apple authentication did not return account data."))?;
 
     if !check_requires_2fa(&data) {
         return already_authenticated();
@@ -847,8 +626,12 @@ fn already_authenticated() -> Result<()> {
     anyhow::bail!("kei is already signed in to iCloud; no two-factor code is needed.")
 }
 
-/// Check if the current session token is still valid by calling Apple's
-/// validate endpoint. Returns `true` if valid, `false` if expired.
+/// Check whether the saved session still works, without the password.
+///
+/// Returns `true` if `/validate` or `/accountLogin` accepts it, and `false`
+/// if both refuse it, Apple wants a two-factor code, or iCloud moved the
+/// account to another server. A busy Apple (HTTP 429 or 5xx) is an error:
+/// the session may still be good.
 pub async fn validate_session(session: &mut Session, domain: &str) -> Result<bool> {
     let endpoints = Endpoints::for_domain(domain)?;
     if let Some(cached) = cached_validation(session).await {
@@ -857,49 +640,229 @@ pub async fn validate_session(session: &mut Session, domain: &str) -> Result<boo
         return Ok(true);
     }
 
-    match twofa::validate_token(session, &endpoints).await {
-        Ok(d) => {
-            session.bind_principal(&d, None)?;
-            session.save_validation_cache(&d).await;
-            Ok(true)
+    let data = match use_saved_session(session, &endpoints, false).await? {
+        SavedSession::Validated(data) => {
+            session.bind_principal(&data, None)?;
+            session.save_validation_cache(&data).await;
+            return Ok(true);
         }
-        Err(_) => {
-            // /validate is strict; try /accountLogin as a lenient fallback.
-            // A session is valid if accountLogin succeeds and 2FA is not required
-            // (i.e. the trust token is still accepted).
-            match twofa::authenticate_with_token(session, &endpoints).await {
-                Ok(d) => {
-                    session.bind_principal(&d, None)?;
-                    if check_requires_2fa(&d) {
-                        return Ok(false);
-                    }
-                    // If Apple rerouted the account to a different CloudKit
-                    // partition, the stored ckdatabasews URL is stale. Return
-                    // false to force full re-auth, which rebuilds PhotosService
-                    // with the new URL.
-                    let fresh_url = d
-                        .webservices
-                        .as_ref()
-                        .and_then(|ws| ws.ckdatabasews.as_ref())
-                        .map(|ep| ep.url.as_str());
-                    let stored_url = session.session_data.get("ckdatabasews_url");
-                    if let (Some(fresh), Some(stored)) = (fresh_url, stored_url)
-                        && fresh != stored
-                    {
-                        tracing::info!(
-                            old_endpoint = %crate::redact::endpoint(stored),
-                            new_endpoint = %crate::redact::endpoint(fresh),
-                            "iCloud moved this account to a different server; signing in again"
-                        );
-                        return Ok(false);
-                    }
-                    session.save_validation_cache(&d).await;
-                    Ok(true)
-                }
-                Err(_) => Ok(false),
-            }
+        SavedSession::LoggedIn(data) => data,
+        SavedSession::Refused => return Ok(false),
+    };
+    // `/accountLogin` accepted the session. It is valid only if Apple
+    // still trusts it without a two-factor code.
+    session.bind_principal(&data, None)?;
+    if check_requires_2fa(&data) {
+        return Ok(false);
+    }
+    // If Apple rerouted the account to a different CloudKit partition, the
+    // stored ckdatabasews URL is stale. Return false to force full re-auth,
+    // which rebuilds PhotosService with the new URL.
+    let fresh_url = data
+        .webservices
+        .as_ref()
+        .and_then(|ws| ws.ckdatabasews.as_ref())
+        .map(|ep| ep.url.as_str());
+    let stored_url = session.session_data.get("ckdatabasews_url");
+    if let (Some(fresh), Some(stored)) = (fresh_url, stored_url)
+        && fresh != stored
+    {
+        tracing::info!(
+            old_endpoint = %crate::redact::endpoint(stored),
+            new_endpoint = %crate::redact::endpoint(fresh),
+            "iCloud moved this account to a different server; signing in again"
+        );
+        return Ok(false);
+    }
+    session.save_validation_cache(&data).await;
+    Ok(true)
+}
+
+/// The one sign-in sequence: the saved session ([`use_saved_session`]), then
+/// the password ([`sign_in_with_password`]) if Apple refused it.
+///
+/// Returns the account data, and whether `/validate` accepted the saved
+/// session as it is. Only then can a two-factor check be skipped.
+async fn sign_in(
+    session: &mut Session,
+    endpoints: &Endpoints,
+    apple_id: &str,
+    password_provider: &crate::password::PasswordProvider,
+    client_id: &str,
+    domain: &str,
+) -> Result<(AccountLoginResponse, bool)> {
+    match use_saved_session(session, endpoints, true).await? {
+        SavedSession::Validated(data) => Ok((data, true)),
+        SavedSession::LoggedIn(data) => Ok((data, false)),
+        SavedSession::Refused => {
+            let data = sign_in_with_password(
+                session,
+                endpoints,
+                apple_id,
+                password_provider,
+                client_id,
+                domain,
+            )
+            .await?;
+            Ok((data, false))
         }
     }
+}
+
+/// How the saved session fared in [`use_saved_session`].
+enum SavedSession {
+    /// `/validate` accepted the saved session as it is.
+    Validated(AccountLoginResponse),
+    /// `/validate` refused it, but `/accountLogin` accepted it.
+    LoggedIn(AccountLoginResponse),
+    /// There is no saved session, or Apple refused it. Signing in needs the
+    /// password ([`sign_in_with_password`]).
+    Refused,
+}
+
+/// The saved-session half of the one sign-in sequence: `/validate`, then
+/// `/accountLogin`. A refusal goes on to [`sign_in_with_password`] where the
+/// caller allows it; `password_follows` says whether it does, so 421
+/// recovery only prepares a password sign-in that will happen.
+///
+/// `/validate` is strict and often refuses sessions that `/accountLogin`
+/// accepts (for example trusted sessions loaded from disk), so a refusal
+/// there is not final. Apple rate-limits password sign-ins to about 10 per
+/// rolling window, so the password is the last resort, and a busy Apple
+/// (HTTP 429 or 5xx) at either step stops the sign-in with an error.
+///
+/// The 421 recovery is bounded. Each branch takes at most one action and
+/// then advances:
+///   1. `/validate` 421 → reset the HTTP pool, go on to `/accountLogin`.
+///   2. `/accountLogin` 421 after that reset → go on to the password, without
+///      a second reset.
+///   3. `/accountLogin` 421 without an earlier reset → reset the pool, go on
+///      to the password.
+///   4. After the password, `/accountLogin` once more; if that 421s, reset
+///      the pool and retry it exactly once ([`sign_in_with_password`]).
+///
+/// No branch loops back to an earlier step, so the sequence ends.
+async fn use_saved_session(
+    session: &mut Session,
+    endpoints: &Endpoints,
+    password_follows: bool,
+) -> Result<SavedSession> {
+    if !session.session_data.contains_key("session_token") {
+        return Ok(SavedSession::Refused);
+    }
+    let mut pool_reset = false;
+    tracing::debug!("Checking session token validity");
+    match twofa::validate_token(session, endpoints).await {
+        Ok(data) => {
+            tracing::debug!("Existing session token is valid");
+            return Ok(SavedSession::Validated(data));
+        }
+        Err(e) => match classify_auth_flow_error(&e) {
+            AuthFlowErrorClass::TransientAppleFailure => {
+                return Err(e.context(APPLE_SIGN_IN_BUSY));
+            }
+            AuthFlowErrorClass::MisdirectedRequest => {
+                tracing::debug!(
+                    error = %e,
+                    "validate returned 421 Misdirected Request; resetting HTTP pool \
+                     before accountLogin"
+                );
+                session.reset_http_clients()?;
+                pool_reset = true;
+            }
+            _ => {
+                tracing::debug!(error = %e, "validate refused the session token");
+            }
+        },
+    }
+
+    tracing::debug!("Trying accountLogin with the session token");
+    match twofa::authenticate_with_token(session, endpoints).await {
+        Ok(data) => {
+            tracing::debug!("accountLogin accepted the session token");
+            Ok(SavedSession::LoggedIn(data))
+        }
+        Err(e) => {
+            match classify_auth_flow_error(&e) {
+                AuthFlowErrorClass::TransientAppleFailure => {
+                    return Err(e.context(APPLE_SIGN_IN_BUSY));
+                }
+                AuthFlowErrorClass::MisdirectedRequest if pool_reset && password_follows => {
+                    tracing::warn!(
+                        error = %e,
+                        "iCloud again sent the sign-in to the wrong server (HTTP 421); \
+                         signing in with your password instead"
+                    );
+                }
+                AuthFlowErrorClass::MisdirectedRequest if password_follows => {
+                    tracing::debug!(
+                        error = %e,
+                        "accountLogin returned 421 Misdirected Request; resetting HTTP pool \
+                         before SRP"
+                    );
+                    session.reset_http_clients()?;
+                }
+                _ => {
+                    tracing::debug!(error = %e, "accountLogin refused the session token");
+                }
+            }
+            Ok(SavedSession::Refused)
+        }
+    }
+}
+
+/// The password half of the one sign-in sequence: SRP, then `/accountLogin`.
+async fn sign_in_with_password(
+    session: &mut Session,
+    endpoints: &Endpoints,
+    apple_id: &str,
+    password_provider: &crate::password::PasswordProvider,
+    client_id: &str,
+    domain: &str,
+) -> Result<AccountLoginResponse> {
+    // SRP re-mints the session cookies. The trust token is kept across it
+    // (see `strip_session_routing_state`), so 2FA is skipped in the common
+    // case.
+    let password = crate::password::invoke_password_provider(password_provider)
+        .await
+        .ok_or_else(|| {
+            AuthError::FailedLogin(
+                "No password was available. See the password error above.".into(),
+            )
+        })?;
+    tracing::debug!("Authenticating");
+    if let Err(error) = srp::authenticate_srp(
+        session,
+        endpoints,
+        apple_id,
+        password.expose_secret(),
+        client_id,
+        domain,
+    )
+    .await
+    {
+        return Err(map_srp_error(session, error).await?);
+    }
+    drop(password);
+
+    // Post-SRP cookies are fresh, so a 421 here is narrow (HTTP/2 pool still
+    // pinned to the wrong partition). Reset the pool once and retry so the
+    // caller doesn't see an AuthError::ServiceError that the sync_loop
+    // init-retry (which matches on ICloudError) would miss.
+    let data = match twofa::authenticate_with_token(session, endpoints).await {
+        Ok(data) => data,
+        Err(e) if classify_auth_flow_error(&e) == AuthFlowErrorClass::MisdirectedRequest => {
+            tracing::debug!(
+                error = %e,
+                "accountLogin returned 421 Misdirected Request after SRP; \
+                 resetting HTTP pool and retrying once"
+            );
+            session.reset_http_clients()?;
+            twofa::authenticate_with_token(session, endpoints).await?
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(data)
 }
 
 async fn cached_validation(session: &Session) -> Option<AccountLoginResponse> {
@@ -1570,6 +1533,109 @@ mod tests {
             check_requires_2fa(&cached),
             "regression guard must cover HSA flags that would otherwise demand 2FA"
         );
+    }
+
+    /// `kei login get-code` follows the same sequence as sync: when Apple is
+    /// busy at `/accountLogin`, it stops instead of signing in with the
+    /// password.
+    #[tokio::test]
+    async fn get_code_stops_while_apple_is_busy() {
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/validate"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/accountLogin"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        let endpoints = Endpoints::for_test_base(&server.uri());
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let apple_id = "busy-get-code@example.com";
+        tokio::fs::write(
+            session_file_path(cookies.path(), apple_id, "com"),
+            r#"{"session_token":"saved-token","trust_token":"saved-trust"}"#,
+        )
+        .await
+        .expect("session file");
+        let password_called = Arc::new(AtomicBool::new(false));
+        let called_for_provider = Arc::clone(&password_called);
+        let provider: crate::password::PasswordProvider = Arc::new(move || {
+            called_for_provider.store(true, Ordering::SeqCst);
+            Some(SecretString::from("password"))
+        });
+
+        let err = send_2fa_push_inner(cookies.path(), apple_id, &provider, "com", &endpoints, None)
+            .await
+            .expect_err("a busy Apple must stop get-code");
+
+        assert_eq!(
+            classify_auth_flow_error(&err),
+            AuthFlowErrorClass::TransientAppleFailure,
+            "{err:#}"
+        );
+        assert!(!password_called.load(Ordering::SeqCst));
+        let requests = server.received_requests().await.expect("requests");
+        let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+        assert_eq!(paths, ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"]);
+    }
+
+    /// The idle re-check uses the same saved-session steps. A busy Apple is
+    /// an error, not proof that the session expired: kei keeps the session
+    /// and does not start a sign-in.
+    #[tokio::test]
+    async fn idle_validation_reports_a_busy_apple_as_an_error() {
+        for (validate_status, login_status, expected_paths) in [
+            (503, 200, &["/setup/ws/1/validate"][..]),
+            (
+                401,
+                429,
+                &["/setup/ws/1/validate", "/setup/ws/1/accountLogin"][..],
+            ),
+        ] {
+            let server = crate::start_wiremock_or_skip!();
+            Mock::given(method("POST"))
+                .and(path("/setup/ws/1/validate"))
+                .respond_with(ResponseTemplate::new(validate_status).set_body_string("{}"))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/setup/ws/1/accountLogin"))
+                .respond_with(
+                    ResponseTemplate::new(login_status)
+                        .set_body_json(make_response(2, false, true, true)),
+                )
+                .mount(&server)
+                .await;
+            let cookies = tempfile::tempdir().expect("tempdir");
+            let apple_id = "busy-idle@example.com";
+            tokio::fs::write(
+                session_file_path(cookies.path(), apple_id, "com"),
+                r#"{"session_token":"saved-token","trust_token":"saved-trust"}"#,
+            )
+            .await
+            .expect("session file");
+            let mut session =
+                Session::new(cookies.path(), apple_id, "https://www.icloud.com", Some(5))
+                    .await
+                    .expect("session");
+
+            let err =
+                endpoints::with_test_endpoint(&server.uri(), validate_session(&mut session, "com"))
+                    .await
+                    .expect_err("a busy Apple is not an expired session");
+
+            assert_eq!(
+                classify_auth_flow_error(&err),
+                AuthFlowErrorClass::TransientAppleFailure,
+                "validate {validate_status}: {err:#}"
+            );
+            let requests = server.received_requests().await.expect("requests");
+            let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+            assert_eq!(paths, expected_paths, "validate {validate_status}");
+        }
     }
 
     /// The path from #1262: a saved session rejected with 421 by `/validate`
