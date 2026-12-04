@@ -143,7 +143,7 @@ fn service_run_uses_sync_worker_path_and_requires_username() {
         .code(1)
         .stderr(predicate::str::contains("Starting the kei service"))
         .stderr(predicate::str::contains(
-            "service mode: applied default watch interval",
+            "No [watch].interval is set; `kei service run` syncs once a day",
         ))
         .stderr(predicate::str::contains("No Apple ID is set"));
 }
@@ -188,7 +188,7 @@ fn import_existing_rejects_nonexistent_directory() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "Could not read download directory /does/not/exist/anywhere",
+            "Could not open the download folder /does/not/exist/anywhere",
         ));
 }
 

@@ -491,7 +491,7 @@ impl std::fmt::Debug for Config {
 pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFilter> {
     if s.ends_with('d') {
         anyhow::bail!(
-            "Relative date windows are no longer supported. Remove this date limit from [filters] or omit its CLI flag, or replace it with a fixed date (YYYY-MM-DD) or host-local datetime (YYYY-MM-DDTHH:MM:SS)."
+            "Relative dates such as 30d are no longer supported. Use a fixed date (YYYY-MM-DD) or a date and time in this computer's time zone (YYYY-MM-DDTHH:MM:SS), or remove this date limit from [filters] or the command line."
         );
     }
     if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
@@ -503,7 +503,7 @@ pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFi
         return Ok(CreatedDateFilter::Instant(local.with_timezone(&Utc)));
     }
     anyhow::bail!(
-        "Could not parse '{s}' as a date. Use a fixed date like 2025-01-02 or a host-local datetime like 2025-01-02T14:30:00, or remove this date limit."
+        "'{s}' is not a date kei understands. Use a fixed date like 2025-01-02, or a date and time in this computer's time zone like 2025-01-02T14:30:00, or remove this date limit."
     )
 }
 

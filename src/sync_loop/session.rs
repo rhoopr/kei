@@ -60,7 +60,7 @@ pub(super) fn classify_auth_error(err: &anyhow::Error) -> AuthErrorClass {
 
 fn notify_two_factor_required(config: &config::Config, notifier: &Notifier) {
     let instructions = crate::cli::two_factor_instructions(config.runtime.config_path.as_deref());
-    tracing::warn!(message = %instructions, "2FA required");
+    tracing::warn!(message = %instructions, "iCloud needs a two-factor code");
     notifier.notify(
         notifications::Event::TwoFaRequired,
         "Two-factor authentication required. Follow the instructions on the sync host.",
@@ -123,7 +123,8 @@ async fn reauthenticate(
 ) -> anyhow::Result<auth::AuthResult> {
     anyhow::ensure!(
         !config.runtime.dry_run,
-        "Preview authentication expired; refresh authentication before retrying the preview"
+        "iCloud refused the saved session, and a dry run does not sign in again. Run `{}`, then run the dry run again.",
+        crate::cli::command_for_config("login", config.runtime.config_path.as_deref())
     );
     clear_validation_cache_for_reauth(
         &config.auth.cookie_directory,
@@ -182,7 +183,7 @@ async fn reauthenticate(
     }
     tracing::warn!(
         %error,
-        "Persisted-session authentication did not recover; forcing SRP re-authentication"
+        "Could not sign in with the saved session; signing in with your password instead"
     );
 
     auth::strip_session_routing_state(
@@ -436,7 +437,7 @@ async fn reacquire_session(
             return Ok(());
         }
         Ok(false) => {
-            tracing::info!("Session invalid after idle, re-authenticating");
+            tracing::info!("The iCloud session expired while kei waited; signing in again");
             reauthenticate_in_place(
                 shared_session,
                 config,
@@ -456,7 +457,7 @@ async fn reacquire_session(
         ) {
             return Err(e);
         }
-        tracing::warn!(error = %e, "Pre-cycle reauth failed, will retry mid-sync");
+        tracing::warn!(error = %e, "Could not sign in again before this sync; kei tries again during the sync");
         reacquire_session_lock_after_idle(shared_session).await?;
     }
 
@@ -475,7 +476,7 @@ async fn revalidate_after_idle(
         auth::validate_session(&mut session, config.auth.domain.as_str()),
     )
     .await
-    .map_err(|_e| anyhow::anyhow!("Session validation timed out after 30s"))?
+    .map_err(|_e| anyhow::anyhow!("iCloud did not answer the session check within 30 seconds"))?
 }
 
 async fn reacquire_session_lock_after_idle(
@@ -489,16 +490,16 @@ async fn reacquire_session_lock_after_idle(
     if classify_auth_error(&e) == AuthErrorClass::LockContention {
         tracing::error!(
             error = %e,
-            "Another kei process acquired the session lock while watch mode slept; stopping before the next sync cycle"
+            "Another kei process took the iCloud session lock while kei waited between syncs; stopping before the next sync"
         );
     } else {
         tracing::error!(
             error = %e,
-            "Failed to reacquire the session lock after watch sleep"
+            "Could not take back the iCloud session lock after waiting between syncs; stopping"
         );
     }
     Err(e.context(
-        "Could not regain the iCloud session lock after watch mode slept. Stopping so another kei process cannot use the same session at the same time.",
+        "Could not take back the iCloud session lock after waiting between syncs. kei stopped so that two kei processes do not use the same session. If another kei process uses this Apple ID, stop it, then start kei again.",
     ))
 }
 
@@ -597,7 +598,7 @@ pub(super) async fn initialize_libraries(
         }
         tracing::warn!(
             %error,
-            "iCloud refused the session during startup; re-authenticating"
+            "iCloud refused the saved session at startup; signing in again"
         );
         retried_after_session_error = true;
         pending_auth = Some(
@@ -672,7 +673,7 @@ async fn recover_expired_cycle(
     tracing::warn!(
         reauth_attempts = *reauth_attempts,
         max_attempts = MAX_REAUTH_ATTEMPTS,
-        "Session expired, attempting re-auth"
+        "iCloud refused the session; signing in again"
     );
     if let Err(e) = reauthenticate_in_place(
         shared_session,
@@ -686,7 +687,7 @@ async fn recover_expired_cycle(
         if classify_auth_error(&e) != AuthErrorClass::TwoFactorRequired {
             notifier.notify(
                 notifications::Event::SessionExpired,
-                &format!("Re-authentication failed: {e}"),
+                &format!("Could not sign in to iCloud again: {e}"),
                 &config.auth.username,
                 None,
                 None,
@@ -694,7 +695,7 @@ async fn recover_expired_cycle(
         }
         return Err(e);
     }
-    tracing::info!("Re-auth successful, repeating the cycle from the saved positions");
+    tracing::info!("Signed in again; repeating the sync from where it stopped");
     Ok(())
 }
 
@@ -930,7 +931,8 @@ mod tests {
             "expected LockContention, got: {err:#}"
         );
         assert!(
-            format!("{err:#}").contains("Stopping so another kei process"),
+            format!("{err:#}")
+                .contains("kei stopped so that two kei processes do not use the same session"),
             "error should explain why watch mode stopped: {err:#}"
         );
     }

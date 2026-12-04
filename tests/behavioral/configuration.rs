@@ -51,7 +51,7 @@ fn xdg_discovery_and_overrides_use_one_root() {
             .args(args)
             .assert()
             .failure()
-            .stderr(predicate::str::contains("Found two kei roots"))
+            .stderr(predicate::str::contains("Found two kei folders"))
             .stderr(predicate::str::contains(legacy.to_str().unwrap()))
             .stderr(predicate::str::contains(xdg.to_str().unwrap()));
     }
@@ -716,7 +716,7 @@ fn config_watch_interval_below_60_in_toml() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
-            "watch interval must be in 60..=86400 seconds, got 30",
+            "[watch].interval must be between 60 and 86400 seconds, got 30.",
         ));
 }
 
@@ -1072,7 +1072,7 @@ fn config_setup_requires_interactive_terminal() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
-            "The setup wizard needs an interactive terminal",
+            "kei config setup needs an interactive terminal",
         ));
 }
 
@@ -1434,7 +1434,7 @@ fn assert_relative_refusal_preserves_archive(
     let expected = if matches!(key, "recent" | "recent_scope") {
         "count selection is no longer supported"
     } else {
-        "Relative date windows are no longer supported"
+        "Relative dates such as 30d are no longer supported"
     };
     assert!(
         stderr.contains(expected),
@@ -1450,11 +1450,11 @@ fn assert_relative_refusal_preserves_archive(
         assert!(!stderr.contains("recent = 100 or --recent 100"), "{stderr}");
     } else {
         assert!(
-            stderr.contains("Remove this date limit from [filters] or omit its CLI flag"),
+            stderr.contains("remove this date limit from [filters] or the command line"),
             "{stderr}"
         );
         assert!(
-            stderr.contains("host-local datetime (YYYY-MM-DDTHH:MM:SS)"),
+            stderr.contains("in this computer's time zone (YYYY-MM-DDTHH:MM:SS)"),
             "{stderr}"
         );
     }

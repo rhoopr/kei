@@ -236,7 +236,10 @@ pub(crate) async fn remove_displaced_copies(
 pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String)>> {
     match tokio::fs::symlink_metadata(path).await {
         Ok(meta) if meta.is_file() => {}
-        Ok(_) => anyhow::bail!("{} is not a regular file", path.display()),
+        Ok(_) => anyhow::bail!(
+            "{} is not a file (it may be a folder or a link)",
+            path.display()
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }

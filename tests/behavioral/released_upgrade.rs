@@ -299,7 +299,7 @@ fn released_v0240_history_upgrades_without_changing_the_released_file() {
     seed_legacy(&db, &media);
     // Unowned released state is never silently adopted by an offline command.
     let refusal = run(&candidate(), root, &["verify"], false);
-    assert!(refusal.contains("explicit verified ownership migration"));
+    assert!(refusal.contains("confirm it belongs to this Apple ID"));
     assert_eq!(schema_version(&db), 25);
     // Synthetic setup models the post-confirmation owner header only. The
     // real SQLite backup/adoption transition is tested in state::db::account.

@@ -19,21 +19,21 @@ pub(crate) async fn run_reconcile(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         args.action.is_none() || args.inspect_path.is_none(),
-        "Integrity inspection cannot be combined with a reconcile subcommand"
+        "--inspect-path cannot be used with a reconcile subcommand."
     );
     if args.action.is_some() {
         anyhow::bail!(
-            "Legacy file trust is no longer supported. Run kei sync. Existing trust records and media were not changed."
+            "`kei reconcile trust-legacy-files` is no longer needed. Run `kei sync` instead. Your files and kei's records were not changed."
         );
     }
     let (location, state) = super::core_state(globals, toml).await?;
     let Some(state) = state else {
         anyhow::ensure!(
             args.inspect_path.is_none(),
-            "Integrity inspection requires an existing owned state database"
+            "--inspect-path needs this account's state database, and there is none yet. Run `kei sync` first."
         );
         println!("No state database found at {}", location.current.display());
-        println!("Run a sync first to create the database.");
+        println!("Run `kei sync` first to create it.");
         return Ok(());
     };
     let directory = super::state_directory(toml, &state).await?.ok_or_else(|| {
@@ -88,14 +88,21 @@ pub(crate) async fn inspect(
     let relative = path
         .strip_prefix(directory)
         .map_err(|_outside| {
-            anyhow::anyhow!("{} is outside the download directory", path.display())
+            anyhow::anyhow!(
+                "{} is not inside the download folder {}. Give --inspect-path a file in that folder.",
+                path.display(),
+                directory.display()
+            )
         })?
         .components()
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/");
     let row = state.file_at(&relative).await?.ok_or_else(|| {
-        anyhow::anyhow!("Path has no current independently verified destination receipt")
+        anyhow::anyhow!(
+            "kei has no record of a file at {}. Check the path; `kei status --downloaded` lists downloaded files.",
+            path.display()
+        )
     })?;
     let (size, sha256) = crate::download::core_io::hash_file(&path)
         .await?
@@ -112,20 +119,20 @@ pub(crate) async fn inspect(
     };
     anyhow::ensure!(
         confirmed == token,
-        "File changed since inspection; confirmation refused"
+        "The file does not match that fingerprint, so the damage was not confirmed. The file may have changed, or the fingerprint was mistyped. Run `kei reconcile --inspect-path PATH` again and use the fingerprint it prints."
     );
     // A copy kei did not write may match its recorded bytes: confirming it
     // is how the user lets kei replace it (#1048).
     anyhow::ensure!(
         !row.may_replace || row.sha256.as_deref() != Some(sha256.as_str()),
-        "File matches its recorded local checksum; no damage to confirm"
+        "The file matches the checksum kei recorded, so it is not damaged. Nothing was changed."
     );
     // Checked before the confirmation is saved, so a failed check cannot
     // stop the command after it.
     let read_only = match crate::download::core_io::read_only(&path).await {
         Ok(read_only) => read_only == Some(true),
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "Could not check whether the file is read-only");
+            tracing::warn!(error = %format!("{error:#}"), "Could not check whether the file is read-only; confirming the damage anyway");
             false
         }
     };
@@ -196,6 +203,6 @@ mod tests {
         let error = inspect(&state, &photos, &path, Some(&token))
             .await
             .unwrap_err();
-        assert!(format!("{error:#}").contains("no damage"), "{error:#}");
+        assert!(format!("{error:#}").contains("not damaged"), "{error:#}");
     }
 }

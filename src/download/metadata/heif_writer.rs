@@ -2,7 +2,7 @@
 
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, handle_identity,
-    keep_source_mtime,
+    keep_source_mtime, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -32,7 +32,7 @@ pub(super) fn prepare_metadata_heif<'a>(
     // CONTRACT: HEIF_EMBED_REWRITE_REQUIRES_STABLE_INPUT
     ensure_initialized();
     let mut source = std::fs::File::open(path)
-        .with_context(|| format!("Could not open {} for HEIC XMP update", path.display()))?;
+        .with_context(|| format!("Could not open {} to update its metadata", path.display()))?;
     let source_permissions = source
         .metadata()
         .with_context(|| format!("Could not inspect permissions of {}", path.display()))?
@@ -53,12 +53,24 @@ pub(super) fn prepare_metadata_heif<'a>(
             .with_context(|| format!("Could not inspect existing XMP in {}", path.display()))?;
         let mut meta = match existing.as_deref() {
             Some(bytes) => {
-                let text = std::str::from_utf8(bytes).with_context(|| {
-                    format!("Existing HEIC XMP in {} is not UTF-8", path.display())
-                })?;
-                text.parse::<XmpMeta>().with_context(|| {
-                    format!("Existing HEIC XMP in {} is not valid XMP", path.display())
-                })?
+                // The same bytes give the same answer, so these are recorded
+                // as refusals rather than retried every sync.
+                let text = std::str::from_utf8(bytes)
+                    .with_context(|| {
+                        format!(
+                            "The XMP metadata in {} is damaged (not UTF-8), so kei cannot update it",
+                            path.display()
+                        )
+                    })
+                    .map_err(lasting_unless_io)?;
+                text.parse::<XmpMeta>()
+                    .with_context(|| {
+                        format!(
+                            "The XMP metadata in {} is damaged, so kei cannot update it",
+                            path.display()
+                        )
+                    })
+                    .map_err(lasting_unless_io)?
             }
             None => XmpMeta::new().context("Could not create XMP metadata")?,
         };
@@ -90,18 +102,30 @@ pub(super) fn prepare_metadata_heif<'a>(
         let temp_identity = handle_identity(&file);
         let cleanup_permissions = file
             .metadata()
-            .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?
+            .with_context(|| {
+                format!(
+                    "Could not check the permissions of the updated copy of {}",
+                    path.display()
+                )
+            })?
             .permissions();
         let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
         let mut writer = std::io::BufWriter::new(file);
         layout
             .rewrite(&mut source, &xmp, capture, &mut writer)
             .with_context(|| format!("Could not update XMP in {}", path.display()))?;
-        let file = writer
-            .into_inner()
-            .with_context(|| format!("Could not flush {}", tmp_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("Could not fsync {}", tmp_path.display()))?;
+        let file = writer.into_inner().with_context(|| {
+            format!(
+                "Could not finish writing the updated copy of {}",
+                path.display()
+            )
+        })?;
+        file.sync_all().with_context(|| {
+            format!(
+                "Could not save the updated copy of {} to disk",
+                path.display()
+            )
+        })?;
         let mut file = file;
         #[cfg(test)]
         AFTER_STREAM_WRITE.with(|hook| {
@@ -109,15 +133,15 @@ pub(super) fn prepare_metadata_heif<'a>(
                 hook(path, &tmp_path);
             }
         });
-        validate_heif_post_rewrite(&mut file, &tmp_path)?;
+        validate_heif_post_rewrite(&mut file, path)?;
         let rewritten_fingerprint = super::prepared::fingerprint_open_file(&mut file, &tmp_path)?;
         let rewritten = heif::FileLayout::read(&mut file, rewritten_fingerprint.size)?;
         layout
             .validate(&mut source, &rewritten, &mut file, capture)
             .with_context(|| {
                 format!(
-                    "HEIC metadata rewrite changed non-XMP media data in {}",
-                    tmp_path.display()
+                    "Updating the metadata of {} would change other data in the file",
+                    path.display()
                 )
             })?;
         if capture.is_some() {
@@ -125,20 +149,20 @@ pub(super) fn prepare_metadata_heif<'a>(
                 .tiff(&mut file)
                 .with_context(|| {
                     format!(
-                        "Could not inspect rewritten native HEIC Exif in {}",
-                        tmp_path.display()
+                        "Could not read the EXIF metadata in the updated copy of {}",
+                        path.display()
                     )
                 })?
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "Rewritten HEIC lost its native Exif item: {}",
-                        tmp_path.display()
+                        "The updated copy of {} lost its EXIF metadata",
+                        path.display()
                     )
                 })?;
             Metadata::new_from_vec(&native_tiff, FileExtension::TIFF).with_context(|| {
                 format!(
-                    "Could not parse rewritten native HEIC Exif in {}",
-                    tmp_path.display()
+                    "Could not read the EXIF metadata in the updated copy of {}",
+                    path.display()
                 )
             })?;
             drop(native_tiff);
@@ -152,24 +176,34 @@ pub(super) fn prepare_metadata_heif<'a>(
                     != write.datetime_subseconds.as_deref()
             {
                 anyhow::bail!(
-                    "Rewritten HEIC native Exif does not contain the requested capture timestamp and offset: {}",
-                    tmp_path.display()
+                    "The updated copy of {} does not have the requested capture time and time zone in its EXIF metadata",
+                    path.display()
                 );
             }
         }
         let Some(rewritten_xmp) = rewritten.xmp(&mut file).with_context(|| {
-            format!("Could not inspect rewritten XMP in {}", tmp_path.display())
+            format!(
+                "Could not read the XMP metadata in the updated copy of {}",
+                path.display()
+            )
         })?
         else {
-            anyhow::bail!(
-                "HEIC XMP rewrite produced no XMP item: {}",
-                tmp_path.display()
-            );
+            anyhow::bail!("The updated copy of {} has no XMP metadata", path.display());
         };
         std::str::from_utf8(&rewritten_xmp)
-            .with_context(|| format!("Rewritten HEIC XMP is not UTF-8: {}", tmp_path.display()))?
+            .with_context(|| {
+                format!(
+                    "The XMP metadata in the updated copy of {} is not UTF-8",
+                    path.display()
+                )
+            })?
             .parse::<XmpMeta>()
-            .with_context(|| format!("Rewritten HEIC XMP is invalid: {}", tmp_path.display()))?;
+            .with_context(|| {
+                format!(
+                    "The XMP metadata in the updated copy of {} is damaged",
+                    path.display()
+                )
+            })?;
         // A multi-image HEIC holds one XMP packet per image, so reader and writer
         // must resolve the same item or a merge moves an auxiliary image's metadata
         // onto the photograph. Replacing in place leaves the extent length alone and
@@ -180,17 +214,25 @@ pub(super) fn prepare_metadata_heif<'a>(
             .is_some_and(|(written, padding)| written == xmp && padding.iter().all(|b| *b == b' '));
         if !resolves_to_written_packet {
             anyhow::bail!(
-                "HEIC XMP rewrite resolved a different item than it wrote in {}: wrote {} bytes, read back {} bytes. Refusing to replace the user's file.",
-                tmp_path.display(),
+                "Updating the metadata of {} read back a different XMP item than kei wrote (wrote {} bytes, read back {} bytes)",
+                path.display(),
                 xmp.len(),
                 rewritten_xmp.len()
             );
         }
         keep_source_mtime(&file, path);
-        file.set_permissions(source_permissions)
-            .with_context(|| format!("Could not preserve permissions on {}", tmp_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("Could not fsync permissions on {}", tmp_path.display()))?;
+        file.set_permissions(source_permissions).with_context(|| {
+            format!(
+                "Could not copy the permissions of {} to its updated copy",
+                path.display()
+            )
+        })?;
+        file.sync_all().with_context(|| {
+            format!(
+                "Could not save the permissions of the updated copy of {} to disk",
+                path.display()
+            )
+        })?;
         drop(file);
         Ok(PreparedMetadataFile {
             required_mtime: None,
@@ -219,23 +261,28 @@ pub(super) fn prepare_metadata_heif<'a>(
 /// ISO-BMFF `ftyp` box whose major brand is in the HEIF family. Used as
 /// a sanity check between `rewrite_xmp` and guarded publication so a
 /// malformed rewrite never lands on disk. Reads from the still-open
-/// rewrite handle (seeks back to 0) to avoid reopening `tmp_path`
-/// immediately after `sync_all`; the path is only used for diagnostics.
-fn validate_heif_post_rewrite(file: &mut std::fs::File, tmp_path: &Path) -> Result<()> {
+/// rewrite handle (seeks back to 0) to avoid reopening the temporary file
+/// immediately after `sync_all`; `path`, the photo being updated, is only
+/// used for diagnostics.
+fn validate_heif_post_rewrite(file: &mut std::fs::File, path: &Path) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     file.seek(SeekFrom::Start(0)).with_context(|| {
         format!(
-            "Could not rewind {} for media validation",
-            tmp_path.display()
+            "Could not read back the updated copy of {} to check it",
+            path.display()
         )
     })?;
     let mut head = [0u8; 12];
-    file.read_exact(&mut head)
-        .with_context(|| format!("Could not read magic bytes of {}", tmp_path.display()))?;
+    file.read_exact(&mut head).with_context(|| {
+        format!(
+            "Could not read back the start of the updated copy of {}",
+            path.display()
+        )
+    })?;
     if !heif::is_heif_content(&head) {
         anyhow::bail!(
-            "HEIC metadata rewrite produced invalid media at {}: the first 12 bytes did not include an ISO-BMFF ftyp/HEIF brand (got {:02x?}). Refusing to replace the user's file.",
-            tmp_path.display(),
+            "Updating the metadata of {} produced an invalid HEIC file: its first 12 bytes have no ftyp/HEIF brand (got {:02x?})",
+            path.display(),
             head
         );
     }
@@ -264,6 +311,31 @@ mod tests {
     use crate::test_helpers::heif_ftyp_without_meta_bytes;
     use std::fs;
     use xmp_toolkit::{XmpMeta, xmp_ns};
+
+    /// Damaged XMP in a HEIC file gives the same answer every time, so the
+    /// metadata pass records a refusal instead of failing every sync.
+    #[test]
+    fn damaged_heic_xmp_is_a_lasting_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.heic");
+        let original = heif::apple_multi_xmp_heic(Some(b"\xff\xfe<x:xmpmeta"), b"<x:xmpmeta/>");
+        fs::write(&path, &original).unwrap();
+        let error = prepare_metadata_heif(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            current_fingerprint(&path),
+        )
+        .err()
+        .expect("damaged XMP cannot be updated");
+        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
+        assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
 
     /// MS-6: validate_heif_post_rewrite must accept a real HEIC head and
     /// reject anything that doesn't begin with an ISO-BMFF ftyp/HEIF
@@ -737,7 +809,10 @@ mod tests {
             "the caller must preserve checksum evidence for a concurrent edit"
         );
         let error_chain = format!("{error:#}");
-        assert!(error_chain.contains("bytes changed"), "{error_chain}");
+        assert!(
+            error_chain.contains("changed since kei last checked it"),
+            "{error_chain}"
+        );
         assert_eq!(
             fs::read(&path).unwrap(),
             external,

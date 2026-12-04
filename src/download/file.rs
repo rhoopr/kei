@@ -68,5 +68,15 @@ pub(super) fn cleanup_prepared_sidecar(
 
 #[cfg(target_os = "linux")]
 pub(super) fn recover_file_replacement(path: &std::path::Path) -> anyhow::Result<()> {
-    replacement_recovery::recover_target(path)
+    use anyhow::Context;
+    replacement_recovery::recover_target(path).with_context(|| {
+        let folder = replacement_recovery::directory_path(path).map_or_else(
+            |_| "beside it".to_owned(),
+            |folder| folder.display().to_string(),
+        );
+        format!(
+            "Could not finish an interrupted replacement of {}; kei keeps its recovery folder {folder}, which may hold the original",
+            path.display()
+        )
+    })
 }

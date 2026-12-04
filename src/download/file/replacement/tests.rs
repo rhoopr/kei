@@ -148,7 +148,7 @@ async fn windows_partial_replace_failure_restores_original_path() {
 
         let error_chain = format!("{error:#}");
         assert!(
-            error_chain.contains("original target was restored"),
+            error_chain.contains("kei put the original back"),
             "{error_chain}"
         );
         assert_eq!(tokio::fs::read(&final_path).await.unwrap(), b"bad");

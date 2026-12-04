@@ -3,7 +3,8 @@
 //!
 //! Only copies kei saved and that still hold the bytes kei recorded are
 //! written. The media of a copy kei did not write, or of a read-only copy,
-//! is left as it is; its sidecar is still written. An embedded rewrite
+//! is left as it is; its sidecar is still written, as it is when an
+//! embedded rewrite fails or is refused. An embedded rewrite
 //! changes the file, so its new SHA-256 is recorded as kei's own bytes, with
 //! a receipt written first so a restart can tell kei's write from a local
 //! edit. The temporary file it is prepared in is recorded on the copy's row
@@ -166,7 +167,7 @@ async fn visit(
     if let Some(receipt) = row.meta_temp.take()
         && let Err(error) = settle_temp(state, &path, row.id, &row.path, &receipt).await
     {
-        tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not settle a metadata rewrite's temporary file; the embedded write waits until it can be, and it is checked again next cycle");
+        tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle and updates this file's embedded metadata once it is cleaned up");
         temp_unsettled = true;
     }
     if row.pending_sha.as_deref() == Some(sha256.as_str()) {
@@ -185,7 +186,7 @@ async fn visit(
     let asset = match stored_asset(master, &row.asset_body) {
         Ok(asset) => asset,
         Err(error) => {
-            tracing::warn!(error = %format!("{error:#}"), "Could not read a stored photo record");
+            tracing::warn!(error = %format!("{error:#}"), "Could not read the iCloud details kei saved for a photo; kei tries to write its metadata again next cycle");
             return Ok(Visit::Failed);
         }
     };
@@ -228,6 +229,7 @@ async fn visit(
 
     let mut written = None;
     let mut embed_refused = false;
+    let mut embed_failed = false;
     let mut embed_held: Option<Hold> = None;
     let mut embed_deferred = false;
     if embeds {
@@ -298,7 +300,7 @@ async fn visit(
                     if let Err(error) =
                         settle_receipt(state, &path, row.id, &row.path, &receipt, true).await
                     {
-                        tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not settle a metadata rewrite's temporary file");
+                        tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again later");
                     }
                 } else {
                     // A file publication kept is checked on the next visit,
@@ -321,10 +323,8 @@ async fn visit(
                 state.mark_modified(row.id).await?;
                 return Ok(Visit::Modified);
             }
-            Outcome::Failed => {
-                return Ok(Visit::Failed);
-            }
             // The sidecar does not depend on the media rewrite; still write it.
+            Outcome::Failed => embed_failed = true,
             Outcome::Refused => embed_refused = true,
         }
     }
@@ -342,6 +342,10 @@ async fn visit(
                 return Ok(Visit::Failed);
             }
         }
+    }
+    if embed_failed {
+        // Still due; the embedded write is retried next cycle.
+        return Ok(Visit::Failed);
     }
     if embed_refused {
         state.metadata_refused(row.id, &refused).await?;
@@ -529,7 +533,7 @@ pub(super) async fn settle_temp(
     match serde_json::from_str::<TempReceipt>(receipt) {
         Ok(receipt) => settle_receipt(state, copy, id, copy_rel, &receipt, true).await,
         Err(error) => {
-            tracing::warn!(path = %copy_rel, %error, "Could not read the receipt of a metadata rewrite's temporary file; nothing was removed");
+            tracing::warn!(path = %copy_rel, %error, "Could not read kei's record of a temporary metadata file beside this file; nothing was removed");
             state.set_meta_temp(id, None).await?;
             Ok(Settled::Done)
         }
@@ -566,7 +570,7 @@ async fn forget_temp_if_gone(
     receipt: &TempReceipt,
 ) {
     if let Err(error) = settle_receipt(state, copy, id, copy_rel, receipt, false).await {
-        tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not check a metadata rewrite's temporary file; it is checked again next visit");
+        tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not check a temporary metadata file beside this file; kei checks it again later");
     }
 }
 
@@ -579,7 +583,7 @@ async fn settle_receipt(
     remove: bool,
 ) -> anyhow::Result<Settled> {
     let Some(temp) = receipt.locate(copy, copy_rel) else {
-        tracing::warn!(path = %receipt.path, "A metadata receipt names a file that is not a temporary file beside its copy; nothing was removed");
+        tracing::warn!(path = %receipt.path, "kei's record of a temporary metadata file points somewhere unexpected; nothing was removed");
         state.set_meta_temp(id, None).await?;
         return Ok(Settled::Done);
     };
@@ -606,7 +610,7 @@ async fn settle_receipt(
                     crate::fs_util::fsync_parent_dir_async(&temp).await?;
                 }
                 core_io::RecordedTemp::Kept(reason) => {
-                    tracing::warn!(path = %receipt.path, reason, "Left the file where kei had a metadata rewrite's temporary file: it is not the file kei wrote");
+                    tracing::warn!(path = %receipt.path, reason, "Left a file in place: it has the name of kei's temporary metadata file, but it is not the file kei wrote");
                 }
             }
         }
@@ -618,7 +622,7 @@ async fn settle_receipt(
             }
             Ok(_) if !remove => return Ok(Settled::Waiting),
             Ok(_) => {
-                tracing::warn!(path = %receipt.path, "Left a metadata rewrite's temporary file that kei stopped while writing: kei cannot prove its bytes are the ones it wrote. It is safe to delete while kei is not running");
+                tracing::warn!(path = %receipt.path, "Left a temporary metadata file that kei stopped while writing, because kei cannot confirm its bytes. It is safe to delete while kei is not running");
             }
             Err(error) => return Err(error.into()),
         },

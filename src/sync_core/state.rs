@@ -655,9 +655,9 @@ impl State {
         let path = path.to_path_buf();
         tokio::task::spawn_blocking(move || {
             owner_only(&path)
-                .with_context(|| format!("Could not secure sync state {}", path.display()))?;
+                .with_context(|| format!("Could not restrict access to {}", path.display()))?;
             let conn = Connection::open(&path)
-                .with_context(|| format!("Could not open sync state {}", path.display()))?;
+                .with_context(|| format!("Could not open the state database {}", path.display()))?;
             Self::init(conn)
         })
         .await?
@@ -676,7 +676,7 @@ impl State {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         anyhow::ensure!(
             version <= SCHEMA_VERSION,
-            "Sync state was written by a newer kei (schema {version})"
+            "The state database was written by a newer kei (schema {version}; this kei reads up to schema {SCHEMA_VERSION}). Use a kei version at least as new as the one that wrote it."
         );
         if version == 1 {
             // Schema 2 adds publication receipts and metadata bookkeeping.
@@ -831,7 +831,7 @@ impl State {
             // VACUUM INTO accepts an empty file, so the copy is never
             // readable by others, even while it is written.
             owner_only(&path)
-                .with_context(|| format!("Could not secure sync state {}", path.display()))?;
+                .with_context(|| format!("Could not restrict access to {}", path.display()))?;
             conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
             Ok(())
         })
@@ -844,7 +844,7 @@ impl State {
             let result: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
             anyhow::ensure!(
                 result == "ok",
-                "Sync state failed its integrity check: {result}"
+                "The state database failed its integrity check: {result}"
             );
             Ok(())
         })

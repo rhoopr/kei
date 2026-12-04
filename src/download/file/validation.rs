@@ -75,7 +75,7 @@ pub(super) fn validate_resume_size(
                 server_remaining = cl,
                 server_total,
                 expected,
-                "Resume bytes inconsistent with API-reported size; discarding .part and restarting"
+                "The partial download no longer matches the file's size in iCloud; downloading it again from the start"
             );
             return Err(DownloadError::ContentLengthMismatch {
                 path: path_str.into(),
@@ -127,7 +127,7 @@ pub(super) fn validate_download_lengths(
         tracing::warn!(target: "kei::download::file",
             path = %path_str,
             bytes_written,
-            "No expected size or Content-Length available to verify download completeness"
+            "iCloud did not say how large this file is, so kei cannot check that the download is complete"
         );
     }
 
@@ -363,7 +363,7 @@ pub(super) fn validate_downloaded_file(
                 expected_extension = %ext,
                 detected_media,
                 header = %format_args!("{preview:02x?}"),
-                "File header is valid media but does not match extension; saving anyway",
+                "The file's contents do not match its extension; kei saves it anyway",
             );
             return Ok(());
         }

@@ -12,7 +12,7 @@ pub(crate) async fn run_migrate_state(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         args.confirm_ownership,
-        "Legacy adoption requires --confirm-ownership; a filename cannot prove ownership."
+        "migrate-state needs --confirm-ownership, because kei cannot tell from a file name which Apple ID a database belongs to."
     );
     let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let (username, password, domain, directory) =
@@ -24,7 +24,7 @@ pub(crate) async fn run_migrate_state(
     ));
     anyhow::ensure!(
         matches!(tokio::fs::symlink_metadata(&destination).await, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-        "The account destination already exists; adoption never overwrites or merges state."
+        "This account already has a state database, and migrate-state never overwrites or merges one. Nothing was changed."
     );
     // The sync core's file is the account's state once an upgrade has run;
     // adopting beside it would leave a second copy that nothing reads.
@@ -34,7 +34,7 @@ pub(crate) async fn run_migrate_state(
     }
     anyhow::ensure!(
         tokio::fs::metadata(&args.legacy_db).await?.is_file(),
-        "The explicit legacy database must be an existing file."
+        "--legacy-db must point to an existing database file."
     );
     // Coordinate with older sync/login processes without changing an existing
     // legacy lock's contents or generation. Operators must also stop old offline
@@ -48,7 +48,7 @@ pub(crate) async fn run_migrate_state(
         let file = tokio::fs::File::open(&legacy_lock).await?.into_std().await;
         anyhow::ensure!(
             file.try_lock_exclusive()?,
-            "A legacy kei process is active; stop it before adoption."
+            "An older kei is still using this database. Stop it, then run `kei migrate-state` again."
         );
         Some(file)
     } else {
@@ -85,7 +85,7 @@ pub(crate) async fn run_migrate_state(
     )
     .await?;
     println!(
-        "Legacy state adopted into {}. All legacy files are preserved. Legacy encrypted credentials are not copied; re-save them with `{}` if needed.",
+        "Old state database copied into {}. The old files were left in place. A password saved in the old encrypted file was not copied; if you used one, save it again with `{}`.",
         destination.display(),
         cli::command_for_config("password set", globals.config_source.recovery_path())
     );

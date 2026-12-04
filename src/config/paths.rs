@@ -17,7 +17,9 @@ pub(crate) fn kei_data_dir() -> Result<PathBuf> {
 
 fn discover_root(legacy: Option<PathBuf>, xdg: Option<&Path>) -> Result<PathBuf> {
     let Some(xdg) = xdg.filter(|p| p.is_absolute()).map(|p| p.join("kei")) else {
-        return legacy.context("Cannot locate kei's root: set HOME or an absolute XDG_CONFIG_HOME");
+        return legacy.context(
+            "Could not find kei's config folder. Set HOME, or set XDG_CONFIG_HOME to an absolute path.",
+        );
     };
     let Some(legacy) = legacy.filter(|p| *p != xdg) else {
         return Ok(xdg);
@@ -27,7 +29,10 @@ fn discover_root(legacy: Option<PathBuf>, xdg: Option<&Path>) -> Result<PathBuf>
         match std::fs::symlink_metadata(p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Ok(entry) if entry.is_dir() || (entry.is_symlink() && p.is_dir()) => Ok(true),
-            Ok(_) => bail!("Expected a readable kei directory at {}", p.display()),
+            Ok(_) => bail!(
+                "{} is not a folder, but kei expects its config folder there. Move or rename it, then run kei again.",
+                p.display()
+            ),
             Err(e) => Err(e).with_context(|| format!("Cannot inspect {}", p.display())),
         }
     };
@@ -36,7 +41,7 @@ fn discover_root(legacy: Option<PathBuf>, xdg: Option<&Path>) -> Result<PathBuf>
         (true, false) => Ok(legacy),
         (true, true) if legacy.canonicalize()? == xdg.canonicalize()? => Ok(xdg),
         (true, true) => bail!(
-            "Found two kei roots: {} and {}. Inspect both directories before moving either. To run without automatic discovery, select your config with --config and state with KEI_DATA_DIR or data_dir. Purge requires one unambiguous root.",
+            "Found two kei folders: {} and {}, so kei does not know which to use. Check both before moving either. To use them as they are, pass --config (or KEI_CONFIG) and set data_dir (or KEI_DATA_DIR).",
             legacy.display(),
             xdg.display()
         ),
@@ -86,7 +91,7 @@ pub(crate) fn validate_download_dir(path: &Path) -> anyhow::Result<()> {
     // trimmed.is_empty() catches "/" (trimmed to "")
     if trimmed.is_empty() || DENIED.contains(&trimmed) {
         anyhow::bail!(
-            "Refusing to use system directory '{}' as the download directory.",
+            "kei will not save photos into the system folder '{}'. Choose another download folder ([download].directory).",
             path.display()
         );
     }
@@ -139,7 +144,7 @@ pub(crate) fn check_data_dir(path: &Path) -> Result<()> {
     if let Some(existing) = path.ancestors().find(|a| a.exists()) {
         anyhow::ensure!(
             existing.is_dir(),
-            "The cookie directory path contains a file where a directory is needed: {}",
+            "kei cannot create its data directory because {} is a file. Choose another folder for data_dir (or KEI_DATA_DIR), or move that file.",
             existing.display()
         );
     }
@@ -492,6 +497,6 @@ mod tests {
         assert!(super::check_data_dir(&dir.path().join("new/kei")).is_ok());
         assert!(super::check_data_dir(dir.path()).is_ok());
         let error = super::check_data_dir(&file.join("kei")).unwrap_err();
-        assert!(error.to_string().contains("contains a file"), "{error}");
+        assert!(error.to_string().contains("is a file"), "{error}");
     }
 }

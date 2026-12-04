@@ -74,7 +74,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         && let Err(e) =
             config::persist_first_run_config(&config_path, &config, cli_data_dir.as_deref()).await
     {
-        tracing::warn!(error = %e, "Failed to save first-run config");
+        tracing::warn!(error = %e, "Could not save these settings to a config file; this run uses them, but the next run needs them again");
     }
 
     // One-shot operations — never inherit watch mode from TOML config,
@@ -105,7 +105,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         config.watch.interval = Some(applied);
         tracing::info!(
             interval_secs = applied,
-            "service mode: applied default watch interval"
+            "No [watch].interval is set; `kei service run` syncs once a day"
         );
     }
     let is_watch_mode = config.watch.interval.is_some();
@@ -283,7 +283,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
                         config.auth.domain.as_str(),
                     );
                     if let Err(e) = store.store(pw.expose_secret()) {
-                        tracing::warn!(error = %e, "Failed to save password to credential store");
+                        tracing::warn!(error = %e, "Could not save your password; this run continues, and `kei password set` can save it later");
                     } else {
                         tracing::info!(
                             backend = store.backend_name(),

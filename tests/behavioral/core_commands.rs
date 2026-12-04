@@ -590,7 +590,9 @@ fn reconcile_confirms_damage_only_for_the_inspected_bytes() {
     )
     .assert()
     .failure()
-    .stderr(predicates::str::contains("File changed since inspection"));
+    .stderr(predicates::str::contains(
+        "The file does not match that fingerprint",
+    ));
     assert_eq!(file_state(&state, "damaged.jpg").0, "done");
 
     stdout(&mut kei(
@@ -627,7 +629,10 @@ fn reset_sync_token_forgets_positions_and_keeps_copies() {
         .unwrap();
 
     let out = stdout(&mut kei(dir.path(), &["reset", "sync-token", "--yes"]));
-    assert!(out.contains("Cleared sync tokens (1 zone token)"), "{out}");
+    assert!(
+        out.contains("The next sync lists 1 library again from the start."),
+        "{out}"
+    );
     let position: Option<String> = rusqlite::Connection::open(&state)
         .unwrap()
         .query_row("SELECT position FROM zones", [], |row| row.get(0))

@@ -35,9 +35,12 @@ pub(crate) async fn run_import_existing(
     let directory = path_config.directory.to_path_buf();
     match tokio::fs::metadata(&directory).await {
         Ok(m) if m.is_dir() => {}
-        Ok(_) => anyhow::bail!("Download path is not a directory: {}", directory.display()),
+        Ok(_) => anyhow::bail!(
+            "[download].directory is set to {}, which is not a folder. Set it to the folder that holds your photos.",
+            directory.display()
+        ),
         Err(e) => anyhow::bail!(
-            "Could not read download directory {}: {e}",
+            "Could not open the download folder {} set in [download].directory: {e}. Check the path, then run import-existing again.",
             directory.display()
         ),
     }
@@ -151,12 +154,12 @@ pub(crate) async fn run_import_existing(
             // Close the state, and remove a preview's scratch copy, first.
             // The failure is what to report, whatever the cleanup does.
             if let Err(error) = state.close().await {
-                tracing::warn!(error = %format!("{error:#}"), "Could not close the sync state");
+                tracing::warn!(error = %format!("{error:#}"), "Could not close the state database after import-existing failed; its error follows");
             }
             if let Some(scratch) = &scratch
                 && let Err(error) = remove_scratch(scratch).await
             {
-                tracing::warn!(error = %format!("{error:#}"), "Could not remove the preview copy of the sync state");
+                tracing::warn!(error = %format!("{error:#}"), "Could not delete the temporary state database copy made for --dry-run; the next dry run removes it");
             }
             return Err(failure);
         }
@@ -172,7 +175,7 @@ pub(crate) async fn run_import_existing(
     if let Some(scratch) = &scratch {
         state.close().await?;
         remove_scratch(scratch).await?;
-        println!("Dry run: no state was written.");
+        println!("Dry run: the state database was not changed.");
         println!("  Local files that match a photo: {}", count("adopt"));
         println!("  Already recorded:               {}", count("done"));
         println!("  Copies with no local file yet:  {}", count("pending"));
@@ -181,9 +184,8 @@ pub(crate) async fn run_import_existing(
         println!("Adopted {adopted} existing local files.");
         if granted.copies > 0 {
             println!(
-                "  Found in place by an earlier sync: {} (kei now updates them like its own \
-                 copies while they hold the bytes it recorded; {} kept back until now are \
-                 updated by the next sync)",
+                "  Found by an earlier sync: {} (kei now updates these like its own downloads \
+                 while they are unchanged; the next sync updates {} that were held back)",
                 granted.copies, granted.released
             );
         }
@@ -232,7 +234,7 @@ pub(crate) async fn import_cycle(
         .find(|zone| zone.error.is_some() || !zone.caught_up)
     {
         anyhow::bail!(
-            "Could not list {} completely{}; nothing was adopted from the incomplete part. Run import-existing again.",
+            "Could not list the {} library completely{}; nothing was adopted from the part not listed. Run `kei import-existing` again.",
             zone.zone,
             zone.error
                 .as_deref()
@@ -243,7 +245,7 @@ pub(crate) async fn import_cycle(
     let listed = state.asset_count().await?;
     anyhow::ensure!(
         listed > 0 || force_empty,
-        "iCloud returned no photos for the selected libraries. If the library really is empty, rerun with --force-empty."
+        "iCloud returned no photos for the selected libraries. This is often temporary, so try again later. If the library really is empty, rerun with --force-empty (or KEI_FORCE_EMPTY=true)."
     );
     let granted = if core.transfer == crate::sync_core::Transfer::AdoptOnly {
         let zones = report.zones.iter().map(|zone| zone.zone.clone()).collect();
@@ -556,7 +558,8 @@ mod build_config_tests {
         let sync_msg = format!("{sync_err:#}");
         for (label, msg) in [("import", &import_msg), ("sync", &sync_msg)] {
             assert!(
-                msg.contains("Refusing to use system directory") && msg.contains("/etc"),
+                msg.contains("kei will not save photos into the system folder")
+                    && msg.contains("/etc"),
                 "{label} must name the rejection and the path; got: {msg}"
             );
         }

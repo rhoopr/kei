@@ -8,7 +8,7 @@ use std::path::Path;
 
 pub(crate) fn read_source_gps(path: &Path) -> Result<SourceGpsMetadata> {
     let mut source = std::fs::File::open(path)
-        .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?;
+        .with_context(|| format!("Could not read the GPS data in {}", path.display()))?;
     read_source_gps_from_file(&mut source, path)
 }
 
@@ -20,7 +20,7 @@ pub(in crate::download) fn read_source_gps_from_file(
     source.rewind()?;
     let mut head = [0_u8; 12];
     let bytes_read = std::io::Read::read(source, &mut head)
-        .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?;
+        .with_context(|| format!("Could not read the GPS data in {}", path.display()))?;
     let Some(file_type) = source_file_type(head.get(..bytes_read).unwrap_or_default()) else {
         return Ok(SourceGpsMetadata::default());
     };
@@ -28,49 +28,46 @@ pub(in crate::download) fn read_source_gps_from_file(
     if file_type == FileExtension::JPEG {
         let source_len = source
             .metadata()
-            .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?
+            .with_context(|| format!("Could not read the GPS data in {}", path.display()))?
             .len();
-        return match read_jpeg_source_gps(source, source_len) {
+        return match read_jpeg_source_gps(source, source_len, path) {
             Ok(metadata) => Ok(metadata),
             Err(TiffGpsError::Malformed) => Ok(SourceGpsMetadata::default()),
-            Err(TiffGpsError::Io(error)) => Err(error).with_context(|| {
-                format!("Could not read {} for source GPS metadata", path.display())
-            }),
+            Err(TiffGpsError::Io(error)) => Err(error)
+                .with_context(|| format!("Could not read the GPS data in {}", path.display())),
         };
     }
 
     if file_type == FileExtension::TIFF {
         let source_len = source
             .metadata()
-            .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?
+            .with_context(|| format!("Could not read the GPS data in {}", path.display()))?
             .len();
-        return match read_tiff_source_gps(source, 0, source_len) {
+        return match read_tiff_source_gps(source, 0, source_len, path) {
             Ok(metadata) => Ok(metadata),
             Err(TiffGpsError::Malformed) => Ok(SourceGpsMetadata::default()),
-            Err(TiffGpsError::Io(error)) => Err(error).with_context(|| {
-                format!("Could not read {} for source GPS metadata", path.display())
-            }),
+            Err(TiffGpsError::Io(error)) => Err(error)
+                .with_context(|| format!("Could not read the GPS data in {}", path.display())),
         };
     }
 
     if matches!(file_type, FileExtension::PNG { .. }) {
         let source_len = source
             .metadata()
-            .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?
+            .with_context(|| format!("Could not read the GPS data in {}", path.display()))?
             .len();
-        return match read_png_source_gps(source, source_len) {
+        return match read_png_source_gps(source, source_len, path) {
             Ok(metadata) => Ok(metadata),
             Err(TiffGpsError::Malformed) => Ok(SourceGpsMetadata::default()),
-            Err(TiffGpsError::Io(error)) => Err(error).with_context(|| {
-                format!("Could not read {} for source GPS metadata", path.display())
-            }),
+            Err(TiffGpsError::Io(error)) => Err(error)
+                .with_context(|| format!("Could not read the GPS data in {}", path.display())),
         };
     }
 
     if file_type == FileExtension::HEIF {
         let source_len = source
             .metadata()
-            .with_context(|| format!("Could not read {} for source GPS metadata", path.display()))?
+            .with_context(|| format!("Could not read the GPS data in {}", path.display()))?
             .len();
         // The probe and the writer read the same Exif item through the same
         // layout, so all three agree on which item describes the photo. A
@@ -87,27 +84,25 @@ pub(in crate::download) fn read_source_gps_from_file(
                 return Ok(SourceGpsMetadata::default());
             }
             Err(heif::HeifError::Io(error)) => {
-                return Err(error).with_context(|| {
-                    format!("Could not read {} for source GPS metadata", path.display())
-                });
+                return Err(error)
+                    .with_context(|| format!("Could not read the GPS data in {}", path.display()));
             }
             Err(error) => return Err(error.into()),
         };
         let read = match tiff {
             heif::ExifTiff::InFile(range) => {
-                read_tiff_source_gps(source, range.start, range.end - range.start)
+                read_tiff_source_gps(source, range.start, range.end - range.start, path)
             }
             heif::ExifTiff::Joined(tiff) => {
                 let len = tiff.len() as u64;
-                read_tiff_source_gps(&mut std::io::Cursor::new(tiff), 0, len)
+                read_tiff_source_gps(&mut std::io::Cursor::new(tiff), 0, len, path)
             }
         };
         return match read {
             Ok(metadata) => Ok(metadata),
             Err(TiffGpsError::Malformed) => Ok(SourceGpsMetadata::default()),
-            Err(TiffGpsError::Io(error)) => Err(error).with_context(|| {
-                format!("Could not read {} for source GPS metadata", path.display())
-            }),
+            Err(TiffGpsError::Io(error)) => Err(error)
+                .with_context(|| format!("Could not read the GPS data in {}", path.display())),
         };
     }
 
@@ -135,6 +130,7 @@ fn source_file_type(bytes: &[u8]) -> Option<FileExtension> {
 fn read_jpeg_source_gps<R: std::io::Read + std::io::Seek>(
     source: &mut R,
     source_len: u64,
+    path: &Path,
 ) -> Result<SourceGpsMetadata, TiffGpsError> {
     let mut offset = 2_u64;
     while offset < source_len {
@@ -172,7 +168,7 @@ fn read_jpeg_source_gps<R: std::io::Read + std::io::Seek>(
             let mut signature = [0_u8; 6];
             read_exact_file_range(source, source_len, data_start, &mut signature)?;
             if signature == *b"Exif\0\0" {
-                return read_tiff_source_gps(source, data_start + 6, data_len - 6);
+                return read_tiff_source_gps(source, data_start + 6, data_len - 6, path);
             }
         }
         offset = next;
@@ -183,6 +179,7 @@ fn read_jpeg_source_gps<R: std::io::Read + std::io::Seek>(
 fn read_png_source_gps<R: std::io::Read + std::io::Seek>(
     source: &mut R,
     source_len: u64,
+    path: &Path,
 ) -> Result<SourceGpsMetadata, TiffGpsError> {
     let mut offset = 8_u64;
     while offset < source_len {
@@ -198,7 +195,7 @@ fn read_png_source_gps<R: std::io::Read + std::io::Seek>(
             .filter(|end| *end <= source_len)
             .ok_or(TiffGpsError::Malformed)?;
         if &header[4..8] == b"eXIf" {
-            return read_tiff_source_gps(source, data_start, data_len);
+            return read_tiff_source_gps(source, data_start, data_len, path);
         }
         if &header[4..8] == b"IEND" {
             return Ok(SourceGpsMetadata::default());
@@ -247,6 +244,8 @@ struct TiffGpsReader<'a, R> {
     base: u64,
     len: u64,
     endian: TiffEndian,
+    /// The photo being read, for warnings.
+    path: &'a Path,
 }
 
 impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
@@ -287,6 +286,7 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
         let actual_count = tiff_u32(self.endian, [entry[4], entry[5], entry[6], entry[7]]);
         if actual_type != expected_type || actual_count != expected_count {
             warn_unexpected_gps_entry(
+                self.path,
                 tag_name,
                 expected_type,
                 actual_type,
@@ -323,7 +323,7 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
             .ok()
             .filter(|count| (GPS_DATE_STAMP_COUNT..=GPS_DATE_STAMP_MAX_COUNT).contains(count));
         let Some(count) = count.filter(|_| actual_type == 2) else {
-            warn_unexpected_gps_entry("GPSDateStamp", 2, actual_type, 11, actual_count);
+            warn_unexpected_gps_entry(self.path, "GPSDateStamp", 2, actual_type, 11, actual_count);
             return Ok(None);
         };
         let mut buffer = [0_u8; GPS_DATE_STAMP_MAX_COUNT];
@@ -336,8 +336,9 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
         let (date, padding) = value.split_at(GPS_DATE_STAMP_COUNT);
         if padding.iter().any(|byte| *byte != 0) {
             tracing::warn!(target: "kei::download::metadata",
+                path = %self.path.display(),
                 actual_count,
-                "Source EXIF GPSDateStamp has data after the date"
+                "Ignoring the GPS date in this photo's EXIF metadata: it has extra data after the date"
             );
             return Ok(None);
         }
@@ -354,6 +355,7 @@ const GPS_DATE_STAMP_COUNT: usize = 11;
 const GPS_DATE_STAMP_MAX_COUNT: usize = 32;
 
 fn warn_unexpected_gps_entry(
+    path: &Path,
     tag_name: &'static str,
     expected_type: u16,
     actual_type: u16,
@@ -361,12 +363,13 @@ fn warn_unexpected_gps_entry(
     actual_count: u32,
 ) {
     tracing::warn!(target: "kei::download::metadata",
+        path = %path.display(),
         tag = tag_name,
         expected_type,
         actual_type,
         expected_count,
         actual_count,
-        "Source EXIF GPS tag has an unexpected type or count"
+        "Ignoring a GPS value in this photo's EXIF metadata: it is stored in an unexpected format"
     );
 }
 
@@ -374,6 +377,7 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
     source: &mut R,
     base: u64,
     len: u64,
+    path: &Path,
 ) -> Result<SourceGpsMetadata, TiffGpsError> {
     let mut header = [0_u8; 8];
     let mut reader = TiffGpsReader {
@@ -381,6 +385,7 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
         base,
         len,
         endian: TiffEndian::Little,
+        path,
     };
     reader.read_exact_at(0, &mut header)?;
     reader.endian = match &header[..2] {
@@ -478,11 +483,11 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
     let datetime = date
         .as_deref()
         .zip(time.as_ref())
-        .and_then(|(date, time)| source_gps_datetime_values(date, time));
+        .and_then(|(date, time)| source_gps_datetime_values(date, time, path));
     let speed = match (speed, speed_ref.as_ref()) {
         (Some(value), Some(_)) => Some(value),
         (Some(_), None) => {
-            tracing::warn!(target: "kei::download::metadata", "Source EXIF GPSSpeedRef is missing or unsupported");
+            tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS speed in this photo's EXIF metadata: its unit is missing or unsupported");
             None
         }
         (None, _) => None,
@@ -535,7 +540,7 @@ fn source_gps_degrees(values: &[XmpRational; 3], reference: [u8; 2], axis: GpsAx
 #[cfg(feature = "__fuzz_internals")]
 pub(crate) fn fuzz_tiff_source_gps(bytes: &[u8]) {
     let mut source = std::io::Cursor::new(bytes);
-    let _ = read_tiff_source_gps(&mut source, 0, bytes.len() as u64);
+    let _ = read_tiff_source_gps(&mut source, 0, bytes.len() as u64, Path::new("fuzz input"));
 }
 
 fn read_tiff_ifd_count<R: std::io::Read + std::io::Seek>(
@@ -583,11 +588,11 @@ fn tiff_rational_triplet(endian: TiffEndian, bytes: &[u8; 24]) -> Option<[XmpRat
     clippy::cast_sign_loss,
     reason = "validated GPS hour, minute, and second ranges make these conversions bounded and non-negative"
 )]
-fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3]) -> Option<String> {
+fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3], path: &Path) -> Option<String> {
     let date = chrono::NaiveDate::parse_from_str(date, "%Y:%m:%d")
         .ok()
         .or_else(|| {
-            tracing::warn!(target: "kei::download::metadata", "Source EXIF GPSDateStamp is malformed");
+            tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS date in this photo's EXIF metadata: it is malformed");
             None
         })?;
     let [hour_value, minute_value, seconds_value] = time;
@@ -595,7 +600,7 @@ fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3]) -> Option<Str
     let minute = minute_value.as_f64();
     let seconds = seconds_value.as_f64();
     if !hour.is_finite() || !minute.is_finite() || !seconds.is_finite() {
-        tracing::warn!(target: "kei::download::metadata", "Source EXIF GPSTimeStamp is malformed");
+        tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS time in this photo's EXIF metadata: it is malformed");
         return None;
     }
     if hour.fract() != 0.0
@@ -604,7 +609,7 @@ fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3]) -> Option<Str
         || !(0.0..=59.0).contains(&minute)
         || !(0.0..60.0).contains(&seconds)
     {
-        tracing::warn!(target: "kei::download::metadata", "Source EXIF GPSTimeStamp is malformed");
+        tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS time in this photo's EXIF metadata: it is malformed");
         return None;
     }
     let whole_seconds = seconds.trunc() as u32;
@@ -826,7 +831,8 @@ mod tests {
             bytes_read: 0,
         };
 
-        let gps = read_tiff_source_gps(&mut source, 0, len).expect("stream TIFF GPS");
+        let gps = read_tiff_source_gps(&mut source, 0, len, Path::new("stream.tiff"))
+            .expect("stream TIFF GPS");
 
         assert_standard_source_gps(&gps);
         assert!(
@@ -844,7 +850,7 @@ mod tests {
         let mut source = std::io::Cursor::new(bytes);
 
         assert!(matches!(
-            read_tiff_source_gps(&mut source, 0, len),
+            read_tiff_source_gps(&mut source, 0, len, Path::new("stream.tiff")),
             Err(TiffGpsError::Malformed)
         ));
     }
@@ -1076,7 +1082,7 @@ mod tests {
             let gps = read_source_gps_from_test_tiff(&bytes, &format!("count-{count}.DNG"));
             assert_standard_source_gps(&gps);
         }
-        assert!(!logs_contain("unexpected type or count"));
+        assert!(!logs_contain("stored in an unexpected format"));
         assert!(!logs_contain("GPSDateStamp"));
     }
 
@@ -1091,16 +1097,28 @@ mod tests {
                 Some(7),
                 11,
                 None,
-                "unexpected type or count",
+                "stored in an unexpected format",
             ),
-            ("short count", None, 10, None, "unexpected type or count"),
-            ("empty count", None, 0, None, "unexpected type or count"),
+            (
+                "short count",
+                None,
+                10,
+                None,
+                "stored in an unexpected format",
+            ),
+            (
+                "empty count",
+                None,
+                0,
+                None,
+                "stored in an unexpected format",
+            ),
             (
                 "oversized count",
                 None,
                 33,
                 None,
-                "unexpected type or count",
+                "stored in an unexpected format",
             ),
             (
                 "data after date",
@@ -1128,6 +1146,8 @@ mod tests {
                 "{name}: sibling field must survive"
             );
             assert!(logs_contain(message), "{name}");
+            // The warning names the photo, so users can tell which one it is.
+            assert!(logs_contain(&format!("{name}.DNG")), "{name}");
         }
     }
 

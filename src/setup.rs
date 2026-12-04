@@ -208,7 +208,9 @@ pub(crate) fn run_setup(
     input_mode: crate::InputMode,
 ) -> anyhow::Result<SetupResult> {
     if !input_mode.can_prompt() {
-        bail!("The setup wizard needs an interactive terminal.");
+        bail!(
+            "kei config setup needs an interactive terminal. Run it in a terminal, or write the config file yourself (see https://github.com/rhoopr/kei/wiki/Config)."
+        );
     }
 
     println!();
@@ -223,7 +225,7 @@ pub(crate) fn run_setup(
     } else {
         println!("For a new account, look up album names in Photos before continuing.");
     }
-    println!("Leaving before the final write discards your answers.");
+    println!("If you quit before the last step, nothing is saved.");
     println!();
 
     // Check for existing config
@@ -331,7 +333,7 @@ pub(crate) fn run_setup(
     for line in summary_lines(&answers.config) {
         println!("{line}");
     }
-    println!("  No sync or login has been attempted by setup.");
+    println!("  Setup has not signed in to iCloud or started a sync.");
     if answers.watch_interval().is_some() {
         println!();
         println!("{}", background_sync_hint(config_path, &bold));
@@ -608,7 +610,9 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     // is right for almost everyone, so it's offered here as a single line with
     // an obvious skip, not gated behind the "additional options?" extras prompt.
     let data_dir: String = Input::new()
-        .with_prompt("App data directory (leave blank to use automatic discovery)")
+        .with_prompt(
+            "Data directory for kei's saved session and state (leave blank for the default)",
+        )
         .allow_empty(true)
         .validate_with(|dir: &String| {
             if dir.is_empty() {
@@ -700,7 +704,7 @@ fn ask_secret_source(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     if use_store {
         answers.secret_source = SetupSecretSource::CredentialStore;
         println!(
-            "  Kei will try the OS keyring first, then encrypted file storage if the keyring is unavailable."
+            "  kei will save the password in your system keyring, or in an encrypted file if no keyring is available."
         );
         return Ok(());
     }
@@ -842,7 +846,7 @@ fn standard_embedded_fields() -> MetadataFields {
 fn ask_media_types(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     println!();
     println!(
-        "Selected media includes full-resolution originals, current edits and available RAW/JPEG renditions."
+        "kei downloads the full-resolution original of each photo and video, plus its current edit and any RAW or JPEG version."
     );
     let components = [
         MediaExclusion::Photos,
@@ -851,7 +855,7 @@ fn ask_media_types(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         MediaExclusion::LivePhotoVideos,
     ];
     let excluded = MultiSelect::new()
-        .with_prompt("Exclude components (leave unchecked to include)")
+        .with_prompt("Media types to skip (leave all unchecked to download everything)")
         .items([
             "Ordinary photos",
             "Ordinary videos",
@@ -861,7 +865,7 @@ fn ask_media_types(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         .interact()?;
     anyhow::ensure!(
         excluded.len() < components.len(),
-        "Leave at least one media component selected."
+        "You chose to skip every media type, so there is nothing to download. Run `kei config setup` again and leave at least one unchecked."
     );
     let exclude: Vec<MediaExclusion> = excluded
         .into_iter()
@@ -916,8 +920,9 @@ fn ask_date_range(answers: &mut SetupAnswers) -> anyhow::Result<()> {
 /// `skip_created_after`). Returns the trimmed value or `None` for blank.
 /// The fixed-date syntax hint is uniform across both prompts.
 fn date_prompt(label: &str) -> anyhow::Result<Option<String>> {
-    let prompt =
-        format!("{label} (YYYY-MM-DD or host-local YYYY-MM-DDTHH:MM:SS; blank = no limit)");
+    let prompt = format!(
+        "{label} (YYYY-MM-DD, or YYYY-MM-DDTHH:MM:SS in this computer's time zone; blank = no limit)"
+    );
     let raw: String = Input::new()
         .with_prompt(prompt)
         .default(String::new())
@@ -962,7 +967,7 @@ fn ask_running_mode(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         let range = crate::config::WATCH_INTERVAL_RANGE;
         let interval: u64 = Input::new()
             .with_prompt(format!(
-                "Re-sync every how many seconds ({}..={})",
+                "How often to sync, in seconds (between {} and {})",
                 range.start(),
                 range.end()
             ))
@@ -1071,7 +1076,9 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     // Notifications
     println!();
     let notify = Confirm::new()
-        .with_prompt("Run a notification script on events (2FA needed, sync complete, errors)?")
+        .with_prompt(
+            "Run a notification script on events (two-factor code needed, sync complete, errors)?",
+        )
         .default(false)
         .interact()?;
     if notify {
@@ -1090,7 +1097,7 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
     let default_threads = crate::config::default_threads(false);
     let threads: u16 = Input::new()
         .with_prompt(format!(
-            "Concurrent download threads ({}..={})",
+            "How many files to download at once (between {} and {})",
             range.start(),
             range.end()
         ))
@@ -1111,7 +1118,9 @@ fn ask_extras(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         // surfaces immediately instead of on the next sync.
         match crate::config::parse_bandwidth_limit(bandwidth.trim()) {
             Ok(_) => answers.download().bandwidth_limit = Some(bandwidth.trim().to_string()),
-            Err(e) => println!("  Invalid bandwidth limit ({e}), skipping."),
+            Err(e) => println!(
+                "  Bandwidth limit not saved ({e}). You can set [download].bandwidth_limit in the config file later."
+            ),
         }
     }
 
@@ -1436,10 +1445,7 @@ mod tests {
         });
         let text = generate_toml(&refused).unwrap();
         let error = check_generated(&text, &dir.path().join("config.toml")).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("system directory"),
-            "{error:#}"
-        );
+        assert!(format!("{error:#}").contains("system folder"), "{error:#}");
         assert!(!data_dir.exists());
 
         let accepted = with(|a| a.config.data_dir = Some(data_dir.display().to_string()));
@@ -1974,10 +1980,10 @@ mod tests {
         for value in ["30d", "1d", " 30d "] {
             let err = validate_date_or_blank(value).unwrap_err();
             assert!(
-                err.contains("Relative date windows are no longer supported"),
+                err.contains("Relative dates such as 30d are no longer supported"),
                 "{err}"
             );
-            assert!(err.contains("Remove this date limit"), "{err}");
+            assert!(err.contains("remove this date limit"), "{err}");
             assert!(err.contains("YYYY-MM-DD"), "{err}");
         }
     }

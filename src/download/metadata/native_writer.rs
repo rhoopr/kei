@@ -3,7 +3,7 @@
 use super::formats::native_file_type;
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, fingerprint_bytes,
-    handle_identity, keep_source_mtime,
+    handle_identity, keep_source_mtime, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use anyhow::{Context, Result};
@@ -19,17 +19,11 @@ pub(super) fn prepare_metadata_native<'a>(
     temp: impl Into<EmbedTemp<'a>>,
     expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
-    if write.orientation.is_some() {
-        anyhow::ensure!(
-            super::probe::original_orientation_missing(path)?,
-            "Orientation omission is no longer proven"
-        );
-    }
     // Unsupported HEIF must not reach the native JPEG/TIFF whole-file reader,
     // including when an approved fingerprint bypassed early format routing.
     use std::io::Read;
     let mut source = std::fs::File::open(path)
-        .with_context(|| format!("Could not open {} for native EXIF update", path.display()))?;
+        .with_context(|| format!("Could not open {} to update its metadata", path.display()))?;
     let mut head = [0; 12];
     let count = source.read(&mut head)?;
     if crate::download::file::is_heif_content(head.get(..count).unwrap_or(&[])) {
@@ -45,14 +39,14 @@ pub(super) fn prepare_metadata_native<'a>(
                 .into(),
             );
         }
-        anyhow::bail!(
-            "Native EXIF writer does not support embedded HEIF metadata in {}",
+        return Err(lasting_unless_io(anyhow::anyhow!(
+            "Cannot write metadata into {}: it is a HEIC file, and this kei build (without XMP support) writes only JPEG and TIFF files",
             path.display()
-        );
+        )));
     }
     drop(source);
     let input = std::fs::read(path)
-        .with_context(|| format!("Could not read {} for native EXIF update", path.display()))?;
+        .with_context(|| format!("Could not read {} to update its metadata", path.display()))?;
     let expected = fingerprint_bytes(&input)?;
     if expected_fingerprint != expected {
         return Err(
@@ -60,6 +54,15 @@ pub(super) fn prepare_metadata_native<'a>(
                 path: path.to_path_buf(),
             }
             .into(),
+        );
+    }
+    // Checked on the bytes just matched against the plan, so a file that
+    // changed since then is reported as changed, not as a failure.
+    if write.orientation.is_some() {
+        anyhow::ensure!(
+            super::probe::orientation_missing_in(&input, path)?,
+            "kei can no longer confirm that {} has no orientation",
+            path.display()
         );
     }
     let source_permissions = std::fs::metadata(path)
@@ -70,10 +73,10 @@ pub(super) fn prepare_metadata_native<'a>(
             path = %path.display(),
             "Native EXIF writer supports JPEG/TIFF only; skipping metadata write"
         );
-        anyhow::bail!(
-            "Native EXIF writer does not support embedded metadata in {}",
+        return Err(lasting_unless_io(anyhow::anyhow!(
+            "Cannot write metadata into {}: this kei build (without XMP support) writes only JPEG and TIFF files",
             path.display()
-        );
+        )));
     };
 
     let mut metadata = match Metadata::new_from_vec(&input, file_type) {
@@ -188,30 +191,42 @@ pub(super) fn prepare_metadata_native<'a>(
     let mut output = input;
     metadata
         .write_to_vec(&mut output, file_type)
-        .with_context(|| format!("Could not write native EXIF into {}", path.display()))?;
+        .with_context(|| format!("Could not write EXIF metadata into {}", path.display()))?;
     let output_fingerprint = fingerprint_bytes(&output)?;
     let (file, tmp_path) = create_embed_temp(path, temp.into())?;
     let temp_identity = handle_identity(&file);
     let cleanup_permissions = file
         .metadata()
-        .with_context(|| format!("Could not inspect permissions of {}", tmp_path.display()))?
+        .with_context(|| {
+            format!(
+                "Could not check the permissions of the updated copy of {}",
+                path.display()
+            )
+        })?
         .permissions();
     let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
     let mut writer = std::io::BufWriter::new(file);
-    std::io::Write::write_all(&mut writer, &output).with_context(|| {
+    std::io::Write::write_all(&mut writer, &output)
+        .with_context(|| format!("Could not write the updated copy of {}", path.display()))?;
+    let file = writer.into_inner().with_context(|| {
         format!(
-            "Could not write native EXIF temp file {}",
-            tmp_path.display()
+            "Could not finish writing the updated copy of {}",
+            path.display()
         )
     })?;
-    let file = writer
-        .into_inner()
-        .with_context(|| format!("Could not flush {}", tmp_path.display()))?;
     keep_source_mtime(&file, path);
-    file.set_permissions(source_permissions)
-        .with_context(|| format!("Could not preserve permissions on {}", tmp_path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("Could not fsync {}", tmp_path.display()))?;
+    file.set_permissions(source_permissions).with_context(|| {
+        format!(
+            "Could not copy the permissions of {} to its updated copy",
+            path.display()
+        )
+    })?;
+    file.sync_all().with_context(|| {
+        format!(
+            "Could not save the updated copy of {} to disk",
+            path.display()
+        )
+    })?;
     drop(file);
     Ok(PreparedMetadataFile {
         required_mtime: None,
@@ -375,6 +390,44 @@ mod native_tests {
             Some(99)
         );
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), captured);
+    }
+
+    #[test]
+    fn native_orientation_write_reports_a_rotated_photo_as_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fresh_jpeg(dir.path(), "native-rotated.jpg");
+        let planned = current_fingerprint(&path);
+        // The photo gains an orientation after kei planned the write.
+        prepare_metadata_native(
+            &path,
+            &MetadataWrite {
+                orientation: Some(6),
+                ..MetadataWrite::default()
+            },
+            ".kei-tmp",
+            planned,
+        )
+        .unwrap()
+        .publish(&path)
+        .unwrap();
+        let rotated = fs::read(&path).unwrap();
+
+        let error = prepare_metadata_native(
+            &path,
+            &MetadataWrite {
+                orientation: Some(1),
+                ..MetadataWrite::default()
+            },
+            ".kei-tmp",
+            planned,
+        )
+        .err()
+        .expect("the planned bytes are gone");
+        assert!(
+            crate::download::file::classify_conditional_publish_error(&error).target_changed,
+            "{error:#}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), rotated);
     }
 
     #[test]

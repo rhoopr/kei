@@ -8,39 +8,39 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 pub enum StateError {
     #[error(
-        "State database has no verified account owner. Use `kei migrate-state --legacy-db <PATH> --confirm-ownership` after stopping other kei processes; legacy files are preserved."
+        "This state database does not say which Apple ID it belongs to, so kei did not use it. Stop other kei processes, then run `kei migrate-state --legacy-db <PATH> --confirm-ownership` as https://github.com/rhoopr/kei/blob/main/docs/account-state-migration.md explains. kei does not change the old files."
     )]
     AccountOwnerMissing,
     #[error(
-        "State database account ownership does not match this configured or authenticated account; refusing state access."
+        "This state database belongs to a different Apple ID, so kei did not use it. Check that the configured Apple ID and [auth].domain are the ones that made it."
     )]
     AccountOwnerMismatch,
     #[error(
-        "SQLite rollback recovery is required before account ownership can be verified; refusing writable recovery. Stop every kei process and state writer. Preserve this database and its -journal/-wal/-shm files together. If a complete .kei-schema-backup-* bundle exists beside this database, verify its original database path and checksums, then follow restore.txt to restore matching state/config. Never delete a journal or bypass ownership validation. Without a verified matching backup, keep all files and seek offline recovery assistance."
+        "The state database has an unfinished write, and kei cannot recover it before it confirms which Apple ID the database belongs to, so kei did not open it. Stop every kei process. Keep the database and its -journal, -wal and -shm files together, and do not delete any of them. If a complete .kei-schema-backup-* folder is beside it, check that it was made from this database and that its checksums match, then follow its restore.txt. Otherwise keep every file and ask for help at https://github.com/rhoopr/kei/issues."
     )]
     AccountRollbackRecoveryRequired(#[source] rusqlite::Error),
     #[error(
-        "Fresh authentication did not provide a usable account identity; state cannot be bound safely."
+        "kei signed in, but iCloud did not say which Apple ID this is, so kei cannot safely link the state database to it. Nothing was changed. Run kei again later."
     )]
     AccountIdentityUnavailable,
     #[error(
-        "Legacy state requires explicit verified ownership migration. Use `kei migrate-state --legacy-db <PATH> --confirm-ownership`; do not infer ownership from the filename."
+        "A state database from an older kei is here, and you need to confirm it belongs to this Apple ID before kei uses it. Its file name does not prove that. Stop other kei processes, then run `kei migrate-state --legacy-db <PATH> --confirm-ownership` as https://github.com/rhoopr/kei/blob/main/docs/account-state-migration.md explains."
     )]
     LegacyAccountMigrationRequired,
     #[error(
-        "This account already has sync state (its .sync.db file); adoption never merges state. A legacy file beside it is stale and stays untouched."
+        "This Apple ID already has its own state database (its .sync.db file), so kei did not import the older one. kei never merges the two. The older file is out of date, and kei leaves it as it is."
     )]
     AccountSyncStateExists,
     #[error(
-        "Legacy state changed or was busy during adoption. Stop other kei processes and retry; source files remain intact."
+        "The older state database changed or was in use while kei imported it. Stop other kei processes and run the command again. kei did not change the older files."
     )]
     AccountMigrationBusy,
     #[error(
-        "The staged account migration failed SQLite integrity validation; source files remain intact."
+        "The imported copy of the older state database failed its integrity check, so kei did not use it. kei did not change the older files."
     )]
     AccountMigrationInvalid,
     #[error(
-        "Could not read the explicit legacy database as valid SQLite state; source files remain intact."
+        "Could not read the file given to --legacy-db as a kei state database. Check the path. kei did not change the file."
     )]
     AccountMigrationSourceUnreadable,
 
@@ -78,7 +78,7 @@ pub enum StateError {
 
     /// The database schema version is newer than supported.
     #[error(
-        "This state database is from a newer kei version (schema {found}); this kei supports schema {expected}"
+        "This state database was written by a newer kei (schema {found}; this kei reads up to schema {expected}). Use a kei version at least as new as the one that wrote it."
     )]
     UnsupportedSchemaVersion { found: i32, expected: i32 },
 }
@@ -106,7 +106,7 @@ mod tests {
         );
         assert_eq!(
             display,
-            "This state database is from a newer kei version (schema 5); this kei supports schema 3"
+            "This state database was written by a newer kei (schema 5; this kei reads up to schema 3). Use a kei version at least as new as the one that wrote it."
         );
     }
 

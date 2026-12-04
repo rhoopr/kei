@@ -30,7 +30,7 @@ pub(super) fn keep_source_mtime(temp: &std::fs::File, source: &Path) {
         tracing::warn!(target: "kei::download::metadata",
             path = %source.display(),
             %error,
-            "Could not keep the media modification time after a metadata rewrite"
+            "Could not keep the file's modified date while updating its metadata; the file may show the update time instead"
         );
     }
 }
@@ -88,8 +88,8 @@ pub(in crate::download) fn free_embed_temp_path(path: &Path, temp_suffix: &str) 
             Err(error) => {
                 return Err(error).with_context(|| {
                     format!(
-                        "Could not check temporary embedded metadata path {}",
-                        candidate.display()
+                        "Could not check for a free temporary file name beside {}",
+                        path.display()
                     )
                 });
             }
@@ -120,8 +120,8 @@ pub(super) fn create_embed_temp(
                 .open(reserved)
                 .with_context(|| {
                     format!(
-                        "Could not create temporary embedded metadata file {}",
-                        reserved.display()
+                        "Could not create a temporary file beside {} to update its metadata",
+                        path.display()
                     )
                 })?;
             Ok((file, reserved.to_path_buf()))
@@ -153,8 +153,8 @@ fn create_unique_embed_temp_with_sequence(
             Err(error) => {
                 return Err(error).with_context(|| {
                     format!(
-                        "Could not create temporary embedded metadata file {}",
-                        candidate.display()
+                        "Could not create a temporary file beside {} to update its metadata",
+                        path.display()
                     )
                 });
             }
@@ -204,7 +204,7 @@ impl Drop for TmpGuard {
                 tracing::warn!(target: "kei::download::metadata",
                     path = %self.path.display(),
                     %error,
-                    "Could not restore temporary metadata permissions for cleanup; retaining file"
+                    "Could not remove a temporary metadata file, so kei leaves it in place. It is safe to delete while kei is not running"
                 );
                 return;
             }
@@ -295,13 +295,7 @@ impl PreparedMetadataFile {
             {
                 guard.disarm();
             }
-            return Err(error).with_context(|| {
-                format!(
-                    "Could not install metadata update {} -> {}",
-                    temp_path.display(),
-                    final_path.display()
-                )
-            });
+            return Err(error).context("Could not save the metadata update");
         }
         guard.disarm();
         Ok(expected_output)
@@ -490,24 +484,23 @@ pub(super) fn fingerprint_open_file(
 pub(super) fn copy_fingerprinted(
     source: &Path,
     dest: &mut std::fs::File,
-    dest_path: &Path,
 ) -> Result<crate::download::file::ExistingFileFingerprint> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
-    let regular = |stage: &str| -> Result<std::fs::Metadata> {
+    let regular = |again: &str| -> Result<std::fs::Metadata> {
         let metadata = std::fs::symlink_metadata(source)
-            .with_context(|| format!("Could not {stage} metadata source {}", source.display()))?;
+            .with_context(|| format!("Could not check {}{again}", source.display()))?;
         anyhow::ensure!(
             metadata.file_type().is_file(),
-            "Metadata source is not a regular file: {}",
+            "{} is not a file (it may be a folder or a link)",
             source.display()
         );
         Ok(metadata)
     };
-    let metadata = regular("inspect")?;
+    let metadata = regular("")?;
     let mut input = std::fs::File::open(source)
-        .with_context(|| format!("Could not open {} for metadata update", source.display()))?;
+        .with_context(|| format!("Could not open {} to update its metadata", source.display()))?;
     let mut sha256 = Sha256::new();
     let mut size = 0_u64;
     let mut buffer = vec![0; 64 * 1024];
@@ -520,15 +513,21 @@ pub(super) fn copy_fingerprinted(
         }
         let bytes = buffer.get(..read).unwrap_or_default();
         sha256.update(bytes);
-        dest.write_all(bytes)
-            .with_context(|| format!("Could not write {}", dest_path.display()))?;
+        dest.write_all(bytes).with_context(|| {
+            format!("Could not copy {} to update its metadata", source.display())
+        })?;
         size += read as u64;
     }
-    regular("recheck")?;
+    regular(" again")?;
     #[cfg(test)]
     crate::download::file::full_reads::record(source);
     dest.set_permissions(metadata.permissions())
-        .with_context(|| format!("Could not copy permissions to {}", dest_path.display()))?;
+        .with_context(|| {
+            format!(
+                "Could not copy the permissions of {} to its updated copy",
+                source.display()
+            )
+        })?;
     Ok(crate::download::file::ExistingFileFingerprint {
         size,
         sha256: sha256.finalize().into(),
@@ -539,18 +538,15 @@ pub(super) fn copy_fingerprinted(
 /// of it, not because of I/O. The same bytes and values give the same answer,
 /// so the metadata pass records the refusal rather than redoing the work every
 /// cycle. Displays as the error it wraps.
-#[cfg(feature = "xmp")]
 #[derive(Debug)]
 pub(crate) struct LastingRefusal(anyhow::Error);
 
-#[cfg(feature = "xmp")]
 impl std::fmt::Display for LastingRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(&self.0, formatter)
     }
 }
 
-#[cfg(feature = "xmp")]
 impl std::error::Error for LastingRefusal {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.0.source()
@@ -558,7 +554,6 @@ impl std::error::Error for LastingRefusal {
 }
 
 /// Mark `error` as a [`LastingRefusal`] unless an I/O failure caused it.
-#[cfg(feature = "xmp")]
 pub(super) fn lasting_unless_io(error: anyhow::Error) -> anyhow::Error {
     if error.root_cause().is::<std::io::Error>() {
         error
@@ -568,19 +563,13 @@ pub(super) fn lasting_unless_io(error: anyhow::Error) -> anyhow::Error {
 }
 
 /// Whether preparing an embedded rewrite failed with a lasting refusal: a
-/// movie the toolkit would change outside its XMP, or a HEIF item layout the
-/// writer cannot rewrite safely.
+/// file whose format or layout the writer cannot rewrite safely, or whose
+/// existing XMP is damaged.
 pub(crate) fn is_lasting_refusal(error: &anyhow::Error) -> bool {
+    let lasting = error.downcast_ref::<LastingRefusal>().is_some();
     #[cfg(feature = "xmp")]
-    {
-        error.downcast_ref::<LastingRefusal>().is_some()
-            || crate::download::heif::classify_heif_layout_refusal(error)
-    }
-    #[cfg(not(feature = "xmp"))]
-    {
-        let _ = error;
-        false
-    }
+    let lasting = lasting || crate::download::heif::classify_heif_layout_refusal(error);
+    lasting
 }
 
 #[cfg(all(test, feature = "xmp"))]

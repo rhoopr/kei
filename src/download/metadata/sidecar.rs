@@ -35,7 +35,7 @@ impl ReconciledSidecarSnapshot {
         std::io::Read::read_to_end(&mut current, &mut bytes)?;
         anyhow::ensure!(
             bytes == self.bytes,
-            "Reconciled sidecar changed before state finalization"
+            "The XMP sidecar changed while kei was checking it"
         );
         self.path.validate_identity(identity)?;
         Ok(())
@@ -101,7 +101,7 @@ pub(crate) async fn write_sidecar(
             let identity = prepared.identity;
             tokio::task::spawn_blocking(move || {
                 if let Err(error) = crate::download::file::cleanup_prepared_sidecar(&temp, output, identity) {
-                    tracing::warn!(path = %temp.display(), error = %format!("{error:#}"), "Could not safely remove prepared sidecar; retaining file");
+                    tracing::warn!(path = %temp.display(), error = %format!("{error:#}"), "Could not safely remove a temporary XMP sidecar file, so kei leaves it in place");
                 }
             })
             .await
@@ -109,9 +109,9 @@ pub(crate) async fn write_sidecar(
         }
         return Err(error).with_context(|| {
             format!(
-                "Could not install XMP sidecar {} -> {}",
-                prepared.tmp_path.display(),
-                prepared.sidecar_path.display()
+                "Could not save the XMP sidecar {} (kei's temporary file {} may remain beside it)",
+                prepared.sidecar_path.display(),
+                prepared.tmp_path.display()
             )
         });
     }
@@ -169,13 +169,13 @@ fn prepare_sidecar_write(
         Some(snapshot) => {
             let existing = std::str::from_utf8(&snapshot.bytes).with_context(|| {
                 format!(
-                    "Existing XMP sidecar is not valid UTF-8: {}",
+                    "The XMP sidecar {} is not valid text (UTF-8), so kei leaves it as it is. Fix it or move it aside so kei can update it",
                     sidecar_path.display()
                 )
             })?;
             parse_existing_sidecar(existing).with_context(|| {
                 format!(
-                    "Could not parse existing XMP sidecar {}",
+                    "Could not read the XMP sidecar {}, so kei leaves it as it is. Fix it or move it aside so kei can update it",
                     sidecar_path.display()
                 )
             })?
@@ -205,14 +205,14 @@ fn prepare_sidecar_write(
     let guard = TmpGuard::new(&tmp_path);
     std::io::Write::write_all(&mut temp, &bytes).with_context(|| {
         format!(
-            "Could not write temporary XMP sidecar {}",
-            tmp_path.display()
+            "Could not write the updated XMP sidecar {}",
+            sidecar_path.display()
         )
     })?;
     temp.sync_all().with_context(|| {
         format!(
-            "Could not sync temporary XMP sidecar {}",
-            tmp_path.display()
+            "Could not save the updated XMP sidecar {} to disk",
+            sidecar_path.display()
         )
     })?;
     guard.disarm();
@@ -255,8 +255,8 @@ fn create_unique_sidecar_temp(
             Err(error) => {
                 return Err(error).with_context(|| {
                     format!(
-                        "Could not create temporary XMP sidecar {}",
-                        candidate.display()
+                        "Could not create a temporary file beside {} to update it",
+                        sidecar_path.display()
                     )
                 });
             }
@@ -284,7 +284,7 @@ fn parse_existing_sidecar(existing: &str) -> Result<XmpMeta> {
                     .iter(xmp_toolkit::IterOptions::default())
                     .next()
                     .is_some(),
-                "sidecar has no recognizable XMP properties"
+                "it has no XMP properties kei recognizes"
             );
             Ok(parsed)
         }
@@ -552,7 +552,12 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(error.to_string().contains("bytes changed"), "{error:#}");
+        assert!(
+            error
+                .to_string()
+                .contains("changed since kei last checked it"),
+            "{error:#}"
+        );
         assert_eq!(
             std::fs::read(&sidecar_path).unwrap(),
             external,
@@ -1048,8 +1053,12 @@ mod tests {
         let error = write_sidecar_with_default_suffix(&media_path, &write).unwrap_err();
 
         assert!(
-            format!("{error:#}").contains("Could not parse existing XMP sidecar"),
+            format!("{error:#}").contains("Could not read the XMP sidecar"),
             "{error:#}"
+        );
+        assert!(
+            format!("{error:#}").contains("move it aside"),
+            "the error says what the user can do: {error:#}"
         );
         assert_eq!(
             fs::read(&sidecar_path).unwrap(),

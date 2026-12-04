@@ -2481,7 +2481,7 @@ fn live_import_rehearsal_validates_known_receipts_and_repeat_counts() {
         let summary = |dry: bool, matched: u64, already: u64, missing: u64, refused: u64| {
             let mut text = if dry {
                 format!(
-                    "Dry run: no state was written.\n  Local files that match a photo: {matched}\n  Already recorded:               {already}\n  Copies with no local file yet:  {missing}\n"
+                    "Dry run: the state database was not changed.\n  Local files that match a photo: {matched}\n  Already recorded:               {already}\n  Copies with no local file yet:  {missing}\n"
                 )
             } else {
                 format!(

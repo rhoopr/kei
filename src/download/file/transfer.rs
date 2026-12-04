@@ -99,9 +99,9 @@ pub(in crate::download) fn temp_download_path(
 ) -> anyhow::Result<PathBuf> {
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(checksum)
-        .context("Could not decode the base64 checksum from Apple")?;
+        .context("iCloud sent an unreadable checksum for this file")?;
     if decoded.is_empty() {
-        anyhow::bail!("Apple returned an empty checksum.");
+        anyhow::bail!("iCloud sent an empty checksum for this file");
     }
     super::staging::staging_path(download_path, &decoded, temp_suffix)
 }
@@ -185,7 +185,7 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
             total_attempts,
             retry_delay_secs = delay.as_secs(),
             error = %error,
-            "Retryable error, retrying"
+            "Download failed; retrying"
         );
         if let Some(token) = limits.shutdown_token {
             tokio::select! {
@@ -290,14 +290,14 @@ async fn attempt_download<C: DownloadClient>(
             Err(e) => {
                 tracing::warn!(target: "kei::download::file",
                     path = %part_path.display(), error = %e,
-                    "Cannot read .part file mtime, treating as stale");
+                    "Could not tell how old the partial download is; downloading it again from the start");
                 true
             }
         };
         if stale {
             tracing::warn!(target: "kei::download::file",
                 path = %part_path.display(), size = meta.len(),
-                "Stale .part file (>1h old), restarting download");
+                "The partial download is more than an hour old; downloading it again from the start");
             0
         } else {
             meta.len()
@@ -310,7 +310,7 @@ async fn attempt_download<C: DownloadClient>(
         tracing::info!(target: "kei::download::file",
             path = %path_str,
             resume_offset,
-            "Resuming download (partial file exists)"
+            "Resuming a partial download"
         );
         Some(resume_offset)
     } else {
@@ -383,7 +383,7 @@ async fn attempt_download<C: DownloadClient>(
                 tracing::info!(target: "kei::download::file",
                     status,
                     path = %path_str,
-                    "Server ignored Range request, restarting download"
+                    "iCloud could not resume the partial download; downloading it again from the start"
                 );
             }
             (0u64, true, 0u64)
@@ -443,11 +443,12 @@ async fn attempt_download<C: DownloadClient>(
             .await
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::AlreadyExists => DownloadError::Other(anyhow::anyhow!(
-                    "Temporary download path already exists or changed while creating {}.",
+                    "Could not create the temporary download file {}: another file appeared at that name",
                     part_path.display()
                 )),
                 _ => DownloadError::Other(anyhow::anyhow!(
-                    "Could not open temporary download file: {e}"
+                    "Could not create the temporary download file {}: {e}",
+                    part_path.display()
                 )),
             })?
     } else {
@@ -699,7 +700,7 @@ impl DownloadedFile {
                         .fingerprint;
                 anyhow::ensure!(
                     actual == expected,
-                    "Published download changed identity and bytes"
+                    "The file changed right after kei saved it"
                 );
             }
             final_confined.validate_identity(file_identity(&file)?)?;

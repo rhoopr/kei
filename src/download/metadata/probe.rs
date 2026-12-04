@@ -78,19 +78,19 @@ impl ExifProbe {
         match &self.native_heif_capture_time {
             HeifNativeCaptureTime::NotApplicable => Ok(None),
             #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Missing => Err("HEIF file has no native Exif item"),
+            HeifNativeCaptureTime::Missing => Err("the file has no EXIF metadata"),
             #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Unreadable => Err("HEIF native Exif item is unreadable"),
+            HeifNativeCaptureTime::Unreadable => Err("its EXIF metadata is unreadable"),
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Present {
                 datetime_original: None,
                 ..
-            } => Err("HEIF native Exif item has no DateTimeOriginal"),
+            } => Err("its EXIF metadata has no capture time"),
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Present {
                 offset_time_original: None,
                 ..
-            } => Err("HEIF native Exif item has no OffsetTimeOriginal"),
+            } => Err("its EXIF metadata has no time zone for the capture time"),
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Present {
                 datetime_original: Some(datetime),
@@ -113,22 +113,43 @@ impl ExifProbe {
 /// Prove an orientation omission without treating failed/unsupported reads as absence.
 pub(in crate::download) fn original_orientation_missing(path: &Path) -> Result<bool> {
     use std::io::Read;
-    const ORIENTATION_TAG: u16 = 0x0112;
-    const XMP_TAG: u16 = 0x02bc;
     let mut source = std::fs::File::open(path)?;
     let mut head = [0; 12];
     let count = source.read(&mut head)?;
     let head = head.get(..count).unwrap_or_default();
-    let file_type = if head.starts_with(&[0xff, 0xd8, 0xff]) {
-        FileExtension::JPEG
-    } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
-        FileExtension::TIFF
-    } else {
+    // Only JPEG and TIFF are read in full.
+    if native_orientation_type(head).is_none() {
         return Ok(false);
-    };
+    }
     let mut bytes = head.to_vec();
     source.read_to_end(&mut bytes)?;
-    let metadata = match Metadata::new_from_vec(&bytes, file_type) {
+    orientation_missing_in(&bytes, path)
+}
+
+fn native_orientation_type(head: &[u8]) -> Option<FileExtension> {
+    if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(FileExtension::JPEG)
+    } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        Some(FileExtension::TIFF)
+    } else {
+        None
+    }
+}
+
+/// [`original_orientation_missing`] for `bytes` already read from `path`.
+/// Native-only builds read nothing more; XMP builds read the XMP packet from
+/// `path`.
+#[allow(
+    clippy::ptr_arg,
+    reason = "little_exif reads a &Vec<u8>; taking a slice would copy the whole file"
+)]
+pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) -> Result<bool> {
+    const ORIENTATION_TAG: u16 = 0x0112;
+    const XMP_TAG: u16 = 0x02bc;
+    let Some(file_type) = native_orientation_type(bytes) else {
+        return Ok(false);
+    };
+    let metadata = match Metadata::new_from_vec(bytes, file_type) {
         Ok(metadata) => metadata,
         Err(error)
             if file_type == FileExtension::JPEG && super::is_missing_native_metadata(&error) =>
@@ -165,6 +186,7 @@ pub(in crate::download) fn original_orientation_missing(path: &Path) -> Result<b
     #[cfg(not(feature = "xmp"))]
     {
         // Native-only builds cannot prove the contents of an XMP packet.
+        let _ = path;
         Ok(false)
     }
 }
@@ -262,7 +284,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
             Ok(text) => match text.parse::<XmpMeta>() {
                 Ok(meta) => probe_from_meta(&meta),
                 Err(error) => {
-                    tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to parse HEIF XMP packet");
+                    tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "This HEIC file's XMP metadata is damaged; kei cannot read it or write metadata into this file");
                     ExifProbe::default()
                 }
             },
@@ -284,7 +306,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
         Ok(None) => probe.native_heif_capture_time = HeifNativeCaptureTime::Missing,
         Err(error @ heif::HeifError::MetadataLimit { .. }) => return Err(error.into()),
         Err(error) => {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to inspect native HEIF Exif capture time");
+            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
             mark_heif_exif_unreadable(&mut probe);
             return Ok(probe);
         }
@@ -296,14 +318,14 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
                 merge_probe(&mut probe, exif_probe);
             }
             Err(error) => {
-                tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to parse HEIF Exif item");
+                tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
                 mark_heif_exif_unreadable(&mut probe);
             }
         },
         Ok(None) => {}
         Err(error @ heif::HeifError::MetadataLimit { .. }) => return Err(error.into()),
         Err(error) => {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Failed to resolve HEIF Exif item");
+            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
             mark_heif_exif_unreadable(&mut probe);
         }
     }
@@ -640,7 +662,8 @@ mod native_heif_memory_tests {
             )
         });
         let error = result.err().expect("native HEIF remains unsupported");
-        assert!(error.to_string().contains("does not support embedded HEIF"));
+        assert!(error.to_string().contains("it is a HEIC file"));
+        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
         assert!(heap.largest_allocation < 64 * 1024, "{heap:?}");
         assert!(heap.peak_growth < 64 * 1024, "{heap:?}");
         let stale = crate::download::file::ExistingFileFingerprint {

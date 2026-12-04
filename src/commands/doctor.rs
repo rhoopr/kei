@@ -283,7 +283,9 @@ pub(crate) async fn run_doctor(
     }
 
     if has_error {
-        anyhow::bail!("doctor found local errors");
+        anyhow::bail!(
+            "kei doctor found errors. Fix the checks marked error, then run `kei doctor` again."
+        );
     }
     Ok(())
 }

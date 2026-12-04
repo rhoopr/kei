@@ -60,7 +60,7 @@ pub(crate) fn remove_displaced_copies_blocking(
                 tracing::warn!(target: "kei::download::file",
                     path = %candidate.display(),
                     error = %format!("{error:#}"),
-                    "Could not check a file an interrupted replacement may have left; it stays");
+                    "Could not check a file an interrupted replacement may have left; kei leaves it in place");
             }
         }
     }
@@ -92,7 +92,9 @@ fn remove_checked(
             return Ok(RecordedTemp::Missing);
         }
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            return Ok(RecordedTemp::Kept("it is not a regular file"));
+            return Ok(RecordedTemp::Kept(
+                "it is not a file (it may be a folder or a link)",
+            ));
         }
         Err(error) => return Err(error.into()),
     };
@@ -124,7 +126,7 @@ fn remove_checked(
         }
     }
     crate::fs_util::fsync_parent_dir(path)
-        .with_context(|| format!("Could not sync the folder of {}", path.display()))?;
+        .with_context(|| format!("Could not flush the folder of {} to disk", path.display()))?;
     Ok(RecordedTemp::Removed)
 }
 
@@ -212,7 +214,7 @@ mod tests {
         assert_eq!(
             remove_recorded_temp_blocking(&temp, fingerprint(b"prepared"), Some(identity(&target)))
                 .unwrap(),
-            RecordedTemp::Kept("it is not a regular file")
+            RecordedTemp::Kept("it is not a file (it may be a folder or a link)")
         );
         assert!(std::fs::symlink_metadata(&temp).is_ok());
         assert_eq!(std::fs::read(&target).unwrap(), b"prepared");

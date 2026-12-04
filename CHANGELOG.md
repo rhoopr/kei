@@ -12,7 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `kei sync --dry-run` now shows how much the sync would download, such as `61.8 GB`, and how many of the files are originals, edits, RAW/JPEG pairs and Live Photo videos. Run it before the first sync after an upgrade: if your old config never saved edits, that sync downloads one more file per edited photo ([#1262](https://github.com/rhoopr/kei/issues/1262)).
-- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match log text in scripts or alerts, check those patterns.
+- Sync and state database messages now use plain language and say what to do next. For example, `Waiting for a two-factor code; follow the steps shown above` replaces `Waiting for 2FA code submission`.
+- Download and file replacement messages now use plain language. For example, `The partial download is more than an hour old; downloading it again from the start` replaces `Stale .part file (>1h old), restarting download`.
+- Metadata messages now use plain language and say what kei does with the photo. For example, `Could not write metadata into the file, so it is left unchanged; kei tries again on the next sync` replaces `Failed to prepare metadata`. Warnings about a photo's GPS data now name the photo.
+- Command output, `kei config setup` prompts and `--help` text now use plain language and say what to do next. For example, `kei reset sync-token` prints `Library listing reset. The next sync lists 1 library again from the start.` instead of `Cleared sync tokens (1 zone token). Next sync will do a full enumeration.`
+- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text, or the output of kei commands, in scripts or alerts, check those patterns.
 
 ### Fixed
 
@@ -24,7 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a two-factor code was needed, the error said so twice, and pressing Enter at the code prompt logged `Code requested` even when Apple sent nothing. Both now read correctly.
 - Some messages named the wrong setting or folder. For example, the iCloud domain error now names the `[auth].domain` value to set, such as `"cn"`.
 - `kei import-existing --recent` now always gives the same "no longer supported" error, and the flag is gone from `--help`.
+- When iCloud sent kei to the wrong server (HTTP 421) while opening iCloud Photos, kei logged two warnings for it. It now logs one, and a second warning only if reconnecting does not help.
 - The `--help` text for `kei reconcile`, `import-existing --force-empty` and `--verbose` now describes what they do. For example, `reconcile` queues missing files to download again; it does not mark them failed.
+- `kei list albums --library` now lists only the albums in the libraries you name, such as `--library primary`. Before, it listed the albums of every library.
+- A HEIC photo with damaged XMP metadata, or a file a kei build without XMP support cannot write into, failed every sync and made a one-time sync exit 5. kei now counts it as refused and tries again only after the photo's iCloud details, your `[metadata]` settings or kei change.
+- When kei could not write metadata into a photo, it also skipped that photo's XMP sidecar. The sidecar is now written either way.
+- In kei builds without XMP support, a photo rotated after kei last checked it was counted as a failed metadata write. It is now counted as locally modified, like other local edits.
 
 ## [0.30.0-rc.1] - 2026-12-03
 

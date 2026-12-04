@@ -252,7 +252,7 @@ fn reset_state_without_yes_does_not_delete() {
             .assert()
             .failure()
             .stderr(predicate::str::contains("--yes"))
-            .stderr(predicate::str::contains("database was not deleted"));
+            .stderr(predicate::str::contains("database was not changed"));
 
         assert_eq!(
             db_file_count(cookie_dir.as_path()),
@@ -405,7 +405,7 @@ fn import_existing_with_nonexistent_directory_fails() {
             .assert()
             .failure()
             .stderr(predicate::str::contains(
-                "Could not read download directory",
+                "Could not open the download folder",
             ));
     });
 }
@@ -668,7 +668,7 @@ fn reset_sync_token_forces_full_enumeration() {
             .timeout(Duration::from_secs(10))
             .assert()
             .success()
-            .stdout(predicate::str::contains("Cleared sync tokens"));
+            .stdout(predicate::str::contains("Library listing reset."));
 
         // Second sync should do full enumeration (no stored token)
         let output = sync_cmd(&username, &password, &cookie_dir, download_dir.path())

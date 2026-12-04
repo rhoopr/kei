@@ -12,17 +12,19 @@ fn expected_size(content_length: Option<u64>) -> String {
 
 #[derive(Debug, Error)]
 pub(crate) enum DownloadError {
-    #[error("Apple returned HTTP {status} while downloading {path}")]
+    #[error("iCloud returned HTTP {status} while downloading {path}")]
     HttpStatus { status: u16, path: Box<str> },
 
-    #[error("Download size changed for {path}: expected {expected} bytes, received {received}")]
+    #[error(
+        "The download of {path} has the wrong size: expected {expected} bytes, received {received}"
+    )]
     ContentLengthMismatch {
         path: Box<str>,
         expected: u64,
         received: u64,
     },
 
-    #[error("Could not write to disk: {0}")]
+    #[error("Could not read or write the download on disk: {0}")]
     Disk(Box<std::io::Error>),
 
     #[error(
@@ -37,7 +39,7 @@ pub(crate) enum DownloadError {
         bytes_written: u64,
     },
 
-    #[error("Downloaded content for {path} did not pass validation: {reason}")]
+    #[error("The download of {path} was rejected: {reason}")]
     InvalidContent { path: Box<str>, reason: Box<str> },
 
     #[error("Download was interrupted for {path} after {bytes_written} bytes")]
