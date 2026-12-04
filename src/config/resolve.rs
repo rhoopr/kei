@@ -43,6 +43,31 @@ pub(crate) fn resolve_library_selector(
     crate::selection::parse_library_selector(&raw, source)
 }
 
+/// Resolve which libraries, albums and smart folders to sync, and whether
+/// to sync photos in no album, from `[filters]`. Sync, `import-existing` and
+/// the support report all use this, so they read the config file the same
+/// way. `cli_libraries` is `import-existing --library`; empty means none.
+pub(crate) fn resolve_selection(
+    cli_libraries: Vec<String>,
+    toml_filters: Option<&TomlFilters>,
+) -> anyhow::Result<crate::selection::Selection> {
+    let libraries = resolve_library_selector(cli_libraries, toml_filters)?;
+    let albums = toml_filters
+        .and_then(|f| f.albums.as_deref())
+        .unwrap_or_default();
+    let smart_folders = toml_filters
+        .and_then(|f| f.smart_folders.as_deref())
+        .unwrap_or_default();
+    Ok(crate::selection::Selection {
+        albums: crate::selection::parse_album_selector(albums, true)?,
+        smart_folders: crate::selection::parse_smart_folder_selector(smart_folders)?,
+        libraries,
+        unfiled: toml_filters
+            .and_then(|f| f.unfiled)
+            .unwrap_or_else(unfiled_default),
+    })
+}
+
 pub(crate) fn resolve_media_selection(
     toml_filters: Option<&TomlFilters>,
 ) -> anyhow::Result<MediaSelection> {
@@ -115,7 +140,7 @@ pub(crate) struct PathDerivationFields {
 }
 
 /// Resolve the TOML > default chain for every field that affects path
-/// derivation, shared by sync and import.
+/// derivation, shared by sync and import, and check the folder templates.
 pub(crate) fn resolve_path_derivation_fields(
     toml: Option<&TomlConfig>,
 ) -> anyhow::Result<PathDerivationFields> {
@@ -131,6 +156,11 @@ pub(crate) fn resolve_path_derivation_fields(
     let folder_structure_smart_folders = toml_dl
         .and_then(|d| d.folder_structure_smart_folders.clone())
         .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS.to_string());
+    // The base template is for unfiled/library-only paths. Album-specific
+    // paths must use `folder_structure_albums`.
+    validate_template_tokens(&folder_structure, TemplateKind::Unfiled)?;
+    validate_template_tokens(&folder_structure_albums, TemplateKind::Albums)?;
+    validate_template_tokens(&folder_structure_smart_folders, TemplateKind::SmartFolders)?;
     let exclusions = toml
         .and_then(|t| t.filters.as_ref())
         .and_then(|f| f.exclude.as_deref())
@@ -426,30 +456,8 @@ impl Config {
             sync.no_progress_bar || !toml_ui.and_then(|u| u.progress_bar).unwrap_or(true);
 
         // Filters
-        let library_selector = resolve_library_selector(Vec::new(), toml_filters)?;
-        let raw_albums = toml_filters
-            .and_then(|f| f.albums.clone())
-            .unwrap_or_default();
-
-        // The base template is for unfiled/library-only paths. Album-specific
-        // paths must use `folder_structure_albums`.
-        validate_template_tokens(&folder_structure, TemplateKind::Unfiled)?;
-        validate_template_tokens(&folder_structure_albums, TemplateKind::Albums)?;
-        validate_template_tokens(&folder_structure_smart_folders, TemplateKind::SmartFolders)?;
-
         let media = resolve_media_selection(toml_filters)?;
-        let raw_smart_folders = toml_filters
-            .and_then(|f| f.smart_folders.clone())
-            .unwrap_or_default();
-
-        let unfiled_override = toml_filters.and_then(|f| f.unfiled);
-
-        let selection = crate::selection::Selection {
-            albums: crate::selection::parse_album_selector(&raw_albums, true)?,
-            smart_folders: crate::selection::parse_smart_folder_selector(&raw_smart_folders)?,
-            libraries: library_selector.clone(),
-            unfiled: unfiled_override.unwrap_or_else(unfiled_default),
-        };
+        let selection = resolve_selection(Vec::new(), toml_filters)?;
         let persistent_skip_created_before =
             toml_filters.and_then(|f| f.skip_created_before.clone());
         let persistent_skip_created_after = toml_filters.and_then(|f| f.skip_created_after.clone());
@@ -3050,5 +3058,64 @@ mod tests {
         );
         assert!(cfg.filters.media.skip_photos());
         assert!(!cfg.filters.media.skip_videos());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    //! Sync, `import-existing` and the support report all read `[filters]`
+    //! through `resolve_selection`.
+    use super::resolve_selection;
+    use crate::config::TomlFilters;
+    use crate::selection::{AlbumSelector, LibrarySelector, Selection, SmartFolderSelector};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn named_albums_with_an_exclusion() {
+        let filters = TomlFilters {
+            albums: Some(vec!["Vacation".to_string(), "!Family".to_string()]),
+            ..TomlFilters::default()
+        };
+        let selection = resolve_selection(Vec::new(), Some(&filters)).expect("ok");
+        match selection.albums {
+            AlbumSelector::Named { included, excluded } => {
+                assert_eq!(included, BTreeSet::from(["Vacation".to_string()]));
+                assert_eq!(excluded, BTreeSet::from(["Family".to_string()]));
+            }
+            other => panic!("expected AlbumSelector::Named, got {other:?}"),
+        }
+    }
+
+    /// No `[filters]` gives the documented defaults.
+    #[test]
+    fn no_filters_yields_default_selection() {
+        assert_eq!(
+            resolve_selection(Vec::new(), None).expect("ok"),
+            Selection {
+                albums: AlbumSelector::default(),
+                smart_folders: SmartFolderSelector::None,
+                libraries: LibrarySelector::default(),
+                unfiled: true,
+            }
+        );
+    }
+
+    /// `import-existing --library` replaces `[filters].libraries` and leaves
+    /// the rest of `[filters]` in effect.
+    #[test]
+    fn command_line_libraries_replace_only_the_library_list() {
+        let filters = TomlFilters {
+            libraries: Some(vec!["all".to_string()]),
+            albums: Some(vec!["Vacation".to_string()]),
+            unfiled: Some(false),
+            ..TomlFilters::default()
+        };
+        let from_file = resolve_selection(Vec::new(), Some(&filters)).expect("ok");
+        let overridden =
+            resolve_selection(vec!["primary".to_string()], Some(&filters)).expect("ok");
+        assert_eq!(overridden.libraries, LibrarySelector::default());
+        assert_ne!(from_file.libraries, overridden.libraries);
+        assert_eq!(overridden.albums, from_file.albums);
+        assert!(!overridden.unfiled);
     }
 }
