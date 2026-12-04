@@ -27,18 +27,21 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     } = args;
 
     let toml_existed = toml_config.is_some();
-    // Resolving the config discovers the data root and creates the cookie
-    // directory: keep that off the runtime workers.
+    // Resolving the config discovers the data root, and preparing it creates
+    // the data folder and registers the download folder before anything is
+    // written: keep both off the runtime workers.
     let build_globals = globals.clone();
     let mut config = crate::fs_util::run_blocking(move || {
-        config::Config::build_inner(
+        let config = config::Config::build_inner(
             &build_globals,
             &pw,
             sync,
             toml_config.as_ref(),
             personality_mode,
             friendly_request,
-        )
+        )?;
+        config.prepare_folders()?;
+        anyhow::Ok(config)
     })
     .await??;
     config.runtime.dry_run |= config.runtime.only_print_filenames;

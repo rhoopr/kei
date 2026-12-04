@@ -305,23 +305,8 @@ impl Config {
         )
     }
 
-    /// Like [`Config::build`], with the personality mode resolved by the
-    /// caller.
-    pub(crate) fn build_inner(
-        globals: &GlobalArgs,
-        pw: &crate::cli::PasswordArgs,
-        sync: crate::cli::SyncArgs,
-        toml: Option<&TomlConfig>,
-        personality_mode: crate::personality::Mode,
-        friendly_request: Option<bool>,
-    ) -> anyhow::Result<Self> {
-        let config = Self::resolve(globals, pw, sync, toml, personality_mode, friendly_request)?;
-        config.prepare_folders()?;
-        Ok(config)
-    }
-
     /// Check a config file the way a sync would read it, with nothing from
-    /// the command line or environment and without creating any folder.
+    /// the command line or environment.
     pub(crate) fn check_file(toml: &TomlConfig) -> anyhow::Result<()> {
         let globals = GlobalArgs {
             config_source: super::ConfigSource::Unavailable,
@@ -329,7 +314,7 @@ impl Config {
             domain: None,
             data_dir: None,
         };
-        Self::resolve(
+        Self::build_inner(
             &globals,
             &crate::cli::PasswordArgs::default(),
             crate::cli::SyncArgs::default(),
@@ -340,9 +325,12 @@ impl Config {
         .map(drop)
     }
 
-    /// Create the cookie folder and register the download folder, which
-    /// [`Config::resolve`] only checks.
-    fn prepare_folders(&self) -> anyhow::Result<()> {
+    /// Create kei's data folder and register the download folder for
+    /// confined writes. Building a config only checks them, so commands that
+    /// just read the config, such as `config show` and `status`, change
+    /// nothing on disk. Sync calls this before it writes anything.
+    /// Blocking: call through the blocking pool from async code.
+    pub(crate) fn prepare_folders(&self) -> anyhow::Result<()> {
         let cookie_directory = &self.auth.cookie_directory;
         std::fs::create_dir_all(cookie_directory).map_err(|e| {
             anyhow::anyhow!(
@@ -356,9 +344,9 @@ impl Config {
         Ok(())
     }
 
-    /// Resolve and check every setting. Reads the filesystem but changes
-    /// nothing.
-    fn resolve(
+    /// Like [`Config::build`], with the personality mode resolved by the
+    /// caller. Reads the filesystem but changes nothing.
+    pub(crate) fn build_inner(
         globals: &GlobalArgs,
         pw: &crate::cli::PasswordArgs,
         sync: crate::cli::SyncArgs,
@@ -3117,5 +3105,42 @@ mod selection_tests {
         assert_ne!(from_file.libraries, overridden.libraries);
         assert_eq!(overridden.albums, from_file.albums);
         assert!(!overridden.unfiled);
+    }
+}
+
+#[cfg(test)]
+mod prepare_folders_tests {
+    use crate::config::test_support::{default_globals, default_password, default_sync};
+
+    /// Building a config, as `config show` and `status` do, creates no
+    /// folder. Sync creates kei's data folder when it prepares the config.
+    #[test]
+    fn building_a_config_creates_no_folder_until_sync_prepares_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let mut globals = default_globals();
+        globals.data_dir = Some(data.to_string_lossy().into_owned());
+        let toml = toml::from_str(&format!(
+            "[download]\ndirectory = {:?}\n",
+            dir.path().join("photos")
+        ))
+        .unwrap();
+
+        let config = crate::config::Config::build(
+            &globals,
+            &default_password(),
+            default_sync(),
+            Some(&toml),
+        )
+        .unwrap();
+        assert!(
+            !data.exists(),
+            "building the config created {}",
+            data.display()
+        );
+
+        config.prepare_folders().unwrap();
+        assert!(data.is_dir());
+        assert!(!dir.path().join("photos").exists());
     }
 }

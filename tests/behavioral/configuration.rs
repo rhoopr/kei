@@ -438,6 +438,29 @@ fn sync_without_a_config_file_points_to_setup_and_writes_none() {
     );
 }
 
+/// Commands that only read the config leave kei's data folder uncreated.
+#[test]
+fn read_only_commands_create_no_data_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let config_path = dir.path().join("config.toml");
+    common::write_versioned_config(
+        &config_path,
+        format!("[download]\ndirectory = {:?}\n", dir.path().join("photos")),
+    )
+    .unwrap();
+    for args in [&["config", "show"][..], &["status"][..]] {
+        let _ = clean_cmd()
+            .env("ICLOUD_USERNAME", "show@example.com")
+            .env("KEI_DATA_DIR", &data)
+            .args(["--config", config_path.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!data.exists(), "{args:?} created {}", data.display());
+    }
+}
+
 #[test]
 fn config_show_leaves_the_config_file_unchanged() {
     let dir = tempfile::tempdir().unwrap();
