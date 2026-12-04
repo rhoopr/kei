@@ -173,6 +173,27 @@ fn settle_removes_a_second_name_of_the_file_in_place() {
     assert_eq!(fs::read(&f.target).unwrap(), b"original");
 }
 
+/// A link or a pipe at the copy's path is not a second name of the file
+/// moved aside: that file stays, and settling does not block.
+#[test]
+fn settle_keeps_the_file_moved_aside_behind_a_link_or_pipe() {
+    let f = fixture();
+    let aside = aside_path(&f.target).unwrap();
+    fs::rename(&f.target, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &f.target).unwrap();
+    settle(&f.root, &f.target, None).unwrap();
+    assert_eq!(fs::read(&aside).unwrap(), b"original");
+
+    fs::remove_file(&f.target).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&f.target)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    settle(&f.root, &f.target, None).unwrap();
+    assert_eq!(fs::read(&aside).unwrap(), b"original");
+}
+
 /// A folder an earlier kei left is reported and left as it is.
 #[test]
 fn settle_leaves_an_earlier_versions_folder_alone() {

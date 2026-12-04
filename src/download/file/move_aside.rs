@@ -179,13 +179,16 @@ pub(super) fn replace(
             }
         }
     }
-    if let Err(error) = std::fs::remove_file(&aside) {
-        tracing::warn!(target: "kei::download::file",
-            path = %aside.display(),
-            %error,
-            "Replaced the file, but could not remove the old version kei moved aside; kei removes it on the next sync"
-        );
-    }
+    // A failure is reported, not just logged: the caller then keeps the
+    // copy's recorded bytes, which is what lets the next sync identify the
+    // old version and remove it.
+    std::fs::remove_file(&aside).with_context(|| {
+        format!(
+            "Saved the new version of {}, but could not remove the old version kei moved aside to {}. kei removes it on the next sync",
+            target.display(),
+            aside.display()
+        )
+    })?;
     fsync_parent_dir_best_effort_blocking(target);
     Ok(())
 }
@@ -233,9 +236,18 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
         return Ok(());
     }
     // Put back by a hard link that stopped before the second name went.
-    let current = std::fs::File::open(target)
-        .and_then(|file| crate::fs_util::file_identity(&file))
-        .ok();
+    // Only a regular file at `target` counts: a link to the file moved aside
+    // is not a second name of it, and opening a pipe would block.
+    let current = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(target)
+            .ok()
+            .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
+            .and_then(|file| crate::fs_util::file_identity(&file).ok())
+    };
     let same = current.is_some_and(|current| {
         std::fs::File::open(&aside)
             .and_then(|file| crate::fs_util::file_identity(&file))
