@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Metadata messages now use plain language and say what kei does with the photo. For example, `Could not write metadata into the file, so it is left unchanged; kei tries again on the next sync` replaces `Failed to prepare metadata`. Warnings about a photo's GPS data now name the photo.
 - Command output, `kei config setup` prompts and `--help` text now use plain language and say what to do next. For example, `kei reset sync-token` prints `Library listing reset. The next sync lists 1 library again from the start.` instead of `Cleared sync tokens (1 zone token). Next sync will do a full enumeration.`
 - Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text, or the output of kei commands, in scripts or alerts, check those patterns.
+- `kei sync --config PATH` no longer writes a config file when there is none at PATH. That file held only your Apple ID and password source, and the sync still stopped to ask for `[download].directory`. Without a config file, sync now says so and points to `kei setup`. You can remove `KEI_NO_AUTO_CONFIG`; it no longer does anything.
 
 ### Fixed
 
@@ -35,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A HEIC photo with damaged XMP metadata, or a file a kei build without XMP support cannot write into, failed every sync and made a one-time sync exit 5. kei now counts it as refused and tries again only after the photo's iCloud details, your `[metadata]` settings or kei change.
 - When kei could not write metadata into a photo, it also skipped that photo's XMP sidecar. The sidecar is now written either way.
 - In kei builds without XMP support, a photo rotated after kei last checked it was counted as a failed metadata write. It is now counted as locally modified, like other local edits.
+- `kei config show` and `kei status` no longer create kei's data folder. Only commands that sync create it.
+- `kei import-existing` now refuses a folder template that `kei sync` refuses, such as `{album}` in `[download].folder_structure`. Before, import looked for files where sync never puts them.
+- The config file `kei setup` writes showed `# interval = 3600` as the watch interval default. It now shows `86400` and notes that without an interval, `kei sync` runs once and `kei service run` syncs once a day.
+- `example.config.toml` now documents `[photos].edited_as_primary`.
 
 ## [0.30.0-rc.1] - 2026-12-03
 
