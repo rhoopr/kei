@@ -50,7 +50,6 @@ friendly = false
         .env_remove("KEI_DATA_DIR")
         .env_remove("KEI_DOWNLOAD_DIR")
         .env_remove("KEI_LOG_LEVEL")
-        .env_remove("KEI_NO_AUTO_CONFIG")
         .env("KEI_DATA_DIR", &data_dir)
         .env("KEI_UNSTABLE_FAKE_SYNC_REPORT_FOR_TESTS", "1")
         .args(["sync", "--config", config_path.to_str().unwrap()])

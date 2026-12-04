@@ -20,8 +20,6 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         pw,
         sync,
         toml_config,
-        config_explicitly_set,
-        config_path,
         redact_password,
         personality_mode,
         friendly_request,
@@ -29,7 +27,6 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     } = args;
 
     let toml_existed = toml_config.is_some();
-    let cli_data_dir = globals.data_dir.clone();
     // Resolving the config discovers the data root and creates the cookie
     // directory: keep that off the runtime workers.
     let build_globals = globals.clone();
@@ -50,32 +47,6 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     } else {
         download::CaptureTimestampRepair::Preserve
     };
-
-    // Auto-config is for fresh installs: write none while the account has
-    // state. Either state file counts, because the upgrade removes the
-    // previous engine's file after the first complete cycle (#1161).
-    let defer_first_run_config =
-        if !config.runtime.dry_run && !toml_existed && config_explicitly_set {
-            let location = crate::sync_core::access::Location::resolve(
-                &config.auth.cookie_directory,
-                &config.auth.username,
-                config.auth.domain.as_str(),
-            )
-            .await?;
-            tokio::fs::try_exists(&location.current).await?
-                || tokio::fs::try_exists(&location.legacy).await?
-        } else {
-            false
-        };
-    if !config.runtime.dry_run
-        && !toml_existed
-        && config_explicitly_set
-        && !defer_first_run_config
-        && let Err(e) =
-            config::persist_first_run_config(&config_path, &config, cli_data_dir.as_deref()).await
-    {
-        tracing::warn!(error = %e, "Could not save these settings to a config file; this run uses them, but the next run needs them again");
-    }
 
     // One-shot operations — never inherit watch mode from TOML config,
     // which would cause the process to loop forever instead of exiting.
@@ -134,9 +105,11 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     // Validate download directory early (before auth) to avoid wasting a 2FA code
     // when the user simply forgot the destination.
     if config.download.directory.as_os_str().is_empty() {
-        let message = crate::upgrade_hints::with_stale_env_hint(String::from(
-            "Set [download].directory in the config file before syncing.",
-        ));
+        let message = crate::upgrade_hints::with_stale_env_hint(String::from(if toml_existed {
+            "Set [download].directory in the config file before syncing."
+        } else {
+            "No config file was found, so [download].directory is not set. Run `kei setup` to create one, then run kei again."
+        }));
         anyhow::bail!(message);
     }
 

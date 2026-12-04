@@ -734,7 +734,6 @@ fn manifest_stops_with_an_error_when_its_reader_goes_away() {
             .env_remove("KEI_CONFIG")
             .env_remove("KEI_DOWNLOAD_DIR")
             .env_remove("KEI_LOG_LEVEL")
-            .env_remove("KEI_NO_AUTO_CONFIG")
             .env("ICLOUD_USERNAME", USER)
             .env("KEI_DATA_DIR", dir.path())
             .args(&config)

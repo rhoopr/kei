@@ -41,10 +41,7 @@ pub(crate) use paths::{
     GlobalArgs, PasswordSources, bootstrap_config, check_data_dir, expand_tilde, password_sources,
     resolve_data_dir, resolve_password_sources, validate_download_dir,
 };
-pub(crate) use persistence::{
-    CONFIG_VERSION, ConfigStyle, ConfigWrite, persist_first_run_config, render_config,
-    write_config_file,
-};
+pub(crate) use persistence::{CONFIG_VERSION, ConfigStyle, render_config, write_config_file};
 #[expect(
     unused_imports,
     reason = "preserve existing config facade paths and visibility"

@@ -23,7 +23,6 @@ pub(super) fn clean_cmd() -> assert_cmd::Command {
         .env_remove("KEI_DATA_DIR")
         .env_remove("KEI_DOWNLOAD_DIR")
         .env_remove("KEI_LOG_LEVEL")
-        .env_remove("KEI_NO_AUTO_CONFIG")
         .env_remove("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS")
         .env("KEI_DATA_DIR", default_data_dir)
         .timeout(TIMEOUT);

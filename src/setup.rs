@@ -490,11 +490,7 @@ fn write_setup_files_with_store(
         )?),
         SetupSecretSource::PasswordFile(_) | SetupSecretSource::PasswordCommand(_) => None,
     };
-    crate::config::write_config_file(
-        config_path,
-        toml_content,
-        crate::config::ConfigWrite::Replace,
-    )?;
+    crate::config::write_config_file(config_path, toml_content)?;
 
     Ok(SetupWriteResult { credential_backend })
 }
