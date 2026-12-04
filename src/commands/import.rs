@@ -88,9 +88,9 @@ pub(crate) async fn run_import_existing(
     .await?;
     let toml_filters = toml.and_then(|t| t.filters.as_ref());
     let library_source = crate::selection::SelectorSource::for_libraries(&args.libraries);
-    let selector = config::resolve_library_selector(args.libraries.clone(), toml_filters)?;
-    let libraries = resolve_libraries(&selector, library_source, &mut photos_service).await?;
-    let selection = build_import_selection(toml_filters, &selector)?;
+    let selection = config::resolve_selection(args.libraries.clone(), toml_filters)?;
+    let libraries =
+        resolve_libraries(&selection.libraries, library_source, &mut photos_service).await?;
 
     // A preview plans into a throwaway state file and transfers nothing.
     let scratch = args
@@ -269,37 +269,6 @@ async fn remove_scratch(path: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Build the [`Selection`] that `resolve_passes` consumes for import.
-///
-/// `import-existing` has no `--album` / `--smart-folder` / `--unfiled` CLI
-/// flags of its own, so the selection comes from current `[filters]` TOML:
-/// `albums`, `smart_folders`, and `unfiled`. The `LibrarySelector` was
-/// already resolved upstream and is threaded in directly so
-/// `Selection.libraries` matches what `resolve_libraries` walked.
-fn build_import_selection(
-    toml_filters: Option<&config::TomlFilters>,
-    libraries: &crate::selection::LibrarySelector,
-) -> anyhow::Result<crate::selection::Selection> {
-    use crate::selection::{Selection, parse_album_selector, parse_smart_folder_selector};
-
-    let raw_albums: Vec<String> = toml_filters
-        .and_then(|f| f.albums.as_ref())
-        .cloned()
-        .unwrap_or_default();
-    let raw_smart_folders: Vec<String> = toml_filters
-        .and_then(|f| f.smart_folders.as_ref())
-        .cloned()
-        .unwrap_or_default();
-    let unfiled = toml_filters.and_then(|f| f.unfiled).unwrap_or(true);
-
-    Ok(Selection {
-        albums: parse_album_selector(&raw_albums, true)?,
-        smart_folders: parse_smart_folder_selector(&raw_smart_folders)?,
-        libraries: libraries.clone(),
-        unfiled,
-    })
-}
-
 /// Resolve import-existing path/filter settings from TOML.
 ///
 /// Persistent path/media/photo settings are shared with sync through the TOML
@@ -326,59 +295,6 @@ fn build_import_path_config(
 
     let config = PathDerivationConfig::from_path_fields(directory, path_fields, media);
     Ok(config)
-}
-
-#[cfg(test)]
-mod build_selection_tests {
-    //! Sync vs. import-existing parity for the current selector resolution.
-    //! Both commands must produce the same `Selection` from the same TOML.
-    use super::build_import_selection;
-    use crate::config::TomlFilters;
-    use crate::selection::{AlbumSelector, LibrarySelector, Selection, SmartFolderSelector};
-    use std::collections::BTreeSet;
-
-    fn primary() -> LibrarySelector {
-        LibrarySelector::default()
-    }
-
-    /// Current-shape input uses the array `albums` selector.
-    #[test]
-    fn new_albums_array_still_works() {
-        let filters = TomlFilters {
-            albums: Some(vec!["Vacation".to_string(), "!Family".to_string()]),
-            ..TomlFilters::default()
-        };
-        let selection = build_import_selection(Some(&filters), &primary()).expect("ok");
-        match selection.albums {
-            AlbumSelector::Named { included, excluded } => {
-                assert_eq!(included, BTreeSet::from(["Vacation".to_string()]));
-                assert_eq!(excluded, BTreeSet::from(["Family".to_string()]));
-            }
-            other => panic!("expected AlbumSelector::Named, got {other:?}"),
-        }
-    }
-
-    /// Empty TOML filters → defaults from `Selection::default()`. This is the
-    /// no-config-file case and must match `kei sync` with no flags.
-    #[test]
-    fn no_filters_yields_default_selection() {
-        let selection = build_import_selection(None, &primary()).expect("ok");
-        assert_eq!(selection.albums, AlbumSelector::default());
-        assert_eq!(selection.smart_folders, SmartFolderSelector::None);
-        assert!(
-            selection.unfiled,
-            "unfiled defaults to true to match v0.13 sync semantics"
-        );
-        assert_eq!(
-            selection,
-            Selection {
-                albums: AlbumSelector::default(),
-                smart_folders: SmartFolderSelector::None,
-                libraries: primary(),
-                unfiled: true,
-            }
-        );
-    }
 }
 
 #[cfg(test)]
@@ -458,6 +374,15 @@ mod build_config_tests {
         );
         assert!(!cfg.keep_unicode_in_filenames);
         assert_eq!(cfg.folder_structure, "%Y/%m/%d");
+    }
+
+    /// Import refuses a folder template that sync refuses, so it never looks
+    /// for files where sync would not put them.
+    #[test]
+    fn build_import_path_config_rejects_templates_sync_rejects() {
+        let toml = toml_with_download(r#"folder_structure = "{album}/%Y""#);
+        let err = build_import_path_config(Some(&toml)).expect_err("album token in base template");
+        assert!(format!("{err:#}").contains("folder_structure"), "{err:#}");
     }
 
     #[test]

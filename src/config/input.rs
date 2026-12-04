@@ -355,45 +355,6 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
-    fn documented_config_options() -> BTreeSet<&'static str> {
-        [
-            "config_version",
-            "data_dir",
-            "log_level",
-            "auth.username",
-            "auth.password_file",
-            "auth.password_command",
-            "auth.domain",
-            "download.directory",
-            "download.folder_structure",
-            "download.folder_structure_albums",
-            "download.folder_structure_smart_folders",
-            "download.threads",
-            "download.bandwidth_limit",
-            "filters.libraries",
-            "filters.albums",
-            "filters.smart_folders",
-            "filters.unfiled",
-            "filters.exclude",
-            "filters.skip_created_before",
-            "filters.skip_created_after",
-            "photos.live_photo_mov_filename_policy",
-            "photos.file_match_policy",
-            "photos.keep_unicode_in_filenames",
-            "metadata.embed",
-            "metadata.sidecar",
-            "watch.interval",
-            "watch.notify_systemd",
-            "notifications.script",
-            "report.json",
-            "server.bind",
-            "server.port",
-            "ui.friendly",
-            "ui.progress_bar",
-        ]
-        .into_iter()
-        .collect()
-    }
     fn example_config_option_markers(raw: &str) -> BTreeSet<&str> {
         raw.lines()
             .filter_map(|line| line.trim().strip_prefix("# Option: "))
@@ -423,8 +384,11 @@ mod tests {
     #[test]
     fn example_config_documents_supported_options() {
         let raw = include_str!("../../example.config.toml");
-        let documented = example_config_option_markers(raw);
-        let expected = documented_config_options();
+        let documented: BTreeSet<String> = example_config_option_markers(raw)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let expected = crate::config::persistence::annotated_keys();
         assert_eq!(
             documented, expected,
             "example.config.toml # Option markers must stay in sync with supported TOML options"

@@ -168,26 +168,9 @@ impl Shape {
         let filters = toml.and_then(|t| t.filters.as_ref());
         let download = toml.and_then(|t| t.download.as_ref());
         let auth = toml.and_then(|t| t.auth.as_ref());
-        let selection = (|| {
-            let albums = crate::selection::parse_album_selector(
-                filters
-                    .and_then(|f| f.albums.as_deref())
-                    .unwrap_or_default(),
-                true,
-            )
-            .ok()?;
-            let smart_folders = crate::selection::parse_smart_folder_selector(
-                filters
-                    .and_then(|f| f.smart_folders.as_deref())
-                    .unwrap_or_default(),
-            )
-            .ok()?;
-            let libraries = crate::config::resolve_library_selector(Vec::new(), filters).ok()?;
-            let unfiled = filters
-                .and_then(|f| f.unfiled)
-                .unwrap_or(crate::config::unfiled_default());
-            Some(Selection::new(&albums, &smart_folders, &libraries, unfiled))
-        })();
+        let selection = crate::config::resolve_selection(Vec::new(), filters)
+            .ok()
+            .map(|s| Selection::new(&s.albums, &s.smart_folders, &s.libraries, s.unfiled));
         let naming = crate::config::resolve_path_derivation_fields(toml)
             .ok()
             .map(|fields| Naming {

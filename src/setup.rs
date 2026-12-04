@@ -435,7 +435,7 @@ fn apply_library_scoped_templates_for_all_libraries(answers: &mut SetupAnswers) 
     let download = answers.download();
     download.folder_structure = Some(library_template_or_default(
         download.folder_structure.as_deref(),
-        "%Y/%m/%d",
+        crate::config::DEFAULT_FOLDER_STRUCTURE,
     ));
 }
 
@@ -490,11 +490,7 @@ fn write_setup_files_with_store(
         )?),
         SetupSecretSource::PasswordFile(_) | SetupSecretSource::PasswordCommand(_) => None,
     };
-    crate::config::write_config_file(
-        config_path,
-        toml_content,
-        crate::config::ConfigWrite::Replace,
-    )?;
+    crate::config::write_config_file(config_path, toml_content)?;
 
     Ok(SetupWriteResult { credential_backend })
 }
@@ -656,19 +652,19 @@ fn ask_destination(answers: &mut SetupAnswers) -> anyhow::Result<()> {
         4 => {
             let custom: String = Input::new()
                 .with_prompt("Folder pattern (strftime format)")
-                .default("%Y/%m/%d".to_string())
+                .default(crate::config::DEFAULT_FOLDER_STRUCTURE.to_string())
                 .validate_with(|pattern: &String| {
                     crate::config::check_unfiled_template(pattern).map_err(|e| e.to_string())
                 })
                 .interact_text()?;
             Some(custom)
         }
-        // %Y/%m/%d is the default
+        // 0 keeps the default folder structure.
         _ => None,
     };
 
     let date_template_for_albums: Option<&str> = match folder {
-        0 => Some("%Y/%m/%d"),
+        0 => Some(crate::config::DEFAULT_FOLDER_STRUCTURE),
         1 => Some("%Y/%m"),
         2 => Some("%Y"),
         // 3 ("all in one folder") and 4 (custom) intentionally leave the
@@ -1472,7 +1468,7 @@ mod tests {
             "# threads = 10",
             "# log_level = \"info\"",
             "# domain = \"com\"",
-            "# interval = 3600",
+            "# interval = 86400",
             "# friendly = true",
             "# port = 9090",
             "[server]",

@@ -417,60 +417,49 @@ fn icloud_username_env_resolves_in_config_show() {
 }
 
 #[test]
-fn first_run_auto_config_creates_file() {
+fn sync_without_a_config_file_points_to_setup_and_writes_none() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
 
-    // sync will fail at auth, but auto-config fires before auth.
-    // Use --config pointing at non-existent file in existing directory.
+    // --config may name a file that does not exist yet in an existing folder.
     clean_cmd()
         .env("ICLOUD_USERNAME", "auto@example.com")
         .args(["sync", "--config", config_path.to_str().unwrap()])
         .assert()
-        .failure(); // fails at auth, but config file should have been created
+        .failure()
+        .stderr(predicate::str::contains(
+            "No config file was found, so [download].directory is not set. Run `kei setup`",
+        ));
 
     assert!(
-        config_path.exists(),
-        "auto-config should create config file at {}",
+        !config_path.exists(),
+        "sync must not write a config file at {}",
         config_path.display()
     );
-    let content = std::fs::read_to_string(&config_path).unwrap();
-    assert!(
-        content.contains("auto@example.com"),
-        "auto-config should contain username, got:\n{content}"
-    );
+}
+
+/// `config show` reads the config without creating kei's data folder.
+#[test]
+fn config_show_creates_no_data_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let config_path = dir.path().join("config.toml");
+    common::write_versioned_config(
+        &config_path,
+        format!("[download]\ndirectory = {:?}\n", dir.path().join("photos")),
+    )
+    .unwrap();
+    clean_cmd()
+        .env("ICLOUD_USERNAME", "show@example.com")
+        .env("KEI_DATA_DIR", &data)
+        .args(["--config", config_path.to_str().unwrap(), "config", "show"])
+        .assert()
+        .success();
+    assert!(!data.exists(), "config show created {}", data.display());
 }
 
 #[test]
-fn first_run_auto_config_is_skipped_while_the_account_has_state() {
-    // Either state file is the account's state: the previous engine's before
-    // an upgrade finishes, the sync core's after it removed that (#1161).
-    for extension in ["db", "sync.db"] {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.toml");
-        let state = dir.path().join(format!(
-            "{}.{extension}",
-            super::support::sanitize_username("auto@example.com")
-        ));
-        std::fs::write(&state, b"retained state").unwrap();
-
-        clean_cmd()
-            .env("KEI_DATA_DIR", dir.path())
-            .env("ICLOUD_USERNAME", "auto@example.com")
-            .args(["sync", "--config", config_path.to_str().unwrap()])
-            .assert()
-            .failure(); // fails at auth, after the auto-config decision
-
-        assert!(
-            !config_path.exists(),
-            "{extension}: auto-config must not be written beside retained state"
-        );
-        assert_eq!(std::fs::read(&state).unwrap(), b"retained state");
-    }
-}
-
-#[test]
-fn first_run_auto_config_does_not_overwrite() {
+fn config_show_leaves_the_config_file_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
     common::write_versioned_config(&config_path, "# existing config\n").unwrap();
@@ -483,7 +472,7 @@ fn first_run_auto_config_does_not_overwrite() {
     let content = std::fs::read_to_string(&config_path).unwrap();
     assert_eq!(
         content, "config_version = 2\n# existing config\n",
-        "auto-config must not overwrite existing file"
+        "config show must not change the file"
     );
 }
 
@@ -889,46 +878,6 @@ fn config_show_does_not_read_password_file_contents() {
     assert!(
         stdout.contains(&pw_file.display().to_string()),
         "password_file path should be echoed back, stdout: {stdout}"
-    );
-}
-
-#[test]
-fn auto_config_suppressed_by_env() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-
-    // KEI_NO_AUTO_CONFIG=1 should prevent creation of the config file
-    clean_cmd()
-        .env("KEI_NO_AUTO_CONFIG", "1")
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .failure(); // fails at auth
-
-    assert!(
-        !config_path.exists(),
-        "KEI_NO_AUTO_CONFIG=1 should suppress config file creation"
-    );
-}
-
-#[test]
-#[cfg(unix)]
-fn auto_config_has_0600_perms() {
-    use std::os::unix::fs::MetadataExt;
-
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-
-    clean_cmd()
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .failure(); // fails at auth
-
-    assert!(config_path.exists(), "config file should be created");
-    let mode = std::fs::metadata(&config_path).unwrap().mode() & 0o777;
-    assert_eq!(
-        mode, 0o600,
-        "auto-config file should have 0600 permissions, got {:o}",
-        mode
     );
 }
 
@@ -1683,7 +1632,7 @@ fn removed_sync_env_vars_do_not_supply_sync_config() {
         .clone();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("Set [download].directory"),
+        stderr.contains("[download].directory is not set"),
         "stale sync env vars must not provide durable config; stderr: {stderr}"
     );
     assert_removed_env_config_hint(&stderr);

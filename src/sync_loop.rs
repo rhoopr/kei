@@ -33,8 +33,6 @@ pub(crate) struct SyncArgs {
     pub pw: cli::PasswordArgs,
     pub sync: cli::SyncArgs,
     pub toml_config: Option<config::TomlConfig>,
-    pub config_explicitly_set: bool,
-    pub config_path: std::path::PathBuf,
     pub redact_password: Arc<std::sync::Mutex<Option<SecretString>>>,
     /// Resolved friendly UX mode from lib.rs startup. Threaded into Config so
     /// the download pipeline picks the right bar template.

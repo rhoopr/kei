@@ -886,12 +886,12 @@ struct StartupConfig {
 fn load_startup_config(cli: &cli::Cli) -> anyhow::Result<StartupConfig> {
     let config_explicitly_set = cli.config.is_some();
     let (config_path, used_docker_fallback) = config::bootstrap_config(cli.config.as_deref())?;
-    // When --config is explicit but the file doesn't exist and the parent
-    // dir does exist, allow it (auto-config will create the file).
-    // Otherwise require the file to exist so typos in --config paths error.
-    let can_auto_create =
+    // An explicit --config may name a file that does not exist yet when its
+    // folder does, so `kei setup --config PATH` can create it. A missing
+    // folder is most likely a typo and stops here.
+    let may_be_created =
         !config_path.exists() && config_path.parent().is_some_and(std::path::Path::is_dir);
-    let config_required = config_explicitly_set && !can_auto_create;
+    let config_required = config_explicitly_set && !may_be_created;
     let is_doctor_command = matches!(cli.command, cli::Command::Doctor(_));
     let (toml_config, mut source, toml_config_error) =
         match config::load_toml_config_with_source(&config_path, config_required) {
@@ -1049,7 +1049,6 @@ async fn dispatch_command(
 ) -> anyhow::Result<()> {
     let StartupConfig {
         path: config_path,
-        explicitly_set: config_explicitly_set,
         toml: mut toml_config,
         load_error: toml_config_error,
         ..
@@ -1177,8 +1176,6 @@ async fn dispatch_command(
                         pw: password,
                         sync,
                         toml_config,
-                        config_explicitly_set,
-                        config_path,
                         redact_password,
                         // service run is hard-off per gate; resolved mode is
                         // already Off here, but pass through for symmetry.
@@ -1200,8 +1197,6 @@ async fn dispatch_command(
             pw,
             sync,
             toml_config,
-            config_explicitly_set,
-            config_path,
             redact_password,
             personality_mode,
             friendly_request,

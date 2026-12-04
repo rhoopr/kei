@@ -157,7 +157,24 @@ fn sync_requires_directory() {
         .args(["sync"])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Set [download].directory"));
+        .stderr(predicate::str::contains("[download].directory is not set"))
+        .stderr(predicate::str::contains("kei setup"));
+}
+
+#[test]
+fn sync_with_a_config_file_requires_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "config_version = 2\n").unwrap();
+    clean_cmd()
+        .env("ICLOUD_USERNAME", "test@example.com")
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["sync", "--config", config.to_str().unwrap()])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Set [download].directory in the config file before syncing.",
+        ));
 }
 
 #[test]

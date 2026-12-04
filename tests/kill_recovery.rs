@@ -328,7 +328,6 @@ impl Fixture {
         }
         command
             .env("KEI_DATA_DIR", &self.data)
-            .env("KEI_NO_AUTO_CONFIG", "1")
             .args(["--config", self.config.to_str().unwrap(), "sync"])
             .stdin(Stdio::null());
         command

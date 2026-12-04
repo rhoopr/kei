@@ -1,12 +1,4 @@
-//! Folder-template defaults and token validation.
-
-/// Default template for album passes: a flat per-album folder. Users opt
-/// into a date hierarchy by setting
-/// `[download].folder_structure_albums = "{album}/%Y..."`.
-pub(crate) const DEFAULT_FOLDER_STRUCTURE_ALBUMS: &str = "{album}";
-
-/// Default template for smart-folder passes: a flat per-smart-folder folder.
-pub(crate) const DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS: &str = "{smart-folder}";
+//! Folder-template token validation.
 
 /// Which folder-structure config key a template was supplied via. Drives the
 /// per-template token rules: each kind allows exactly one category token

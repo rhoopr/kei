@@ -1,5 +1,10 @@
 //! Configuration precedence and runtime policy assembly.
 
+use super::defaults::{
+    DEFAULT_FOLDER_STRUCTURE, DEFAULT_FOLDER_STRUCTURE_ALBUMS,
+    DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS, DEFAULT_HTTP_BIND, DEFAULT_HTTP_PORT,
+};
+pub(crate) use super::defaults::{default_threads, unfiled_default};
 use super::input::{TomlConfig, TomlFilters};
 use super::metadata::{MetadataField, MetadataFields};
 use super::paths::{
@@ -11,10 +16,7 @@ use super::runtime::{
     MetadataConfig, NotificationConfig, PhotoConfig, ReportConfig, RuntimeConfig, ServerConfig,
     UiConfig, WatchConfig, parse_created_date_filter,
 };
-use super::templates::{
-    DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS, TemplateKind,
-    validate_template_tokens,
-};
+use super::templates::{TemplateKind, validate_template_tokens};
 use crate::password::SecretString;
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
 use std::collections::BTreeSet;
@@ -39,6 +41,31 @@ pub(crate) fn resolve_library_selector(
     let toml_libraries = toml_filters.and_then(|f| f.libraries.clone());
     let raw = resolve_vec(cli_libraries, toml_libraries);
     crate::selection::parse_library_selector(&raw, source)
+}
+
+/// Resolve which libraries, albums and smart folders to sync, and whether
+/// to sync photos in no album, from `[filters]`. Sync, `import-existing` and
+/// the support report all use this, so they read the config file the same
+/// way. `cli_libraries` is `import-existing --library`; empty means none.
+pub(crate) fn resolve_selection(
+    cli_libraries: Vec<String>,
+    toml_filters: Option<&TomlFilters>,
+) -> anyhow::Result<crate::selection::Selection> {
+    let libraries = resolve_library_selector(cli_libraries, toml_filters)?;
+    let albums = toml_filters
+        .and_then(|f| f.albums.as_deref())
+        .unwrap_or_default();
+    let smart_folders = toml_filters
+        .and_then(|f| f.smart_folders.as_deref())
+        .unwrap_or_default();
+    Ok(crate::selection::Selection {
+        albums: crate::selection::parse_album_selector(albums, true)?,
+        smart_folders: crate::selection::parse_smart_folder_selector(smart_folders)?,
+        libraries,
+        unfiled: toml_filters
+            .and_then(|f| f.unfiled)
+            .unwrap_or_else(unfiled_default),
+    })
 }
 
 pub(crate) fn resolve_media_selection(
@@ -71,14 +98,6 @@ pub(crate) fn resolve_media_selection(
     );
 
     Ok(selection)
-}
-
-/// Default for `Selection.unfiled` when `[filters].unfiled` is not set:
-/// always `true`. The unfiled pass is independent of `[filters].albums`: a
-/// named album selection runs the album passes *and* the unfiled pass unless
-/// the config sets `unfiled = false`.
-pub(crate) const fn unfiled_default() -> bool {
-    true
 }
 
 /// Pick CLI value, then TOML value, then hardcoded default.
@@ -121,7 +140,7 @@ pub(crate) struct PathDerivationFields {
 }
 
 /// Resolve the TOML > default chain for every field that affects path
-/// derivation, shared by sync and import.
+/// derivation, shared by sync and import, and check the folder templates.
 pub(crate) fn resolve_path_derivation_fields(
     toml: Option<&TomlConfig>,
 ) -> anyhow::Result<PathDerivationFields> {
@@ -130,13 +149,18 @@ pub(crate) fn resolve_path_derivation_fields(
 
     let folder_structure = toml_dl
         .and_then(|d| d.folder_structure.clone())
-        .unwrap_or_else(|| "%Y/%m/%d".to_string());
+        .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE.to_string());
     let folder_structure_albums = toml_dl
         .and_then(|d| d.folder_structure_albums.clone())
         .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE_ALBUMS.to_string());
     let folder_structure_smart_folders = toml_dl
         .and_then(|d| d.folder_structure_smart_folders.clone())
         .unwrap_or_else(|| DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS.to_string());
+    // The base template is for unfiled/library-only paths. Album-specific
+    // paths must use `folder_structure_albums`.
+    validate_template_tokens(&folder_structure, TemplateKind::Unfiled)?;
+    validate_template_tokens(&folder_structure_albums, TemplateKind::Albums)?;
+    validate_template_tokens(&folder_structure_smart_folders, TemplateKind::SmartFolders)?;
     let exclusions = toml
         .and_then(|t| t.filters.as_ref())
         .and_then(|f| f.exclude.as_deref())
@@ -170,13 +194,6 @@ pub(crate) fn resolve_path_derivation_fields(
         file_match_policy,
         keep_unicode_in_filenames,
     })
-}
-
-/// Download concurrency when the config file does not set it. When a
-/// bandwidth limit is set, the default is 1: many connections starving for a
-/// capped total budget just fragment downloads and add connection overhead.
-pub(crate) const fn default_threads(bandwidth_limited: bool) -> u16 {
-    if bandwidth_limited { 1 } else { 10 }
 }
 
 /// The `[download].threads` values kei accepts.
@@ -288,23 +305,8 @@ impl Config {
         )
     }
 
-    /// Like [`Config::build`], with the personality mode resolved by the
-    /// caller.
-    pub(crate) fn build_inner(
-        globals: &GlobalArgs,
-        pw: &crate::cli::PasswordArgs,
-        sync: crate::cli::SyncArgs,
-        toml: Option<&TomlConfig>,
-        personality_mode: crate::personality::Mode,
-        friendly_request: Option<bool>,
-    ) -> anyhow::Result<Self> {
-        let config = Self::resolve(globals, pw, sync, toml, personality_mode, friendly_request)?;
-        config.prepare_folders()?;
-        Ok(config)
-    }
-
     /// Check a config file the way a sync would read it, with nothing from
-    /// the command line or environment and without creating any folder.
+    /// the command line or environment.
     pub(crate) fn check_file(toml: &TomlConfig) -> anyhow::Result<()> {
         let globals = GlobalArgs {
             config_source: super::ConfigSource::Unavailable,
@@ -312,7 +314,7 @@ impl Config {
             domain: None,
             data_dir: None,
         };
-        Self::resolve(
+        Self::build_inner(
             &globals,
             &crate::cli::PasswordArgs::default(),
             crate::cli::SyncArgs::default(),
@@ -323,9 +325,12 @@ impl Config {
         .map(drop)
     }
 
-    /// Create the cookie folder and register the download folder, which
-    /// [`Config::resolve`] only checks.
-    fn prepare_folders(&self) -> anyhow::Result<()> {
+    /// Create kei's data folder and register the download folder for
+    /// confined writes. Building a config only checks them, so commands that
+    /// just read the config, such as `config show` and `status`, change
+    /// nothing on disk. Sync calls this before it writes anything.
+    /// Blocking: call through the blocking pool from async code.
+    pub(crate) fn prepare_folders(&self) -> anyhow::Result<()> {
         let cookie_directory = &self.auth.cookie_directory;
         std::fs::create_dir_all(cookie_directory).map_err(|e| {
             anyhow::anyhow!(
@@ -339,9 +344,9 @@ impl Config {
         Ok(())
     }
 
-    /// Resolve and check every setting. Reads the filesystem but changes
-    /// nothing.
-    fn resolve(
+    /// Like [`Config::build`], with the personality mode resolved by the
+    /// caller. Reads the filesystem but changes nothing.
+    pub(crate) fn build_inner(
         globals: &GlobalArgs,
         pw: &crate::cli::PasswordArgs,
         sync: crate::cli::SyncArgs,
@@ -439,30 +444,8 @@ impl Config {
             sync.no_progress_bar || !toml_ui.and_then(|u| u.progress_bar).unwrap_or(true);
 
         // Filters
-        let library_selector = resolve_library_selector(Vec::new(), toml_filters)?;
-        let raw_albums = toml_filters
-            .and_then(|f| f.albums.clone())
-            .unwrap_or_default();
-
-        // The base template is for unfiled/library-only paths. Album-specific
-        // paths must use `folder_structure_albums`.
-        validate_template_tokens(&folder_structure, TemplateKind::Unfiled)?;
-        validate_template_tokens(&folder_structure_albums, TemplateKind::Albums)?;
-        validate_template_tokens(&folder_structure_smart_folders, TemplateKind::SmartFolders)?;
-
         let media = resolve_media_selection(toml_filters)?;
-        let raw_smart_folders = toml_filters
-            .and_then(|f| f.smart_folders.clone())
-            .unwrap_or_default();
-
-        let unfiled_override = toml_filters.and_then(|f| f.unfiled);
-
-        let selection = crate::selection::Selection {
-            albums: crate::selection::parse_album_selector(&raw_albums, true)?,
-            smart_folders: crate::selection::parse_smart_folder_selector(&raw_smart_folders)?,
-            libraries: library_selector.clone(),
-            unfiled: unfiled_override.unwrap_or_else(unfiled_default),
-        };
+        let selection = resolve_selection(Vec::new(), toml_filters)?;
         let persistent_skip_created_before =
             toml_filters.and_then(|f| f.skip_created_before.clone());
         let persistent_skip_created_after = toml_filters.and_then(|f| f.skip_created_after.clone());
@@ -528,18 +511,9 @@ impl Config {
             .and_then(|r| r.json.as_deref())
             .map(expand_tilde);
 
-        // HTTP server port - [server] TOML > default 9090.
-        const DEFAULT_HTTP_PORT: u16 = 9090;
         let http_port = toml_server
             .and_then(|s| s.port)
             .unwrap_or(DEFAULT_HTTP_PORT);
-
-        // HTTP server bind address — [server] bind TOML > default 0.0.0.0.
-        // 0.0.0.0 preserves the historical behavior and keeps Docker's `-p 9090:9090`
-        // working out of the box; desktop users can set 127.0.0.1 to restrict
-        // /healthz and /metrics to loopback.
-        const DEFAULT_HTTP_BIND: std::net::IpAddr =
-            std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0));
         let http_bind = match toml_server.and_then(|s| s.bind.as_deref()) {
             Some(raw) => raw.parse::<std::net::IpAddr>().map_err(|e| {
                 anyhow::anyhow!("[server].bind must be an IP address, but got {raw:?}: {e}")
@@ -620,12 +594,12 @@ mod tests {
         resolve_auth, resolve_library_selector, resolve_notify_systemd,
         resolve_path_derivation_fields,
     };
+    use crate::config::defaults::{
+        DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS,
+    };
     use crate::config::input::{TomlConfig, TomlFilters, TomlUi};
     use crate::config::paths::GlobalArgs;
     use crate::config::runtime::{Config, CreatedDateFilter, MediaKind};
-    use crate::config::templates::{
-        DEFAULT_FOLDER_STRUCTURE_ALBUMS, DEFAULT_FOLDER_STRUCTURE_SMART_FOLDERS,
-    };
     use crate::config::test_support::{
         assert_album_raw, build_from_toml, default_globals, default_password, default_sync, strings,
     };
@@ -3072,5 +3046,100 @@ mod tests {
         );
         assert!(cfg.filters.media.skip_photos());
         assert!(!cfg.filters.media.skip_videos());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    //! Sync, `import-existing` and the support report all read `[filters]`
+    //! through `resolve_selection`.
+    use super::resolve_selection;
+    use crate::config::TomlFilters;
+    use crate::selection::{AlbumSelector, LibrarySelector, Selection, SmartFolderSelector};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn named_albums_with_an_exclusion() {
+        let filters = TomlFilters {
+            albums: Some(vec!["Vacation".to_string(), "!Family".to_string()]),
+            ..TomlFilters::default()
+        };
+        let selection = resolve_selection(Vec::new(), Some(&filters)).expect("ok");
+        match selection.albums {
+            AlbumSelector::Named { included, excluded } => {
+                assert_eq!(included, BTreeSet::from(["Vacation".to_string()]));
+                assert_eq!(excluded, BTreeSet::from(["Family".to_string()]));
+            }
+            other => panic!("expected AlbumSelector::Named, got {other:?}"),
+        }
+    }
+
+    /// No `[filters]` gives the documented defaults.
+    #[test]
+    fn no_filters_yields_default_selection() {
+        assert_eq!(
+            resolve_selection(Vec::new(), None).expect("ok"),
+            Selection {
+                albums: AlbumSelector::default(),
+                smart_folders: SmartFolderSelector::None,
+                libraries: LibrarySelector::default(),
+                unfiled: true,
+            }
+        );
+    }
+
+    /// `import-existing --library` replaces `[filters].libraries` and leaves
+    /// the rest of `[filters]` in effect.
+    #[test]
+    fn command_line_libraries_replace_only_the_library_list() {
+        let filters = TomlFilters {
+            libraries: Some(vec!["all".to_string()]),
+            albums: Some(vec!["Vacation".to_string()]),
+            unfiled: Some(false),
+            ..TomlFilters::default()
+        };
+        let from_file = resolve_selection(Vec::new(), Some(&filters)).expect("ok");
+        let overridden =
+            resolve_selection(vec!["primary".to_string()], Some(&filters)).expect("ok");
+        assert_eq!(overridden.libraries, LibrarySelector::default());
+        assert_ne!(from_file.libraries, overridden.libraries);
+        assert_eq!(overridden.albums, from_file.albums);
+        assert!(!overridden.unfiled);
+    }
+}
+
+#[cfg(test)]
+mod prepare_folders_tests {
+    use crate::config::test_support::{default_globals, default_password, default_sync};
+
+    /// Building a config, as `config show` does, creates no folder. Sync creates kei's data folder when it prepares the config.
+    #[test]
+    fn building_a_config_creates_no_folder_until_sync_prepares_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let mut globals = default_globals();
+        globals.data_dir = Some(data.to_string_lossy().into_owned());
+        let toml = toml::from_str(&format!(
+            "[download]\ndirectory = {:?}\n",
+            dir.path().join("photos")
+        ))
+        .unwrap();
+
+        let config = crate::config::Config::build(
+            &globals,
+            &default_password(),
+            default_sync(),
+            Some(&toml),
+        )
+        .unwrap();
+        assert!(
+            !data.exists(),
+            "building the config created {}",
+            data.display()
+        );
+
+        config.prepare_folders().unwrap();
+        assert!(data.is_dir());
+        assert!(!dir.path().join("photos").exists());
     }
 }

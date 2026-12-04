@@ -168,6 +168,12 @@ file_match_policy = "name-size-dedup-with-suffix"
 # Description: When false, filenames are ASCII-safe for icloudpd-style compatibility. If you are moving from icloudpd, match your old icloudpd flag; otherwise leave the default. Changing it later affects only new copies; existing files keep their names.
 keep_unicode_in_filenames = false
 
+# Option: photos.edited_as_primary
+# Default value: false
+# Valid values: true, false
+# Description: When true, an edited photo gets the plain filename and the original is saved with _original. When false, the original keeps the plain filename and the edit is saved with _edited. Changing it later does not rename existing files.
+edited_as_primary = false
+
 [metadata]
 # A missing or empty list turns that output off. Setup lists the standard
 # embedded fields; this reference keeps outputs disabled.
