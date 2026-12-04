@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text, or the output of kei commands, in scripts or alerts, check those patterns.
 - `kei sync --config PATH` no longer writes a config file when there is none at PATH. That file held only your Apple ID and password source, and the sync still stopped to ask for `[download].directory`. Without a config file, sync now says so and points to `kei setup`. You can remove `KEI_NO_AUTO_CONFIG`; it no longer does anything.
 - On a Linux network share such as NFS, replacing a photo or writing its metadata no longer uses a `.kei-replace-…` recovery folder. If kei stops partway, the next sync finishes the job from the bytes it recorded. A `.kei-replace-…` folder left by an earlier version is kept and reported; check it for an earlier version of the photo, then delete it.
-- Replacing a photo with a new iCloud version or writing metadata into it reads the existing file once less.
+- Replacing a photo with a new iCloud version, or writing metadata into it, now reads the files fewer times.
 
 ### Fixed
 
