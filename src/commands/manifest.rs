@@ -143,7 +143,7 @@ pub(crate) async fn run_manifest(
     let (location, state) = super::core_state(globals, toml).await?;
     let Some(state) = state else {
         anyhow::bail!(
-            "No state database found at {}. Run a sync first to create the local catalog.",
+            "No state database found at {}. Run `kei sync` first to create it.",
             location.current.display()
         );
     };

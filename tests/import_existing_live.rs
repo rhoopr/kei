@@ -340,7 +340,7 @@ fn import_summaries_parse_real_and_dry_runs() {
             refused: 1
         }
     );
-    let dry = "Dry run: no state was written.\n  Local files that match a photo: 3\n  Already recorded:               0\n  Copies with no local file yet:  7\n";
+    let dry = "Dry run: the state database was not changed.\n  Local files that match a photo: 3\n  Already recorded:               0\n  Copies with no local file yet:  7\n";
     assert_eq!(
         parse_summary(dry),
         ImportSummary {
@@ -514,7 +514,9 @@ fn import_dry_run_writes_no_rows() {
         .timeout(Duration::from_secs(IMPORT_TIMEOUT_SECS))
         .assert()
         .success()
-        .stdout(predicate::str::contains("Dry run: no state was written."))
+        .stdout(predicate::str::contains(
+            "Dry run: the state database was not changed.",
+        ))
         .get_output()
         .clone();
         let summary = parse_summary(&String::from_utf8_lossy(&output.stdout));
@@ -785,7 +787,7 @@ fn import_bails_on_missing_download_dir() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "Could not read download directory",
+            "Could not open the download folder",
         ));
     });
 }

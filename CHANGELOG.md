@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sync and state database messages now use plain language and say what to do next. For example, `Waiting for a two-factor code; follow the steps shown above` replaces `Waiting for 2FA code submission`.
 - Download and file replacement messages now use plain language. For example, `The partial download is more than an hour old; downloading it again from the start` replaces `Stale .part file (>1h old), restarting download`.
 - Metadata messages now use plain language and say what kei does with the photo. For example, `Could not write metadata into the file, so it is left unchanged; kei tries again on the next sync` replaces `Failed to prepare metadata`. Warnings about a photo's GPS data now name the photo.
-- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text in scripts or alerts, check those patterns.
+- Command output, `kei config setup` prompts and `--help` text now use plain language and say what to do next. For example, `kei reset sync-token` prints `Library listing reset. The next sync lists 1 library again from the start.` instead of `Cleared sync tokens (1 zone token). Next sync will do a full enumeration.`
+- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text, or the output of kei commands, in scripts or alerts, check those patterns.
 
 ### Fixed
 
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kei import-existing --recent` now always gives the same "no longer supported" error, and the flag is gone from `--help`.
 - When iCloud sent kei to the wrong server (HTTP 421) while opening iCloud Photos, kei logged two warnings for it. It now logs one, and a second warning only if reconnecting does not help.
 - The `--help` text for `kei reconcile`, `import-existing --force-empty` and `--verbose` now describes what they do. For example, `reconcile` queues missing files to download again; it does not mark them failed.
+- Some other `--help` text described behavior kei does not have. For example, `kei list --library` now says it has no effect, because `kei list albums` lists the albums of every library kei has synced.
 
 ## [0.30.0-rc.1] - 2026-12-03
 

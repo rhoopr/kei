@@ -243,8 +243,9 @@ pub(crate) fn load_toml_config_with_source(
                             target: "kei::config",
                             path = %path.display(),
                             mode = format_args!("{mode:o}"),
-                            "Config file contains password but is group/world-readable. \
-                             Consider: chmod 600 {}",
+                            "The config file contains your password ([auth].password), and \
+                             other users on this computer may be able to read it. Run \
+                             `chmod 600 {}` to fix this.",
                             path.display()
                         );
                     }

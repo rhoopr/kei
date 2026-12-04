@@ -574,7 +574,7 @@ fn sync_folder(path: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
     crate::fs_util::fsync_parent_dir(path).with_context(|| {
         format!(
-            "Wrote {}, but could not sync its folder, so the change may not survive a power loss",
+            "Wrote {}, but could not flush its folder to disk, so the change may be lost if the computer loses power",
             path.display()
         )
     })
@@ -631,7 +631,10 @@ fn follow_link(path: &Path) -> anyhow::Result<std::path::PathBuf> {
             _ => return Ok(current),
         }
     }
-    anyhow::bail!("{} is a chain of links that does not end", path.display())
+    anyhow::bail!(
+        "{} is a symbolic link that loops or goes through too many other links. Point it straight at the config file, then try again.",
+        path.display()
+    )
 }
 
 /// Create a new file beside `path`, readable only by its owner on Unix,
@@ -1090,7 +1093,7 @@ mod tests {
                     result
                         .unwrap_err()
                         .to_string()
-                        .contains("at least one media component")
+                        .contains("excludes every media type")
                 );
                 continue;
             }

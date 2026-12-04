@@ -46,13 +46,13 @@ fn parse_2fa_code(s: &str) -> Result<String, String> {
 /// Explicit legacy-state adoption. No automatic account inference or overwrite.
 #[derive(Debug, Clone, clap::Args)]
 pub struct MigrateStateArgs {
-    /// Legacy SQLite database whose account ownership you have verified
+    /// The older kei database file. Check that it belongs to this Apple ID first.
     #[arg(long)]
     pub legacy_db: PathBuf,
-    /// Attest that the legacy database belongs to the configured account
+    /// Confirm that the database belongs to the Apple ID in your config
     #[arg(long, required = true)]
     pub confirm_ownership: bool,
-    /// Verification code for the fresh login, if required
+    /// Two-factor code for the sign-in, if Apple asks for one
     #[arg(long)]
     pub code: Option<String>,
     #[command(flatten)]
@@ -64,9 +64,10 @@ pub struct MigrateStateArgs {
 /// list, import-existing, password).
 #[derive(Parser, Debug, Clone, Default)]
 pub struct PasswordArgs {
-    /// iCloud password. Other users can see it in process listings, and the
-    /// shell keeps it in history. --password-file, --password-command and the
-    /// credential store (`kei password set`) avoid both.
+    /// iCloud password. Other users can see it, and your shell saves it; use `kei password set` instead.
+    ///
+    /// --password-file and --password-command also keep the password out of
+    /// sight.
     // `ICLOUD_PASSWORD` stays supported but is not advertised in help; startup
     // reads and scrubs it and `Command::inject_env_password` fills it in.
     #[arg(
@@ -78,15 +79,18 @@ pub struct PasswordArgs {
     )]
     pub password: Option<String>,
 
-    /// Read password from a file on each auth attempt.
-    /// Supports Docker secrets (e.g., /run/secrets/icloud_password).
-    /// Trailing newline is stripped.
+    /// Read the password from this file
+    ///
+    /// kei reads it each time it signs in, so a Docker secret such as
+    /// /run/secrets/icloud_password works. A trailing newline is ignored.
     #[arg(long, env = "KEI_PASSWORD_FILE", conflicts_with = "password")]
     pub password_file: Option<String>,
 
-    /// Execute a shell command to obtain the password on each auth attempt.
-    /// Supports external secret managers (1Password, Vault, pass).
-    /// Example: --password-command "op read 'op://vault/icloud/password'"
+    /// Run this command to get the password
+    ///
+    /// kei runs it each time it signs in, so password managers such as
+    /// 1Password, Vault or pass work. Example:
+    /// --password-command "op read 'op://vault/icloud/password'"
     #[arg(long, env = "KEI_PASSWORD_COMMAND", conflicts_with_all = ["password", "password_file"])]
     pub password_command: Option<String>,
 }
@@ -100,51 +104,61 @@ fn parse_created_date_argument(s: &str) -> Result<String, String> {
 /// Arguments for the sync command.
 #[derive(Parser, Debug, Clone, Default)]
 pub struct SyncArgs {
-    /// Do not modify local system or iCloud
+    /// Show what a sync would download, without downloading anything or changing your files
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Disable progress bar
+    /// Hide the progress bar
     #[arg(long)]
     pub no_progress_bar: bool,
 
-    /// Skip assets before this cutoff. Date-only values compare the capture-local calendar date;
-    /// host-local datetimes compare the instant (e.g., 2025-01-02T14:30:00).
+    /// Skip photos and videos taken before this date, such as 2025-01-02
+    ///
+    /// A date is compared with the day the photo was taken, in the time zone
+    /// where it was taken. Add a time, such as 2025-01-02T14:30:00, to compare
+    /// in this computer's time zone. Same as [filters].skip_created_before.
     #[arg(long, value_parser = parse_created_date_argument)]
     pub skip_created_before: Option<String>,
 
-    /// Skip assets after this cutoff. Date-only values compare the capture-local calendar date;
-    /// host-local datetimes compare the instant (e.g., 2025-01-02T14:30:00).
+    /// Skip photos and videos taken after this date, such as 2025-12-31
+    ///
+    /// A date is compared with the day the photo was taken, in the time zone
+    /// where it was taken. Add a time, such as 2025-12-31T18:00:00, to compare
+    /// in this computer's time zone. Same as [filters].skip_created_after.
     #[arg(long, value_parser = parse_created_date_argument)]
     pub skip_created_after: Option<String>,
 
-    /// Only print filenames without downloading
+    /// Print the paths of files a sync would download, without downloading them
     #[arg(long)]
     pub only_print_filenames: bool,
 
-    /// After successful auth, save a directly supplied password (not a
-    /// password file, command or prompt) to the credential store (OS keyring
-    /// or encrypted file). To store a password, `kei password set` is the
-    /// usual way.
+    /// After signing in, save the --password value in the system keyring or an encrypted file
+    ///
+    /// A password from --password-file, --password-command or the prompt is
+    /// not saved. `kei password set` is the usual way to save a password.
     #[arg(long)]
     pub save_password: bool,
 
-    /// One-shot full-library repair that refreshes metadata for every downloaded version without re-downloading media.
-    /// Requires a complete selected-library sweep and rewrites EXIF/XMP per the configured metadata outputs.
-    /// Use with sync, not service run. A configured watch interval is ignored.
+    /// Rewrite the metadata of every downloaded photo, without downloading again
+    ///
+    /// Runs once, then exits. A configured watch interval is ignored. Needs
+    /// the whole library selected: all albums and unfiled photos, with no
+    /// smart folders, excludes or date limits. Writes EXIF/XMP as set in
+    /// [metadata]. Use with sync, not service run.
     #[arg(
         long,
         conflicts_with_all = ["dry_run", "only_print_filenames"]
     )]
     pub refresh_metadata: bool,
 
-    /// Replace existing embedded capture timestamps with Apple's capture-local timestamp and
-    /// matching offset. This can overwrite camera metadata and requires --refresh-metadata
+    /// Replace the date taken stored in each file with the date and time zone iCloud has
+    ///
+    /// This can overwrite what the camera recorded. Requires --refresh-metadata
     /// and "capture-date" in [metadata].embed.
     #[arg(long, requires = "refresh_metadata")]
     pub repair_capture_timestamps: bool,
 
-    /// Retired: use reconcile --inspect-path and --confirm-damage for each damaged copy.
+    /// Retired: use reconcile --inspect-path and --confirm-damage for each damaged file.
     #[arg(
         long,
         conflicts_with_all = ["dry_run", "only_print_filenames", "refresh_metadata"]
@@ -163,22 +177,20 @@ pub struct FriendlyArgs {
     #[arg(
         long,
         overrides_with = "no_friendly",
-        long_help = "Use friendly terminal progress and summaries. \
-                     Default: on for plain TTYs, off in service/container/journal contexts and whenever a \
-                     machine-output mode (`--only-print-filenames` or TOML report JSON) or an explicit \
-                     `--log-level` / `RUST_LOG` is in play. `--friendly` overrides the TOML `[ui] friendly` \
-                     setting and the auto-detected default; environmental hard-off contexts still win."
+        long_help = "Use the friendly progress display. \
+                     It is on by default in a terminal, so this flag only overrides [ui].friendly = false. \
+                     kei still uses plain log lines when output is not a terminal, under `kei service run` or \
+                     systemd, in a container, with TERM=dumb, or with --no-progress-bar, --only-print-filenames, \
+                     --log-level, --verbose, RUST_LOG or [report].json."
     )]
     pub friendly: bool,
 
-    /// Disable friendly terminal progress and summaries
+    /// Use plain log lines instead of the friendly terminal display
     #[arg(
         long,
         overrides_with = "friendly",
-        long_help = "Force friendly terminal progress and summaries off and use the plain tracing output. \
-                     Overrides `--friendly`, the TOML `[ui] friendly` setting, and the auto-detected default. \
-                     Use this when piping kei output to a log aggregator on an interactive TTY where \
-                     auto-detection would otherwise enable friendly mode."
+        long_help = "Use plain log lines instead of the friendly progress display. \
+                     Overrides --friendly and [ui].friendly."
     )]
     pub no_friendly: bool,
 }
@@ -186,17 +198,18 @@ pub struct FriendlyArgs {
 /// Arguments for the status command.
 #[derive(Parser, Debug, Clone)]
 pub struct StatusArgs {
-    /// Show failed assets with error messages
+    /// List files that failed to download, with the error
     #[arg(long)]
     pub failed: bool,
 
-    /// Show pending assets (known to the DB, not yet finalized this sync).
-    /// Includes assets the current sync scope excludes via filters or album
-    /// selection.
+    /// List files the next sync still has to download (Owed in the summary)
+    ///
+    /// The list comes from the last sync, so it can include files your
+    /// current settings no longer select.
     #[arg(long)]
     pub pending: bool,
 
-    /// Show downloaded assets
+    /// List downloaded files
     #[arg(long)]
     pub downloaded: bool,
 
@@ -230,7 +243,7 @@ pub struct DoctorArgs {
 /// Arguments for a privacy-safe, offline support export.
 #[derive(Parser, Debug, Clone)]
 pub struct SupportExportArgs {
-    /// Write one locally reviewable JSON file; existing files are never replaced
+    /// File to write. kei never overwrites an existing file.
     #[arg(long, default_value = "kei-support.json")]
     pub output: std::path::PathBuf,
 }
@@ -240,7 +253,7 @@ pub struct SupportExportArgs {
 pub enum ManifestFormat {
     /// Pretty-printed JSON array
     Json,
-    /// CSV with one row per asset version
+    /// CSV with one row per file
     Csv,
 }
 
@@ -258,11 +271,10 @@ pub struct ImportArgs {
     #[command(flatten)]
     pub password: PasswordArgs,
 
-    /// Library/libraries to import. Repeatable; default `primary`. Same value
-    /// grammar as `[filters].libraries`: a CloudKit zone name (full UUID or
-    /// the truncated 8-char `SharedSync-` prefix that `{library}` renders
-    /// into paths), the sentinels `primary` / `shared` / `all` / `none`, or
-    /// `!name` to exclude.
+    /// Library to import; repeat for more (default: primary)
+    ///
+    /// Use primary, shared, all, a library name as `kei list libraries` shows
+    /// it, or !name to leave one out. Same values as [filters].libraries.
     #[arg(long = "library", value_parser = non_empty_string)]
     pub libraries: Vec<String>,
 
@@ -277,21 +289,22 @@ pub struct ImportArgs {
     )]
     pub recent: Option<String>,
 
-    /// Scan and report matches without writing to the state DB. Useful for
-    /// verifying that TOML path and filename settings match the tree you're
-    /// importing before committing.
+    /// Show which files would be adopted, without changing anything
+    ///
+    /// Use it to check that your folder and filename settings match the files
+    /// you are importing.
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Disable progress bar
+    /// Hide the progress bar
     #[arg(long)]
     pub no_progress_bar: bool,
 
     /// Continue when iCloud lists no photos in the selected libraries.
     ///
-    /// Without this flag, import-existing stops when the selected libraries
-    /// come back empty, because that is often a temporary iCloud or sign-in
-    /// problem. Set it if the libraries really are empty.
+    /// Without this flag, import-existing stops when iCloud lists no photos
+    /// and kei has no record of any, because that is often a temporary iCloud
+    /// or sign-in problem. Set it if the libraries really are empty.
     #[arg(long, env = "KEI_FORCE_EMPTY")]
     pub force_empty: bool,
 }
@@ -299,7 +312,9 @@ pub struct ImportArgs {
 /// Arguments for the verify command.
 #[derive(Parser, Debug, Clone)]
 pub struct VerifyArgs {
-    /// Compare files with their stored local SHA-256 checksums; report missing baselines separately
+    /// Also check each file's contents against the checksum kei recorded
+    ///
+    /// Files with no recorded checksum are counted separately.
     #[arg(long)]
     pub checksums: bool,
 }
@@ -309,15 +324,22 @@ pub struct VerifyArgs {
 pub struct ReconcileArgs {
     #[command(subcommand)]
     pub action: Option<ReconcileAction>,
-    /// Show what would change without updating the state database.
+    /// List missing files without changing anything
     #[arg(long)]
     pub dry_run: bool,
-    /// Inspect one exact managed destination and print its repair fingerprint.
+    /// Print the fingerprint of one downloaded file, for use with --confirm-damage
     #[arg(long)]
     pub inspect_path: Option<PathBuf>,
-    /// Confirm this destination is damaged, using the fingerprint printed by inspection.
-    /// Queues conditional replacement for the next sync; other copies are preserved.
-    #[arg(long, requires = "inspect_path", conflicts_with = "dry_run")]
+    /// Mark the --inspect-path file as damaged; give the fingerprint it printed
+    ///
+    /// The next sync downloads it again and replaces the file, but only if it
+    /// still matches that fingerprint. Other files are not touched.
+    #[arg(
+        long,
+        value_name = "FINGERPRINT",
+        requires = "inspect_path",
+        conflicts_with = "dry_run"
+    )]
     pub confirm_damage: Option<String>,
 }
 
@@ -326,11 +348,11 @@ pub struct ReconcileArgs {
 /// Login subcommands.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum LoginCommand {
-    /// Request a 2FA code be sent to your trusted devices
+    /// Ask Apple to send a two-factor code to your devices
     GetCode,
-    /// Submit a 2FA code non-interactively (for Docker / headless use)
+    /// Enter a two-factor code without a prompt, for Docker or headless use
     SubmitCode {
-        /// 6-digit 2FA code from your trusted device
+        /// The 6-digit two-factor code from your Apple device
         #[arg(value_parser = parse_2fa_code)]
         code: String,
     },
@@ -348,14 +370,14 @@ pub enum ListCommand {
 /// Password management actions.
 #[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordAction {
-    /// Store a password from a prompt, password file, or password command
+    /// Save your password from a prompt, password file or password command
     #[command(
         after_help = "Headless examples:\n  kei password --password-file <PATH> set\n  kei password --password-command <COMMAND> set"
     )]
     Set,
-    /// Remove a stored password
+    /// Remove the saved password
     Clear,
-    /// Show which credential backend is active (keyring, encrypted-file, none)
+    /// Show where kei keeps your saved password: keyring, encrypted-file or none
     Backend,
 }
 
@@ -364,17 +386,18 @@ pub enum PasswordAction {
 pub enum ResetCommand {
     /// Start the state database over, keeping the list of saved files
     State {
-        /// Skip confirmation prompt (required when stdin is not a terminal)
+        /// Skip the confirmation prompt (needed when kei cannot ask, such as in a script)
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Clear stored sync tokens so the next sync does a full enumeration.
+    /// Make the next sync list the whole library again
     ///
-    /// Without `--yes`, prompts for confirmation on a TTY (the next sync will
-    /// re-enumerate every asset, which can be expensive on large libraries)
-    /// and errors out under non-interactive use, matching `reset state`.
+    /// Normally a sync reads only what changed in iCloud. After this, the next
+    /// sync lists every photo and video, which can take a long time on a large
+    /// library. Downloaded files are kept. Without --yes, kei asks first, and
+    /// stops with an error when it cannot ask.
     SyncToken {
-        /// Skip confirmation prompt
+        /// Skip the confirmation prompt (needed when kei cannot ask, such as in a script)
         #[arg(long, short = 'y')]
         yes: bool,
     },
@@ -384,16 +407,14 @@ pub enum ResetCommand {
     /// this release does not track. This forgets that list; the files stay
     /// on disk.
     Leftovers,
-    /// Discard the local iCloud session, including trust tokens.
+    /// Delete the saved iCloud session so the next sign-in starts from scratch
     ///
-    /// Removes the cookie jar, persisted session, and response cache for the
-    /// configured account, so the next `kei login` runs the full password +
-    /// 2FA flow again. The stored password (`kei password`) and the state
-    /// database are kept. Useful when Apple rejects 2FA pushes for a stale
-    /// session. Without `--yes`, prompts for confirmation on a TTY and
-    /// errors out under non-interactive use, matching `reset sync-token`.
+    /// The next sign-in needs your password and a two-factor code again. Your
+    /// saved password and the state database are kept. Try this when
+    /// two-factor codes keep failing. Without --yes, kei asks first, and stops
+    /// with an error when it cannot ask.
     Session {
-        /// Skip confirmation prompt
+        /// Skip the confirmation prompt (needed when kei cannot ask, such as in a script)
         #[arg(long, short = 'y')]
         yes: bool,
     },
@@ -402,11 +423,11 @@ pub enum ResetCommand {
 /// Config management actions.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum ConfigAction {
-    /// Dump resolved config as TOML and exit
+    /// Print the settings kei will use, as TOML
     Show,
-    /// Interactively generate a config file
+    /// Create a config file by answering questions
     Setup {
-        /// Output path (overrides --config)
+        /// Where to write the config file (overrides --config)
         #[arg(short = 'o', long)]
         output: Option<String>,
     },
@@ -428,11 +449,11 @@ pub struct ServiceRunArgs {
 /// Subcommands under `kei service`.
 #[derive(Subcommand, Debug, Clone)]
 pub enum ServiceAction {
-    /// Run the long-running sync worker. Start it from systemd, launchd,
-    /// Task Scheduler or Docker, or directly for testing. Equivalent to
-    /// `kei sync` with service-mode defaults: when no other source provides
-    /// a watch interval, defaults to once per day (24 hours / 86,400
-    /// seconds).
+    /// Keep kei running and syncing on a schedule
+    ///
+    /// Start it from systemd, launchd, Task Scheduler or Docker, or run it
+    /// directly to test. Works like `kei sync`, but keeps running and syncs
+    /// once a day unless [watch].interval is set.
     Run(Box<ServiceRunArgs>),
 }
 
@@ -456,7 +477,7 @@ pub enum Command {
         sync: SyncArgs,
     },
 
-    /// Authenticate interactively (creates/refreshes session tokens)
+    /// Sign in to iCloud and save the session for later runs
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Login")]
     Login {
         #[command(flatten)]
@@ -472,14 +493,10 @@ pub enum Command {
         #[command(flatten)]
         password: PasswordArgs,
 
-        /// Library/libraries to list albums from. Repeatable; default
-        /// `primary` (the PrimarySync zone). Same value grammar as
-        /// `[filters].libraries`: a CloudKit zone name (full UUID or the
-        /// truncated 8-char `SharedSync-` prefix that `{library}` renders
-        /// into paths), the sentinels `primary` / `shared` / `all` /
-        /// `none`, or `!name` to exclude. Only consulted by
-        /// `kei list albums`; `kei list libraries` always lists every
-        /// library on the account.
+        /// Has no effect: `kei list albums` lists the albums of every library kei has synced
+        ///
+        /// Still accepted so older scripts keep working. `kei list libraries`
+        /// always lists every library on the account.
         #[arg(long = "library", env = "KEI_LIBRARY", value_parser = non_empty_string)]
         libraries: Vec<String>,
 
@@ -487,7 +504,7 @@ pub enum Command {
         what: ListCommand,
     },
 
-    /// Manage stored credentials (OS keyring or encrypted file)
+    /// Save or remove your iCloud password (system keyring or encrypted file)
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Password")]
     Password {
         #[command(flatten)]
@@ -497,17 +514,20 @@ pub enum Command {
         action: PasswordAction,
     },
 
-    /// Reset state database, sync tokens, or the local session
+    /// Start over the state database, library listing or saved iCloud session
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Reset")]
     Reset {
         #[command(subcommand)]
         what: ResetCommand,
     },
 
-    /// Adopt an explicitly confirmed legacy database after fresh authentication
+    /// Use a state database from an older kei version for this account
+    ///
+    /// kei signs in to iCloud first to check the account. It never overwrites
+    /// an existing database.
     MigrateState(MigrateStateArgs),
 
-    /// Config management
+    /// Show or create the config file
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Config")]
     Config {
         #[command(subcommand)]
@@ -522,17 +542,19 @@ pub enum Command {
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Doctor")]
     Doctor(DoctorArgs),
 
-    /// Export privacy-safe saved diagnostics without login, network, scans or repairs
+    /// Save a support file for bug reports, with private details removed
+    ///
+    /// Works offline: it does not sign in, scan or repair anything.
     #[command(
-        after_help = "Review the JSON file locally before attaching it to a bug report. No automatic upload. Missing evidence is reported explicitly; no new sync is required.\n\nDocumentation: https://github.com/rhoopr/kei/blob/main/docs/support-export.md"
+        after_help = "Read the file before you attach it to a bug report. kei never uploads it. If some information is missing, the file says so. You do not need to run a sync first.\n\nDocumentation: https://github.com/rhoopr/kei/blob/main/docs/support-export.md"
     )]
     SupportExport(SupportExportArgs),
 
-    /// Export the local state catalog without contacting iCloud
+    /// List every file kei tracks, as JSON or CSV, without contacting iCloud
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Manifest")]
     Manifest(ManifestArgs),
 
-    /// Import existing local files into the state database
+    /// Adopt photos already in your download folder so sync does not download them again
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Import-Existing")]
     ImportExisting(ImportArgs),
 
@@ -547,7 +569,7 @@ pub enum Command {
     #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Reconcile")]
     Reconcile(ReconcileArgs),
 
-    /// Run kei as a long-running background worker under a supervisor.
+    /// Run kei in the background under systemd, launchd, Task Scheduler or Docker
     #[command(
         after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/background-sync.md"
     )]
@@ -565,17 +587,17 @@ pub enum Command {
     subcommand_required = true,
     arg_required_else_help = true,
     after_help = "Getting started:\n  \
-        kei config setup    Generate your config interactively\n  \
-        kei sync            Download your photos (runs after setup)\n\n  \
+        kei config setup     Create your config file\n  \
+        kei sync             Download your photos\n\n\
         Common:\n  \
-        kei status          See what's been downloaded\n  \
-        kei login           Sign in to iCloud\n  \
-        kei list albums     Browse albums and libraries\n\n  \
+        kei status           See what has been downloaded\n  \
+        kei login            Sign in to iCloud\n  \
+        kei list albums      List your albums\n\n\
         Advanced:\n  \
-        kei service run     Run as a background worker under a supervisor\n  \
-        kei verify          Verify downloaded files\n  \
-        kei import-existing  Adopt an existing local photo tree\n\n  \
-        Documentation: https://github.com/rhoopr/kei/wiki\n  \
+        kei service run      Keep syncing in the background\n  \
+        kei verify           Check downloaded files\n  \
+        kei import-existing  Adopt photos you already downloaded\n\n\
+        Documentation: https://github.com/rhoopr/kei/wiki\n\
         Support and issues: https://github.com/rhoopr/kei/issues"
 )]
 pub struct Cli {
@@ -588,9 +610,14 @@ pub struct Cli {
     #[arg(long, short = 'v', global = true)]
     pub verbose: bool,
 
-    /// Path to TOML config file. Defaults to $XDG_CONFIG_HOME/kei/config.toml
-    /// when XDG_CONFIG_HOME is absolute, or ~/.config/kei/config.toml otherwise.
-    /// A lone existing legacy root is retained. Two distinct roots require explicit selection.
+    /// Path to the config file
+    ///
+    /// Default: kei/config.toml under $XDG_CONFIG_HOME when that is an
+    /// absolute path, else ~/.config/kei/config.toml. If only ~/.config/kei
+    /// exists, kei keeps using it. If both folders exist, kei stops until you
+    /// pass --config and set data_dir (or KEI_DATA_DIR). If the default file
+    /// is missing and /config/config.toml exists, as in the Docker image, kei
+    /// uses that.
     #[arg(long, global = true, env = "KEI_CONFIG")]
     pub config: Option<String>,
 
@@ -694,7 +721,7 @@ fn should_append_removed_sync_surface_hint(argv: &[OsString], err: &clap::Error)
 fn with_removed_sync_surface_hint(message: String, command: Option<&str>) -> String {
     if message.contains("--retry-failed") {
         return format!(
-            "{message}\n\nnote: --retry-failed is retired. Run ordinary `kei sync`; it retries unfinished destinations alongside current selected work. Pending work and configuration were not changed."
+            "{message}\n\nnote: --retry-failed is retired. Run `kei sync`; it retries failed downloads along with new work. Nothing was changed."
         );
     }
     if command == Some("import-existing") && message.contains("'--strict'") {
@@ -2480,7 +2507,7 @@ mod tests {
         ])
         .expect_err("retired retry-only selection must refuse before startup");
         assert!(error.rendered.contains("--retry-failed is retired"));
-        assert!(error.rendered.contains("ordinary `kei sync`"));
+        assert!(error.rendered.contains("Run `kei sync`"));
     }
 
     #[test]
@@ -2719,14 +2746,14 @@ pub struct TrustedLegacyArgs {
 }
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum TrustedLegacyAction {
-    /// Retired: run kei sync instead; no plan will be written
+    /// Retired: run `kei sync` instead. Nothing is changed.
     Plan {
         #[arg(long)]
         library: String,
         #[arg(long)]
         output: std::path::PathBuf,
     },
-    /// Retired: run kei sync instead; trust records and media will not be changed
+    /// Retired: run `kei sync` instead. Nothing is changed.
     Apply {
         #[arg(long)]
         plan: std::path::PathBuf,
@@ -2735,7 +2762,7 @@ pub enum TrustedLegacyAction {
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ReconcileAction {
-    /// Retired legacy file trust command; normal sync no longer requires coverage certificates
+    /// Retired: run `kei sync` instead. Nothing is changed.
     #[command(
         after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/trusted-legacy-files.md"
     )]

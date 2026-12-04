@@ -188,7 +188,7 @@ fn import_existing_rejects_nonexistent_directory() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "Could not read download directory /does/not/exist/anywhere",
+            "Could not open the download folder /does/not/exist/anywhere",
         ));
 }
 

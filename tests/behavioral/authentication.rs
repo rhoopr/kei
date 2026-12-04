@@ -49,7 +49,9 @@ fn password_set_headless_without_source_fails_before_prompt() {
         .args(["password", "set"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("stdin is not a terminal"))
+        .stderr(predicate::str::contains(
+            "not running in an interactive terminal",
+        ))
         .stderr(predicate::str::contains(
             "password --password-file <PATH> set",
         ))
@@ -468,7 +470,7 @@ fn reset_session_no_session() {
         .args(["reset", "session"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("No local session found"));
+        .stdout(predicate::str::contains("No saved session found"));
 }
 
 #[test]

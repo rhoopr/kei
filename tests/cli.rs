@@ -116,8 +116,10 @@ fn sync_help_succeeds() {
         .success()
         .stdout(predicate::str::contains("--friendly"))
         .stdout(predicate::str::contains("--recent").not())
-        .stdout(predicate::str::contains("capture-local calendar date"))
-        .stdout(predicate::str::contains("host-local datetimes"))
+        .stdout(predicate::str::contains(
+            "the day the photo was taken, in the time zone where it was taken",
+        ))
+        .stdout(predicate::str::contains("in this computer's time zone"))
         .stdout(predicate::str::contains("relative intervals").not())
         .stdout(predicate::str::contains("30d").not())
         .stdout(predicate::str::contains("--download-dir").not());
@@ -502,7 +504,8 @@ fn submit_code_help_succeeds() {
         .args(["login", "submit-code", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("2FA"));
+        .stdout(predicate::str::contains("two-factor code"))
+        .stdout(predicate::str::contains("2FA").not());
 }
 
 #[test]
@@ -1444,7 +1447,8 @@ fn login_get_code_help_succeeds() {
         .args(["login", "get-code", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("2FA"));
+        .stdout(predicate::str::contains("two-factor code"))
+        .stdout(predicate::str::contains("2FA").not());
 }
 
 #[test]
@@ -1780,8 +1784,10 @@ fn support_export_help_explains_offline_review_and_partial_evidence() {
         .assert()
         .success()
         .stdout(predicate::str::contains("--output"))
-        .stdout(predicate::str::contains("No automatic upload"))
-        .stdout(predicate::str::contains("no new sync is required"));
+        .stdout(predicate::str::contains("kei never uploads it"))
+        .stdout(predicate::str::contains(
+            "You do not need to run a sync first",
+        ));
 }
 
 #[test]

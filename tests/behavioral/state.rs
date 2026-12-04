@@ -555,7 +555,7 @@ fn assert_reset_state_requires_yes(input: &str) {
             .assert()
             .failure()
             .stderr(predicate::str::contains("--yes"))
-            .stderr(predicate::str::contains("database was not deleted"))
+            .stderr(predicate::str::contains("database was not changed"))
             .stdout(predicate::str::contains("Are you sure?").not())
             .stdout(predicate::str::contains("Cancelled").not());
         assert_eq!(std::fs::read(&db_path).unwrap(), before);
@@ -693,10 +693,7 @@ fn verify_checksums_reports_missing_baseline_without_failing() {
         stdout.contains("Unreadable:                     0"),
         "stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("present but unchecked, not verified"),
-        "stdout: {stdout}"
-    );
+    assert!(stdout.contains("found but not checked"), "stdout: {stdout}");
 }
 
 #[test]
@@ -716,8 +713,8 @@ fn reset_sync_token_empty_metadata() {
         .clone();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("Cleared sync tokens"),
-        "should still report clearing even with empty metadata, stdout: {stdout}"
+        stdout.contains("No library listing to reset."),
+        "should still report the outcome even with empty metadata, stdout: {stdout}"
     );
 }
 
@@ -1178,7 +1175,12 @@ fn retired_legacy_trust_plan_and_apply_refuse_before_archive_or_auth_writes() {
             .get_output()
             .clone();
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("Legacy file trust is no longer supported. Run kei sync. Existing trust records and media were not changed."),"{error}");
+        assert!(
+            error.contains(
+                "`kei reconcile trust-legacy-files` is no longer needed. Run `kei sync` instead. Your files and kei's records were not changed."
+            ),
+            "{error}"
+        );
         assert!(!error.contains("Authenticating"), "{error}");
         assert!(
             !error.contains("Offline 2FA-required test seam enabled"),

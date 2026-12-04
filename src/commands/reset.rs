@@ -45,11 +45,11 @@ pub(crate) async fn run_reset_state(
         use std::io::Write;
         if !input_mode.can_prompt() {
             anyhow::bail!(
-                "`{}` needs `--yes` when stdin is not a terminal. The state database was not deleted.",
+                "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. The state database was not changed.",
                 cli::command_for_config("reset state", globals.config_source.recovery_path())
             );
         }
-        println!("This will start over the state database at:");
+        println!("This will reset the state database at:");
         for path in [&location.current, &location.legacy] {
             if path.exists() {
                 println!("  {}", path.display());
@@ -104,14 +104,18 @@ pub(crate) async fn run_reset_sync_token(
         use std::io::Write;
         if !input_mode.can_prompt() {
             anyhow::bail!(
-                "`{}` needs `--yes` when stdin is not a terminal. The next sync will re-enumerate every asset, which can take a long time on a large library.",
+                "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. Nothing was changed. A reset makes the next sync list every photo and video again, which can take a long time on a large library.",
                 cli::command_for_config("reset sync-token", globals.config_source.recovery_path())
             );
         }
-        println!("This will clear stored sync tokens at:");
+        println!(
+            "This will make the next sync list every library again. It changes the state database at:"
+        );
         println!("  {}", location.current.display());
         println!();
-        println!("Next sync will re-enumerate every asset.");
+        println!(
+            "Listing a large library can take a long time. Downloaded files and their records are kept."
+        );
         print!("Are you sure? [y/N] ");
         std::io::stdout().flush()?;
 
@@ -124,10 +128,14 @@ pub(crate) async fn run_reset_sync_token(
     }
 
     let cleared = state.forget_positions().await?;
-    println!(
-        "Cleared sync tokens ({cleared} zone token{}). Next sync will do a full enumeration.",
-        if cleared == 1 { "" } else { "s" }
-    );
+    if cleared == 0 {
+        println!("No library listing to reset. The next sync lists every library from the start.");
+    } else {
+        println!(
+            "Library listing reset. The next sync lists {cleared} librar{} again from the start.",
+            if cleared == 1 { "y" } else { "ies" }
+        );
+    }
     Ok(())
 }
 
@@ -181,7 +189,7 @@ pub(crate) async fn run_reset_session(
     // guard, mirroring the no-DB early return of the other reset subcommands.
     if existing.is_empty() {
         println!(
-            "No local session found in {} — nothing to reset.",
+            "No saved session found in {}; nothing to reset.",
             cookie_directory.display()
         );
         return Ok(());
@@ -192,16 +200,17 @@ pub(crate) async fn run_reset_session(
         use std::io::Write;
         if !std::io::stdin().is_terminal() {
             anyhow::bail!(
-                "`{}` needs `--yes` when stdin is not a terminal. This discards the local session and trust tokens, and the next login will require password authentication and 2FA again.",
+                "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. Nothing was removed. After a reset, the next sign-in needs your password and a two-factor code again.",
                 cli::command_for_config("reset session", globals.config_source.recovery_path())
             );
         }
-        println!("This will discard the local iCloud session (including trust tokens):");
+        println!("This will delete the saved iCloud session:");
         for path in &existing {
             println!("  {}", path.display());
         }
         println!();
-        println!("The stored password and the state database are kept.");
+        println!("The next sign-in needs your password and a two-factor code again.");
+        println!("Your saved password and the state database are kept.");
         print!("Are you sure? [y/N] ");
         std::io::stdout().flush()?;
 
@@ -218,7 +227,7 @@ pub(crate) async fn run_reset_session(
         println!("Removed {}", path.display());
     }
     println!(
-        "Session reset. Run `{}` to authenticate again.",
+        "Session reset. Run `{}` to sign in again.",
         cli::command_for_config("login", globals.config_source.recovery_path())
     );
 

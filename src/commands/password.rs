@@ -36,7 +36,7 @@ pub(crate) fn run_password(
         }
         cli::PasswordAction::Clear => {
             store.delete()?;
-            println!("Stored credential removed.");
+            println!("Saved password removed.");
         }
         cli::PasswordAction::Backend => {
             println!("{}", store.backend_name());
@@ -65,7 +65,7 @@ fn password_set_input(
 
     if !input_mode.can_prompt() {
         anyhow::bail!(
-            "Cannot prompt because stdin is not a terminal. Use `{}` or `{}`.",
+            "kei cannot ask for the password because it is not running in an interactive terminal. Use `{}` or `{}` instead.",
             cli::command_for_config("password --password-file <PATH> set", config_path),
             cli::command_for_config("password --password-command <COMMAND> set", config_path),
         );
