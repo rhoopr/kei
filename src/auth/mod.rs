@@ -1638,6 +1638,66 @@ mod tests {
         }
     }
 
+    /// The idle check recovers from a 421 at `/validate` through
+    /// `/accountLogin`, and makes no request without a saved session token.
+    #[tokio::test]
+    async fn idle_validation_uses_account_login_after_wrong_server_and_skips_missing_token() {
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/validate"))
+            .respond_with(ResponseTemplate::new(421).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/accountLogin"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(make_response(2, false, true, true)),
+            )
+            .mount(&server)
+            .await;
+        let cookies = tempfile::tempdir().expect("tempdir");
+        let apple_id = "idle-421@example.com";
+        tokio::fs::write(
+            session_file_path(cookies.path(), apple_id, "com"),
+            r#"{"session_token":"saved-token","trust_token":"saved-trust"}"#,
+        )
+        .await
+        .expect("session file");
+        let mut session = Session::new(cookies.path(), apple_id, "https://www.icloud.com", Some(5))
+            .await
+            .expect("session");
+
+        let valid =
+            endpoints::with_test_endpoint(&server.uri(), validate_session(&mut session, "com"))
+                .await
+                .expect("idle check");
+
+        assert!(valid, "accountLogin accepted the saved session");
+        let requests = server.received_requests().await.expect("requests");
+        let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
+        assert_eq!(paths, ["/setup/ws/1/validate", "/setup/ws/1/accountLogin"]);
+
+        let no_token = tempfile::tempdir().expect("tempdir");
+        let mut session = Session::new(
+            no_token.path(),
+            "idle-no-token@example.com",
+            "https://www.icloud.com",
+            Some(5),
+        )
+        .await
+        .expect("session");
+        let valid =
+            endpoints::with_test_endpoint(&server.uri(), validate_session(&mut session, "com"))
+                .await
+                .expect("idle check");
+        assert!(!valid, "no saved session token");
+        assert_eq!(
+            server.received_requests().await.expect("requests").len(),
+            2,
+            "no request without a saved session token"
+        );
+    }
+
     /// The path from #1262: a saved session rejected with 421 by `/validate`
     /// and `/accountLogin`, then a password sign-in. Apple's 421 bodies carry
     /// a trust token; neither the WARN lines nor the final error may repeat
