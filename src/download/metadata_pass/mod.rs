@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use super::file::ExistingFileFingerprint;
 use super::filter::MetadataPayload;
 use crate::icloud::photos::PhotoAsset;
-use crate::state::types::{EmbeddedMetadataFields, VersionSizeKey};
+use crate::state::types::EmbeddedMetadataFields;
+use crate::types::AssetVersionSize;
 
 #[cfg(feature = "xmp")]
 use planning::gps_from_payload;
@@ -126,7 +127,7 @@ pub(crate) fn payload(
     albums: &[String],
     owned: EmbeddedMetadataFields,
 ) -> anyhow::Result<Payload> {
-    let version = VersionSizeKey::from_str(rendition)
+    let version = AssetVersionSize::from_str(rendition)
         .ok_or_else(|| anyhow::anyhow!("Unknown rendition {rendition}"))?;
     let metadata = asset.metadata_arc();
     let mut base = MetadataPayload::from_metadata(&metadata);
@@ -134,7 +135,7 @@ pub(crate) fn payload(
         let checksum = asset
             .versions()
             .iter()
-            .find(|(key, _)| VersionSizeKey::from(*key) == version)
+            .find(|(key, _)| *key == version)
             .map(|(_, resource)| resource.checksum.to_string())
             .unwrap_or_default();
         base.original_orientation =

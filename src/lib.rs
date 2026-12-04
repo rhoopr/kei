@@ -2152,9 +2152,9 @@ pub mod __fuzz {
         crate::download::heif::fuzz_rewrite_xmp_preserves(bytes);
     }
 
-    /// Run the `VersionSizeKey` string parser. It is an inherent `from_str`
+    /// Run the `AssetVersionSize` string parser. It is an inherent `from_str`
     /// method, not the `FromStr` trait, returning `Option<Self>`.
     pub fn state_enums_from_str(s: &str) {
-        let _ = crate::state::VersionSizeKey::from_str(s);
+        let _ = crate::types::AssetVersionSize::from_str(s);
     }
 }

@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
@@ -78,7 +77,6 @@ fn log_cloudkit_auth_hint(http_err: &crate::icloud::photos::session::HttpStatusE
 }
 
 pub struct PhotoLibrary {
-    indexing_finished: Arc<AtomicBool>,
     #[cfg(test)]
     /// `Some(None)`: the stub reports a state kei does not recognize.
     stub_indexing_finished: Option<Option<bool>>,
@@ -93,7 +91,6 @@ pub struct PhotoLibrary {
 impl Clone for PhotoLibrary {
     fn clone(&self) -> Self {
         Self {
-            indexing_finished: Arc::clone(&self.indexing_finished),
             #[cfg(test)]
             stub_indexing_finished: self.stub_indexing_finished,
             service_endpoint: Arc::clone(&self.service_endpoint),
@@ -116,7 +113,7 @@ impl std::fmt::Debug for PhotoLibrary {
 }
 
 impl PhotoLibrary {
-    /// Create a library with explicit FINISHED or provisional RUNNING readiness.
+    /// Create a library and check that iCloud answers for it.
     pub async fn new(
         service_endpoint: String,
         params: Arc<HashMap<String, Value>>,
@@ -126,7 +123,6 @@ impl PhotoLibrary {
         retry_config: RetryConfig,
     ) -> Result<Self, ICloudError> {
         let library = Self {
-            indexing_finished: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             stub_indexing_finished: None,
             service_endpoint: Arc::from(service_endpoint),
@@ -154,26 +150,6 @@ impl PhotoLibrary {
         Ok(library)
     }
 
-    /// Remembered readiness is not checkpoint authority. False also retains
-    /// an earlier RUNNING observation across owner qualification. The cycle
-    /// persists that obligation before rechecking readiness.
-    pub(crate) fn last_indexing_finished(&self) -> bool {
-        self.indexing_finished.load(Ordering::Relaxed)
-    }
-
-    /// Qualification can replace a name-only library after another readiness
-    /// probe. Keep any earlier RUNNING observation until the cycle persists its
-    /// hold before checking readiness again.
-    pub(super) fn retain_provisional_readiness_from(&self, prior: &Self) {
-        if !prior.last_indexing_finished() {
-            self.retain_provisional_readiness();
-        }
-    }
-
-    pub(super) fn retain_provisional_readiness(&self) {
-        self.indexing_finished.store(false, Ordering::Relaxed);
-    }
-
     /// Read iCloud's indexing state once. An unknown or missing state is
     /// `IndexingUnavailable`; callers treat it as not finished.
     pub(crate) async fn check_indexing_once(&self) -> Result<bool, ICloudError> {
@@ -183,7 +159,6 @@ impl PhotoLibrary {
                 "Apple reported an unknown photo library indexing state; results may be incomplete",
             ));
         }
-        self.retain_provisional_readiness();
         let url = format!(
             "{}/records/query?{}",
             self.service_endpoint,
@@ -226,12 +201,11 @@ impl PhotoLibrary {
                 ));
             }
         };
-        self.indexing_finished.store(finished, Ordering::Relaxed);
         Ok(finished)
     }
 
-    /// Only the exact private primary from validated discovery can be published.
-    /// Readiness is retained separately and never grants checkpoint authority.
+    /// Whether this is the private primary library with the owner iCloud listed
+    /// for it, rather than the name-only library kei starts with.
     pub(crate) fn is_qualified_private_primary(&self) -> bool {
         self.library_type.as_ref() == "private"
             && self.zone_id.get("zoneName").and_then(Value::as_str) == Some(PRIMARY_ZONE_NAME)
@@ -240,14 +214,6 @@ impl PhotoLibrary {
 
     pub(super) fn owner_diagnostic_shape(&self) -> (&'static str, &'static str) {
         super::owner_diagnostic_shape(self.zone_id.get("ownerRecordName"))
-    }
-
-    pub(crate) fn selection_zone(&self) -> &Value {
-        &self.zone_id
-    }
-
-    pub(crate) fn selection_database(&self) -> &str {
-        &self.library_type
     }
 
     /// Returns the zone name (e.g., "`PrimarySync`", "SharedSync-{UUID}").
@@ -285,7 +251,6 @@ impl PhotoLibrary {
     /// Test-only constructor that bypasses the indexing check.
     pub(crate) fn new_stub(session: Box<dyn PhotosSession>) -> Self {
         Self {
-            indexing_finished: Arc::new(AtomicBool::new(true)),
             stub_indexing_finished: Some(Some(true)),
             service_endpoint: Arc::from("https://stub.example.com"),
             params: Arc::new(HashMap::new()),
@@ -300,14 +265,12 @@ impl PhotoLibrary {
     /// when iCloud says `FAILED`.
     pub(crate) fn with_stub_indexing_unavailable(mut self) -> Self {
         self.stub_indexing_finished = Some(None);
-        self.indexing_finished.store(false, Ordering::Relaxed);
         self
     }
 
     /// Make the stub report this indexing state.
     pub(crate) fn with_stub_indexing(mut self, finished: bool) -> Self {
         self.stub_indexing_finished = Some(Some(finished));
-        self.indexing_finished.store(finished, Ordering::Relaxed);
         self
     }
 
@@ -316,7 +279,6 @@ impl PhotoLibrary {
     /// exercise selector matching.
     pub(crate) fn new_stub_with_zone(session: Box<dyn PhotosSession>, zone_name: &str) -> Self {
         Self {
-            indexing_finished: Arc::new(AtomicBool::new(true)),
             stub_indexing_finished: Some(Some(true)),
             service_endpoint: Arc::from("https://stub.example.com"),
             params: Arc::new(HashMap::new()),
@@ -449,7 +411,6 @@ mod tests {
     /// Build a `PhotoLibrary` directly (bypassing `new()` which requires a live session).
     fn make_library(zone_id: Value) -> PhotoLibrary {
         PhotoLibrary {
-            indexing_finished: Arc::new(AtomicBool::new(true)),
             stub_indexing_finished: Some(Some(true)),
             service_endpoint: Arc::from("https://example.com"),
             params: Arc::new(HashMap::new()),
@@ -489,13 +450,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn indexing_state_running_initializes_provisional_library() {
+    async fn indexing_state_running_still_loads_the_library() {
         let library = new_library_with_indexing_response(json!({
             "records": [{"fields": {"state": {"value": "RUNNING"}}}]
         }))
         .await
         .unwrap();
-        assert!(!library.last_indexing_finished());
         assert!(!library.check_indexing_once().await.unwrap());
     }
 
@@ -506,7 +466,6 @@ mod tests {
             json!({"records": [{"fields": {"state": {"value": "PAUSED"}}}]}),
         ] {
             let library = new_library_with_indexing_response(response).await.unwrap();
-            assert!(!library.last_indexing_finished());
             assert!(matches!(
                 library.check_indexing_once().await,
                 Err(ICloudError::IndexingUnavailable(_))

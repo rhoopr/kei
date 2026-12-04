@@ -1,6 +1,6 @@
 #![no_main]
 
-// Drives the inherent `from_str` parser on the state enum VersionSizeKey.
+// Drives the inherent `from_str` parser on the state enum AssetVersionSize.
 // Inputs come from a sqlite state DB on disk that could be replayed,
 // hand-edited, or corrupted; a panic here would crash any kei subcommand
 // that loads state.

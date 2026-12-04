@@ -7,10 +7,11 @@ pub enum AssetItemType {
     Movie,
 }
 
-/// Version size key for asset versions.
+/// Which rendition of an asset: the original, an edit, a smaller size, or a
+/// Live Photo's motion part. `as_str` is the name the state database stores.
 ///
 /// Uses `#[repr(u8)]` to guarantee 1-byte size for better struct packing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum AssetVersionSize {
     Original = 0,
@@ -22,6 +23,39 @@ pub enum AssetVersionSize {
     LiveMedium = 6,
     LiveThumb = 7,
     LiveAdjusted = 8,
+}
+
+impl AssetVersionSize {
+    /// Convert to the string stored in the database.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Medium => "medium",
+            Self::Thumb => "thumb",
+            Self::Adjusted => "adjusted",
+            Self::Alternative => "alternative",
+            Self::LiveOriginal => "live_original",
+            Self::LiveMedium => "live_medium",
+            Self::LiveThumb => "live_thumb",
+            Self::LiveAdjusted => "live_adjusted",
+        }
+    }
+
+    /// Parse from the string stored in the database.
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "original" => Some(Self::Original),
+            "medium" => Some(Self::Medium),
+            "thumb" => Some(Self::Thumb),
+            "adjusted" => Some(Self::Adjusted),
+            "alternative" => Some(Self::Alternative),
+            "live_original" | "liveoriginal" => Some(Self::LiveOriginal),
+            "live_medium" | "livemedium" => Some(Self::LiveMedium),
+            "live_thumb" | "livethumb" => Some(Self::LiveThumb),
+            "live_adjusted" | "liveadjusted" => Some(Self::LiveAdjusted),
+            _ => None,
+        }
+    }
 }
 
 /// Reason for a record change in a delta/incremental sync response.
@@ -199,6 +233,49 @@ mod tests {
         assert_serde_string_rejected::<FileMatchPolicy>("name-size");
         assert_serde_string_rejected::<LivePhotoMovFilenamePolicy>("mov");
         assert_serde_string_rejected::<LivePhotoMode>("video_only");
+    }
+
+    #[test]
+    fn asset_version_size_round_trips_through_its_stored_name() {
+        for key in [
+            AssetVersionSize::Original,
+            AssetVersionSize::Medium,
+            AssetVersionSize::Thumb,
+            AssetVersionSize::Adjusted,
+            AssetVersionSize::Alternative,
+            AssetVersionSize::LiveOriginal,
+            AssetVersionSize::LiveMedium,
+            AssetVersionSize::LiveThumb,
+            AssetVersionSize::LiveAdjusted,
+        ] {
+            assert_eq!(AssetVersionSize::from_str(key.as_str()), Some(key));
+        }
+    }
+
+    #[test]
+    fn asset_version_size_accepts_names_without_underscores() {
+        // Test alternate spellings (without underscore)
+        assert_eq!(
+            AssetVersionSize::from_str("liveoriginal"),
+            Some(AssetVersionSize::LiveOriginal)
+        );
+        assert_eq!(
+            AssetVersionSize::from_str("livemedium"),
+            Some(AssetVersionSize::LiveMedium)
+        );
+        assert_eq!(
+            AssetVersionSize::from_str("livethumb"),
+            Some(AssetVersionSize::LiveThumb)
+        );
+        assert_eq!(
+            AssetVersionSize::from_str("liveadjusted"),
+            Some(AssetVersionSize::LiveAdjusted)
+        );
+    }
+
+    #[test]
+    fn asset_version_size_rejects_unknown_names() {
+        assert_eq!(AssetVersionSize::from_str("invalid"), None);
     }
 
     #[test]
