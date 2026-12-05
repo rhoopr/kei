@@ -33,7 +33,7 @@ pub(crate) async fn run_reset_state(
     // A previous release's state records absolute paths, read against the
     // download folder. Without one its list of saved files would be lost,
     // so nothing is changed (#1168).
-    if !location.current.exists() && directory.is_none() {
+    if !location.current_exists() && directory.is_none() {
         anyhow::bail!(
             "{} Then run `{}` again.",
             upgrade::PREVIOUS_NEEDS_DIRECTORY,

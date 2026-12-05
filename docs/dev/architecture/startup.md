@@ -27,7 +27,7 @@ The Docker HTTP healthcheck defaults to port 9090. A deployment using a custom
 `[server].port` must set `KEI_HEALTHCHECK_PORT` to that same port, including
 when overriding the command with a custom config path. Docker does not parse
 TOML separately. Disabled HTTP servers require a deployment healthcheck override.
-See `docker-compose.yml` for runtime examples.
+See [Docker](../../docker.md) for runtime examples.
 
 ## Command dispatch
 
@@ -85,7 +85,7 @@ is canceled, so cleanup cannot unlock while a generation write is pending.
 
 ## Account ownership and state files
 
-Each account's sync state is one SQLite file, `<account>.sync.db`, opened through `src/sync_core/access.rs`. The file records the configured account and, after the first signed-in run, the authenticated provider identity. Offline commands check the configured account; `sync` and `import-existing` also check, or first record, the provider identity. A mismatch refuses before anything is read or changed. State reset checks ownership before confirmation and requires `--yes` when the process cannot prompt. An absent state file is a successful no-op.
+Each account's sync state is one SQLite file, `<account>.sync.db`, opened through `src/sync_core/access.rs`. The file records the configured account and, after the first signed-in run, the authenticated provider identity. Offline commands check the configured account; `sync` and `import-existing` also check, or first record, the provider identity. A mismatch refuses before anything is read or changed. A first sync builds the file under its own name and puts it in place only once it records the account, so a stop at any point leaves no state or owned state. A file with no account and no records, which a first sync of a v0.30 beta or release candidate left when it stopped early, counts as no state: reading commands leave it alone and the next sync replaces it. State reset checks ownership before confirmation and requires `--yes` when the process cannot prompt. An absent state file is a successful no-op.
 
 Configured login and realm determine collision-resistant names for state, auth artifacts and encrypted credentials. Watch validation, replacement sessions and initialization retries keep the authenticated principal pinned. A changed or missing identity stops before further provider or state work.
 

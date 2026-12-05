@@ -393,7 +393,7 @@ dev CMD *ARGS:
     printf 'data_dir = "%s"\n[download]\ndirectory = "%s"\n' "$KEI_DATA_DIR" "${KEI_DEV_PHOTOS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/dev-photos}" > "$cfg"
     cargo run -- {{CMD}} --config "$cfg" {{ARGS}}
 
-# Docker: build | multiarch | run | shell | health.
+# Docker: build | multiarch | shell | health.
 docker MODE:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -412,9 +412,6 @@ docker MODE:
                 --platform linux/amd64,linux/arm64 \
                 -t kei:dev .
             ;;
-        run)
-            docker compose up
-            ;;
         shell)
             docker run --rm -it --entrypoint bash kei:dev
             ;;
@@ -428,7 +425,7 @@ docker MODE:
             ;;
         *)
             echo "Unknown mode: {{MODE}}" >&2
-            echo "Modes: build | multiarch | run | shell | health" >&2
+            echo "Modes: build | multiarch | shell | health" >&2
             exit 1
             ;;
     esac

@@ -39,8 +39,67 @@ impl Location {
 
     /// Whether any state exists for the account.
     pub(crate) fn exists(&self) -> bool {
-        self.current.exists() || self.legacy.exists()
+        self.current_exists() || self.legacy.exists()
     }
+
+    /// Whether the sync core's state file exists. A file a first sync left
+    /// before it recorded the account does not count (see [`unfinished`]).
+    /// Reads only.
+    pub(crate) fn current_exists(&self) -> bool {
+        self.current.exists() && !unfinished(&self.current)
+    }
+}
+
+/// Whether `path` is a state file a first sync left before it recorded the
+/// account: no account is recorded, and nothing else is either beyond the
+/// bookkeeping row opening the state writes.
+///
+/// The v0.30 betas and release candidates created the file in place and
+/// recorded the account in a second step, so a stop in between, such as a
+/// kill or a full data folder, left such a file, and every later command
+/// refused it as another Apple ID's. It holds nothing to keep. A file kei
+/// cannot read counts as finished, so the account check still decides.
+/// Opens the file read-only, creating nothing beside it when there is no
+/// SQLite log.
+fn unfinished(path: &Path) -> bool {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    crate::state::db::account::open_read_only(path)
+        .ok()
+        .and_then(|conn| holds_nothing(&conn).ok())
+        .unwrap_or(false)
+}
+
+/// Whether no table in `conn` has a row, apart from the bookkeeping row
+/// opening the state writes itself.
+fn holds_nothing(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    let tables = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for table in tables {
+        let any: bool = if table == "kv" {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM kv WHERE key <> ?1)",
+                [super::state::PATH_KEY_VERSION_KEY],
+                |row| row.get(0),
+            )?
+        } else {
+            let quoted = table.replace('"', "\"\"");
+            conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM \"{quoted}\")"),
+                [],
+                |row| row.get(0),
+            )?
+        };
+        if any {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Open the account's state, upgrading a previous-engine file first if
@@ -51,7 +110,7 @@ pub(crate) async fn open(
     owner: &AccountOwner,
     directory: Option<&Path>,
 ) -> anyhow::Result<Option<State>> {
-    if !location.current.exists() {
+    if !location.current_exists() {
         if !location.legacy.exists() {
             return Ok(None);
         }
@@ -85,7 +144,7 @@ pub(crate) fn open_read_only(
     location: &Location,
     owner: &AccountOwner,
 ) -> anyhow::Result<Option<rusqlite::Connection>> {
-    if !location.current.exists() {
+    if !location.current_exists() {
         return Ok(None);
     }
     let conn = rusqlite::Connection::open_with_flags(
@@ -105,17 +164,52 @@ pub(crate) fn open_read_only(
 }
 
 /// Create state for an account that has none. Refuses existing state.
+// CONTRACT: RESTART_RESUMES_OWED_WORK
+// The state is built and bound to the account under its own name, then
+// renamed into place, so a first sync stopped at any point leaves no state
+// or bound state, never a file the next run takes for another account's.
 pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow::Result<State> {
-    anyhow::ensure!(
-        !location.exists(),
-        "A state database already exists for this Apple ID"
-    );
+    ensure_none(location).await?;
     if let Some(parent) = location.current.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    let state = State::open(&location.current).await?;
+    let building = creating_path(&location.current);
+    super::upgrade::remove_sqlite_files(&building).await?;
+    let state = State::open(&building).await?;
     bind(&state, owner.key(), owner.provider_key()).await?;
-    Ok(state)
+    state.validate().await?;
+    state.close().await?;
+    crate::kill_point::reached("state-built-before-installed");
+    // Only a file an earlier first sync left before it recorded the account
+    // can be at the state path. It holds nothing, and a log left beside it
+    // would be read as the new file's, so both go first.
+    ensure_none(location).await?;
+    super::upgrade::remove_sqlite_files(&location.current).await?;
+    tokio::fs::rename(&building, &location.current)
+        .await
+        .with_context(|| {
+            format!(
+                "Could not put the new state database in place at {}",
+                location.current.display()
+            )
+        })?;
+    crate::fs_util::fsync_parent_dir_async(&location.current).await?;
+    State::open(&location.current).await
+}
+
+/// Refuse when the account has state.
+async fn ensure_none(location: &Location) -> anyhow::Result<()> {
+    let location = location.clone();
+    let exists = tokio::task::spawn_blocking(move || location.exists()).await?;
+    anyhow::ensure!(!exists, "A state database already exists for this Apple ID");
+    Ok(())
+}
+
+/// Where [`create`] builds new state before putting it in place.
+fn creating_path(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".creating");
+    PathBuf::from(name)
 }
 
 /// Record which account the state belongs to.
@@ -155,7 +249,7 @@ pub(crate) async fn check_existing(
     location: &Location,
     owner: &AccountOwner,
 ) -> anyhow::Result<()> {
-    if location.current.exists() {
+    if location.current_exists() {
         let state = State::open(&location.current).await?;
         check(&state, owner).await?;
         state.close().await?;
@@ -254,5 +348,74 @@ mod tests {
         assert!(mine.current.exists() && !mine.legacy.exists());
         let state = open(&mine, &owner, None).await.unwrap().unwrap();
         assert!(state.zones().await.unwrap().is_empty());
+    }
+
+    /// The data folder's file names, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A first sync of the v0.30 betas or release candidates that stopped
+    /// before it recorded the account left an empty file, or the tables with
+    /// no row. Reading commands see no state and create nothing beside it.
+    /// The next sync builds bound state in its place, also over what a
+    /// stopped build left, and the run after that opens it as this account's.
+    #[tokio::test]
+    async fn state_a_first_sync_left_before_recording_the_account_is_created_again() {
+        for with_tables in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = signed_in("me@example.invalid", "1");
+            let configured = AccountOwner::configured("me@example.invalid", "com");
+            let mine = location(root.path(), "me@example.invalid").await;
+            if with_tables {
+                drop(State::open(&mine.current).await.unwrap());
+            } else {
+                std::fs::write(&mine.current, b"").unwrap();
+            }
+            let building = creating_path(&mine.current);
+            std::fs::write(&building, b"left by a stopped build").unwrap();
+            let before = names(root.path());
+
+            assert!(!mine.current_exists() && !mine.exists(), "{with_tables}");
+            assert!(open_read_only(&mine, &configured).unwrap().is_none());
+            check_existing(&mine, &configured).await.unwrap();
+            assert!(open(&mine, &owner, None).await.unwrap().is_none());
+            assert_eq!(names(root.path()), before, "reading changed nothing");
+
+            drop(create(&mine, &owner).await.unwrap());
+            assert!(mine.current_exists());
+            assert!(!building.exists());
+            assert!(open_read_only(&mine, &configured).unwrap().is_some());
+            let state = open(&mine, &owner, None).await.unwrap().unwrap();
+            assert_eq!(
+                bound_provider(&state).await.unwrap().as_deref(),
+                owner.provider_key()
+            );
+            drop(state);
+            assert!(create(&mine, &owner).await.is_err(), "bound state is kept");
+        }
+    }
+
+    /// A file with any record but no account is not one a stopped first
+    /// sync left: it is still refused, and kept.
+    #[tokio::test]
+    async fn unbound_state_with_a_record_is_still_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = signed_in("me@example.invalid", "1");
+        let mine = location(root.path(), "me@example.invalid").await;
+        let state = State::open(&mine.current).await.unwrap();
+        state.set_kv("unrelated", "value").await.unwrap();
+        drop(state);
+
+        assert!(mine.current_exists());
+        let error = open(&mine, &owner, None).await.unwrap_err();
+        assert!(format!("{error:#}").contains("belongs to a different Apple ID"));
+        assert!(create(&mine, &owner).await.is_err());
+        assert!(mine.current.exists());
     }
 }

@@ -878,3 +878,56 @@ async fn contract_restart_resumes_owed_work_killed_between_listing_pages() {
     .await
     .unwrap();
 }
+
+/// Killed while the first sync was creating its state, after the account was
+/// recorded and before the file was put in place: nothing is at the state
+/// path, so the next run creates the state again instead of refusing it as
+/// another Apple ID's, and saves every copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_while_creating_the_state() {
+    let fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("state-built-before-installed", |_| true);
+        let state = fixture
+            .data
+            .join(format!("{}.sync.db", namespace(USERNAME)));
+        assert!(!state.exists(), "no unbound state at the state path");
+        assert!(fixture.files().is_empty(), "nothing is downloaded yet");
+
+        fixture.sync();
+        let settled = fixture.assert_settled();
+        assert_eq!(settled.len(), 2);
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// An empty state file, as a first sync of a v0.30 beta or release candidate
+/// left when it stopped before it recorded the account, is replaced: the
+/// next run saves every copy instead of refusing the file as another Apple
+/// ID's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_after_an_empty_state_file() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "pattern.jpg")], false).await;
+    tokio::task::spawn_blocking(move || {
+        let state = fixture
+            .data
+            .join(format!("{}.sync.db", namespace(USERNAME)));
+        std::fs::write(&state, b"").unwrap();
+
+        fixture.sync();
+        let settled = fixture.assert_settled();
+        assert_eq!(settled.len(), 1);
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}

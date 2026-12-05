@@ -129,7 +129,7 @@ pub(crate) fn open_verified_read_only(
     Ok(conn)
 }
 
-pub(super) fn open_read_only(path: &Path) -> Result<Connection, StateError> {
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection, StateError> {
     open_read_only_via(path, immutable_uri(path))
 }
 
