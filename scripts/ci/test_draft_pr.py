@@ -17,8 +17,10 @@ class PullRequestTests(unittest.TestCase):
         workflow = (WORKFLOWS / "pr.yml").read_text()
         admission, jobs = workflow.split("\njobs:\n")
         self.assertIn("  pull_request:", admission)
-        for event in ("opened", "reopened", "synchronize", "edited"):
+        for event in ("opened", "reopened", "synchronize"):
             self.assertIn(event, admission)
+        # A description edit would start a run that cancels the push's run.
+        self.assertNotIn("edited", admission)
         self.assertIn("cancel-in-progress: true", admission)
         # Two pushes to one PR must have the same key, even when their SHAs differ.
         self.assertRegex(admission, r"(?m)^  group: pr-baseline-\$\{\{ github.event.pull_request.number \}\}$")

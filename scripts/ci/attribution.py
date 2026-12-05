@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Keep Claude attribution out of commits, PR descriptions and GitHub comments.
 
-`ci` checks a PR's commits and description in the PR baseline. The other
-modes are Claude Code hooks wired up in `.claude/settings.json`:
+Both modes are Claude Code hooks wired up in `.claude/settings.json`:
 
 - `pre-tool-use` blocks a git command or GitHub write that would add
   attribution, and blocks a commit while the git identity is Claude's.
@@ -13,7 +12,6 @@ issues and comments is allowed there; only commit messages reject it.
 """
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -159,21 +157,8 @@ def run_hook(mode: str) -> int:
     return 0
 
 
-def run_ci() -> int:
-    base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
-    problems = commit_problems([f"{base}..{head}"])
-    problems.extend(f"PR description has {found!r}" for found in attribution_in_text(os.environ.get("PR_BODY", "")))
-    if problems:
-        print("\n".join(problems), file=sys.stderr)
-        print(HOW_TO_FIX, file=sys.stderr)
-        return 1
-    return 0
-
-
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "ci":
-        sys.exit(run_ci())
     if command in {"pre-tool-use", "stop"}:
         sys.exit(run_hook(command))
-    sys.exit("usage: attribution.py ci|pre-tool-use|stop")
+    sys.exit("usage: attribution.py pre-tool-use|stop")
