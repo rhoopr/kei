@@ -47,7 +47,7 @@ pub(crate) fn stale_env_hint() -> Option<String> {
     }
 
     let mut hint = format!(
-        "note: kei sync and kei import-existing ignore these environment variables: {}.\n      Since v0.20 these settings go in config.toml. See {V020_MIGRATION_URL}",
+        "note: kei sync, kei service run and kei import-existing ignore these environment variables: {}.\n      Since v0.20 these settings go in config.toml. See {V020_MIGRATION_URL}",
         present.join(", ")
     );
     if present.contains(&"KEI_LIBRARY") {

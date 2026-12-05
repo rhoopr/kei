@@ -32,11 +32,11 @@ pub(crate) async fn init_photos_service(
     if auth_result.data.i_cdp_enabled {
         anyhow::bail!(
             "Advanced Data Protection (ADP) is enabled on this account.\n\n\
-             kei cannot read your photos while ADP is on. Change both settings on your iPhone, iPad or Mac, then run kei again:\n  \
+             kei cannot read your photos while ADP is on. Change both settings on your iPhone or iPad, then run kei again:\n  \
              1. Turn off ADP: Settings > [your name] > iCloud > Advanced Data Protection\n  \
              2. Allow web access: Settings > [your name] > iCloud > iCloud.com > Allow Data Access \
-             (before iOS and macOS 26.4: Access iCloud Data on the Web)\n\
-             See https://github.com/rhoopr/kei/blob/main/docs/sign-in.md#turn-off-adp-and-turn-on-web-access"
+             (before iOS 26.4: Access iCloud Data on the Web)\n\
+             For the steps on a Mac, see https://github.com/rhoopr/kei/blob/main/docs/sign-in.md#turn-off-adp-and-turn-on-web-access"
         );
     }
 

@@ -1129,7 +1129,9 @@ fn run_config_show_error(body: &str) -> String {
 
 fn assert_removed_env_config_hint(stderr: &str) {
     assert!(
-        stderr.contains("kei sync and kei import-existing ignore these environment variables"),
+        stderr.contains(
+            "kei sync, kei service run and kei import-existing ignore these environment variables"
+        ),
         "stale sync env vars should emit a migration hint; stderr: {stderr}"
     );
     assert!(

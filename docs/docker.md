@@ -69,7 +69,7 @@ Review these effects before you mount an existing archive: the first start can c
 
 Put settings in `/config/config.toml`. Use environment variables for the container itself and for secrets.
 
-The image has no time zone data, so kei runs in UTC and setting `TZ` changes nothing. kei uses UTC to date photos that iCloud sends without a time zone, and for date filters that include a time.
+kei uses the container's time zone to date photos that iCloud sends without one, and for date filters that include a time. The image has no time zone database, so a zone name such as `TZ=Europe/Paris` is ignored and kei uses UTC. To use local time, set `TZ` to a rule instead, such as `TZ=CET-1CEST,M3.5.0,M10.5.0/3` for Central European time.
 
 | Variable | Read by | What it does |
 |---|---|---|
@@ -251,7 +251,7 @@ services:
       - /volume1/homes/your-user/Photos/kei:/photos
 ```
 
-Replace the time zone, IDs, tag and photos folder with yours. Then follow [First backup with Docker](docker-first-backup.md#set-up-the-folders) from the config file onwards, running each `docker compose` command over SSH in `/volume1/docker/kei`. If Docker reports a permission error, put `sudo` in front of the command.
+Replace the IDs, tag and photos folder with yours. Then follow [First backup with Docker](docker-first-backup.md#set-up-the-folders) from the config file onwards, running each `docker compose` command over SSH in `/volume1/docker/kei`. If Docker reports a permission error, put `sudo` in front of the command.
 
 Save the password and sign in before you start the service. Then start it with `docker compose up -d`, or create a Container Manager project from the same folder and start it there.
 

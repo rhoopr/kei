@@ -139,7 +139,7 @@ docker_upgrade_preflight() {
     [ -n "$removed" ] || return 0
 
     echo "kei: no /config/config.toml was found, and sync settings now go in that file." >&2
-    echo "kei: sync and import ignore these environment variables: $removed" >&2
+    echo "kei: kei sync, kei service run and kei import-existing ignore these environment variables: $removed" >&2
     echo "kei: put the matching settings in /config/config.toml. Keep environment variables for passwords and container settings such as PUID." >&2
     echo "kei: see https://github.com/rhoopr/kei/blob/main/docs/v0.20-migration.md" >&2
     exit 1
