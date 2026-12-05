@@ -247,6 +247,11 @@ fn replace_file_if_unchanged_blocking(
             paths: vec![part_path.to_path_buf()],
         });
     }
+    // A file an interrupted replacement left beside the copy, and that kei
+    // could not identify, blocks every route, not only the one that made
+    // it: the user is told kei does not replace the copy until it is gone.
+    #[cfg(target_os = "linux")]
+    super::move_aside::refuse_if_blocked(final_path)?;
     #[cfg(target_os = "linux")]
     if crate::kill_point::force_move_aside() {
         return super::move_aside::replace(

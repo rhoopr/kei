@@ -57,6 +57,22 @@ pub(super) use transfer::download_file;
 pub(super) use transfer::temp_download_path;
 pub(crate) use validation::is_heif_content;
 
+/// Whether a file an interrupted replacement left beside `path` stops kei
+/// from replacing it: see `move_aside::blocking_entry`. Ask after
+/// [`settle_replacement_blocking`], which removes or puts back every such
+/// file it can identify.
+pub(super) fn replacement_blocked_blocking(path: &std::path::Path) -> anyhow::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(move_aside::blocking_entry(path)?.is_some())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(false)
+    }
+}
+
 /// Finish a replacement of `path` that kei stopped during, before `path`
 /// is read: see `move_aside::settle`. `root` is the download folder.
 /// Only Linux has a replacement that a stop can leave half done.

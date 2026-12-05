@@ -163,7 +163,10 @@ async fn visit(
     // receipt is kept per copy, so a new one would forget a file kei can
     // still prove is its own. The rest of the visit goes on, so the sidecar
     // is written; the embedded write waits for a later cycle.
-    let mut temp_unsettled = false;
+    // The embedded rewrite waits while a file an interrupted replacement
+    // left beside the copy blocks replacing it; the sidecar is still
+    // written. Recovery above already warned about it.
+    let mut temp_unsettled = core_io::replacement_blocked(&path).await?;
     if let Some(receipt) = row.meta_temp.take()
         && let Err(error) = settle_temp(state, directory, &path, row.id, &row.path, &receipt).await
     {
