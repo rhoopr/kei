@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.30.0-rc.2] - 2026-12-05
+
+The second v0.30 release candidate. It reads the same `config_version = 2` config and schema 7 state file as rc.1 and beta.5, so a backup from either opens unchanged. For a backup from an earlier beta, or from v0.26 and before, read the [v0.30 upgrade checklist](docs/upgrade.md) first.
 
 ### Changed
 
@@ -17,22 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Download and file replacement messages now use plain language. For example, `The partial download is more than an hour old; downloading it again from the start` replaces `Stale .part file (>1h old), restarting download`.
 - Metadata messages now use plain language and say what kei does with the photo. For example, `Could not write metadata into the file, so it is left unchanged; kei tries again on the next sync` replaces `Failed to prepare metadata`. Warnings about a photo's GPS data now name the photo.
 - Command output, `kei config setup` prompts and `--help` text now use plain language and say what to do next. For example, `kei reset sync-token` prints `Library listing reset. The next sync lists 1 library again from the start.` instead of `Cleared sync tokens (1 zone token). Next sync will do a full enumeration.`
-- Sign-in, password and iCloud messages now use plain language and say what to do next. For example, `Signed in to iCloud` replaces `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text, or the output of kei commands, in scripts or alerts, check those patterns.
-- `kei sync --config PATH` no longer writes a config file when there is none at PATH. That file held only your Apple ID and password source, and the sync still stopped to ask for `[download].directory`. Without a config file, sync now says so and points to `kei config setup`. You can remove `KEI_NO_AUTO_CONFIG`; it no longer does anything.
-- On a Linux network share such as NFS, replacing a photo or writing its metadata no longer uses a `.kei-replace-…` recovery folder. If kei stops partway, the next sync finishes the job from the bytes it recorded. A `.kei-replace-…` folder left by an earlier version is kept and reported; check it for an earlier version of the photo, then delete it.
+- Sign-in, password and iCloud messages now use plain language, such as `Signed in to iCloud` instead of `Authentication completed successfully`. If you match sign-in, sync, download or metadata log text, or the output of kei commands, in scripts or alerts, check those patterns.
+- `kei sync --config PATH` no longer writes a config file when there is none at PATH; it says so and points to `kei config setup`. You can remove `KEI_NO_AUTO_CONFIG`; it no longer does anything.
+- On a Linux network share such as NFS, replacing a photo or writing its metadata no longer uses a `.kei-replace-…` folder, and the next sync finishes a replacement that stopped partway. A `.kei-replace-…` folder left by an earlier version is kept and reported; check it for an earlier version of the photo, then delete it.
 - Replacing a photo with a new iCloud version, or writing metadata into it, now reads the files fewer times.
-- With `embed_xmp` on, v0.10 to v0.26 wrote `kei:hidden` and three other values into photo files. Nothing reads them now, so kei removes them the next time it writes metadata into a file. It never rewrites a file just for this.
+- With `embed_xmp` on, v0.10 to v0.26 wrote `kei:hidden` and three other values that nothing reads now into photo files. kei removes them the next time it writes metadata into a file, but never rewrites a file just for this.
 - The Advanced Data Protection message now names both iPhone and iPad web access settings: iCloud.com > Allow Data Access on iOS 26.4 and later, and Access iCloud Data on the Web before that. It links to the steps for a Mac.
 - The Docker image's stop message for old sync environment variables, such as `KEI_DOWNLOAD_DIR`, now reads `no /config/config.toml was found, and sync settings now go in that file`. The hint kei prints for them now says `KEI_LIBRARY` still applies to `kei list albums`.
 - `kei_sync_failed_total` and `kei_sync_exif_failures_total` now count each failed save or metadata write once, instead of adding every copy still failing after each sync. `kei_sync_assets_seen_total` is removed; use `kei_db_last_sync_assets_seen`.
 
 ### Fixed
 
-- The Docker guide and sample `docker-compose.yml` suggested setting `TZ` to a zone name such as `America/New_York`. The image has no time zone data, so kei ignored it and used UTC. The guide now shows a `TZ` rule that works, such as `CET-1CEST,M3.5.0,M10.5.0/3`.
+- The Docker guide and sample `docker-compose.yml` suggested a `TZ` zone name such as `America/New_York`, which the image cannot read, so kei used UTC. The guide now shows a `TZ` rule that works, such as `CET-1CEST,M3.5.0,M10.5.0/3`.
 - The sample `docker-compose.yml` saved the password with `docker exec`, which ran as root, so a container with `PUID` and `PGID` set could not read it until its next restart. It now uses `docker compose run --rm -it kei password set`.
 - A one-time `kei sync` that needs a two-factor code when it starts now runs your notification script with `2fa_required` before it exits with code 3. kei also waits briefly for notification scripts before it exits, so a `sync_complete` or `sync_failed` script no longer gets skipped.
 - When Apple refused a saved session, kei logged Apple's full response at WARN, including a token that lets a device skip two-factor sign-in. Errors now give only the status and Apple's error code; delete any old log lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).
-- After Apple refused an old saved session, `kei login` could reject a correct password with `-20283`. kei now clears the old session and signs in once more, logging `iCloud rejected the saved session; signing in again from scratch`. This may ask for a two-factor code ([#1262](https://github.com/rhoopr/kei/issues/1262)).
+- After Apple refused an old saved session, `kei login` could reject a correct password with `-20283`. kei now clears the old session and signs in once more (`iCloud rejected the saved session; signing in again from scratch`), which may ask for a two-factor code ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 - When kei signed in again after iCloud ended a session, it retried a rejected password (`-20101`) or locked account (`-20209`), and signed in with your password while Apple was busy (HTTP 429 or 5xx). Each attempt counts toward Apple's limits; kei now stops after the first refusal and tells you what to do.
 - When Apple's sign-in service is busy (for example HTTP 503), `kei login get-code` now stops instead of signing in with your password, like `kei sync`. `kei doctor` and watch mode's check between syncs report it as an error with the HTTP status, instead of an expired saved session.
 - `kei doctor` hid the end of some messages, such as the HTTP status from `kei doctor --live`. Other than config errors, messages now hide only passwords, tokens, your Apple ID and email addresses, including a second token in the same message, which was shown before.
