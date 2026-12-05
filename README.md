@@ -96,7 +96,7 @@ For example, to inspect the legacy config if you used its default state location
 KEI_DATA_DIR="$HOME/.config/kei/cookies" kei --config "$HOME/.config/kei/config.toml" config show
 ```
 
-By default, kei downloads available full-resolution originals, current edits and RAW/JPEG renditions, including both Live Photo components. Use `[filters].exclude` to omit ordinary photos, ordinary videos, Live Photo stills or Live Photo videos. Existing configurations need an [explicit rendition-policy migration](docs/rendition-policy-migration.md). See [example.config.toml](example.config.toml).
+By default, kei downloads available full-resolution originals, current edits and RAW/JPEG renditions, including both Live Photo components. Use `[filters].exclude` to omit ordinary photos, ordinary videos, Live Photo stills or Live Photo videos. Existing configurations need an [explicit config update](docs/upgrade.md#update-the-config). See [example.config.toml](example.config.toml).
 
 <a id="expand-the-backup"></a>
 

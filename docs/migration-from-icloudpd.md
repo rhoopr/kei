@@ -137,7 +137,7 @@ exclude = ["live-photo-videos"]
 
 Medium and thumbnail previews are not imported as originals. Missing selected
 renditions can be downloaded by a later sync. Existing kei configurations need
-the [rendition-policy migration](rendition-policy-migration.md), including the
+the [config update](upgrade.md#update-the-config), including the
 top-level `config_version = 2` marker. See
 [example.config.toml](../example.config.toml) for supported settings.
 

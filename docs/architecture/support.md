@@ -55,12 +55,3 @@ resolved `Config`, command-line overrides included; the startup record and the
 export's current view project the config file through the same resolvers
 without building a `Config`. A setting enters the export only while kei has it,
 so retired options and fixed values are not reported.
-
-<a id="explicit-trusted-local-bytes-for-legacy-migration"></a>
-
-### Retired legacy local-trust commands
-
-`reconcile trust-legacy-files plan/apply` remains parseable and documented in CLI help only to refuse early with guidance to run `kei sync`. `commands/reconcile.rs::run_reconcile` refuses the nested action before resolving the database path; no authentication, state opening, plan creation or media work follows. It adds no declaration and leaves existing trust records, plans and media unchanged. No useful sync consumer of new local-trust declarations remains after coverage certification retires.
-
-Earlier `trusted_legacy_file:v1:` records stay in the previous release's state file, which is read only for the upgrade. They are not carried into the sync core and grant nothing.
-

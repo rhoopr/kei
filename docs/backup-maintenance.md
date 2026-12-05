@@ -127,7 +127,7 @@ Prometheus metrics in watch mode count copies in `kei_db_assets_total` and `kei_
 
 The v0.30 sync engine does not keep the earlier engine's provider inbox, checkpoints, selection generations, legacy coverage certificates or preservation evidence. These no longer apply:
 
-- `kei reconcile trust-legacy-files plan` and `apply` refuse and point to `kei sync`. Existing trust records were not carried over; see [trusted legacy files](trusted-legacy-files.md) for the earlier behaviour.
+- `kei reconcile trust-legacy-files plan` and `apply` refuse and point to `kei sync`. Trust records from earlier releases were not carried over by the upgrade.
 - `kei doctor --missing-reference-inventory` refuses.
 - `[download].legacy_preservation_allow_hardlinks` is refused. Remove it from your config.
 - `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule instead.

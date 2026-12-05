@@ -2765,8 +2765,5 @@ pub enum TrustedLegacyAction {
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ReconcileAction {
     /// Retired: run `kei sync` instead. Nothing is changed.
-    #[command(
-        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/trusted-legacy-files.md"
-    )]
     TrustLegacyFiles(TrustedLegacyArgs),
 }
