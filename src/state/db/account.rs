@@ -165,18 +165,26 @@ fn open_read_only_via(path: &Path, immutable: Option<url::Url>) -> Result<Connec
 /// files in the data folder. With neither a `-wal` nor a `-journal`, no
 /// connection has the file open in WAL mode and no rollback is pending, so
 /// the file itself holds every committed page: an immutable read sees all of
-/// it and creates nothing. An immutable read takes no lock and cannot see a
-/// write that starts after this check, so it relies on writers being
-/// excluded: a release before v0.30 writes this file only under the account
-/// lock, which a sync, a dry run and `import-existing` hold while they read
-/// copies. `migrate-state` may read a file outside that lock, so it uses
-/// [`open_read_only_locked`]. Otherwise `None`: read through the WAL, which
-/// may hold committed changes.
+/// it and creates nothing. Otherwise `None`: read through the WAL, which may
+/// hold committed changes.
+///
+/// An immutable read takes no lock and cannot see a write that starts after
+/// this check, so it relies on the previous release not running: the
+/// upgrade guide has users stop every writer first. The commands that
+/// upgrade before their first sync, such as `kei status` and `kei reset
+/// state`, do not hold the account lock. `migrate-state` may read a file
+/// outside the data folder, so it uses [`open_read_only_locked`].
 fn immutable_uri(path: &Path) -> Option<url::Url> {
-    if has_companion(path, "-wal") || has_companion(path, "-journal") {
+    // SQLite's unix VFS follows a symlink and keeps the companions beside
+    // its target, so look for them there.
+    #[cfg(unix)]
+    let path = std::fs::canonicalize(path).ok()?;
+    #[cfg(not(unix))]
+    let path = std::path::absolute(path).ok()?;
+    if has_companion(&path, "-wal") || has_companion(&path, "-journal") {
         return None;
     }
-    immutable_file_uri(&std::path::absolute(path).ok()?)
+    immutable_file_uri(&path)
 }
 
 /// `file:` URI with `mode=ro&immutable=1` for an absolute `path`. `None` for
@@ -539,10 +547,19 @@ mod tests {
             .unwrap();
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
 
+        // The lock is seen either when reading the owner row or by the
+        // bounded backup step.
+        let error = adopt_legacy(&pre_namespace, &previous, &signed_in(), USER, "com")
+            .await
+            .unwrap_err();
         assert!(
-            adopt_legacy(&pre_namespace, &previous, &signed_in(), USER, "com")
-                .await
-                .is_err()
+            matches!(error, StateError::AccountMigrationBusy)
+                || matches!(
+                    &error,
+                    StateError::Migration(rusqlite::Error::SqliteFailure(failure, _))
+                        if failure.code == rusqlite::ErrorCode::DatabaseBusy
+                ),
+            "{error:?}"
         );
         assert!(!previous.exists(), "nothing published");
 

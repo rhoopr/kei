@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- After an upgrade from v0.26 or earlier, `kei sync --dry-run` said nothing was changed but left two empty files ending in `.db-wal` and `.db-shm` beside the old state file in kei's data folder. It now leaves the folder as it was, and any such files go with the old state file after the first full sync.
+- After an upgrade from v0.26 or earlier, `kei sync --dry-run` said nothing was changed but left two files ending in `.db-wal` and `.db-shm` beside the old state file in kei's data folder. It now leaves the folder as it was, and any such files go with the old state file after the first full sync.
 
 ## [0.30.0-rc.2] - 2026-12-05
 
