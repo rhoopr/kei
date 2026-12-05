@@ -32,6 +32,8 @@ Configs from v0.26 and earlier chose metadata output with nine switches. kei no 
 
 Drop `location` from `sidecar` if sidecars should not carry GPS.
 
+With `embed_xmp` on, v0.10 to v0.26 also wrote `kei:hidden`, `kei:archived`, `kei:mediaSubtype` and `kei:burstId` into photo files. Nothing reads them, and their values date from that write. kei removes them the next time it writes XMP metadata into the file, and never rewrites a file just for this. They are safe to ignore. Removing them with another tool makes kei treat the file as locally modified, so it stops updating it.
+
 ## Capture, output, and repair
 
 kei stores each photo's provider record in its catalog as it lists the library.
@@ -209,8 +211,8 @@ replacing anything. This also applies to existing sidecars. It requires
 hard-link support and briefly leaves the final path absent. The next sync puts
 back or removes a file an interrupted replacement moved aside. If kei stopped
 after the new sidecar was in place, the old one stays moved aside, since
-nothing records a sidecar's bytes, and that sidecar is not updated again until
-you check the old one and delete it. A `.kei-replace-*` folder from an
+nothing records a sidecar's bytes. Updates to that sidecar then wait, without
+counting as failed, until you check the old one and delete it. A `.kei-replace-*` folder from an
 earlier kei version is kept and reported; it can contain original user bytes.
 Conflicting or changed bytes stay available and block completion instead of
 being overwritten.

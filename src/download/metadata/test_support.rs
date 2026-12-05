@@ -143,6 +143,47 @@ pub(super) fn write_seeded_heic(dir: &Path, name: &str, seed: &MetadataWrite) ->
     path
 }
 
+/// An XMP packet as kei 0.10 to 0.26 left it with `embed_xmp` on: a
+/// title, the four retired `kei:` values, and a value another program wrote.
+#[cfg(feature = "xmp")]
+pub(super) fn packet_with_retired_kei_fields() -> XmpMeta {
+    use super::xmp_fields::KEI_XMP_NS;
+    use xmp_toolkit::{XmpValue, xmp_ns};
+    ensure_initialized();
+    let mut meta = XmpMeta::new().unwrap();
+    meta.set_localized_text(xmp_ns::DC, "title", None, "x-default", "Old title")
+        .unwrap();
+    meta.set_property_bool(KEI_XMP_NS, "hidden", &XmpValue::new(true))
+        .unwrap();
+    meta.set_property_bool(KEI_XMP_NS, "archived", &XmpValue::new(true))
+        .unwrap();
+    meta.set_property(
+        KEI_XMP_NS,
+        "mediaSubtype",
+        &XmpValue::new("portrait".to_owned()),
+    )
+    .unwrap();
+    meta.set_property(KEI_XMP_NS, "burstId", &XmpValue::new("burst-1".to_owned()))
+        .unwrap();
+    XmpMeta::register_namespace(OTHER_APP_NS, "otherApp").unwrap();
+    meta.set_property(OTHER_APP_NS, "label", &XmpValue::new("keep me".to_owned()))
+        .unwrap();
+    meta
+}
+
+/// A namespace another program writes, which kei must leave alone.
+#[cfg(feature = "xmp")]
+pub(super) const OTHER_APP_NS: &str = "https://example.com/other-app/1.0/";
+
+/// Whether `meta` still holds any retired `kei:` value.
+#[cfg(feature = "xmp")]
+pub(super) fn has_retired_kei_fields(meta: &XmpMeta) -> bool {
+    use super::xmp_fields::KEI_XMP_NS;
+    ["hidden", "archived", "mediaSubtype", "burstId"]
+        .into_iter()
+        .any(|name| meta.contains_property(KEI_XMP_NS, name))
+}
+
 #[cfg(feature = "xmp")]
 pub(super) fn heif_ftyp_without_meta() -> Vec<u8> {
     let mut bytes = Vec::new();
