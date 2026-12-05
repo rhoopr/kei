@@ -22,9 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a Linux network share such as NFS, replacing a photo or writing its metadata no longer uses a `.kei-replace-…` recovery folder. If kei stops partway, the next sync finishes the job from the bytes it recorded. A `.kei-replace-…` folder left by an earlier version is kept and reported; check it for an earlier version of the photo, then delete it.
 - Replacing a photo with a new iCloud version, or writing metadata into it, now reads the files fewer times.
 - With `embed_xmp` on, v0.10 to v0.26 wrote `kei:hidden` and three other values into photo files. Nothing reads them now, so kei removes them the next time it writes metadata into a file. It never rewrites a file just for this.
+- The Advanced Data Protection message now names both iPhone and iPad web access settings: iCloud.com > Allow Data Access on iOS 26.4 and later, and Access iCloud Data on the Web before that. It links to the steps for a Mac.
+- The Docker image's stop message for old sync environment variables, such as `KEI_DOWNLOAD_DIR`, now reads `no /config/config.toml was found, and sync settings now go in that file`. The hint kei prints for them now says `KEI_LIBRARY` still applies to `kei list albums`.
 
 ### Fixed
 
+- The Docker guide and sample `docker-compose.yml` suggested setting `TZ` to a zone name such as `America/New_York`. The image has no time zone data, so kei ignored it and used UTC. The guide now shows a `TZ` rule that works, such as `CET-1CEST,M3.5.0,M10.5.0/3`.
+- The sample `docker-compose.yml` saved the password with `docker exec`, which ran as root, so a container with `PUID` and `PGID` set could not read it until its next restart. It now uses `docker compose run --rm -it kei password set`.
 - When Apple refused a saved session, kei logged Apple's full response at WARN, including a token that lets a device skip two-factor sign-in. Errors now give only the status and Apple's error code; delete any old log lines that contain `trustTokens` ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 - After Apple refused an old saved session, `kei login` could reject a correct password with `-20283`. kei now clears the old session and signs in once more, logging `iCloud rejected the saved session; signing in again from scratch`. This may ask for a two-factor code ([#1262](https://github.com/rhoopr/kei/issues/1262)).
 - When kei signed in again after iCloud ended a session, it retried a rejected password (`-20101`) or locked account (`-20209`), and signed in with your password while Apple was busy (HTTP 429 or 5xx). Each attempt counts toward Apple's limits; kei now stops after the first refusal and tells you what to do.

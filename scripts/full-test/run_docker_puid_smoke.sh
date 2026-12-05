@@ -200,7 +200,7 @@ prefail_out=$(docker run --rm \
     --entrypoint /usr/local/bin/entrypoint.sh \
     "$image" sync --dry-run 2>&1 || true)
 printf '%s\n' "$prefail_out"
-echo "$prefail_out" | grep -q "/config/config.toml is required for v0.20 Docker sync settings"
+echo "$prefail_out" | grep -q "no /config/config.toml was found, and sync settings now go in that file"
 echo "$prefail_out" | grep -q "KEI_DOWNLOAD_DIR"
 echo "$prefail_out" | grep -q "docs/v0.20-migration.md"
 
