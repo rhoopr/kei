@@ -188,13 +188,13 @@ Stopping the task, with "End" in Task Scheduler or `Stop-ScheduledTask`, ends ke
 
 ## Docker Compose
 
-The image's default command is `kei service run --config /config/config.toml`. Add `restart: unless-stopped` and `stop_grace_period: 30s` to the service, start it with `docker compose up -d`, and read the log with `docker compose logs -f kei`. Follow [Run unattended](docker-first-backup.md#run-unattended) for the whole setup, including two-factor codes. The container's healthcheck uses `/healthz`.
+The image's default command is `kei service run --config /config/config.toml`. Add `restart: unless-stopped` and `stop_grace_period: 30s` to the service, start it with `docker compose up -d`, and read the log with `docker compose logs -f kei`. Follow [First backup with Docker](docker-first-backup.md) for the whole setup, including two-factor codes. The container's healthcheck uses `/healthz`.
 
 To upgrade, pin a release tag in `compose.yaml`, then run `docker compose pull` and `docker compose up -d`.
 
 ## Synology Container Manager
 
-In Container Manager, create a project from the same `compose.yaml`: the `kei` service with a persistent `/config` folder, a `/photos` folder, `PUID` and `PGID` set to the owner of those folders, `restart: unless-stopped` and `stop_grace_period: 30s`. Do the first `kei password set`, `kei login` and sync with `docker compose run` over SSH, as in [Log in and try a small sync](docker-first-backup.md#log-in-and-try-a-small-sync), before you start the project. See [Docker: Synology](docker.md#synology) and [Run unattended](docker-first-backup.md#run-unattended).
+In Container Manager, create a project from the same `compose.yaml`: the `kei` service with a persistent `/config` folder, a `/photos` folder, `PUID` and `PGID` set to the owner of those folders, `restart: unless-stopped` and `stop_grace_period: 30s`. Run `kei password set` and `kei login` with `docker compose run` over SSH, as in [Sign in](docker-first-backup.md#sign-in), before you start the project. See [Docker: Synology](docker.md#synology).
 
 ## Upgrading
 

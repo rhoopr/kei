@@ -338,7 +338,7 @@ Review each result before proceeding to the next command.
 
 Avoid putting `ICLOUD_PASSWORD` in the Compose environment: it is visible through `docker inspect`. Use a Docker secret with `--password-file /run/secrets/icloud_password`, an existing secret manager through `--password-command`, or `kei password set` inside the container where supported. See [Passwords](sign-in.md#passwords).
 
-Once normal sync works as expected, follow [Run unattended](docker-first-backup.md#run-unattended); for a native install, follow [Background sync](background-sync.md). The image's default command is `kei service run --config /config/config.toml`; it repeats every 24 hours when no watch interval is set. Keep scheduled icloudpd runs stopped so both tools do not write to the archive.
+Once normal sync works as expected, follow [Start the backup](docker-first-backup.md#start-the-backup); for a native install, follow [Background sync](background-sync.md). The image's default command is `kei service run --config /config/config.toml`; it repeats every 24 hours when no watch interval is set. Keep scheduled icloudpd runs stopped so both tools do not write to the archive.
 
 Older container setups sometimes supplied settings such as `KEI_DOWNLOAD_DIR` only through environment variables. Current kei requires those settings in `/config/config.toml`; use environment variables only where current documentation supports them.
 

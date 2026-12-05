@@ -1,126 +1,90 @@
 # First backup with Docker
 
-Start with the [compatibility and authentication prerequisites](../README.md#before-you-install).
-For an existing archive, use the [migration preview](migration-from-icloudpd.md)
-instead. These steps use Docker Compose on the Docker host and a fresh empty
-photo directory. NAS users can create the same mounts and settings in their
-container manager; see [Synology](docker.md#synology).
-Bind-mount folders on the Docker host's own disks or volumes. A host folder that
-is itself an NFS or SMB mount, and a folder shared from a macOS or Windows host
-into Docker Desktop, is unverified for photos and unsupported for `/config`; see
-[storage support](storage.md).
+This sets up kei with Docker Compose on the machine that runs Docker. Check [what your Apple ID needs](../README.md#before-you-install) first. If you already have photos from `icloudpd`, follow [Migrating from icloudpd](migration-from-icloudpd.md) instead. On a Synology NAS, see [Docker: Synology](docker.md#synology) for the folders and IDs to use.
 
-The `latest` image and config below describe released v0.26 builds. When testing the v0.30 development branch, use your locally built candidate image instead and add `config_version = 2` before the first config table. Do not add that marker to a v0.26 config: the released parser rejects it. Review the [config update](upgrade.md#update-the-config) before using existing settings with the candidate.
+## Set up the folders
 
-## Prepare persistent storage
-
-In a new working directory, create `config` and `photos` directories:
+Make a folder for kei, with a `config` folder for its settings and a `photos` folder for the backup:
 
 ```sh
-mkdir config photos
+mkdir -p kei/config kei/photos
+cd kei
 ```
 
-Create `config/config.toml`, replacing the account value and both example dates with a small range containing photos you recognize. Both dates are inclusive and use the photo's capture-local calendar date:
+Keep both on a disk of the Docker host, not on a network share; see [Storage support](storage.md). To save photos somewhere else, change `./photos` in the Compose file below.
+
+Create `config/config.toml` with your Apple ID:
 
 ```toml
+config_version = 2
+
 [auth]
 username = "you@example.com"
 
 [download]
 directory = "/photos"
-
-[filters]
-skip_created_before = "2025-01-01"
-skip_created_after = "2025-01-07"
 ```
 
-Create `compose.yaml` beside those directories:
+Leave out the `config_version` line for v0.26 and earlier. [Configuration](configuration.md) explains every setting, such as which albums and libraries to back up.
+
+Create `compose.yaml` next to the two folders:
 
 ```yaml
 services:
   kei:
     image: ghcr.io/rhoopr/kei:latest
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      PUID: "1000"
+      PGID: "1000"
     volumes:
       - ./config:/config
       - ./photos:/photos
 ```
 
-`./photos` on the host is `/photos` inside the container. `/config` retains the
-config, credentials, sessions, and SQLite state between container runs. Both
-mounts must be writable and persistent. This minimal config selects the primary
-library's user albums and unfiled media, with original renditions and Live Photo
-companions. Edited and alternative/RAW renditions are opt-in.
+Change `PUID` and `PGID` to your user's IDs, from `id -u` and `id -g`, so the files belong to you and not to root. To control when kei upgrades, replace `latest` with a version such as `0.30.0`; see [Image tags](docker.md#image-tags).
 
-The image runs as root unless both `PUID` and `PGID` are set. For NAS or shared
-storage, add these under the service using the numeric IDs of the host user
-who should own the files (`id <user>` shows them):
+## Sign in
 
-```yaml
-    environment:
-      PUID: "1000"
-      PGID: "1000"
-```
-
-Replace the example IDs. With both set, startup recursively repairs ownership
-on `/config` and `/photos`. For host-managed photo permissions, set
-`KEI_CHOWN_PHOTOS: "0"` in that environment block and prepare writable photo
-permissions yourself; `/config` is still repaired. Do not mount an unrelated
-archive for this trial.
-
-## Log in and try a small sync
-
-Run these in order, before starting a background service. Replace the dates in the sync command with the same range you chose in the config:
+Save your iCloud password, then sign in:
 
 ```sh
-docker compose pull
-docker compose run --rm -it kei password set --config /config/config.toml
-docker compose run --rm -it kei login --config /config/config.toml
-docker compose run --rm -it kei sync --config /config/config.toml --skip-created-before 2025-01-01 --skip-created-after 2025-01-07
-docker compose run --rm kei status --config /config/config.toml
+docker compose run --rm -it kei password set
+docker compose run --rm -it kei login
 ```
 
-Use your Apple Account password and the trusted-device six-digit 2FA code.
-The password command stores an encrypted credential under `/config`; protect
-that mount as sensitive data. [Passwords](sign-in.md#passwords)
-describes password files and external secret managers as alternatives.
+Enter the six-digit code Apple sends to your devices. kei keeps the encrypted password and the saved session in `config`, so treat that folder as private. To use a Docker secret instead of a saved password, see [Docker: Passwords](docker.md#passwords).
 
-The sync overrides the image's default service command and runs once because this config has no watch interval. A fixed date range limits capture dates, not output files; a busy range can still download many files. Open expected media under the host's `photos` directory and follow [Check the result](../README.md#check-the-result). Inspect warnings and recorded pending/failed work before expanding the selection. Preserve both mounts.
-
-Sync no longer accepts `--recent`, `--recent-scope`, or the TOML keys `recent` / `recent_scope` in `[filters]`. Old settings fail early with removal and fixed-date guidance, rather than silently selecting more media. See [the configuration upgrade note](../README.md#run-your-normal-backup).
-
-## Run unattended
-
-After verifying the trial, review the saved selection. Widen or remove its two date bounds only when you intend to expand the backup; leaving them in place keeps unattended runs limited to the sample. Then add this to `config/config.toml`:
-
-```toml
-[watch]
-interval = 86400
-```
-
-Add `restart: unless-stopped` and `stop_grace_period: 30s` under the `kei` service,
-then start it:
+## Start the backup
 
 ```sh
 docker compose up -d
 docker compose logs -f kei
 ```
 
-The image's default command is `kei service run --config /config/config.toml`. It syncs the saved selection, including any saved date bounds, and repeats daily. `service run` also uses a daily fallback if no interval is saved. Apple may require 2FA again. For this Compose service, request and submit a code:
+kei lists your library and downloads everything. A large library can take hours. You can stop it with `docker compose stop kei` at any time; it carries on where it left off when you start it again. After that, it syncs once a day. To sync more often, set `[watch].interval` in seconds in `config/config.toml` and run `docker compose restart kei`.
+
+To see what is saved and what is still to do, run this with your `PUID:PGID`:
 
 ```sh
-docker compose exec --user UID:GID kei kei login get-code --config /config/config.toml
-docker compose exec --user UID:GID kei kei login submit-code 123456 --config /config/config.toml
+docker compose exec --user 1000:1000 kei kei status
 ```
 
-Replace `UID:GID` with the numeric owner IDs used for `/config` (your configured
-PUID/PGID, or `0:0` for the default root setup), and `123456` with the new code.
-`exec` bypasses the entrypoint, so it needs the correct user explicitly. The
-waiting service resumes from the saved session. See
-[Sign in](sign-in.md) for details.
-Do not run a second sync against the same state while the service is active.
-To run kei outside Docker, see [Background sync](background-sync.md).
+## When Apple asks for a new code
 
-See [Docker reference](docker.md) for monitoring,
-secrets, and version tags. To collect offline diagnostics from this service, follow the [Compose stop, export, and restart procedure](support-export.md#first-backup-compose-service). Pin a release tag for intentional upgrades and read
-[Upgrade and compatibility](upgrade.md) before changing versions. Source
-on `main`, Docker `latest`, and Homebrew can be at different versions.
+Apple asks you to sign in again from time to time. kei logs the steps and waits. Send a code with:
+
+```sh
+docker compose exec --user 1000:1000 kei kei login get-code
+docker compose exec --user 1000:1000 kei kei login submit-code 123456
+```
+
+Use your `PUID:PGID` and the code from your device. kei carries on by itself. If more than 10 minutes have passed, send the code the same way, then run `docker compose restart kei`. [Monitor kei](monitoring.md#notification-scripts) shows how to get an alert when a code is needed.
+
+## Next steps
+
+- [Docker](docker.md): image tags, permissions, environment variables, health check and upgrades.
+- [Monitor kei](monitoring.md): health check, metrics and alerts.
+- [Upgrade an existing backup](upgrade.md): read it before you change the image version.
+- [Support export](support-export.md#first-backup-compose-service): collect a support file for a bug report.

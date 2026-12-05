@@ -193,7 +193,7 @@ kei config setup -o /path/to/config.toml
 | `setup` | Create a config file by answering questions. Needs a terminal. |
 | `setup -o <PATH>`, `--output <PATH>` | Write the file here instead of the `--config` path. |
 
-`setup` asks before overwriting an existing file, and saves nothing if you quit before the last step. It can save your password in the system keyring or an encrypted file, or record a password file or command in the config. It does not sign in. Its last question offers to start a sync; the default is no. For a first small backup, see the [README](../README.md#make-a-small-first-backup).
+`setup` asks before overwriting an existing file, and saves nothing if you quit before the last step. It can save your password in the system keyring or an encrypted file, or record a password file or command in the config. It does not sign in. Its last question offers to start a sync; the default is no. To set up a new backup, see the [README](../README.md#quick-start-on-your-computer).
 
 What it changes: `show` changes nothing. `setup` writes the config file and, if you choose, the saved password.
 
