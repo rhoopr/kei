@@ -124,6 +124,14 @@ jobs:
         with:
           shared-key: test
           save-if: false
+      - name: Install just for executable dispatcher tests
+        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          version: 2026.8.10
+          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
+          mise_toml: |
+            [tools]
+            just = "1.50.0"
       - name: Run offline sync-safety suite
         run: bash scripts/ci/pr-smoke.sh
 

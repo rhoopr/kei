@@ -75,4 +75,23 @@ for name in "${kill_tests[@]}"; do
     }
 done
 
+# Tests that read docs and repository files. Routing sends edits to those docs
+# here (DOC_TEST_INPUTS in routing.py). Some branch_static tests run `just`.
+cargo test --locked --all-features --test branch_static -- --test-threads=2 \
+    --format pretty --color never >"$log" 2>&1 || {
+    tail -200 "$log" >&2
+    exit 1
+}
+grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
+cargo test --locked --all-features --test behavioral -- validation:: --test-threads=2 \
+    --format pretty --color never >"$log" 2>&1 || {
+    tail -200 "$log" >&2
+    exit 1
+}
+grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
+grep -Fxq "test validation::maintenance_refresh_example_accepts_complete_sweep ... ok" "$log" || {
+    echo "PR doc tests: missing validation::maintenance_refresh_example_accepts_complete_sweep" >&2
+    exit 1
+}
+
 echo "PR smoke passed"
