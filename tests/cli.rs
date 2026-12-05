@@ -59,7 +59,7 @@ fn help_flag_succeeds() {
         .success()
         .stdout(predicate::str::contains("kei: photo sync engine"))
         .stdout(predicate::str::contains(
-            "https://github.com/rhoopr/kei/wiki",
+            "https://github.com/rhoopr/kei/blob/main/docs/README.md",
         ))
         .stdout(predicate::str::contains(
             "https://github.com/rhoopr/kei/issues",
@@ -69,25 +69,28 @@ fn help_flag_succeeds() {
 #[test]
 fn subcommand_help_links_to_relevant_documentation() {
     for (command, page) in [
-        ("sync", "Sync"),
-        ("login", "Login"),
-        ("list", "List"),
-        ("password", "Password"),
-        ("reset", "Reset"),
-        ("config", "Config"),
-        ("status", "Status"),
-        ("doctor", "Doctor"),
-        ("manifest", "Manifest"),
-        ("import-existing", "Import-Existing"),
-        ("verify", "Verify"),
-        ("reconcile", "Reconcile"),
+        ("sync", "commands.md#sync"),
+        ("login", "commands.md#login"),
+        ("list", "commands.md#list"),
+        ("password", "commands.md#password"),
+        ("reset", "commands.md#reset"),
+        ("config", "commands.md#config"),
+        ("status", "commands.md#status"),
+        ("doctor", "commands.md#doctor"),
+        ("manifest", "manifest.md"),
+        ("import-existing", "commands.md#import-existing"),
+        ("verify", "commands.md#verify"),
+        ("reconcile", "commands.md#reconcile"),
+        ("support-export", "support-export.md"),
+        ("service", "background-sync.md"),
+        ("migrate-state", "account-state-migration.md"),
     ] {
         common::cmd()
             .args([command, "--help"])
             .assert()
             .success()
             .stdout(predicate::str::contains(format!(
-                "https://github.com/rhoopr/kei/wiki/{page}"
+                "https://github.com/rhoopr/kei/blob/main/docs/{page}"
             )));
     }
 }

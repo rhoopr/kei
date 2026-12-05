@@ -209,7 +209,7 @@ pub(crate) fn run_setup(
 ) -> anyhow::Result<SetupResult> {
     if !input_mode.can_prompt() {
         bail!(
-            "kei config setup needs an interactive terminal. Run it in a terminal, or write the config file yourself (see https://github.com/rhoopr/kei/wiki/Config)."
+            "kei config setup needs an interactive terminal. Run it in a terminal, or write the config file yourself (see https://github.com/rhoopr/kei/blob/main/docs/configuration.md)."
         );
     }
 

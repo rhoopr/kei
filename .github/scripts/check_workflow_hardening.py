@@ -236,7 +236,7 @@ def check_qualification(errors: list[str]) -> None:
     if re.search(r"(?m)^\s*schedule\s*:", workflow_text("qualification.yml")):
         errors.append("qualification.yml: heavy qualification must not run on a schedule")
     for name in ("pr.yml", "ci.yml", "checks.yml", "platform-tests.yml", "qualification.yml",
-                 "artifacts.yml", "nightly.yml", "nightly-health.yml", "daily-wiki.yml"):
+                 "artifacts.yml", "nightly.yml", "nightly-health.yml"):
         text = workflow_text(name)
         if re.search(r"(?:contents|packages): write|push: true|secrets: inherit", text):
             errors.append(f"{name}: qualification must not receive publication credentials")

@@ -8,7 +8,6 @@
 | Push to `main` | **Rust CI** | Deterministic platform suites, no-default-feature checks, copies stress, docs, and dependency policy. | Timed advisory or fuzz checks; release artifacts. |
 | Daily | **Nightly qualification** | The current advisory database, fuzz samples, release-mode canary, main push evidence, and incidents. | Replaying the full suite; building candidates. |
 | Tag or manual | **Heavy qualification** | Self-contained release evidence, archives, containers, and the receipt. | Scheduled regression. |
-| Manual | **Live wiki check** | External wiki drift checks on demand. | Gating qualification or releases. |
 | Daily | **Nightly freshness** | Nightly freshness detection. | Qualifying releases. |
 
 ## PR baseline
@@ -125,7 +124,7 @@ This is a post-publication check, not a release gate.
 
 A sixth job, **Storage matrix (exFAT, NFS and SMB, unverified)**, runs the same suites on a loop-mounted exFAT volume and on NFS and SMB shares served from localhost (`nfs-kernel-server`, `samba`). It reports its results in its job summary, may fail without failing nightly, and does not open an incident. The suites are known not to pass on exFAT: under FUSE exFAT, most failures were test assumptions exFAT cannot meet (file modes, symlinks, the replacement tests), and the rest were kei safely refusing to replace a copy with a new version.
 
-The five jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates. The **Live wiki check** runs on manual dispatch and reports documentation drift on its own Actions run. Heavy qualification still checks the wiki before a release.
+The five jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates.
 
 `Nightly freshness` checks at 2:05 a.m. New York time. It inspects the newest scheduled or manually dispatched nightly on `main`. That run must have been created since the most recent 12:05 a.m. slot and finished successfully. A missing run, a still-running job, a failure, or yesterday's success cannot pass. Both schedules follow the local clock; when the spring transition skips the 2 a.m. hour, GitHub advances the check to 3 a.m.
 

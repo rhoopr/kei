@@ -19,7 +19,7 @@ def route(*changes, sources=None):
 
 class ClassifyTests(unittest.TestCase):
     def test_docs_only_changes_skip_the_build_jobs(self):
-        for paths in [("README.md",), ("docs/ci.md", "CHANGELOG.md"), ("tests/README.md", "docs/wiki-contract.json"),
+        for paths in [("README.md",), ("docs/ci.md", "CHANGELOG.md"), ("tests/README.md", "docs/storage.md"),
                       ("LICENSE", "assets/logo.png", ".github/pull_request_template.md"), ("docs/Architecture.MD",)]:
             with self.subTest(paths=paths):
                 result = route(*paths)
