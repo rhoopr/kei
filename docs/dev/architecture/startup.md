@@ -1,6 +1,6 @@
 # Startup and local state
 
-Follow the process from its entry point to the account-owned database. For operator instructions, see [account state migration](../account-state-migration.md).
+Follow the process from its entry point to the account-owned database. For operator instructions, see [account state migration](../../account-state-migration.md).
 
 ## Container startup
 
@@ -50,7 +50,7 @@ the setup wizard's one-shot sync path and the service owner's entry point.
 
 `config/paths.rs` discovers one application root for default config, cookies, credentials and state. An absolute `XDG_CONFIG_HOME` selects its `kei` subdirectory on a fresh install; a lone existing `~/.config/kei` wins for compatibility. Discovery fails if both roots exist and resolve to different directories. An explicit config path bypasses config discovery only. An explicit data directory bypasses state discovery.
 
-kei does not install or query services. `kei service run` is the same sync owner with service-mode defaults; a supervisor starts it with an absolute `--config` and the environment it should resolve paths from ([background sync](../background-sync.md)). `kei install`, `kei uninstall` and `kei service status` are refused while parsing, before any config or state is read.
+kei does not install or query services. `kei service run` is the same sync owner with service-mode defaults; a supervisor starts it with an absolute `--config` and the environment it should resolve paths from ([background sync](../../background-sync.md)). `kei install`, `kei uninstall` and `kei service status` are refused while parsing, before any config or state is read.
 
 The CLI requires a subcommand. `kei sync` enters the sync path. Commands such
 as `status`, `doctor`, and `manifest` read local state without entering the
@@ -91,4 +91,4 @@ Configured login and realm determine collision-resistant names for state, auth a
 
 A previous release's `<account>.db` is read only to upgrade. `state/db/account.rs` opens it read-only after checking its account owner; the sync core carries verified copies into a scratch file, checks its integrity and renames it into place. The previous file is never written. After the first cycle in which every zone listed to the end without error, it is removed with its `-wal`, `-shm` and `-journal` companions and the `.kei-schema-backup-*` bundles whose manifest names it. See [the sync core](../sync-core.md#upgrade).
 
-Legacy discovery fails closed rather than creating fresh state over an unowned file. It applies only while the account has neither `<account>.db` nor `<account>.sync.db`; once either exists, a pre-namespace file beside it is stale and is neither read nor changed. Explicit `migrate-state` requires verified operator ownership confirmation and a fresh login under the account lock. SQLite backup retains rows, unknown tables and committed WAL content; binding and integrity validation happen in a private stage. Same-directory publication refuses replacement and fsyncs the file and parent. The legacy source and companions remain. Legacy session and encrypted credential files are preserved and ignored; keyring identity remains unchanged. See [account migration](../account-state-migration.md) for operator steps and compatibility limits.
+Legacy discovery fails closed rather than creating fresh state over an unowned file. It applies only while the account has neither `<account>.db` nor `<account>.sync.db`; once either exists, a pre-namespace file beside it is stale and is neither read nor changed. Explicit `migrate-state` requires verified operator ownership confirmation and a fresh login under the account lock. SQLite backup retains rows, unknown tables and committed WAL content; binding and integrity validation happen in a private stage. Same-directory publication refuses replacement and fsyncs the file and parent. The legacy source and companions remain. Legacy session and encrypted credential files are preserved and ignored; keyring identity remains unchanged. See [account migration](../../account-state-migration.md) for operator steps and compatibility limits.

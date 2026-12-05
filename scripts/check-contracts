@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check lightweight data-safety contract traceability.
 
-Each contract is listed in docs/architecture.md, named by a production owner
+Each contract is listed in docs/dev/architecture.md, named by a production owner
 comment with `CONTRACT: SOME_ID`, and covered by at least one `contract_` test
 whose name includes the same ID in lower snake case.
 """
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-ARCHITECTURE = REPO / "docs" / "architecture.md"
+ARCHITECTURE = REPO / "docs" / "dev" / "architecture.md"
 CONTRACT_RE = re.compile(r"\bCONTRACT:\s+([A-Z][A-Z0-9_]+)\b")
 CATALOG_RE = re.compile(r"(?m)^\| `([A-Z][A-Z0-9_]*)` \|")
 TEST_RE = re.compile(r"(?m)^\s*(?:async\s+)?fn\s+(contract_[a-zA-Z0-9_]+)\s*\(")
@@ -44,7 +44,7 @@ def main() -> int:
     catalog_ids = CATALOG_RE.findall(architecture)
     catalog_set = set(catalog_ids)
     if len(catalog_ids) != len(catalog_set):
-        errors.append("docs/architecture.md contains duplicate safety contract ids")
+        errors.append("docs/dev/architecture.md contains duplicate safety contract ids")
 
     for path in production_files:
         text = path.read_text(encoding="utf-8")
@@ -84,7 +84,7 @@ def main() -> int:
             )
 
     if not catalog_ids:
-        errors.append("no safety contracts found in docs/architecture.md")
+        errors.append("no safety contracts found in docs/dev/architecture.md")
 
     if errors:
         print("contract check failed:", file=sys.stderr)

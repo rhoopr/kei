@@ -137,7 +137,9 @@ pub(crate) fn install_signal_handler(
                 // narration so the user sees that Ctrl+C was acknowledged
                 // instead of "nothing happened" (no-op in off mode).
                 crate::personality::narration::stop_signal_to_stderr(mode);
-                tracing::info!("Received shutdown signal, finishing current downloads...");
+                tracing::info!(
+                    "Stopping. Downloads in progress stop and keep their partial files for the next run."
+                );
                 tracing::info!("Press Ctrl+C again to force exit");
                 handler_token.cancel();
                 // Force exit if graceful shutdown hangs (e.g. NFS stall,

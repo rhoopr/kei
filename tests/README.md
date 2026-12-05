@@ -6,7 +6,7 @@ Local iteration uses focused tests. Every PR runs the Linux baseline, plus macOS
 provider checks only when relevant and authorized.
 `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` collects the local release
 prerequisites without replaying hosted offline checks. `just full-test` remains
-available for an explicit complete local audit. See [CI qualification](../docs/ci.md).
+available for an explicit complete local audit. See [CI qualification](../docs/dev/ci.md).
 
 Everything under `tests/` is either a Rust integration target or a shell
 script that exercises scenarios easier to set up from shell than from
@@ -98,7 +98,7 @@ full set with `just test scenarios`.
 
 `the_media_corpus_is_saved_byte_for_byte_then_stays_quiet` serves the 13 files of the [media corpus](data/README.md) as iCloud masters, the Live Photo as one still-and-motion pair, and saves them through the real planning, download and publication path. Every saved file must match its manifest SHA-256 and the hash kei recorded, and a cycle on the reopened state downloads nothing.
 
-The user guarantees in the [contract catalog](../docs/architecture.md#user-guarantees) each have a `contract_…` test. `contract_failed_copy_never_blocks_others_due_failures_and_new_work_share_a_cycle` keeps more failing copies than one page of the work queue and checks that every due failure is tried in the same cycle as new photos and new versions, and that a failure waiting out its backoff holds nothing up.
+The user guarantees in the [contract catalog](../docs/dev/architecture.md#user-guarantees) each have a `contract_…` test. `contract_failed_copy_never_blocks_others_due_failures_and_new_work_share_a_cycle` keeps more failing copies than one page of the work queue and checks that every due failure is tried in the same cycle as new photos and new versions, and that a failure waiting out its backoff holds nothing up.
 
 ## Process-kill recovery
 
@@ -108,7 +108,7 @@ The user guarantees in the [contract catalog](../docs/architecture.md#user-guara
 
 `src/sync_core/state.rs` and `src/sync_core/access.rs` unit tests cover the commit-with-position rule, plan application and account binding. `download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route` reruns the replacement tests with `renameat2` flags refused, so the move-aside fallback for filesystems such as NFS is exercised.
 
-`sync_core::tests::storage_faults` holds three ignored Linux tests for a full volume, a download folder the user may not write to, and a lazy unmount between cycles. They need a volume prepared for them, so only the nightly storage matrix runs them: `bash scripts/ci/storage-matrix.sh faults` (Linux, passwordless sudo, not as root). The same script's `verified` and `unverified` modes run the publication, replacement, `fs_util` and `sync_core` suites on loop-mounted filesystems, and in the unverified tier on exFAT and localhost NFS and SMB shares; see [CI qualification](../docs/ci.md#nightly-operation). Do not run `unverified` on a machine you use: it replaces `/etc/samba/smb.conf`, adds a Samba user, restarts `smbd` and adds an NFS export. It refuses outside GitHub Actions unless `KEI_STORAGE_MATRIX_HOST_SERVICES=1`, and restores `smb.conf` and removes the export and the Samba user on exit.
+`sync_core::tests::storage_faults` holds three ignored Linux tests for a full volume, a download folder the user may not write to, and a lazy unmount between cycles. They need a volume prepared for them, so only the nightly storage matrix runs them: `bash scripts/ci/storage-matrix.sh faults` (Linux, passwordless sudo, not as root). The same script's `verified` and `unverified` modes run the publication, replacement, `fs_util` and `sync_core` suites on loop-mounted filesystems, and in the unverified tier on exFAT and localhost NFS and SMB shares; see [CI qualification](../docs/dev/ci.md#nightly-operation). Do not run `unverified` on a machine you use: it replaces `/etc/samba/smb.conf`, adds a Samba user, restarts `smbd` and adds an NFS export. It refuses outside GitHub Actions unless `KEI_STORAGE_MATRIX_HOST_SERVICES=1`, and restores `smb.conf` and removes the export and the Samba user on exit.
 
 ## State-transition proof
 

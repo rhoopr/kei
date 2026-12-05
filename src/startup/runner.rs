@@ -109,7 +109,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         let message = crate::upgrade_hints::with_stale_env_hint(String::from(if toml_existed {
             "Set [download].directory in the config file before syncing."
         } else {
-            "No config file was found, so [download].directory is not set. Run `kei setup` to create one, then run kei again."
+            "No config file was found, so [download].directory is not set. Run `kei config setup` to create one, then run kei again."
         }));
         anyhow::bail!(message);
     }

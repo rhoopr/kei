@@ -705,7 +705,7 @@ def issue_excerpt(text, terms):
 def collect_issue(gh, head, snapshot, kind):
     require(kind in ISSUE_KINDS and isinstance(head, str) and SHA.fullmatch(head), "Invalid issue context.")
     context = {}
-    for path in ("docs/product-charter.md", "docs/architecture.md"):
+    for path in ("docs/dev/product-charter.md", "docs/dev/architecture.md"):
         text = issue_source(gh, head, path)
         lines = text.splitlines()
         if kind == "code" and path.endswith("architecture.md"):

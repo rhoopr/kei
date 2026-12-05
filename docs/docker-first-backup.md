@@ -4,13 +4,13 @@ Start with the [compatibility and authentication prerequisites](../README.md#bef
 For an existing archive, use the [migration preview](migration-from-icloudpd.md)
 instead. These steps use Docker Compose on the Docker host and a fresh empty
 photo directory. NAS users can create the same mounts and settings in their
-container manager; see [Synology](https://github.com/rhoopr/kei/wiki/Synology).
+container manager; see [Synology](docker.md#synology).
 Bind-mount folders on the Docker host's own disks or volumes. A host folder that
 is itself an NFS or SMB mount, and a folder shared from a macOS or Windows host
 into Docker Desktop, is unverified for photos and unsupported for `/config`; see
 [storage support](storage.md).
 
-The `latest` image and config below describe released v0.26 builds. When testing the v0.30 development branch, use your locally built candidate image instead and add `config_version = 2` before the first config table. Do not add that marker to a v0.26 config: the released parser rejects it. Review the [rendition-policy migration](rendition-policy-migration.md) before using existing settings with the candidate.
+The `latest` image and config below describe released v0.26 builds. When testing the v0.30 development branch, use your locally built candidate image instead and add `config_version = 2` before the first config table. Do not add that marker to a v0.26 config: the released parser rejects it. Review the [config update](upgrade.md#update-the-config) before using existing settings with the candidate.
 
 ## Prepare persistent storage
 
@@ -81,7 +81,7 @@ docker compose run --rm kei status --config /config/config.toml
 
 Use your Apple Account password and the trusted-device six-digit 2FA code.
 The password command stores an encrypted credential under `/config`; protect
-that mount as sensitive data. [Credentials](https://github.com/rhoopr/kei/wiki/Credentials)
+that mount as sensitive data. [Passwords](sign-in.md#passwords)
 describes password files and external secret managers as alternatives.
 
 The sync overrides the image's default service command and runs once because this config has no watch interval. A fixed date range limits capture dates, not output files; a busy range can still download many files. Open expected media under the host's `photos` directory and follow [Check the result](../README.md#check-the-result). Inspect warnings and recorded pending/failed work before expanding the selection. Preserve both mounts.
@@ -116,11 +116,11 @@ Replace `UID:GID` with the numeric owner IDs used for `/config` (your configured
 PUID/PGID, or `0:0` for the default root setup), and `123456` with the new code.
 `exec` bypasses the entrypoint, so it needs the correct user explicitly. The
 waiting service resumes from the saved session. See
-[Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for details.
+[Sign in](sign-in.md) for details.
 Do not run a second sync against the same state while the service is active.
 To run kei outside Docker, see [Background sync](background-sync.md).
 
-See [Docker reference](https://github.com/rhoopr/kei/wiki/Docker) for monitoring,
+See [Docker reference](docker.md) for monitoring,
 secrets, and version tags. To collect offline diagnostics from this service, follow the [Compose stop, export, and restart procedure](support-export.md#first-backup-compose-service). Pin a release tag for intentional upgrades and read
 [Upgrade and compatibility](upgrade.md) before changing versions. Source
 on `main`, Docker `latest`, and Homebrew can be at different versions.

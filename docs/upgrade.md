@@ -7,12 +7,34 @@ These steps apply to v0.30, which replaces the sync engine. If you are installin
 ## Before the first run
 
 1. Stop every writer, including watch processes, services and containers, before running any command against the backup, even `kei status`. Back up the configuration, the whole data directory (including SQLite `-wal`, `-shm` and `-journal` files) and the media tree together. Verify the copy and keep the previous binary or image.
-2. Work on a copy of your config. Follow the [rendition-policy migration](rendition-policy-migration.md), which replaces the `[metadata]` switches with the `embed` and `sidecar` lists, before adding `config_version = 2`. A config without a version, or with `config_version = 1` from a v0.30 beta, is refused without changes. v0.30 always saves current edits. A config that never set `edited` saved originals only, so the first sync downloads one more file for each edited photo, as well as any RAW/JPEG alternatives or Live Photo videos your old config left out. On a long-lived library this can be tens of thousands of files and tens of GB ([#1262](https://github.com/rhoopr/kei/issues/1262)). Before the first real sync, run `kei sync --config /path/to/config.toml --dry-run`. It downloads nothing and logs how many files and bytes the sync would download, with separate counts of originals, edits, RAW/JPEG alternatives and Live Photo videos. If you used `edited_naming = "primary"`, replace it with `edited_as_primary = true`; see [edited filenames](edited-primary.md).
+2. Work on a copy of your config. [Update the config](#update-the-config) as described below, which replaces the `[metadata]` switches with the `embed` and `sidecar` lists, before adding `config_version = 2`. A config without a version, or with `config_version = 1` from a v0.30 beta, is refused without changes. v0.30 always saves current edits. A config that never set `edited` saved originals only, so the first sync downloads one more file for each edited photo, as well as any RAW/JPEG alternatives or Live Photo videos your old config left out. On a long-lived library this can be tens of thousands of files and tens of GB ([#1262](https://github.com/rhoopr/kei/issues/1262)). Before the first real sync, run `kei sync --config /path/to/config.toml --dry-run`. It downloads nothing and logs how many files and bytes the sync would download, with separate counts of originals, edits, RAW/JPEG alternatives and Live Photo videos. If you used `edited_naming = "primary"`, replace it with `edited_as_primary = true`; see [edited filenames](edited-primary.md).
 3. Check service arguments as well as TOML. Remove `--recent`, `--recent-scope`, `[filters].recent`, `[filters].recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[watch].pid_file`, `[download].legacy_preservation_allow_hardlinks`, `[download.retry]`, `[download].temp_suffix`, the `[import]` section and `import-existing --strict`. kei refuses each of them before signing in, and doesn't change your config. If you want a sample, set inclusive `skip_created_before` and `skip_created_after` dates such as `2025-01-01` and `2025-01-07`, chosen from your own library. Removing a count limit without replacing it can select much more media.
 4. Check how kei runs in the background. `kei install`, `kei uninstall` and `kei service status` are refused; see [Background sync](background-sync.md) for systemd, launchd, Task Scheduler and Docker examples. A systemd unit or LaunchAgent that `kei install` wrote keeps working, because it runs `kei service run --config …`. If it names a Homebrew `Cellar` path, change it to the stable path (`/opt/homebrew/bin/kei` or `/usr/local/bin/kei`) before `brew cleanup` deletes the old version. On Windows, delete the service as described above.
 5. If your database predates account-bound state (v0.24.x or earlier), follow [account-state adoption](account-state-migration.md) first. Verify ownership independently and sign in with the same account and region.
 6. Check `[filters].libraries` if you select albums or smart folders. Earlier releases looked for named albums and smart folders, such as `smart_folders = ["Hidden"]`, in every library, whatever `libraries` said. v0.30 saves albums and smart folders only from the libraries `libraries` selects. With `libraries = ["shared"]`, the personal library's Hidden photos stop syncing. The cycle still reports complete, and logs a warning with the number of carried-over copies that are not in the selected libraries. To keep them, set `libraries = ["all"]` before the first sync. If you add a library later, kei adopts its files that are still at the paths it plans for them and downloads the others again; the old files stay on disk as leftovers. Run `kei import-existing` afterwards if kei should also update the adopted files with new versions and embedded metadata.
 7. Review `kei config show --config /path/to/config.toml`, then run `kei sync --config /path/to/config.toml`. Check the selected libraries, albums, date range and destination in the first cycle's log. Keep the cold backup until you have checked the result.
+
+### Update the config
+
+v0.30 downloads every available full-resolution original, current edit and RAW/JPEG rendition, including both parts of a Live Photo. Medium and thumbnail previews never stand in for a missing original. `kei sync` and `kei import-existing` select the same files. A config must say it accepts this with `config_version = 2`. kei refuses a config without it before contacting iCloud or writing anything, even if the old config never set `edited` or `alternative`.
+
+1. Remove `resolution`, `live_resolution`, `live_photo_mode`, `edited`, `alternative`, `raw_policy` and `force_resolution` from `[photos]`.
+2. Replace `[filters].media` with `[filters].exclude` if you want to leave something out. It takes `photos`, `videos`, `live-photo-stills` and `live-photo-videos`. An empty list downloads all four. Leave at least one out of the list.
+3. Replace the `[metadata]` switches (`set_exif_*`, `embed_xmp`, `xmp_sidecar`, `include_albums`, `include_people`) with the `embed` and `sidecar` lists. kei's refusal prints the lines that write the same output; see [configs from before v0.30](metadata.md#configs-from-before-v030).
+4. Add `config_version = 2` at the top of the file, before any section heading.
+
+For example, to keep ordinary photos and both parts of each Live Photo, but not ordinary videos:
+
+```toml
+config_version = 2
+
+[filters]
+exclude = ["videos"]
+```
+
+`photos` leaves out ordinary photos only, not Live Photo stills. `videos` likewise leaves Live Photo videos selected; add `live-photo-videos` to leave them out too. Keep your sign-in, download folder, library, album and date settings as they are. Configs that `kei config setup` writes already have the version line.
+
+Updating the config does not rename or move files kei already saved. New edits are saved beside the original with an `_edited` suffix, unless you set `edited_as_primary`. `kei import-existing` adopts matching local files, and a later sync downloads the renditions that are missing. An archive of previews does not become a full-resolution backup by changing the config.
 
 ### Coming from a v0.30 beta
 
@@ -88,4 +110,4 @@ Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal
 - `kei status` no longer starts with a `Service:` line. Ask the supervisor (`systemctl --user status kei`, `launchctl print`, Task Scheduler, `docker compose ps`) whether kei is running.
 - Setup no longer suggests `kei install` or asks for a PID file. It points to [Background sync](background-sync.md) when you choose watch mode.
 
-See [the sync core](sync-core.md) for the full design and [Backup maintenance](backup-maintenance.md) for checking and repairing a backup.
+See [the sync core](dev/sync-core.md) for the full design and [Backup maintenance](backup-maintenance.md) for checking and repairing a backup.

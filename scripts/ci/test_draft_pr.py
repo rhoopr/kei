@@ -82,11 +82,11 @@ class PullRequestTests(unittest.TestCase):
     def test_contract_catalog_rejects_missing_production_owner(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("scripts", "docs", "src"):
-                (root / name).mkdir()
+            for name in ("scripts", "docs/dev", "src"):
+                (root / name).mkdir(parents=True)
             checker = root / "scripts/check-contracts"
             shutil.copyfile(ROOT / "scripts/check-contracts", checker)
-            catalog = root / "docs/architecture.md"
+            catalog = root / "docs/dev/architecture.md"
             catalog.write_text("| `SAFE_MEDIA` | synthetic contract |\n")
             (root / "src/owner.rs").write_text("// CONTRACT: SAFE_MEDIA\nfn contract_safe_media() {}\n")
             command = ["python3", str(checker)]

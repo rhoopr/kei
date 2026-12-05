@@ -52,7 +52,7 @@ PLATFORM_TOKEN = re.compile(r"\b(?:windows|unix|target_os|target_family)\b")
 
 # Docs-only: Markdown anywhere, anything under docs/, and the license and
 # logo images. Nothing here is compiled, and the Quality job still runs the
-# checks that read docs (the contract catalog in docs/architecture.md and
+# checks that read docs (the contract catalog in docs/dev/architecture.md and
 # the Python tests).
 DOCS_TREES = ("docs/", "assets/")
 DOCS_SUFFIXES = (".md",)

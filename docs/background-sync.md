@@ -11,7 +11,7 @@ Finish a first sync in a terminal before you set up background sync: run `kei co
 | Job | kei | Supervisor |
 |---|---|---|
 | Start at boot or login | | systemd, launchd, Task Scheduler, Docker |
-| Stop | Finishes the downloads in progress on the first SIGTERM or Ctrl-C and exits. A second signal exits at once. | Sends the stop signal and waits. A kill without a signal (Task Scheduler's "End", `kill -9`) skips the clean stop; kei picks up the owed work on its next run. |
+| Stop | On the first SIGTERM or Ctrl-C, stops the downloads in progress, keeps their partial files for the next run and exits, within 30 seconds. A second signal exits at once. | Sends the stop signal and waits. A kill without a signal (Task Scheduler's "End", `kill -9`) skips the clean stop; kei picks up the owed work on its next run. |
 | Restart after a crash | | `Restart=on-failure`, `KeepAlive`, a repeating Task Scheduler trigger, `restart: unless-stopped` |
 | When to sync | `[watch].interval`; `service run` falls back to once a day | Keeps the process running |
 | Logs | Writes to stderr | journald, launchd's log files, Docker logs. Task Scheduler keeps none. |
@@ -194,7 +194,7 @@ To upgrade, pin a release tag in `compose.yaml`, then run `docker compose pull` 
 
 ## Synology Container Manager
 
-In Container Manager, create a project from the same `compose.yaml`: the `kei` service with a persistent `/config` folder, a `/photos` folder, `PUID` and `PGID` set to the owner of those folders, `restart: unless-stopped` and `stop_grace_period: 30s`. Do the first `kei password set`, `kei login` and sync with `docker compose run` over SSH, as in [Log in and try a small sync](docker-first-backup.md#log-in-and-try-a-small-sync), before you start the project. See [Synology](https://github.com/rhoopr/kei/wiki/Synology) and [Run unattended](docker-first-backup.md#run-unattended).
+In Container Manager, create a project from the same `compose.yaml`: the `kei` service with a persistent `/config` folder, a `/photos` folder, `PUID` and `PGID` set to the owner of those folders, `restart: unless-stopped` and `stop_grace_period: 30s`. Do the first `kei password set`, `kei login` and sync with `docker compose run` over SSH, as in [Log in and try a small sync](docker-first-backup.md#log-in-and-try-a-small-sync), before you start the project. See [Docker: Synology](docker.md#synology) and [Run unattended](docker-first-backup.md#run-unattended).
 
 ## Upgrading
 

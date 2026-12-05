@@ -465,7 +465,9 @@ pub enum ServiceAction {
 #[derive(Subcommand, Debug, Clone)]
 pub enum Command {
     /// Download photos from iCloud
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Sync")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#sync"
+    )]
     Sync {
         #[command(flatten)]
         friendly: FriendlyArgs,
@@ -478,7 +480,9 @@ pub enum Command {
     },
 
     /// Sign in to iCloud and save the session for later runs
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Login")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#login"
+    )]
     Login {
         #[command(flatten)]
         password: PasswordArgs,
@@ -488,7 +492,9 @@ pub enum Command {
     },
 
     /// List available albums or libraries
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/List")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#list"
+    )]
     List {
         #[command(flatten)]
         password: PasswordArgs,
@@ -507,7 +513,9 @@ pub enum Command {
     },
 
     /// Save or remove your iCloud password (system keyring or encrypted file)
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Password")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#password"
+    )]
     Password {
         #[command(flatten)]
         password: PasswordArgs,
@@ -517,7 +525,9 @@ pub enum Command {
     },
 
     /// Start over the state database, library listing or saved iCloud session
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Reset")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#reset"
+    )]
     Reset {
         #[command(subcommand)]
         what: ResetCommand,
@@ -527,21 +537,30 @@ pub enum Command {
     ///
     /// kei signs in to iCloud first to check the account. It never overwrites
     /// an existing database.
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/account-state-migration.md"
+    )]
     MigrateState(MigrateStateArgs),
 
     /// Show or create the config file
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Config")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#config"
+    )]
     Config {
         #[command(subcommand)]
         action: ConfigAction,
     },
 
     /// Show sync status and database summary
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Status")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#status"
+    )]
     Status(StatusArgs),
 
     /// Run redacted local diagnostics for support
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Doctor")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#doctor"
+    )]
     Doctor(DoctorArgs),
 
     /// Save a support file for bug reports, with private details removed
@@ -553,22 +572,30 @@ pub enum Command {
     SupportExport(SupportExportArgs),
 
     /// List every file kei tracks, as JSON or CSV, without contacting iCloud
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Manifest")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/manifest.md"
+    )]
     Manifest(ManifestArgs),
 
     /// Adopt photos already in your download folder so sync does not download them again
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Import-Existing")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#import-existing"
+    )]
     ImportExisting(ImportArgs),
 
     /// Verify downloaded files exist and optionally check checksums
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Verify")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#verify"
+    )]
     Verify(VerifyArgs),
 
     /// Find missing files and queue them to download again on the next sync.
     ///
     /// Also inspects one file (--inspect-path) and, once you confirm it is
     /// damaged (--confirm-damage), queues it to be replaced on the next sync.
-    #[command(after_help = "Documentation: https://github.com/rhoopr/kei/wiki/Reconcile")]
+    #[command(
+        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/commands.md#reconcile"
+    )]
     Reconcile(ReconcileArgs),
 
     /// Run kei in the background under systemd, launchd, Task Scheduler or Docker
@@ -599,7 +626,7 @@ pub enum Command {
         kei service run      Keep syncing in the background\n  \
         kei verify           Check downloaded files\n  \
         kei import-existing  Adopt photos you already downloaded\n\n\
-        Documentation: https://github.com/rhoopr/kei/wiki\n\
+        Documentation: https://github.com/rhoopr/kei/blob/main/docs/README.md\n\
         Support and issues: https://github.com/rhoopr/kei/issues"
 )]
 pub struct Cli {
@@ -2765,8 +2792,5 @@ pub enum TrustedLegacyAction {
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ReconcileAction {
     /// Retired: run `kei sync` instead. Nothing is changed.
-    #[command(
-        after_help = "Documentation: https://github.com/rhoopr/kei/blob/main/docs/trusted-legacy-files.md"
-    )]
     TrustLegacyFiles(TrustedLegacyArgs),
 }

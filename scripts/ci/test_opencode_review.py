@@ -1091,8 +1091,8 @@ ISSUE = {"id": 42, "number": 123, "title": "Example retry loses state",
          "body": "Reported in src/example.rs. tests/example.rs may cover it.",
          "created_at": "2026-10-18T00:00:00Z", "state": "open", "locked": False}
 TREE = "d" * 40
-CHARTER = "docs/product-charter.md"
-ARCH = "docs/architecture.md"
+CHARTER = "docs/dev/product-charter.md"
+ARCH = "docs/dev/architecture.md"
 CODE = "src/example.rs"
 TEST = "tests/example.rs"
 
