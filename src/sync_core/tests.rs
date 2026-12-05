@@ -7297,19 +7297,22 @@ async fn an_upgrade_keeps_the_hidden_folder_copy_of_a_deleted_hidden_photo() {
     assert_eq!(snapshot(&photos), before);
 }
 
-/// Record `copies` in a v0.30.0-beta.3 state at `legacy`, as
-/// `(asset, rendition, path under the download folder, bytes, deleted)`.
-/// beta.3 kept the row of a photo deleted in iCloud `downloaded` and set
-/// `is_deleted`, whether or not iCloud still listed the photo.
+/// A copy a v0.30.0-beta.3 state recorded: asset, rendition, path under the
+/// download folder, bytes, iCloud checksum, and whether iCloud deleted it.
+type Beta3Copy<'a> = (&'a str, &'a str, &'a str, Vec<u8>, String, bool);
+
+/// Record `copies` in a v0.30.0-beta.3 state at `legacy`. beta.3 kept the row
+/// of a photo deleted in iCloud `downloaded` and set `is_deleted`, whether or
+/// not iCloud still listed the photo.
 fn beta3_copies(
     legacy: &Path,
     owner: &crate::state::db::account::AccountOwner,
     directory: &Path,
-    copies: &[(&str, &str, &str, Vec<u8>, bool)],
+    copies: &[Beta3Copy<'_>],
 ) {
     crate::test_helpers::beta3_state_db(legacy, owner);
     let conn = rusqlite::Connection::open(legacy).unwrap();
-    for (asset, rendition, relative, bytes, deleted) in copies {
+    for (asset, rendition, relative, bytes, checksum, deleted) in copies {
         conn.execute(
             "INSERT INTO assets (library, id, version_size, checksum, filename, created_at,
                  size_bytes, media_type, status, local_path, last_seen_at, local_checksum,
@@ -7319,7 +7322,7 @@ fn beta3_copies(
             rusqlite::params![
                 asset,
                 rendition,
-                format!("{asset}-{rendition}-checksum"),
+                checksum,
                 bytes.len() as i64,
                 directory.join(relative).to_string_lossy(),
                 sha256_hex(bytes),
@@ -7336,55 +7339,76 @@ fn beta3_copies(
 /// would be placed (#1166). A photo iCloud has expunged, such as the Live
 /// Photo from #1044, is never listed, so nothing takes its copies over: they
 /// wait while the upgrade is pending, then the first cleanup lists both as
-/// leftovers. So does a deleted photo's copy under another name. A new photo
+/// leftovers. So does a deleted photo's copy in another folder. A new photo
 /// with the expunged still's name and size is saved under another name while
 /// the copy waits, and no file is moved or changed.
 #[tokio::test]
 async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
     let h = Harness::new().await;
     let live = h.master("M1", "IMG_0001.JPG", &jpeg("live")).await;
+    let live_checksum = checksum_of(&live);
     h.push(live);
     h.push(asset("A1", "M1"));
     let recently = h.master("M2", "IMG_0002.JPG", &jpeg("recently")).await;
+    let recently_checksum = checksum_of(&recently);
     h.push(recently);
     h.push(deleted(asset("A2", "M2")));
-    let renamed = h.master("M4", "IMG_0004.JPG", &jpeg("renamed")).await;
-    h.push(renamed);
+    let moved = h.master("M4", "IMG_0004.JPG", &jpeg("moved")).await;
+    let moved_checksum = checksum_of(&moved);
+    h.push(moved);
     h.push(deleted(asset("A4", "M4")));
     // Not the expunged photo: another photo with the same name and size.
     assert_eq!(jpeg("other").len(), jpeg("three").len());
     let newer = h.master("M5", "IMG_0003.JPG", &jpeg("other")).await;
     h.push(newer);
     h.push(asset("A5", "M5"));
-    let files = [
-        ("A1", "original", "2023/IMG_0001.JPG", jpeg("live"), false),
+    let files: [Beta3Copy<'_>; 5] = [
+        (
+            "A1",
+            "original",
+            "2023/IMG_0001.JPG",
+            jpeg("live"),
+            live_checksum,
+            false,
+        ),
         (
             "A2",
             "original",
             "2023/IMG_0002.JPG",
             jpeg("recently"),
+            recently_checksum,
             true,
         ),
         // Expunged in iCloud: never listed again.
-        ("A3", "original", "2023/IMG_0003.JPG", jpeg("three"), true),
+        (
+            "A3",
+            "original",
+            "2023/IMG_0003.JPG",
+            jpeg("three"),
+            "expunged-still".into(),
+            true,
+        ),
         (
             "A3",
             "live_original",
             "2023/IMG_0003.MOV",
             mov("three"),
+            "expunged-motion".into(),
             true,
         ),
+        // Not in a folder kei would place the photo in.
         (
             "A4",
             "original",
-            "2023/IMG_0004-old.JPG",
-            jpeg("renamed"),
+            "Old/IMG_0004.JPG",
+            jpeg("moved"),
+            moved_checksum,
             true,
         ),
     ];
     let on_disk: Vec<(&str, Vec<u8>)> = files
         .iter()
-        .map(|(_, _, path, bytes, _)| (*path, bytes.clone()))
+        .map(|(_, _, path, bytes, _, _)| (*path, bytes.clone()))
         .collect();
     write_files(&h, &on_disk);
     let photos = h.photos();
@@ -7444,11 +7468,7 @@ async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
         .collect();
     assert_eq!(
         leftovers,
-        [
-            "2023/IMG_0003.JPG",
-            "2023/IMG_0003.MOV",
-            "2023/IMG_0004-old.JPG"
-        ]
+        ["2023/IMG_0003.JPG", "2023/IMG_0003.MOV", "Old/IMG_0004.JPG"]
     );
     let deletions: Vec<String> = state
         .deletions()
