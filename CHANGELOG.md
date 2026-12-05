@@ -9,7 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.30.0] - 2026-12-05
 
-kei v0.30 replaces the sync engine, and is the first stable release since v0.26.0. Read the [upgrade checklist](docs/upgrade.md) before you update a backup: your config needs `config_version = 2`, some settings and commands are removed, and the first sync may download one more file for each edited photo. A config and state file from v0.30.0-beta.5, rc.1 or rc.2 opens unchanged; for an earlier beta, see [Coming from a v0.30 beta](docs/upgrade.md#coming-from-a-v030-beta).
+kei v0.30.0 is the first stable release since v0.26.0, with a new sync engine. Read the [upgrade checklist](docs/upgrade.md) before you update a backup: your config needs `config_version = 2`, some settings and commands are removed, and the first sync may download one more file for each edited photo. A config and state file from v0.30.0-beta.5, rc.1 or rc.2 opens unchanged; for an earlier beta, see [Coming from a v0.30 beta](docs/upgrade.md#coming-from-a-v030-beta).
+
+### Highlights
+
+v0.30 replaces kei's sync engine with a simpler one. It saves its progress as it lists each library, so an interrupted sync picks up where it stopped, and every sync retries whatever is still owed. It never deletes files, and replaces a file only while it still holds what kei saved.
+
+Other optimizations:
+
+- Downloads are about 4 times faster in local tests: kei looks up the next batch of download links while the current batch downloads.
+- Metadata is written in its own pass after the downloads, so it never holds up a sync.
+- kei asks iCloud for about half as many details per photo, and `kei manifest` uses far less memory on large libraries.
 
 ### Changed
 
@@ -22,7 +32,6 @@ kei v0.30 replaces the sync engine, and is the first stable release since v0.26.
 - Sync never deletes files. It replaces a file, for a new iCloud version or a metadata write, only while the file still holds what kei saved. A file you changed is kept and counted as locally modified in `kei status`.
 - kei does not replace or rewrite a file a sync found already in place, or a read-only file. `kei status` counts these as [copies that need you](docs/backup-maintenance.md#copies-that-need-you). Run `kei import-existing`, or make the file writable, to let kei update it.
 - Albums and smart folders are now saved only from the libraries `[filters].libraries` selects. With `libraries = ["shared"]`, the personal library's Hidden photos stop syncing. Set `libraries = ["all"]` to keep both; the first sync warns with the number of photos this affects ([#1074](https://github.com/rhoopr/kei/issues/1074)).
-- Downloads are about 4 times faster in local tests. Metadata is written in its own pass after the downloads.
 - A failed download is retried on each of the next three syncs, then after an hour, waiting longer each time up to once a day. Failed downloads alone no longer make `/healthz` unhealthy while others succeed.
 - When the download folder is missing or completely empty, as with an unmounted drive or share, the sync stops before writing anything. If you emptied the folder on purpose, run `kei reconcile` first.
 - kei warns at startup when its data folder is on a network share such as NFS or SMB. On macOS, a download folder on an exFAT or FAT drive is refused before signing in. [Storage support](docs/storage.md) lists the supported filesystems.
