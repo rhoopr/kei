@@ -57,6 +57,11 @@ const fn signal_name(signal: i32) -> &'static str {
     }
 }
 
+/// Whether a stop signal has arrived. The force-exit timer is running then.
+pub(crate) fn stop_requested() -> bool {
+    STOP_SIGNAL.load(Ordering::SeqCst) != 0
+}
+
 /// What a run that a shutdown request stopped returns: success in watch
 /// mode, where a requested stop is clean, and [`Stopped`] for a one-shot
 /// run. A token cancelled without a signal counts as SIGINT.

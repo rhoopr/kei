@@ -560,15 +560,23 @@ pub(crate) async fn run_cycle(
         if cancel.is_cancelled() || config.transfer == Transfer::None {
             break;
         }
-        match drain::drain_zone(state, library, config, client, cancel, device).await {
-            Ok(stats) => zone_report.drain = stats,
-            Err(error) => {
-                report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
-                tracing::warn!(zone = %zone_report.zone, error = %format!("{error:#}"), "Downloads stopped early; owed copies are retried next cycle");
-                zone_report
-                    .error
-                    .get_or_insert_with(|| format!("{error:#}"));
-            }
+        // The drain fills in its counts even when it stops with an error.
+        let drained = drain::drain_zone(
+            state,
+            library,
+            config,
+            client,
+            cancel,
+            device,
+            &mut zone_report.drain,
+        )
+        .await;
+        if let Err(error) = drained {
+            report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
+            tracing::warn!(zone = %zone_report.zone, error = %format!("{error:#}"), "Downloads stopped early; owed copies are retried next cycle");
+            zone_report
+                .error
+                .get_or_insert_with(|| format!("{error:#}"));
         }
         if folder_gone(&config.directory, device) {
             break;

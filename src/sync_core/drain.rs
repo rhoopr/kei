@@ -23,7 +23,7 @@ use super::CoreConfig;
 use super::state::{FileRow, FileState, Hold, State};
 
 /// Distinct assets per lookup: each needs its asset and master record.
-const ASSETS_PER_BATCH: usize = LOOKUP_BATCH / 2;
+pub(crate) const ASSETS_PER_BATCH: usize = LOOKUP_BATCH / 2;
 pub(super) const ROWS_PER_QUERY: usize = 200;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +52,8 @@ pub(crate) async fn drain_zone(
     client: &Client,
     cancel: &CancellationToken,
     device: Option<u64>,
-) -> anyhow::Result<DrainStats> {
+    report: &mut DrainStats,
+) -> anyhow::Result<()> {
     let zone = library.zone_name().to_owned();
     release_holds(state, &zone, &config.directory).await?;
     let mut stats = Tally::start(&zone, state.owed(&zone).await?);
@@ -179,6 +180,9 @@ pub(crate) async fn drain_zone(
             }
         }
     }
+    // Report what was counted even when the drain stopped, so the cycle
+    // counts the copies it marked failed before the error.
+    *report = stats.stats;
     if let Some(error) = failure {
         return Err(error);
     }
@@ -191,7 +195,7 @@ pub(crate) async fn drain_zone(
              read-only, so they were kept as they are. `kei status` counts them."
         );
     }
-    Ok(stats.stats)
+    Ok(())
 }
 
 /// Why a copy owed a new version was not downloaded this cycle.

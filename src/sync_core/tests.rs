@@ -47,6 +47,10 @@ struct World {
     looked_up: Vec<String>,
     /// Added to every record lookup, as network latency.
     lookup_delay: std::time::Duration,
+    /// Record lookup requests served so far, and how many succeed before
+    /// the rest fail.
+    lookup_requests: usize,
+    lookups_fail_after: Option<usize>,
 }
 
 /// The index behind the Photos app's library view, as a key of `World::smart`.
@@ -182,6 +186,13 @@ impl PhotosSession for FakeICloud {
             return Ok(json!({"records": records}));
         }
         if url.contains("/records/lookup") {
+            world.lookup_requests += 1;
+            if world
+                .lookups_fail_after
+                .is_some_and(|limit| world.lookup_requests > limit)
+            {
+                anyhow::bail!("lookup failed");
+            }
             let mut records = Vec::new();
             for name in body["records"].as_array().unwrap() {
                 let name = name["recordName"].as_str().unwrap().to_owned();
@@ -740,6 +751,36 @@ fn row_states(h: &Harness, needle: &str) -> Vec<(i64, String, i64)> {
         .unwrap()
         .map(Result::unwrap)
         .collect()
+}
+
+/// A drain that stops with an error still reports the copies that failed
+/// before it stopped, so the failure counter matches the copies marked
+/// failed.
+#[tokio::test]
+async fn a_drain_that_stops_early_reports_the_failures_it_recorded() {
+    let h = Harness::new().await;
+    Mock::given(wiremock::matchers::path_regex("^/broken/.*"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&h.server)
+        .await;
+    for index in 0..super::drain::ASSETS_PER_BATCH * 3 {
+        h.push(broken_master(
+            &h,
+            &format!("M1B{index:03}"),
+            &format!("IMG_B{index:03}.JPG"),
+        ));
+        h.push(asset(&format!("A1B{index:03}"), &format!("M1B{index:03}")));
+    }
+    // The first batch's lookup works; the next one fails and stops the drain.
+    h.world.0.lock().unwrap().lookups_fail_after = Some(1);
+    let report = h.run().await;
+    assert!(report.zones[0].error.is_some(), "{report:?}");
+    let marked = row_states(&h, "IMG_B")
+        .iter()
+        .filter(|row| row.1 == "failed")
+        .count() as u64;
+    assert!(marked > 0, "{report:?}");
+    assert_eq!(report.zones[0].drain.failed, marked, "{report:?}");
 }
 
 /// Copies that keep failing never hold up other work: a backlog of failed

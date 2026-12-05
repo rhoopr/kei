@@ -80,6 +80,38 @@ pub(crate) struct Notifier {
 /// Timeout for notification scripts.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Notification scripts started and not finished yet, across every notifier.
+/// kei waits for them before the process exits, so a script started just
+/// before a one-time sync ends still gets to run.
+static RUNNING: std::sync::LazyLock<tokio::sync::watch::Sender<usize>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Counts one script in [`RUNNING`] until it is dropped, including when the
+/// runtime drops its task before the script starts.
+struct Running;
+
+impl Running {
+    fn start() -> Self {
+        RUNNING.send_modify(|count| *count += 1);
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+/// Wait up to `limit` for running notification scripts to finish. Returns
+/// false when one was still running at the limit.
+pub(crate) async fn wait_for_scripts(limit: Duration) -> bool {
+    let mut running = RUNNING.subscribe();
+    tokio::time::timeout(limit, running.wait_for(|count| *count == 0))
+        .await
+        .is_ok()
+}
+
 /// Cap on concurrent notification-script invocations. Events fire at
 /// sync-cycle boundaries (start/complete/failure/token-required), so
 /// 8 is plenty of headroom in watch mode while still bounding leaks.
@@ -156,8 +188,10 @@ impl Notifier {
                 return;
             }
         };
+        let running = Running::start();
         tokio::spawn(async move {
             let _permit = permit;
+            let _running = running;
             match run_script(
                 &script,
                 event_str,

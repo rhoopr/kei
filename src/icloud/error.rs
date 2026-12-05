@@ -9,12 +9,13 @@ pub enum ICloudError {
     #[error(
         "iCloud Photos is not available through Apple's web API ({code}): {reason}\n\n\
          This usually means one of:\n  \
-         1. Advanced Data Protection (ADP) is enabled, which blocks third-party iCloud access.\n     \
-            To fix, change both settings on your iPhone/iPad:\n     \
-            - Disable ADP: Settings > Apple ID > iCloud > Advanced Data Protection\n     \
-            - Enable web access: Settings > Apple ID > iCloud > Access iCloud Data on the Web\n  \
-         2. iCloud setup is incomplete.\n     \
-            Log in to https://icloud.com/ and finish setting up iCloud Photos."
+         1. Advanced Data Protection (ADP) is on. Change both settings on your iPhone or iPad:\n     \
+            - Turn off ADP: Settings > [your name] > iCloud > Advanced Data Protection\n     \
+            - Allow web access: Settings > [your name] > iCloud > iCloud.com > Allow Data Access \
+            (before iOS 26.4: Access iCloud Data on the Web)\n  \
+         2. iCloud Photos setup is not finished.\n     \
+            Sign in at https://www.icloud.com/ and open Photos once.\n\
+         For the steps on a Mac, and more help, see https://github.com/rhoopr/kei/blob/main/docs/sign-in.md#turn-off-adp-and-turn-on-web-access"
     )]
     ServiceNotActivated { code: String, reason: String },
     /// CloudKit rejected the request with an auth-class HTTP status. Typically

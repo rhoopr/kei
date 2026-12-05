@@ -260,6 +260,46 @@ fn one_shot_sync_two_factor_required_exits_with_auth_code() {
     assert_foreground_two_factor_failure("sync");
 }
 
+/// A one-time sync that needs a code sends `2fa_required` and waits for the
+/// script before it exits. The script closes the stderr it shares with kei,
+/// so the test does not wait for it, and sleeps first, so a kei that exits
+/// without waiting leaves no marker.
+#[cfg(all(debug_assertions, unix))]
+#[test]
+fn one_shot_sync_two_factor_required_runs_notification_script_before_exit() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = write_fake_two_factor_config(dir.path(), "test@example.com");
+    let script = dir.path().join("notify.sh");
+    let marker = dir.path().join("notified");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec 2>/dev/null\nsleep 1\nprintf '%s' \"$KEI_EVENT\" > '{}'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    config.push_str(&format!(
+        "\n[notifications]\nscript = {}\n",
+        common::toml_string(&script.to_string_lossy())
+    ));
+    std::fs::write(&config_path, config).unwrap();
+
+    clean_cmd()
+        .env("KEI_DATA_DIR", dir.path().join("data"))
+        .env("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS", "1")
+        .args(["sync", "--config", config_path.to_str().unwrap()])
+        .assert()
+        .code(3);
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap_or_default(),
+        "2fa_required"
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn service_two_factor_required_keeps_waiting_for_submitted_code() {
