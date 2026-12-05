@@ -271,7 +271,7 @@ pub struct ImportArgs {
     #[command(flatten)]
     pub password: PasswordArgs,
 
-    /// Library to import; repeat for more (default: primary)
+    /// Library to import; repeat for more (default: [filters].libraries, or primary)
     ///
     /// Use primary, shared, all, a library name as `kei list libraries` shows
     /// it, or !name to leave one out. Same values as [filters].libraries.
