@@ -27,7 +27,7 @@ The Docker HTTP healthcheck defaults to port 9090. A deployment using a custom
 `[server].port` must set `KEI_HEALTHCHECK_PORT` to that same port, including
 when overriding the command with a custom config path. Docker does not parse
 TOML separately. Disabled HTTP servers require a deployment healthcheck override.
-See `docker-compose.yml` for runtime examples.
+See [Docker](../../docker.md) for runtime examples.
 
 ## Command dispatch
 

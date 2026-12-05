@@ -19,7 +19,6 @@ docs/
 
 # Docker
 .dockerignore
-docker-compose.yml
 
 # Credentials
 .env

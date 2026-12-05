@@ -16,7 +16,7 @@ use crate::personality::Mode;
 use crate::systemd::SystemdNotifier;
 
 /// How long to wait for graceful shutdown before force-exiting.
-/// Aligned with `stop_grace_period` in docker-compose.yml.
+/// Aligned with the `stop_grace_period: 30s` the Docker guides set.
 const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The exit code emitted when graceful shutdown drains exceed the
@@ -148,7 +148,7 @@ pub(crate) fn install_signal_handler(
                 tracing::info!("Press Ctrl+C again to force exit");
                 handler_token.cancel();
                 // Force exit if graceful shutdown hangs (e.g. NFS stall,
-                // dead CDN connection). Matches docker-compose
+                // dead CDN connection). Matches the Docker guides'
                 // stop_grace_period so the app exits cleanly before Docker
                 // sends SIGKILL.
                 tokio::spawn(wait_then_force_exit(GRACEFUL_SHUTDOWN_TIMEOUT, |code| {
