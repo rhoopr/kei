@@ -60,6 +60,8 @@ These always read zero or false with the v0.30 engine and were removed. Update s
 - `/metrics`: `kei_sync_skipped`, `kei_sync_disk_bytes_written`, `kei_sync_state_write_failures`, `kei_sync_enumeration_errors`, `kei_sync_pagination_shortfall_warnings`, `kei_sync_pagination_shortfall_assets`, `kei_sync_token_blocked_cycles`, `kei_sync_tail_probes`, `kei_sync_count_undercount_assets`, `kei_sync_same_cycle_recovery_attempts`, `kei_sync_same_cycle_recovery_successes`, `kei_state_mark_downloaded_zero_rows_total`, `kei_state_mark_failed_zero_rows_total`, `kei_sync_checkpoint_decisions_total`, `kei_sync_targeted_record_lookups_total` and `kei_sync_transfers_deferred_after_checkpoint_total`.
 - `health.json` and `/healthz`: `unattributed_legacy_assets` and `unattributed_legacy_pending`.
 
+`kei_sync_assets_seen_total` was also removed. It added the library size after every cycle; `kei_db_last_sync_assets_seen` has the same number.
+
 See [Monitoring](monitoring.md) for the fields kei writes now.
 
 ## v0.22

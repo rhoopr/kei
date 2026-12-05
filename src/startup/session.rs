@@ -61,6 +61,12 @@ pub(super) fn classify_auth_error(err: &anyhow::Error) -> AuthErrorClass {
 fn notify_two_factor_required(config: &config::Config, notifier: &Notifier) {
     let instructions = crate::cli::two_factor_instructions(config.runtime.config_path.as_deref());
     tracing::warn!(message = %instructions, "iCloud needs a two-factor code");
+    send_two_factor_event(config, notifier);
+}
+
+/// Send `2fa_required` to the notification script without logging the
+/// instructions, for a one-time sync whose exit message prints them.
+fn send_two_factor_event(config: &config::Config, notifier: &Notifier) {
     notifier.notify(
         notifications::Event::TwoFaRequired,
         "Two-factor authentication required. Follow the instructions on the sync host.",
@@ -534,6 +540,15 @@ pub(super) async fn authenticate_initial_session(
             let generation = auth::two_factor_generation(&error);
             notify_and_wait_for_2fa(config, password_provider, notifier, input_mode, generation)
                 .await
+        }
+        // A one-time sync exits with code 3 and prints the instructions.
+        // Tell the notification script too; kei waits for it before exiting.
+        Err(error)
+            if !config.runtime.dry_run
+                && classify_auth_error(&error) == AuthErrorClass::TwoFactorRequired =>
+        {
+            send_two_factor_event(config, notifier);
+            Err(error)
         }
         result => result,
     }

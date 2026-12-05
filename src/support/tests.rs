@@ -136,9 +136,14 @@ fn every_sync_stats_field_is_retained() {
         elapsed_secs: 0.5,
         interrupted: true,
         full_enumeration_reason: Some(crate::sync_stats::FullEnumerationReason::PositionRejected),
+        failed_this_cycle: 1,
+        metadata_failed: 1,
     };
     let value = serde_json::to_value(&stats).unwrap();
     assert_eq!(privacy::stats(&value), value);
+    // The metric-only counts stay out of the report and support history.
+    assert!(value.get("failed_this_cycle").is_none());
+    assert!(value.get("metadata_failed").is_none());
     let reason = crate::sync_stats::FullEnumerationReason::NoStoredToken;
     let value = json!({"full_enumeration_reason": reason.as_str()});
     assert_eq!(privacy::stats(&value), value);

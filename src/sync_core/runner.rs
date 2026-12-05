@@ -194,6 +194,8 @@ async fn publish(
                 .sum::<u64>(),
         )
         .unwrap_or(usize::MAX),
+        failed_this_cycle: report.zones.iter().map(|zone| zone.drain.failed).sum(),
+        metadata_failed: report.metadata_failed(),
         elapsed_secs: elapsed.as_secs_f64(),
         interrupted,
         full_enumeration_reason: if report.zones.iter().any(|zone| zone.position_reset) {
