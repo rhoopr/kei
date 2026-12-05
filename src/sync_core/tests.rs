@@ -7297,6 +7297,192 @@ async fn an_upgrade_keeps_the_hidden_folder_copy_of_a_deleted_hidden_photo() {
     assert_eq!(snapshot(&photos), before);
 }
 
+/// Record `copies` in a v0.30.0-beta.3 state at `legacy`, as
+/// `(asset, rendition, path under the download folder, bytes, deleted)`.
+/// beta.3 kept the row of a photo deleted in iCloud `downloaded` and set
+/// `is_deleted`, whether or not iCloud still listed the photo.
+fn beta3_copies(
+    legacy: &Path,
+    owner: &crate::state::db::account::AccountOwner,
+    directory: &Path,
+    copies: &[(&str, &str, &str, Vec<u8>, bool)],
+) {
+    crate::test_helpers::beta3_state_db(legacy, owner);
+    let conn = rusqlite::Connection::open(legacy).unwrap();
+    for (asset, rendition, relative, bytes, deleted) in copies {
+        conn.execute(
+            "INSERT INTO assets (library, id, version_size, checksum, filename, created_at,
+                 size_bytes, media_type, status, local_path, last_seen_at, local_checksum,
+                 download_checksum, is_deleted, deleted_at)
+             VALUES ('PrimarySync', ?1, ?2, ?3, 'x', 0, ?4, 'photo', 'downloaded', ?5, 0, ?6, ?6,
+                 ?7, ?8)",
+            rusqlite::params![
+                asset,
+                rendition,
+                format!("{asset}-{rendition}-checksum"),
+                bytes.len() as i64,
+                directory.join(relative).to_string_lossy(),
+                sha256_hex(bytes),
+                i64::from(*deleted),
+                deleted.then_some(0_i64),
+            ],
+        )
+        .unwrap();
+    }
+}
+
+/// #1266: a beta.3 state records copies of photos deleted in iCloud. After
+/// the upgrade, a deleted photo iCloud still lists keeps its copy where it
+/// would be placed (#1166). A photo iCloud has expunged, such as the Live
+/// Photo from #1044, is never listed, so nothing takes its copies over: they
+/// wait while the upgrade is pending, then the first cleanup lists both as
+/// leftovers. So does a deleted photo's copy under another name. A new photo
+/// with the expunged still's name and size is saved under another name while
+/// the copy waits, and no file is moved or changed.
+#[tokio::test]
+async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
+    let h = Harness::new().await;
+    let live = h.master("M1", "IMG_0001.JPG", &jpeg("live")).await;
+    h.push(live);
+    h.push(asset("A1", "M1"));
+    let recently = h.master("M2", "IMG_0002.JPG", &jpeg("recently")).await;
+    h.push(recently);
+    h.push(deleted(asset("A2", "M2")));
+    let renamed = h.master("M4", "IMG_0004.JPG", &jpeg("renamed")).await;
+    h.push(renamed);
+    h.push(deleted(asset("A4", "M4")));
+    // Not the expunged photo: another photo with the same name and size.
+    assert_eq!(jpeg("other").len(), jpeg("three").len());
+    let newer = h.master("M5", "IMG_0003.JPG", &jpeg("other")).await;
+    h.push(newer);
+    h.push(asset("A5", "M5"));
+    let files = [
+        ("A1", "original", "2023/IMG_0001.JPG", jpeg("live"), false),
+        (
+            "A2",
+            "original",
+            "2023/IMG_0002.JPG",
+            jpeg("recently"),
+            true,
+        ),
+        // Expunged in iCloud: never listed again.
+        ("A3", "original", "2023/IMG_0003.JPG", jpeg("three"), true),
+        (
+            "A3",
+            "live_original",
+            "2023/IMG_0003.MOV",
+            mov("three"),
+            true,
+        ),
+        (
+            "A4",
+            "original",
+            "2023/IMG_0004-old.JPG",
+            jpeg("renamed"),
+            true,
+        ),
+    ];
+    let on_disk: Vec<(&str, Vec<u8>)> = files
+        .iter()
+        .map(|(_, _, path, bytes, _)| (*path, bytes.clone()))
+        .collect();
+    write_files(&h, &on_disk);
+    let photos = h.photos();
+    let owner = account("upgrade@example.invalid");
+    let legacy = h.root.path().join("state.db");
+    beta3_copies(&legacy, &owner, &photos, &files);
+    let import = upgrade::prepare(
+        &legacy,
+        &h.root.path().join("state.sync.db"),
+        &owner,
+        &photos,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(import.imported, 5, "{import:?}");
+    assert_eq!(import.changed_on_disk, 0, "{import:?}");
+    let before = snapshot(&photos);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(downloads(&first), 1, "only the new photo is downloaded");
+    assert_eq!(first.unselected_imported, 0, "the library is selected");
+    let (newer_path, _, _, wanted) = only_row(&h, "A5").await;
+    assert!(wanted);
+    assert_ne!(
+        newer_path, "2023/IMG_0003.JPG",
+        "the expunged copy keeps its path"
+    );
+    assert_eq!(h.file(&newer_path), Some(jpeg("other")));
+    assert_eq!(
+        only_row(&h, "A2").await,
+        (
+            "2023/IMG_0002.JPG".into(),
+            String::new(),
+            state::FileState::Done,
+            false
+        )
+    );
+    for (path, unchanged) in &before {
+        assert_eq!(
+            snapshot(&photos).get(path),
+            Some(unchanged),
+            "{path} changed"
+        );
+    }
+
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert!(finished.removed_previous);
+    assert_eq!(finished.leftovers, 3);
+    let leftovers: Vec<String> = upgrade::leftovers_on_disk(&state, Some(&photos))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|leftover| leftover.path)
+        .collect();
+    assert_eq!(
+        leftovers,
+        [
+            "2023/IMG_0003.JPG",
+            "2023/IMG_0003.MOV",
+            "2023/IMG_0004-old.JPG"
+        ]
+    );
+    let deletions: Vec<String> = state
+        .deletions()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|deletion| deletion.name)
+        .collect();
+    assert!(deletions.contains(&"A2".to_owned()), "{deletions:?}");
+    drop(state);
+
+    // Later cycles leave the leftovers where they are.
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(downloads(&quiet), 0);
+    assert_eq!(only_row(&h, "A5").await.0, newer_path);
+    let state = h.state().await;
+    assert_eq!(
+        upgrade::leftovers_on_disk(&state, Some(&photos))
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    drop(state);
+    for (path, unchanged) in &before {
+        assert_eq!(
+            snapshot(&photos).get(path),
+            Some(unchanged),
+            "{path} changed"
+        );
+    }
+}
+
 /// #1166: a state from a `main` build with #1159 but not #1174, whose upgrade
 /// already finished, keeps the copies of deleted photos as leftovers, which
 /// record no photo. (beta.4 itself kept no leftovers; #1230.) The next cycle
