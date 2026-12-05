@@ -92,7 +92,7 @@ pub struct SyncStats {
     /// Metadata writes that failed, were refused for the file's layout, or
     /// are waiting, this cycle. A refused write is counted every cycle.
     pub exif_failures: usize,
-    /// Copies whose download failed this cycle. Feeds
+    /// Copies kei could not save this cycle. Feeds
     /// `kei_sync_failed_total`; not in the report or the notification
     /// script, which keep `failed`.
     #[serde(skip)]

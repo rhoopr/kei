@@ -102,7 +102,7 @@ In watch mode, `/metrics` returns Prometheus (OpenMetrics) text. Counters start 
 | `kei_sync_cycle_duration_seconds` | Gauge | How long the last cycle took. |
 | `kei_sync_downloaded_total` | Counter | Copies downloaded. |
 | `kei_sync_bytes_downloaded_total` | Counter | Bytes downloaded. |
-| `kei_sync_failed_total` | Counter | Downloads that failed. A copy kei tries again and that fails again counts again. Use `kei_db_assets_total{status="failed"}` for the number of copies failing now. |
+| `kei_sync_failed_total` | Counter | Copies kei could not save, from a failed download or a failed take-over of a file already on disk. A copy kei tries again and that fails again counts again. Use `kei_db_assets_total{status="failed"}` for the number of copies failing now. |
 | `kei_sync_exif_failures_total` | Counter | Metadata writes that failed. Writes refused for the file's layout, and writes waiting for an earlier rewrite to be cleaned up, are not counted. |
 | `kei_sync_interrupted_cycles_total` | Counter | Cycles stopped by a signal. |
 | `kei_sync_session_expirations_total` | Counter | Cycles in which iCloud ended the session. kei signs in again and repeats the cycle. |
@@ -251,7 +251,7 @@ Every run gets `KEI_EVENT`, `KEI_MESSAGE` (a short sentence) and `KEI_ICLOUD_USE
 | `KEI_INTERRUPTED` | `true` or `false`. |
 | `KEI_REPORT_JSON` | The path of the JSON report, when `[report].json` is set. |
 
-kei runs the script with `/bin/sh`, with no input. Its standard output is discarded and its error output goes to kei's log. A script that runs longer than 30 seconds is stopped. Before kei exits, it waits up to 10 seconds for scripts still running, then exits and leaves them running. At most 8 scripts run at once; when 8 are still running, kei skips the next notification and logs a warning. A script that fails or is missing is logged and does not affect the sync. Notification scripts do not run on Windows; kei logs a warning and ignores the setting.
+kei runs the script with `/bin/sh`, with no input. Its standard output is discarded and its error output goes to kei's log. A script that runs longer than 30 seconds is stopped. Before kei exits, it waits up to 10 seconds for scripts still running, or 2 seconds after a stop signal. A script still running after that keeps running on its own, except in Docker, where the container stops it when kei exits. At most 8 scripts run at once; when 8 are still running, kei skips the next notification and logs a warning. A script that fails or is missing is logged and does not affect the sync. Notification scripts do not run on Windows; kei logs a warning and ignores the setting.
 
 A minimal script that alerts only when something needs attention:
 

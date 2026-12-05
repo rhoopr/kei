@@ -103,7 +103,7 @@ impl MetricsHandle {
         let failed = Counter::default();
         registry.register(
             "kei_sync_failed",
-            "Total number of copy downloads that failed",
+            "Total number of copies kei could not save",
             failed.clone(),
         );
 
