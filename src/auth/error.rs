@@ -47,6 +47,13 @@ pub enum AuthError {
     TerminalAppleAuth { code: String, message: String },
 
     #[error("{TWO_FACTOR_REQUIRED}")]
+    #[cfg_attr(
+        not(any(debug_assertions, test)),
+        expect(
+            dead_code,
+            reason = "only the debug-build two-factor test seam and unit tests raise it"
+        )
+    )]
     TwoFactorRequired,
 
     /// [`Self::TwoFactorRequired`] with the saved-session generation it was
