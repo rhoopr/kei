@@ -84,9 +84,9 @@ The password command stores an encrypted credential under `/config`; protect
 that mount as sensitive data. [Passwords](sign-in.md#passwords)
 describes password files and external secret managers as alternatives.
 
-The sync overrides the image's default service command and runs once because this config has no watch interval. A fixed date range limits capture dates, not output files; a busy range can still download many files. Open expected media under the host's `photos` directory and follow [Check the result](../README.md#check-the-result). Inspect warnings and recorded pending/failed work before expanding the selection. Preserve both mounts.
+The sync overrides the image's default service command and runs once because this config has no watch interval. A fixed date range limits capture dates, not output files; a busy range can still download many files. Open expected media under the host's `photos` directory and run `kei status` in the container to see what is saved and what is still to do. Inspect warnings and recorded pending/failed work before expanding the selection. Preserve both mounts.
 
-Sync no longer accepts `--recent`, `--recent-scope`, or the TOML keys `recent` / `recent_scope` in `[filters]`. Old settings fail early with removal and fixed-date guidance, rather than silently selecting more media. See [the configuration upgrade note](../README.md#run-your-normal-backup).
+Sync no longer accepts `--recent`, `--recent-scope`, or the TOML keys `recent` / `recent_scope` in `[filters]`. Old settings fail early with removal and fixed-date guidance, rather than silently selecting more media. See [Removed settings](removed-settings.md#v030).
 
 ## Run unattended
 

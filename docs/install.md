@@ -124,7 +124,7 @@ kei --help
 
 ## Next steps
 
-- New backup on your computer: [Make a small first backup](../README.md#make-a-small-first-backup).
+- New backup on your computer: [Set up](../README.md#set-up).
 - New backup in Docker or on a NAS: [First backup with Docker](docker-first-backup.md).
 - Existing icloudpd archive: [Migrating from icloudpd](migration-from-icloudpd.md).
 - Existing kei backup on an older version: [Upgrade checklist](upgrade.md).
