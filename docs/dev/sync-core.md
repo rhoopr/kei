@@ -129,7 +129,7 @@ Because the new state lives in a fresh file, no `VACUUM` of the old database is 
 
 ## Size
 
-Keep the sync core small: one sync path, and only the tables listed under [State](#state). Prefer removing code to adding it. A change that adds a table, a second way to sync, or state kept only for one old release says in its pull request why the design needs it. `sync_core_tables_match_the_documented_state` in `tests/branch_static.rs` fails when the tables the sync core creates differ from that list, so a new table is documented there first.
+Keep the sync core small: one sync path, and only the tables listed under [State](#state). Prefer removing code to adding it. A change that adds a table, a second way to sync, or state kept only for one old release says in its pull request why the design needs it. `sync_core_tables_match_the_documented_state` in `tests/branch_static.rs` fails when the tables `src/sync_core/state.rs` creates differ from that list, so a new table is documented there first. Create sync core tables only in that file.
 
 This applies to the code, not its tests. A state-transition proof that runs real cycles is as long as the behavior it proves needs.
 

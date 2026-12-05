@@ -3946,8 +3946,9 @@ fn sync_core_tables_match_the_documented_state() {
         .split_once("\n#[cfg(test)]\nmod tests {")
         .unwrap_or_else(|| panic!("src/sync_core/state.rs has no unit test module"));
     let created: BTreeSet<String> = code
-        .split("CREATE TABLE IF NOT EXISTS ")
+        .split("CREATE TABLE ")
         .skip(1)
+        .map(|rest| rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest))
         .filter_map(|rest| rest.split_whitespace().next())
         .map(|name| name.trim_end_matches('(').to_owned())
         .collect();
