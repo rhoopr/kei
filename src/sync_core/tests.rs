@@ -7297,6 +7297,85 @@ async fn an_upgrade_keeps_the_hidden_folder_copy_of_a_deleted_hidden_photo() {
     assert_eq!(snapshot(&photos), before);
 }
 
+/// #1266: a photo iCloud has expunged, such as the Live Photo from #1044, is
+/// never listed again, so nothing takes over the copies the previous release
+/// recorded for it. They wait while the upgrade is pending, then the first
+/// cleanup lists them as leftovers, as it does a deleted photo's copy in a
+/// folder kei would not place it in. While the copies wait, a new photo with
+/// the expunged still's name and size is saved under another name. No file
+/// is moved or changed.
+#[tokio::test]
+async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
+    let h = Harness::new().await;
+    let moved = h.master("M4", "IMG_0004.JPG", &jpeg("moved")).await;
+    let moved_checksum = checksum_of(&moved);
+    h.push(moved);
+    h.push(deleted(asset("A4", "M4")));
+    // Not the expunged photo: another photo with the same name and size.
+    assert_eq!(jpeg("other").len(), jpeg("three").len());
+    let newer = h.master("M5", "IMG_0003.JPG", &jpeg("other")).await;
+    h.push(newer);
+    h.push(asset("A5", "M5"));
+    let files = [
+        ("2023/IMG_0003.JPG", jpeg("three")),
+        ("2023/IMG_0003.MOV", mov("three")),
+        ("Old/IMG_0004.JPG", jpeg("moved")),
+    ];
+    write_files(&h, &files);
+    let photos = h.photos();
+    let recorded: Vec<_> = [
+        ("A3", "expunged"),
+        ("A3", "expunged"),
+        ("A4", &moved_checksum),
+    ]
+    .iter()
+    .zip(&files)
+    .map(|((id, checksum), (path, bytes))| {
+        (
+            "PrimarySync",
+            *id,
+            photos.join(path),
+            bytes.clone(),
+            (*checksum).to_owned(),
+        )
+    })
+    .collect();
+    let import = upgrade_from(&h, &recorded).await;
+    assert_eq!(import.imported, 3, "{import:?}");
+    let before = snapshot(&photos);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(downloads(&first), 1, "only the new photo is downloaded");
+    assert_eq!(first.unselected_imported, 0, "the library is selected");
+    let (newer_path, _, _, wanted) = only_row(&h, "A5").await;
+    assert!(wanted);
+    assert_ne!(newer_path, "2023/IMG_0003.JPG", "the copy keeps its path");
+    assert_eq!(h.file(&newer_path), Some(jpeg("other")));
+
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 3);
+    drop(state);
+    // Later cycles leave the leftovers as they are.
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(downloads(&quiet), 0);
+    assert_eq!(only_row(&h, "A5").await.0, newer_path);
+    let state = h.state().await;
+    let leftovers: Vec<String> = upgrade::leftovers_on_disk(&state, Some(&photos))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|leftover| leftover.path)
+        .collect();
+    assert_eq!(leftovers, files.map(|(path, _)| path));
+    drop(state);
+    for (path, unchanged) in &before {
+        assert_eq!(snapshot(&photos).get(path), Some(unchanged), "{path}");
+    }
+}
+
 /// #1166: a state from a `main` build with #1159 but not #1174, whose upgrade
 /// already finished, keeps the copies of deleted photos as leftovers, which
 /// record no photo. (beta.4 itself kept no leftovers; #1230.) The next cycle

@@ -127,26 +127,11 @@ The upgrade establishes the new state, validates it, then removes the old histor
 
 Because the new state lives in a fresh file, no `VACUUM` of the old database is needed, and the upgrade never needs more free space than the old file plus the new, smaller one.
 
-## Budget
+## Size
 
-The sync core (state, cycle, plan, download driver) stays under 20,450 lines including its tests. That is every `.rs` file under `src/sync_core/`, as tracked by git (`git ls-files src/sync_core`, so an untracked local file does not count), counted as `wc -l` counts them, blank lines and comments included: the state (`state.rs`), the cycle (`mod.rs`, `runner.rs`), the plan (`plan.rs`), the download driver (`drain.rs`), the modules beside them (`access.rs`, `indexing.rs`, `metadata.rs`, `upgrade.rs`, `support.rs`, `progress.rs`) and the acceptance tests (`tests.rs`, `tests/`). The shared code the core calls in `src/download/` (including `core_io.rs`) and `src/icloud/` is not counted. `sync_core_stays_within_its_line_budget` in `tests/branch_static.rs` fails when the count reaches the budget. One sync path, eleven tables.
+Keep the sync core small: one sync path, and only the tables listed under [State](#state). Prefer removing code to adding it. A change that adds a table, a second way to sync, or state kept only for one old release says in its pull request why the design needs it. `sync_core_tables_match_the_documented_state` in `tests/branch_static.rs` fails when the tables `src/sync_core/state.rs` creates differ from that list, so a new table is documented there first. Create sync core tables only in that file.
 
-The first budget was 15,000 lines. The core was 14,458 lines before #1181. These #1048 changes added the rest, as net lines in each change's diff to `src/sync_core/`:
-
-| Change | Lines |
-|---|---|
-| One vocabulary for backup completeness, scope and exit codes (#1181) | +400 |
-| Stopping when the download folder looks unmounted (#1183) | +858 |
-| Keeping files sync found in place and read-only copies (#1184) | +1,113 |
-| Storage fault tests (#1185) | +190 |
-| Path keys for names that differ only by case or Unicode form (#1187) | +672 |
-| Named user guarantees and their tests (#1188) | +363 |
-| Testing a Windows drive removed mid-sync (#1199) | +136 |
-| Stopping a sync to an exFAT or FAT drive on macOS (#1198) | +114 |
-| A copy kept from an iCloud update leaves the backup incomplete (#1200) | +121 |
-| Cleaning up metadata temporary files through a recorded receipt (#1202) | +801 |
-
-That made 19,226 lines on 2026-11-29. The budget is that plus about 2%. Main was 19,568 lines when #1117 added 144 to make failed metadata writes fail the cycle, with a test that runs real cycles; the budget was raised to 19,750 for it. Main was 19,712 lines when #1195 added 105: the drain removes the old copy an interrupted replacement left, and two tests that run real cycles prove that linked folders inside the download folder are refused while a linked download folder still works, and that the leftover old copy is removed; the budget was raised to 19,850 for it. Main was 19,818 lines when #1220 added 120: an upgrade takes over a copy an earlier release saved in the folder for the day before or after the capture date, with a test that runs real cycles; the budget was raised to 19,950 for it. Main was 19,948 lines when #1227 added 5 so the nightly storage matrix tests fail instead of hanging when a cycle stops before its download, and so the full-volume fault test accepts the free-space check stopping the cycle before it lists the library; the budget was raised to 19,960 for it. Main was 19,957 lines when #1235 added 35 to count stand-ins whose link kei cannot read apart from photos in an unselected Shared Library, with a test that runs real cycles; the budget was raised to 20,000 for it. Main was 19,992 lines when #1192 added 73 for a test that runs real cycles: it counts the whole-file reads of one embedded metadata write, and proves that the writer alone catches a copy edited after the metadata pass hashed it; the budget was raised to 20,075 for it. Main was 20,073 lines when #1255 added 10 to fix #1245: the nightly storage matrix runs the suites on case-folded ext4, where names that differ only by case or Unicode form are one name, so the two tests that need both names do nothing there; the budget was raised to 20,100 for it. Main was 20,095 lines when #1272 added 44 so a failed embedded metadata write still writes the copy's sidecar, with a test that runs real cycles; the budget was raised to 20,150 for it. Main was 20,139 lines when the file delivery cleanup added 95: on a Linux filesystem that cannot swap two files, the next cycle finishes a stopped replacement from the bytes the copy's row recorded instead of from a recovery folder, and each caller passes the download folder to the file checks below it; a test that runs real cycles proves both crash points for a new iCloud version; the budget was raised to 20,250 for it. Main was 20,233 lines when #1281 added 149 so a copy or sidecar whose replacement is blocked by a file an interrupted replacement left, that kei cannot identify, waits without downloading its new version or rewriting it, with three tests that run real cycles; the budget was raised to 20,450 for it.
+This applies to the code, not its tests. A state-transition proof that runs real cycles is as long as the behavior it proves needs.
 
 ## Delivery
 

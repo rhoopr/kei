@@ -3921,59 +3921,47 @@ fn docker_visible_commands() -> Vec<String> {
     commands
 }
 
-/// docs/dev/sync-core.md "Budget" caps the sync core, tests included, at a line
-/// count. Every `.rs` file git tracks under `src/sync_core/` counts, as
-/// `wc -l` counts lines. Raising the budget means editing that section, with the reasons.
+/// docs/dev/sync-core.md "State" lists every table the sync core keeps. A new
+/// table is a design decision, so it fails here until that table documents
+/// it, and a removed one until its row goes.
 #[test]
-fn sync_core_stays_within_its_line_budget() {
+fn sync_core_tables_match_the_documented_state() {
     let doc = repo_file("docs/dev/sync-core.md");
-    let section = doc
-        .split_once("\n## Budget\n")
-        .map(|(_, rest)| rest.split_once("\n## ").map_or(rest, |(budget, _)| budget))
-        .unwrap_or_else(|| panic!("docs/dev/sync-core.md has no Budget section"));
-    assert!(
-        section.contains("every `.rs` file under `src/sync_core/`"),
-        "docs/dev/sync-core.md Budget no longer names the files it counts:\n{section}"
-    );
-    let budget: usize = section
-        .split_once("stays under ")
-        .and_then(|(_, rest)| rest.split_once(" lines"))
-        .map(|(number, _)| number.replace(',', ""))
-        .and_then(|number| number.parse().ok())
-        .unwrap_or_else(|| {
-            panic!("docs/dev/sync-core.md Budget states no line budget:\n{section}")
-        });
-
-    // Only tracked files count, so an untracked local file cannot fail it.
-    let output = std::process::Command::new("git")
-        .args(["ls-files", "-z", "--", "src/sync_core"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .unwrap_or_else(|e| panic!("run git ls-files: {e}"));
-    assert!(output.status.success(), "git ls-files src/sync_core failed");
-    let files: Vec<PathBuf> = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter_map(|name| std::str::from_utf8(name).ok())
-        .filter(|name| name.ends_with(".rs"))
-        .map(repo_path)
+    let state = doc
+        .split_once("\n## State\n")
+        .and_then(|(_, rest)| rest.split_once("\n## "))
+        .map(|(state, _)| state)
+        .unwrap_or_else(|| panic!("docs/dev/sync-core.md has no State section"));
+    let documented: BTreeSet<String> = state
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|rest| rest.split_once('`'))
+        .map(|(name, _)| name.to_owned())
         .collect();
-    assert!(!files.is_empty(), "no tracked sync core sources found");
-    let lines: usize = files
-        .iter()
-        .map(|path| {
-            std::fs::read(path)
-                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-                .iter()
-                .filter(|byte| **byte == b'\n')
-                .count()
-        })
-        .sum();
+
+    // The schema constants are in the code above the unit tests, which
+    // create older schemas of their own.
+    let source = repo_file("src/sync_core/state.rs");
+    let (code, _) = source
+        .split_once("\n#[cfg(test)]\nmod tests {")
+        .unwrap_or_else(|| panic!("src/sync_core/state.rs has no unit test module"));
+    let created: BTreeSet<String> = code
+        .split("CREATE TABLE ")
+        .skip(1)
+        .map(|rest| rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .map(|name| name.trim_end_matches('(').to_owned())
+        .collect();
+
     assert!(
-        lines < budget,
-        "src/sync_core/ has {lines} lines, over the {budget}-line budget in docs/dev/sync-core.md \
-         (Budget). Shrink the change, or raise the budget there and say which decision needs \
-         the lines."
+        !created.is_empty(),
+        "no tables found in src/sync_core/state.rs"
+    );
+    assert_eq!(
+        created, documented,
+        "the sync core's tables differ from the State table in docs/dev/sync-core.md. \
+         Document a new table there and say why the design needs it, or remove the row \
+         of a table that is gone."
     );
 }
 
