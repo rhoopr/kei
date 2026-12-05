@@ -130,7 +130,7 @@ kei password backend
 
 | Subcommand | What it does |
 |---|---|
-| `set` | Save the password from `--password`, `--password-command`, `--password-file`, or a prompt. Without a terminal, give a file or command. |
+| `set` | Save the password from `--password`, then a password command, then a password file, then a prompt. The command and file come from the flags, `KEI_PASSWORD_COMMAND` and `KEI_PASSWORD_FILE`, or `[auth].password_command` and `[auth].password_file` in the config. Without a terminal, give a file or command. |
 | `clear` | Remove the saved password. |
 | `backend` | Print where the password is saved: `keyring`, `encrypted-file` or `none`. |
 
@@ -189,7 +189,7 @@ kei config setup -o /path/to/config.toml
 
 | Subcommand | What it does |
 |---|---|
-| `show` | Print the settings kei will use as TOML, with defaults filled in. A config kei cannot use is refused with what to change, so this is a safe way to check a config. |
+| `show` | Print the settings kei will use as TOML. Most settings left at their default are not printed; [example.config.toml](../example.config.toml) lists every default. A config kei cannot use is refused with what to change, so this is a safe way to check a config. |
 | `setup` | Create a config file by answering questions. Needs a terminal. |
 | `setup -o <PATH>`, `--output <PATH>` | Write the file here instead of the `--config` path. |
 

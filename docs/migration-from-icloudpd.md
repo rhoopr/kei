@@ -1,12 +1,8 @@
 # Migrating from `icloudpd`
 
-This guide is for moving a Python [icloudpd](https://github.com/icloud-photos-downloader/icloud_photos_downloader) photo archive to kei v0.26.0. Your photos can stay where they are. Preview the import first so you can see which files kei recognizes before allowing a normal sync to download anything.
+This guide is for moving a Python [icloudpd](https://github.com/icloud-photos-downloader/icloud_photos_downloader) photo archive to kei v0.30. Your photos can stay where they are. Preview the import first so you can see which files kei recognizes before allowing a normal sync to download anything.
 
 Import is not automatic deduplication. Kei must match a local file to the file it expects from iCloud. Files it cannot match may be downloaded again under a different name or folder.
-
-### Current release note
-
-The v0.26.0 instructions below describe that release. v0.30 replaces the sync engine and keeps its state in a new `<account>.sync.db` file. It also rejects sync/service `--recent` and `--recent-scope`, `[filters].recent` / `recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[watch].pid_file`, `[download].legacy_preservation_allow_hardlinks`, `[download.retry]`, `[download].temp_suffix`, relative `Nd` date bounds, `import-existing --recent`, `import-existing --strict` and the `[import]` section; remove them before upgrading. v0.30 also removes `kei install`, `kei uninstall` and `kei service status`; run `kei service run` from systemd, launchd, Task Scheduler or Docker as described in [Background sync](background-sync.md). To keep sync bounded, choose fixed `skip_created_before` / `skip_created_after` dates instead. For example, `kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07` selects an inclusive capture-local calendar-date range; replace both dates with your own range. Kei rejects retired settings before authentication or any state or media change, and it does not rewrite your config. `import-existing` adopts files only at the paths kei plans, with the expected size. Follow the [upgrade checklist](upgrade.md) and keep a matched pre-upgrade backup.
 
 ## Before you start
 
@@ -14,10 +10,10 @@ The v0.26.0 instructions below describe that release. v0.30 replaces the sync en
 - Make a separate backup of the photos, videos, accompanying metadata files and any existing kei configuration and state. Copy the complete state directory while kei is stopped, including database companion files. Keep the backup unchanged.
 - Use the same Apple Account and iCloud region as the original download. Keep different accounts' configuration and state separate. Check the [sign-in requirements](../README.md#before-you-install), including the Advanced Data Protection restriction.
 - Kei cannot use Python's `~/.pyicloud` cookies. Sign in with kei using your Apple Account password and trusted-device verification code. Kei saves its own session for later runs.
-- If you already use kei, read the [v0.26.0 update guide](https://github.com/rhoopr/kei/blob/v0.26.0/docs/v0.26.0-upgrade.md) first. Opening existing state can update it automatically, even during an import preview.
+- If you already use kei, follow the [upgrade guide](upgrade.md) first. An earlier release's state is upgraded by the first import or sync that opens it; an import preview leaves it as it is.
 - Don't let the setup wizard start an immediate sync against your existing archive. If you use the wizard, answer **no** when it offers to start syncing.
 
-Install [v0.26.0](https://github.com/rhoopr/kei/releases/tag/v0.26.0). For Docker, use `ghcr.io/rhoopr/kei:0.26.0` and the [Docker instructions below](#docker-migration).
+[Install](install.md) v0.30.0 or later. For Docker, use `ghcr.io/rhoopr/kei:0.30.0` and the [Docker instructions below](#docker-migration).
 
 ## If you're coming from old `icloudpd-rs`
 
@@ -30,6 +26,8 @@ Do not copy or rename old authentication files into kei's current session direct
 Create or review your configuration before running import. Set the account and existing photo folder:
 
 ```toml
+config_version = 2
+
 [auth]
 username = "you@example.com"
 
@@ -45,7 +43,7 @@ Preview the matches:
 kei import-existing --config ~/.config/kei/config.toml --dry-run
 ```
 
-The preview signs in and reads the selected libraries from iCloud. It does not record files as imported or change your media. It can still create login/state files or update an existing kei database, which is why the backup comes first.
+The preview signs in and reads the selected libraries from iCloud. It plans into a temporary copy of kei's state and removes it afterwards. It does not record files as imported, change your media or change existing kei state. Signing in can still create kei's saved session.
 
 Read the summary. If many expected files are unmatched, stop and check the settings before continuing. An unmatched file is left alone, but a later sync may download another copy. Pay particular attention to [date-folder differences](#date-folders).
 
@@ -61,7 +59,7 @@ Import reads all selected libraries and albums before recording matches. If that
 
 ### How files are matched
 
-By default, kei checks the expected path and size, then saves a checksum of the local file for future checks. It also checks existing ownership records so one item cannot claim another item's file.
+By default, kei checks the expected path and size, then saves a checksum of the local file for future checks. It also checks kei's existing records so one item cannot claim another item's file.
 
 Kei recognizes supported icloudpd naming patterns, but a matching name and size are not always enough. If two iCloud items could match the same file, kei leaves it unmatched unless its existing records can resolve the conflict. This includes collisions in shortened `name-id7` names, numbered duplicates and names changed to remove unsupported characters. Import does not rename or overwrite those files.
 
@@ -122,7 +120,7 @@ Kei supports icloudpd's size-suffixed duplicate names, replacement of unsupporte
 
 The three filename settings, `file_match_policy`, `live_photo_mov_filename_policy` and `keep_unicode_in_filenames`, exist to match an icloudpd archive. Set each to match the flag you used with icloudpd, and leave the defaults otherwise. Changing one later affects only new copies; existing files keep their names.
 
-Always check the preview: collisions and existing ownership records can still prevent a match.
+Always check the preview: name collisions and kei's existing records can still prevent a match.
 
 ### Live photos, RAW, and sizes
 
@@ -185,7 +183,7 @@ kei sync --config ~/.config/kei/config.toml
 
 Use the same account, folders and selection settings. If unexpected bulk downloads start, stop and review which files were unmatched. Don't reset kei's state or remove existing photos to force progress.
 
-Keep the saved state as well as your media. It normally lives in `~/.config/kei`; with a custom configuration file, it normally lives beside that file. `data_dir` or `KEI_DATA_DIR` can override the location.
+Keep the saved state as well as your media. It lives in `~/.config/kei/cookies` (or `$XDG_CONFIG_HOME/kei/cookies`) wherever your config file is, and in `/config` in Docker. `data_dir` or `KEI_DATA_DIR` changes the location.
 
 Use `kei password set` to save your password in the operating system keyring or an encrypted file. For a container or another unattended run, use a Docker secret with `--password-file` or an existing secret manager with `--password-command`.
 
@@ -202,7 +200,7 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `--exclude-album NAME` | `[filters].albums = ["!NAME"]` | Removed in v0.20. |
 | `--list-albums` | `kei list albums` | The old flag was removed in v0.20. |
 | `--list-libraries` | `kei list libraries` | The old flag was removed in v0.20. |
-| `--cookie-directory` | `data_dir` | The old flag was removed in v0.20. New default is `~/.config/kei`; `KEI_DATA_DIR` still works for automation. |
+| `--cookie-directory` | `data_dir` | The old flag was removed in v0.20. New default is `~/.config/kei/cookies`; `KEI_DATA_DIR` still works for automation. |
 | `--folder-structure "{:%Y/%m/%d}"` | `[download].folder_structure = "%Y/%m/%d"` | Python wrapper syntax is still accepted. Use `folder_structure_albums` and `folder_structure_smart_folders` for albums and smart folders. |
 | `--size original` | Full-resolution selection is fixed | Included components select originals, current edits and available RAW/JPEG renditions. Medium and thumbnail restrictions are retired. |
 | `--threads-num` | `[download].threads` | Default is 10. With `[download].bandwidth_limit` and no explicit thread count, default drops to 1. |
@@ -214,7 +212,7 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `--keep-unicode-in-filenames` | `[photos].keep_unicode_in_filenames = true` | Set this before import. |
 | `--live-photo-mov-filename-policy` | `[photos].live_photo_mov_filename_policy` | `suffix` or `original`. |
 | `--file-match-policy` | `[photos].file_match_policy` | `name-size-dedup-with-suffix` or `name-id7`. |
-| `--align-raw` | Provider rendition identities are retained | RAW/JPEG alignment preferences are retired. Available full-resolution siblings are selected together. |
+| `--align-raw` | Not needed | kei saves both files of a RAW+JPEG pair, the second as `IMG_1234_RAW.DNG` or `IMG_1234_alt.JPG`. |
 | `--domain` | `[auth].domain` | `com` or `cn`. |
 | `--watch-with-interval` | `[watch].interval`; Docker uses `kei service run` | Save the repeat interval in the configuration and run `kei service run` under a supervisor; see [Background sync](background-sync.md). |
 | `--log-level` | `--log-level` or `log_level` | `debug`, `info`, `warn`, `error`. |
@@ -227,11 +225,11 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | Python flag | kei status |
 |---|---|
 | `--until-found` | Kei keeps a saved record of completed downloads. |
-| `--auto-delete` | Not supported in v0.26.0. |
-| `--delete-after-download` | Not supported in v0.26.0. |
-| `--keep-icloud-recent-days` | Not supported in v0.26.0. |
-| `--smtp-*` | Not supported in v0.26.0. |
-| `--use-os-locale` | Not supported in v0.26.0. |
+| `--auto-delete` | Not supported. |
+| `--delete-after-download` | Not supported. |
+| `--keep-icloud-recent-days` | Not supported. |
+| `--smtp-*` | Not supported. |
+| `--use-os-locale` | Not supported. |
 | `--password-provider` | Use `--password-file`, `--password-command`, or `kei password set`. |
 | `--mfa-provider` | Use kei login with your password and trusted-device verification code; Python MFA providers are not reused. |
 
@@ -267,17 +265,9 @@ Filename-based selection is no longer supported. Remove `[filters].filename_excl
 | `kei verify` | Check downloaded files exist, with optional checksums. |
 | `kei reconcile` | Record missing local files so the next sync downloads them again. Read the maintenance guide first. |
 
-## Removed kei compatibility aliases
+## Settings from older kei releases
 
-This section is only for old kei or icloudpd-rs configurations. These aliases were removed in v0.20; use the settings on the right with v0.26.0:
-
-| Deprecated | Use |
-|---|---|
-| `--exclude-album`, `KEI_EXCLUDE_ALBUM` | `[filters].albums = ["!NAME"]` |
-| `{album}` inside `--folder-structure` | `[download].folder_structure_albums = "{album}/..."` |
-| `[filters].album` | `[filters].albums = ["NAME"]` |
-| `[filters].exclude_albums` | `[filters].albums = ["!NAME"]` |
-| `[filters].library` | `[filters].libraries` |
+If you are coming from an old kei or icloudpd-rs configuration, settings removed in earlier releases, such as `[filters].album` and `--exclude-album`, are listed with their replacements in [Removed settings](removed-settings.md).
 
 ## Docker migration
 
@@ -286,6 +276,8 @@ Use the existing photo folder, but give kei its own persistent configuration fol
 Create `config/config.toml`:
 
 ```toml
+config_version = 2
+
 [auth]
 username = "you@example.com"
 
@@ -298,7 +290,7 @@ Add the matching folder, filename and selection settings described above. A Comp
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:0.26.0
+    image: ghcr.io/rhoopr/kei:0.30.0
     container_name: kei
     stop_grace_period: 30s
     environment:
@@ -345,8 +337,8 @@ Older container setups sometimes supplied settings such as `KEI_DOWNLOAD_DIR` on
 ## Known output differences
 
 - Metadata writes can change file size, which can prevent a match with the old download. Keep metadata-write settings unchanged while checking the import. See [Metadata output](metadata.md) before enabling them.
-- Kei preserves the extension case Apple reports, which can differ from your Python filenames.
-- If Apple provides no original filename, kei uses a cleaned-up title when available, then its record name.
+- For common types kei uses icloudpd's uppercase extensions, such as `.JPG`, `.HEIC` and `.MOV`. Other types keep the extension Apple sends.
+- If Apple provides no original filename, kei names the file with 12 characters derived from the photo's iCloud ID, plus the extension.
 - Embedded XMP and separate XMP files are optional and can differ from Python's output.
 
 ## What you don't need to worry about

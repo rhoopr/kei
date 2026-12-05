@@ -1,6 +1,6 @@
 # kei documentation
 
-These guides describe the current code on `main`. For the release you have installed, open the same file at its tag, for example `https://github.com/rhoopr/kei/blob/v0.26.0/README.md`, or run `kei <command> --help`.
+These guides describe the current code on `main`. For the release you have installed, open the same file at its tag, for example `https://github.com/rhoopr/kei/blob/v0.30.0/docs/configuration.md`, or run `kei <command> --help`. Releases before v0.30.0 kept most guides in the GitHub wiki, which is closed; for those, read the README at the release's tag and `kei <command> --help`.
 
 ## Get started
 

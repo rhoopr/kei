@@ -15,8 +15,9 @@ kei manifest --format csv
 The command still needs to know which account's state DB to read. Set
 `ICLOUD_USERNAME` or `[auth].username` in your config. It doesn't need a
 password or a valid iCloud session. The database must have a matching account
-owner; [legacy state needs explicit adoption](account-state-migration.md). Configure
-the same realm used when binding the database. Opening state written by an
+owner; [legacy state needs explicit adoption](account-state-migration.md). Use
+the same iCloud region (`[auth].domain`) the database was created or adopted
+with. Opening state written by an
 earlier release upgrades it first; see the [upgrade checklist](upgrade.md).
 
 ## JSON
@@ -28,7 +29,7 @@ rendition of one photo in one album folder, or its unfiled copy.
 [
   {
     "library": "PrimarySync",
-    "asset_id": "ASSET_RECORD_NAME",
+    "asset_id": "ASSET_ID",
     "version": "original",
     "local_path": "2024/01/02/IMG_0001.JPG",
     "album": "",
@@ -45,8 +46,8 @@ rendition of one photo in one album folder, or its unfiled copy.
 ```
 
 - `local_path` is relative to the download directory.
-- `album` is the album's record name, `smart:<name>` for a smart folder, or
-  empty for the unfiled copy.
+- `album` is iCloud's ID for the album (not its title), `smart:<name>` for a
+  smart folder, or empty for the unfiled copy.
 - `local_checksum` is the SHA-256 kei recorded for the file's bytes, or `null`
   before the copy is saved.
 - `status` uses the `kei status` words: `saved`, `owed` (still to be
@@ -55,9 +56,9 @@ rendition of one photo in one album folder, or its unfiled copy.
   left alone; needs you), `needs_you` (kept from a new version because sync
   found the file in place or it is read-only; needs you) or `carried_over`
   (recorded by the previous release
-  and not yet taken over by a sync). A carried-over row's `asset_id` is the identity the
-  previous release recorded: the photo's asset record name, or for older rows
-  its master record name.
+  and not yet taken over by a sync). A carried-over row's `asset_id` is the ID the
+  previous release recorded: the photo's iCloud ID, or for older rows the ID
+  iCloud gives its original file.
 - `selected` is false for a copy the current selection no longer wants. Its
   file is kept.
 - `is_deleted` is true when the photo was deleted in iCloud. Sync never
@@ -67,8 +68,7 @@ rendition of one photo in one album folder, or its unfiled copy.
 - `deleted_at` is when iCloud says the photo was deleted, in RFC 3339, or
   `null` when iCloud did not say.
 - `imported_by_name` and `imported_by_bundle_id` name the app that added the
-  photo to the library, as iCloud reports it (`importedByDisplayNameEnc` and
-  `importedByBundleIdentifierEnc`), for example `WhatsApp` and
+  photo to the library, as iCloud reports it, for example `WhatsApp` and
   `net.whatsapp.WhatsApp`. Scripts can use them to sort photos into albums by
   source. They are `null` when iCloud reports no app, and for a carried-over
   copy until a sync takes it over. Releases before these columns did not

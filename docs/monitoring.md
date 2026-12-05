@@ -64,13 +64,15 @@ Copies still owed, failed downloads in a cycle that saved others, failed metadat
 
 | Status | When |
 |---|---|
-| HTTP 200 with `{"status":"no sync cycle completed yet"}` | Before the first cycle ends, including while kei waits for a two-factor code. |
+| HTTP 200 with `{"status":"no sync cycle completed yet"}` | After kei signs in, before the first cycle ends. |
 | HTTP 200 with the fields above | The last cycle was healthy and the last healthy cycle ended less than twice the watch interval ago. |
 | HTTP 503 with the fields above | The last cycle had a problem, or the last healthy cycle is older than twice the watch interval. |
 
+The server starts after kei signs in. While kei waits for a two-factor code at startup, nothing answers on the port, so Docker's health check and Prometheus see kei as down. kei waits up to 10 minutes for the code, then exits; Docker or a service manager then restarts it, and it asks again. A code needed later, during or between cycles, does not stop the server.
+
 ### HTTP server settings
 
-The HTTP server serves `/healthz` and `/metrics`. It starts only in watch mode, before kei signs in, and listens on `0.0.0.0:9090` by default:
+The HTTP server serves `/healthz` and `/metrics`. It starts only in watch mode, after kei signs in, and listens on `0.0.0.0:9090` by default:
 
 ```toml
 [server]
@@ -112,7 +114,7 @@ The `status` label of `kei_db_assets_total` and `kei_db_assets_size_bytes` uses 
 
 A one-time `kei sync` does not serve metrics. Use `health.json` and the [JSON report](#json-report) instead.
 
-If you upgrade from v0.25 or earlier, update dashboards and alerts: the `status` values `downloaded` and `pending` are now `saved` and `owed`, and many counters were removed, such as `kei_sync_skipped_total` and `kei_sync_enumeration_errors_total`. The [changelog](../CHANGELOG.md) lists every removed metric.
+If you upgrade from v0.26 or a v0.30 beta before beta.5, update dashboards and alerts: the `status` values `downloaded` and `pending` are now `saved` and `owed`, and many counters were removed, such as `kei_sync_skipped_total` and `kei_sync_enumeration_errors_total`. The [changelog](../CHANGELOG.md) lists every removed metric.
 
 ### Scrape kei with Prometheus
 
@@ -232,7 +234,7 @@ script = "/config/notify.sh"
 | `sync_started` | A cycle is about to start. |
 | `sync_complete` | A cycle ended with `status` `success`. |
 | `sync_failed` | A cycle ended with `partial_failure` or `interrupted`. |
-| `2fa_required` | iCloud needs a new two-factor code. Watch mode waits for it; a one-time sync exits with code 3. |
+| `2fa_required` | iCloud needs a new two-factor code. Watch mode waits for it. A one-time sync that needs a code during the sync sends this and exits with code 3; one that needs a code when it starts exits with code 3 without sending it. |
 | `session_expired` | iCloud ended the session and kei could not sign in again. |
 
 Every run gets `KEI_EVENT`, `KEI_MESSAGE` (a short sentence) and `KEI_ICLOUD_USERNAME` (your Apple ID). After a cycle, `sync_complete` and `sync_failed` also get:

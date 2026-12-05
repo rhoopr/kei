@@ -105,8 +105,7 @@ Each output writes the fields its own list names.
 | `orientation` | Orientation | `tiff:Orientation` | JPEG/TIFF originals only, when absent; not a sidecar field |
 
 With `location`, sidecars also carry GPS time, speed and, with matching evidence, horizontal
-accuracy read from the media's own EXIF (see [GPS accuracy
-provenance](#gps-accuracy-provenance)). A sidecar is named after the full media
+accuracy read from the media's own EXIF (see [GPS accuracy](#gps-accuracy)). A sidecar is named after the full media
 filename: `IMG_0001.HEIC.xmp`.
 
 ### Format reference
@@ -151,54 +150,70 @@ Inspect metadata failures, not only downloaded/failed counts. This safe writer
 prevents the old corruption path; it does not detect or restore every historically
 damaged container. Capture-timestamp repair is not general HEIF repair.
 
-## Sidecar ownership and convergence
+## What kei changes in existing metadata
 
-kei updates fields it owns and can clear obsolete managed fields. It preserves
-custom/unowned properties. Existing values do not always win: ownership markers
-control managed replacements and clearing. An unreadable, malformed, or
-concurrently changed packet remains untouched with durable retry evidence;
-there is no fallback that discards it for a fresh packet.
+kei updates the fields you list, and can clear a value it wrote earlier that
+iCloud no longer has. It leaves every other property alone, including ones you
+or another program added. A value already in a sidecar does not always stay:
+kei replaces or clears a listed field when its records show that kei wrote the
+value. A sidecar kei cannot read, that is malformed, or that changes while kei
+writes it is left untouched, and kei tries again on a later sync. kei never
+throws such a sidecar away to start a new one.
 
-With their explicit options enabled, album and people groupings converge on supported sidecar rewrites, including membership
-additions/removals. Album membership is available on the first write. Recorded
-output paths retry independently. Live Photo stills and movies keep their own
-rendition dimensions and duration. This does not claim ownership of every
-historical copy.
+When `albums` or `people` is listed in `embed` or `sidecar`, sidecar rewrites
+add and remove album names, and people, as membership changes. Album names are
+there from the first write. Each saved copy's sidecar is retried on its own. The
+still and the video of a Live Photo each keep their own dimensions and
+duration. kei does not take over sidecars it has no record of writing.
 
-Embedded clearing requires an enabled field option, explicit current source absence, and a per-path receipt proving that kei changed that field. The current value must still match kei's recorded output. Completing a recipe without changing an identical preexisting value does not acquire ownership. Missing or malformed source fields and unobserved groupings do not authorize deletion. Existing camera fields, user changes and unrelated properties are preserved, including native GPS companion tags that did not change during the original write.
+kei clears an embedded field only when the field is listed, iCloud now says it
+has no value, and kei's records for that file show that kei wrote the field.
+The value in the file must still be the one kei wrote. A value kei found already
+in the file and left as it was does not count as kei's. A missing or malformed
+iCloud field, or an album or person kei has not seen, never removes anything.
+Camera fields, your changes and other properties stay, including GPS tags from
+the camera that kei's first write did not change.
 
-Prepared rewrite evidence survives interrupted publication and state finalization in the existing receipts. Initial downloads commit measured field ownership with downloaded state after installing the output. An identical existing file gains no ownership from a discarded temporary download. Historical receipts without field-write evidence grant no clearing authority. Rewrites preserve the local modification time. Sidecar ownership and clearing retain their existing rules. Disabling an output does not schedule cleanup.
+If kei stops while saving a rewritten file or its state, the next sync still
+knows what the rewrite wrote. A first download records which fields kei wrote
+once the file is in place. A file already at the path gains nothing from a
+temporary download kei threw away. Records from earlier releases that do not
+say which fields were written never allow clearing. Rewrites keep the file's
+modification time. Removing a field or output from the config does not clean
+up what kei already wrote.
 
-Untouched stale sidecars have no automatic output-revision sweep; that remains
-[#799](https://github.com/rhoopr/kei/issues/799).
+A sidecar kei has no other reason to update is not rewritten when a newer kei
+writes sidecars differently; see [#799](https://github.com/rhoopr/kei/issues/799).
 
 ### GPS coordinates
 
-Provider GPS capture uses the first valid coordinate pair from `locationV2Enc`,
-`locationEnc`, then plain latitude/longitude fields. Latitude must be finite and
-within [-90, 90]; longitude must be finite and within [-180, 180]. Zero and both
-endpoints remain valid. Invalid candidates fall through to the next source.
-Nonfinite optional altitude is omitted while valid coordinates are retained.
-This validation applies when provider records are decoded; it does not scan or
-rewrite historical catalogue values or local media.
+kei uses the first valid location iCloud sends: its newer location field, then
+its older one, then plain latitude and longitude. Latitude must be a number
+from -90 to 90, and longitude from -180 to 180; zero and the end values are
+valid. An invalid location is skipped for the next one. An invalid altitude is
+left out and the coordinates are kept. These checks apply when kei reads
+iCloud's data; kei does not go back over values it saved before or files
+already on disk.
 
-### GPS accuracy provenance
+### GPS accuracy
 
-Exporting native horizontal accuracy alongside provider coordinates requires
-matching native latitude/longitude and verified original-source SHA-256 evidence.
-A coordinate match manufactured by kei's own GPS embedding is insufficient.
-Rounding differences can omit accuracy; there is no geographic tolerance.
+In sidecars, kei adds the horizontal accuracy the camera recorded only when
+the file's own GPS position matches iCloud's, and kei can show that the file
+still holds the bytes it downloaded: the SHA-256 it recorded at download. A
+match that exists only because kei wrote iCloud's location into the file does
+not count. There is no tolerance, so a rounding difference leaves accuracy out.
 
-New verified downloads can establish `source_checksum` before metadata writes.
-Older, adopted, reconciled, or subsequently rewritten bytes may lack usable
-evidence, so valid-looking accuracy can be omitted conservatively. Historical
-local/download checksums are not substituted. Native/unowned metadata remains.
-A supported rewrite clears an obsolete accuracy field only when kei owns it.
+A new download records that SHA-256 before any metadata write. Older copies,
+copies kei took over or reconciled, and copies whose bytes a metadata write
+changed may have no such record, so kei can leave out an accuracy value that
+looks right. kei does not use other checksums in its place. Metadata from the
+camera, or that kei did not write, stays. A rewrite removes an out-of-date
+accuracy value only when kei wrote it.
 
-Unknown evidence differs from retryable source I/O failure. A source-read failure
-can publish current provider fields while retaining source-field retry evidence;
-readable unsupported or malformed source metadata permits a provider-only packet.
-This rule does not expand GPS speed/time or movie-field policy.
+If kei cannot read the file to check, it still writes iCloud's values and tries
+the file's own values again on a later sync. If the file reads but its metadata
+is unsupported or malformed, kei writes iCloud's values only. This does not
+change how GPS speed, GPS time or movie fields are handled.
 
 ## Guarded publication
 

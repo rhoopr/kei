@@ -137,7 +137,7 @@ A folder with anything left in it on the same filesystem, such as the year or al
 
 While downloads run, kei creates folders only below the download folder, and only while it is still on the filesystem the cycle started on. If the folder goes away, or an empty mount point takes its place, kei creates nothing there, the copies not saved yet stay owed, and the cycle stops with a message that the folder went away during the sync.
 
-A stopped cycle counts against `/healthz` and `health.json`, and `report.json` and the run history record it as failed. A one-time sync, or a dry run, exits with status 1; a one-time sync stops before signing in when startup already finds the folder this way. In watch mode the next cycle checks again and continues once the folder is back.
+A stopped cycle counts against `/healthz` and `health.json`. `report.json` records it as `partial_failure`, and the run history, which `kei status` shows, as failed. A one-time sync, or a dry run, exits with status 1; a one-time sync stops before signing in when startup already finds the folder this way. In watch mode the next cycle checks again and continues once the folder is back.
 
 At startup kei does not create such a folder, probe it or check its free space. It also leaves the folder alone when the state exists but cannot be read yet, and the cycle checks it once the state is open. The write probe and the 1 GiB free-space check run only at startup, so in watch mode they do not run again when the folder comes back; a full disk or a permission problem then shows as failed copies.
 

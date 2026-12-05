@@ -26,7 +26,7 @@ Sync never deletes files. A photo removed from iCloud, or no longer selected, ke
 
 ## Copy states
 
-`kei status`, the metrics and [`kei manifest`](manifest.md) use the same words for a copy:
+`kei status`, the metrics and [`kei manifest`](manifest.md) use these words for a copy:
 
 | State | Meaning | Who acts |
 |---|---|---|
@@ -34,7 +34,7 @@ Sync never deletes files. A photo removed from iCloud, or no longer selected, ke
 | Owed | Wanted but not saved yet. The next cycle downloads it. | kei |
 | Failed | The last download failed. kei tries again later (see [Retries](#retries)). `kei status --failed` lists them with the error. | kei, unless the error repeats |
 | Locally modified | The file no longer holds the bytes kei recorded. kei keeps it as it is. | You |
-| Needs you | A file kei found in place, or a read-only file, that kei keeps as it is. | You |
+| Needs you | A file kei found in place, or a read-only file, kept as it is while iCloud has a newer version or edit of it. `kei status` also lists such files with no new version waiting, on their own lines. | You |
 
 [Backup maintenance](backup-maintenance.md#copies-that-need-you) explains the last two and how to hand a copy back to kei.
 
