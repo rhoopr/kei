@@ -2,7 +2,7 @@
 """Choose the PR baseline's work from the files a pull request changes.
 
 Every PR runs Quality. A docs-only PR stops there. Any other PR also runs
-Clippy and Sync safety, and a PR that changes platform-sensitive code runs
+Clippy and Sync safety, including a PR that edits a doc a Rust test reads, and a PR that changes platform-sensitive code runs
 the macOS and Windows test jobs too. This file is the only place the rule
 lives; pr.yml reads its outputs and the CI gate below requires the jobs it
 selected.
@@ -54,9 +54,26 @@ PLATFORM_TOKEN = re.compile(r"\b(?:windows|unix|target_os|target_family)\b")
 # logo images. Nothing here is compiled, and the Quality job still runs the
 # checks that read docs (the contract catalog in docs/dev/architecture.md and
 # the Python tests).
+#
+# Except the docs that the Rust tests in DOC_TESTS read. Sync safety runs
+# those tests, so an edit to one of these docs runs the build jobs.
+# test_routing.py fails when those tests read a doc missing here.
 DOCS_TREES = ("docs/", "assets/")
 DOCS_SUFFIXES = (".md",)
 DOCS_FILES = frozenset({"LICENSE"})
+DOC_TESTS = ("tests/branch_static.rs", "tests/behavioral/validation.rs", "tests/media_fixtures.rs")
+DOC_TEST_INPUTS = frozenset({
+    ".github/pull_request_template.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "docs/background-sync.md",
+    "docs/backup-maintenance.md",
+    "docs/dev/sync-core.md",
+    "docs/migration-from-icloudpd.md",
+    "docs/upgrade.md",
+    "tests/README.md",
+    "tests/data/README.md",
+})
 
 
 @dataclass
@@ -111,6 +128,9 @@ def classify(changes: list[tuple[str, str]], sources) -> Route:
         if reason:
             route.build = route.platform = True
             route.reasons.append(reason)
+        elif path in DOC_TEST_INPUTS:
+            route.build = True
+            route.reasons.append(f"{path} is read by the Rust doc tests")
     return route
 
 

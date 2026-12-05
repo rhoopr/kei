@@ -17,8 +17,10 @@ class PullRequestTests(unittest.TestCase):
         workflow = (WORKFLOWS / "pr.yml").read_text()
         admission, jobs = workflow.split("\njobs:\n")
         self.assertIn("  pull_request:", admission)
-        for event in ("opened", "reopened", "synchronize", "edited"):
+        for event in ("opened", "reopened", "synchronize"):
             self.assertIn(event, admission)
+        # A description edit would start a run that cancels the push's run.
+        self.assertNotIn("edited", admission)
         self.assertIn("cancel-in-progress: true", admission)
         # Two pushes to one PR must have the same key, even when their SHAs differ.
         self.assertRegex(admission, r"(?m)^  group: pr-baseline-\$\{\{ github.event.pull_request.number \}\}$")
@@ -48,6 +50,9 @@ class PullRequestTests(unittest.TestCase):
             cargo = Path(directory) / "cargo"
             cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$LIBTEST_OUTPUT"\nexit "$CARGO_STATUS"\n')
             cargo.chmod(0o755)
+            just = Path(directory) / "just"
+            just.write_text("#!/bin/sh\nexit 0\n")
+            just.chmod(0o755)
             names = [
                 "download::file::publication::tests::contract_file_publish_no_overwrite_destination_already_exists",
                 "sync_core::tests::an_interrupted_listing_resumes_from_its_last_saved_page",
@@ -61,14 +66,16 @@ class PullRequestTests(unittest.TestCase):
                 "contract_metadata_completes_after_restart_killed_after_a_metadata_receipt",
                 "contract_metadata_completes_after_restart_killed_after_an_embedded_publish",
                 "contract_restart_resumes_owed_work_killed_between_listing_pages",
+                "validation::maintenance_refresh_example_accepts_complete_sweep",
             ]
             success = "\n".join(f"test {name} ... ok" for name in names)
-            success += "\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+            success += "\ntest result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
             skipped = "test fixture ... skipping sync_loop::tests: loopback bind is not permitted on this host: denied\n"
             for output, code, expected in [
                 (success, 0, True), (success, 1, False), (success.replace("commands::import::", "other::"), 0, False),
                 (success.replace("its_last_saved_page", "other"), 0, False),
                 (success.replace("between_listing_pages", "other"), 0, False),
+                (success.replace("accepts_complete_sweep", "other"), 0, False),
                 (success.replace("0 ignored", "1 ignored"), 0, False),
                 (skipped + success, 0, False),
             ]:

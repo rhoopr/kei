@@ -4,6 +4,12 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
+# Some tests/branch_static.rs tests run `just`.
+if ! command -v just >/dev/null; then
+    echo "PR smoke needs just. Install it (for example \`cargo install just --locked\`) and run this script again." >&2
+    exit 1
+fi
+
 groups=(
     ::contract_
     sync_core::tests::
@@ -74,5 +80,30 @@ for name in "${kill_tests[@]}"; do
         exit 1
     }
 done
+
+# Tests that read docs and repository files (DOC_TESTS in routing.py). Routing
+# sends edits to those docs here (DOC_TEST_INPUTS).
+cargo test --locked --all-features --test branch_static -- --test-threads=2 \
+    --format pretty --color never >"$log" 2>&1 || {
+    tail -200 "$log" >&2
+    exit 1
+}
+grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
+cargo test --locked --all-features --test behavioral -- validation:: --test-threads=2 \
+    --format pretty --color never >"$log" 2>&1 || {
+    tail -200 "$log" >&2
+    exit 1
+}
+grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
+grep -Fxq "test validation::maintenance_refresh_example_accepts_complete_sweep ... ok" "$log" || {
+    echo "PR doc tests: missing validation::maintenance_refresh_example_accepts_complete_sweep" >&2
+    exit 1
+}
+cargo test --locked --all-features --test media_fixtures -- --test-threads=2 \
+    --format pretty --color never >"$log" 2>&1 || {
+    tail -200 "$log" >&2
+    exit 1
+}
+grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' "$log"
 
 echo "PR smoke passed"

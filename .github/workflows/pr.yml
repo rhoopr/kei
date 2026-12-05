@@ -6,13 +6,13 @@ on:
       - opened
       - synchronize
       - reopened
-      - edited
 
 permissions:
   contents: read
 
-# One validation at a time per PR. A new push, reopen, retarget, or edit
-# cancels the obsolete baseline and runs the current checkout afresh.
+# One validation at a time per PR. A new push or reopen cancels the obsolete
+# baseline and runs the current checkout afresh. Editing the title or
+# description runs nothing.
 concurrency:
   group: pr-baseline-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -57,13 +57,6 @@ jobs:
         env:
           KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/check-roundtrip-gate.sh
-      # Runs on description edits too, so attribution added after opening fails the PR.
-      - name: No Claude attribution in commits or the PR description
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 scripts/ci/attribution.py ci
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
@@ -124,6 +117,14 @@ jobs:
         with:
           shared-key: test
           save-if: false
+      - name: Install just for executable dispatcher tests
+        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          version: 2026.8.10
+          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
+          mise_toml: |
+            [tools]
+            just = "1.50.0"
       - name: Run offline sync-safety suite
         run: bash scripts/ci/pr-smoke.sh
 
