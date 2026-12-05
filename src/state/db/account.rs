@@ -130,7 +130,17 @@ pub(crate) fn open_verified_read_only(
 }
 
 pub(super) fn open_read_only(path: &Path) -> Result<Connection, StateError> {
-    let conn = match immutable_uri(path) {
+    open_read_only_via(path, immutable_uri(path))
+}
+
+/// Open `path` read-only with SQLite's locks, never immutable, so a commit
+/// by another process is seen as busy or as a changed `data_version`.
+fn open_read_only_locked(path: &Path) -> Result<Connection, StateError> {
+    open_read_only_via(path, None)
+}
+
+fn open_read_only_via(path: &Path, immutable: Option<url::Url>) -> Result<Connection, StateError> {
+    let conn = match immutable {
         Some(uri) => Connection::open_with_flags(
             uri.as_str(),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
@@ -155,15 +165,27 @@ pub(super) fn open_read_only(path: &Path) -> Result<Connection, StateError> {
 /// files in the data folder. With neither a `-wal` nor a `-journal`, no
 /// connection has the file open in WAL mode and no rollback is pending, so
 /// the file itself holds every committed page: an immutable read sees all of
-/// it and creates nothing. A release before v0.30 writes this file only under
-/// the account lock, which a sync, a dry run and `import-existing` hold while
-/// they read copies. Otherwise `None`: read through the WAL, which may hold
-/// committed changes.
+/// it and creates nothing. An immutable read takes no lock and cannot see a
+/// write that starts after this check, so it relies on writers being
+/// excluded: a release before v0.30 writes this file only under the account
+/// lock, which a sync, a dry run and `import-existing` hold while they read
+/// copies. `migrate-state` may read a file outside that lock, so it uses
+/// [`open_read_only_locked`]. Otherwise `None`: read through the WAL, which
+/// may hold committed changes.
 fn immutable_uri(path: &Path) -> Option<url::Url> {
     if has_companion(path, "-wal") || has_companion(path, "-journal") {
         return None;
     }
-    let mut uri = url::Url::from_file_path(std::path::absolute(path).ok()?).ok()?;
+    immutable_file_uri(&std::path::absolute(path).ok()?)
+}
+
+/// `file:` URI with `mode=ro&immutable=1` for an absolute `path`. `None` for
+/// a Windows network share: SQLite refuses a URI with a host.
+fn immutable_file_uri(path: &Path) -> Option<url::Url> {
+    let mut uri = url::Url::from_file_path(path).ok()?;
+    if uri.host().is_some() {
+        return None;
+    }
     uri.set_query(Some("mode=ro&immutable=1"));
     Some(uri)
 }
@@ -297,7 +319,9 @@ fn copy_and_bind_legacy(
     username: &str,
     realm: &str,
 ) -> Result<(), StateError> {
-    let input = open_read_only(source)
+    // Not immutable: the source may be outside the account lock, and the
+    // busy and `data_version` checks below must see another process commit.
+    let input = open_read_only_locked(source)
         .map_err(|_unreadable| StateError::AccountMigrationSourceUnreadable)?;
     // A bound DB is not a legacy adoption source, even for this owner.
     if owner_row(&input)?.is_some() {
@@ -498,6 +522,59 @@ mod tests {
             .unwrap();
         assert!(previous.exists());
         assert_eq!(std::fs::read(&pre_namespace).unwrap(), source);
+    }
+
+    #[tokio::test]
+    async fn adoption_refuses_a_source_another_process_holds_for_writing() {
+        // `migrate-state` may read a file outside the account lock. While
+        // another process holds it for writing, the copy must see the lock
+        // rather than read around it, and publish nothing.
+        let directory = tempfile::tempdir().unwrap();
+        let (previous, _, pre_namespace) = names(directory.path());
+        unowned_legacy(&pre_namespace);
+        let source = std::fs::read(&pre_namespace).unwrap();
+        let writer = Connection::open(&pre_namespace).unwrap();
+        writer
+            .pragma_update(None, "journal_mode", "DELETE")
+            .unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        assert!(
+            adopt_legacy(&pre_namespace, &previous, &signed_in(), USER, "com")
+                .await
+                .is_err()
+        );
+        assert!(!previous.exists(), "nothing published");
+
+        // Once the writer lets go, the same adoption publishes.
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+        adopt_legacy(&pre_namespace, &previous, &signed_in(), USER, "com")
+            .await
+            .unwrap();
+        assert!(previous.exists());
+        assert_eq!(std::fs::read(&pre_namespace).unwrap(), source);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_network_share_is_read_without_an_immutable_uri() {
+        assert!(immutable_file_uri(Path::new(r"\\server\share\kei\account.db")).is_none());
+        let local = immutable_file_uri(Path::new(r"C:\kei\account.db")).unwrap();
+        assert_eq!(
+            local.as_str(),
+            "file:///C:/kei/account.db?mode=ro&immutable=1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_path_gets_an_immutable_uri() {
+        let uri = immutable_file_uri(Path::new("/var/kei/account.db")).unwrap();
+        assert_eq!(
+            uri.as_str(),
+            "file:///var/kei/account.db?mode=ro&immutable=1"
+        );
     }
 
     #[tokio::test]
