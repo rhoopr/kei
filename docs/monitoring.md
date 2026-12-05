@@ -1,6 +1,6 @@
 # Monitor kei
 
-This page covers how to check that an unattended kei keeps your backup up to date: the health file, the `/healthz` and `/metrics` endpoints, the JSON report, notification scripts and exit codes. To set up the background service itself, see [Background sync](background-sync.md) or, for Docker, [Run unattended](docker-first-backup.md#run-unattended).
+This page covers how to check that an unattended kei keeps your backup up to date: the health file, the `/healthz` and `/metrics` endpoints, the JSON report, notification scripts and exit codes. To set up the background service itself, see [Background sync](background-sync.md) or, for Docker, [First backup with Docker](docker-first-backup.md#start-the-backup).
 
 | What | Where | Available in |
 |---|---|---|

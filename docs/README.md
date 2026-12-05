@@ -5,7 +5,7 @@ These guides describe the current code on `main`. For the release you have insta
 ## Get started
 
 - [Install](install.md): Homebrew, release downloads, Docker image or building from source.
-- [First backup with Docker](docker-first-backup.md): a small first sync in a container, step by step.
+- [First backup with Docker](docker-first-backup.md): set up kei with Docker Compose, step by step.
 - [Sign in](sign-in.md): Apple ID, two-factor codes, saved sessions and where kei gets your password.
 - [Configuration](configuration.md): the config file, every setting, what to back up and how folders are named.
 

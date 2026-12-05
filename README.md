@@ -26,9 +26,11 @@ kei backs up your iCloud Photos library to a folder you choose, on your computer
 
 Already have photos from `icloudpd`? Follow [Migrating from icloudpd](docs/migration-from-icloudpd.md) so kei reuses them instead of downloading them again.
 
-## Install
+You can run kei directly on your computer or server, or in Docker. Pick whichever suits you.
 
-With Homebrew on macOS or Linux:
+## Quick start on your computer
+
+**1. Install.** With Homebrew on macOS or Linux:
 
 ```sh
 brew install rhoopr/kei/kei
@@ -36,17 +38,40 @@ brew install rhoopr/kei/kei
 
 Or download the file for your system from [Releases](https://github.com/rhoopr/kei/releases), unpack it and put `kei` somewhere on your PATH. [Install](docs/install.md) also covers building from source.
 
-Using Docker or a NAS? Follow [First backup with Docker](docs/docker-first-backup.md) instead of the steps below.
-
-## Set up
+**2. Set up.**
 
 ```sh
 kei config setup
 ```
 
-This asks for your Apple ID, where to save photos, how to sort them into folders, and which libraries and albums to back up, then saves a config file at `~/.config/kei/config.toml`. It can also save your iCloud password so you don't have to type it again.
+This asks for your Apple ID, where to save photos, how to sort them into folders, and which libraries and albums to back up. It saves a config file at `~/.config/kei/config.toml`, and can save your iCloud password so you don't have to type it again.
 
-To write the config yourself instead, this is all it needs:
+**3. Run it.**
+
+```sh
+kei sync
+```
+
+The first time, kei asks for the six-digit code Apple sends to your devices. It then lists your library and downloads everything. A large library can take hours. You can stop it with Ctrl-C at any time: the next `kei sync` carries on where it left off. `kei status` shows what is saved and what is still to do.
+
+**4. Keep it up to date.**
+
+```sh
+kei service run
+```
+
+This syncs once a day until you stop it. To keep it running after you log out or restart, start it from systemd, launchd or Task Scheduler; [Background sync](docs/background-sync.md) has ready-made examples.
+
+## Quick start with Docker
+
+**1. Make the folders and config.**
+
+```sh
+mkdir -p kei/config kei/photos
+cd kei
+```
+
+Save this as `config/config.toml`, with your Apple ID:
 
 ```toml
 config_version = 2
@@ -55,38 +80,54 @@ config_version = 2
 username = "you@example.com"
 
 [download]
-directory = "~/Photos/iCloud"
+directory = "/photos"
 ```
 
-Leave out `config_version` for v0.26 and earlier. [Configuration](docs/configuration.md) explains every setting.
+And this as `compose.yaml`, with your user's IDs from `id -u` and `id -g`:
 
-With the defaults, kei backs up your personal library. Each album gets its own folder, and photos in no album go into date folders such as `2024/03/15`. A photo in three albums is saved three times. To keep one copy of each photo in the date folders instead, set `albums = ["none"]` under `[filters]` before your first sync.
+```yaml
+services:
+  kei:
+    image: ghcr.io/rhoopr/kei:latest
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+    volumes:
+      - ./config:/config
+      - ./photos:/photos
+```
 
-## Run it
+**2. Sign in.** Save your password, then enter the code Apple sends to your devices:
 
 ```sh
-kei sync
+docker compose run --rm -it kei password set
+docker compose run --rm -it kei login
 ```
 
-The first time, kei asks for the six-digit code Apple sends to your devices. It then lists your library and downloads everything. A large library can take hours. You can stop it with Ctrl-C at any time: the next `kei sync` carries on where it left off.
-
-Later runs download only what is new or changed. Sync never deletes files, and it never replaces a file you changed.
-
-To see what is saved and what is still to do:
+**3. Start it.**
 
 ```sh
-kei status
+docker compose up -d
 ```
 
-## Keep it up to date
+kei downloads your library, then syncs once a day. [First backup with Docker](docs/docker-first-backup.md) explains each step, how to check progress and what to do when Apple asks for a new code. On a NAS, see [Docker: Synology](docs/docker.md#synology).
 
-```sh
-kei service run
+## Choose what to back up
+
+With the defaults, kei backs up your personal library. Each album gets its own folder, and photos in no album go into date folders such as `2024/03/15`. A photo in three albums is saved three times. To keep one copy of each photo in the date folders instead, add this to your config before the first sync:
+
+```toml
+[filters]
+albums = ["none"]
 ```
 
-This syncs once a day until you stop it. To sync more often, set `[watch].interval` in your config, in seconds. To keep it running after you log out or restart, start it from systemd, launchd, Task Scheduler or Docker; [Background sync](docs/background-sync.md) has ready-made examples.
+[Configuration](docs/configuration.md) covers Shared Libraries, choosing albums, leaving out videos, folder names and every other setting. Leave out the `config_version` line for v0.26 and earlier.
 
-Apple asks you to sign in again from time to time. [Sign in](docs/sign-in.md) explains how to send a new code to a service that runs without a terminal, and [Monitor kei](docs/monitoring.md) shows how to get an alert when that happens.
+Later syncs download only what is new or changed. Sync never deletes files, and it never replaces a file you changed.
+
+Apple asks you to sign in again from time to time. [Sign in](docs/sign-in.md) explains how to send a new code to kei when it runs in the background, and [Monitor kei](docs/monitoring.md) shows how to get an alert when that happens.
 
 ## Get help
 

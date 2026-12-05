@@ -2,7 +2,7 @@
 
 kei's image is `ghcr.io/rhoopr/kei`, for `linux/amd64` and `linux/arm64`. It is based on Debian (`bookworm-slim`) and includes `bash` and `curl` for notification scripts.
 
-For a new backup, follow [First backup with Docker](docker-first-backup.md). It sets up the folders, signs in and tries a small backup before kei runs on its own. This page is the reference for the image: tags, folders, permissions, settings, two-factor codes, health checks, upgrades and Synology.
+For a new backup, follow [First backup with Docker](docker-first-backup.md). It sets up the folders, signs in and starts the backup. This page is the reference for the image: tags, folders, permissions, settings, two-factor codes, health checks, upgrades and Synology.
 
 By default the container runs:
 
@@ -251,9 +251,9 @@ services:
       - /volume1/homes/your-user/Photos/kei:/photos
 ```
 
-Replace the time zone, IDs, tag and photos folder with yours. Then follow [First backup with Docker](docker-first-backup.md#prepare-persistent-storage) from the config file onwards, running each `docker compose` command over SSH in `/volume1/docker/kei`. If Docker reports a permission error, put `sudo` in front of the command.
+Replace the time zone, IDs, tag and photos folder with yours. Then follow [First backup with Docker](docker-first-backup.md#set-up-the-folders) from the config file onwards, running each `docker compose` command over SSH in `/volume1/docker/kei`. If Docker reports a permission error, put `sudo` in front of the command.
 
-Save the password, sign in and try the small backup before you start the service. Then start it with `docker compose up -d`, or create a Container Manager project from the same folder and start it there.
+Save the password and sign in before you start the service. Then start it with `docker compose up -d`, or create a Container Manager project from the same folder and start it there.
 
 ### Synology Photos
 
