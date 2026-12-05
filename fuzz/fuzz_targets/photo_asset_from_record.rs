@@ -1,6 +1,6 @@
 #![no_main]
 
-// Drives the validated `PhotoAsset` record-pair constructor - the hot path
+// Drives the `PhotoAsset` record-pair constructor - the hot path
 // that turns two CloudKit `Record` JSON values into a typed PhotoAsset.
 // The internal extractors (decode_filename, resolve_item_type,
 // extract_versions, metadata::extract) chain through five sibling modules

@@ -23,9 +23,8 @@ use super::versions::{
 pub(in crate::download) struct DerivedPath {
     /// Absolute path the file would land at, before any dedup suffix.
     pub(in crate::download) path: PathBuf,
-    /// Basename of `path`. Sync's collision layer uses this as the input
-    /// to `add_dedup_suffix` / `insert_suffix` when colliding with an
-    /// existing different-size file.
+    /// Basename of `path`. A Live Photo's video takes its name from the
+    /// still's.
     pub(in crate::download) filename: String,
     /// CDN URL for the version. Carried so sync can build a `DownloadTask`
     /// without re-walking `asset.versions()`. Unused by import.

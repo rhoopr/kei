@@ -76,7 +76,7 @@ credentials. They are `#[ignore]` by default. See
 just test live
 ```
 
-Most changes do not need live tests. Every pull request runs the offline sync-safety suite.
+Most changes do not need live tests. Every pull request that changes more than documentation runs the offline sync-safety suite.
 
 ## Pull requests and review
 

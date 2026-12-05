@@ -1,13 +1,11 @@
 # Unsafe usage audit
 
-Audit date: 2026-11-29.
+Audit date: 2026-12-05.
 
 This file lists each `unsafe` block or expression in repo-owned production
 Rust source. Test modules, `tests/`, plain-text mentions of "unsafe", Cargo
 lint settings, and dependency lockfile entries are not counted. There are no
 `unsafe fn`, `unsafe impl`, or raw `extern` declarations in production code.
-
-The Linux sidecar receipt regression uses a one-byte shared mapping of its private fixture to exercise edits that do not advance ctime. The test keeps the file nonempty and the mapping writable until its guard unmaps it.
 
 ## Production code
 
@@ -19,12 +17,12 @@ The Linux sidecar receipt regression uses a one-byte shared mapping of its priva
 | `src/lib.rs::available_disk_space` (Unix) | `libc::statvfs(c_path.as_ptr(), &raw mut stat)` in `available_disk_space`. | Reads filesystem free-space data through a NUL-terminated path and a valid output pointer that outlives the call. | Removable with the same `fs4::available_space(path).ok()` rewrite as `src/lib.rs::available_disk_space` (Unix). |
 | `src/lib.rs::available_disk_space` (Windows) | `GetDiskFreeSpaceExW(...)` in `available_disk_space`. | Reads filesystem free-space data through a NUL-terminated UTF-16 path and a valid output pointer. The API permits null pointers for the unused totals. | Removable with the same `fs4::available_space(path).ok()` rewrite. |
 | `src/lib.rs::main_inner` | `std::env::remove_var("ICLOUD_PASSWORD")` in `main_inner`. | Scrubs the password environment variable before the Tokio runtime creates worker threads. This is the narrow window where process environment mutation is safe under Rust's current rules. | Hard to remove while preserving the scrub. Safe `std` has no thread-safe process-env mutation API. Options are to stop scrubbing, move all work into a child process launched with a cleaned environment, or keep a tiny documented unsafe wrapper at startup. |
-| `src/download/file/platform.rs::renameat2_blocking` | `libc::syscall(SYS_renameat2, ...)` with `RENAME_NOREPLACE` or `RENAME_EXCHANGE`. | Promotes a verified `.part` file without overwrite, or atomically exchanges it with an explicitly authorized truncated file or a preservation-backed owned primary slot. The paths are owned `CString`s and no Rust references are retained by the kernel. | No safe `std` equivalent for either Linux rename mode. A direct `rustix` fs dependency can replace this with `renameat_with` and matching flags. Do not rewrite either path as an existence check followed by `rename`; that would reintroduce a race. |
-| `src/download/file/platform.rs::renamex_blocking` (macOS) | `libc::renamex_np(..., flags)` with `RENAME_EXCL` or `RENAME_SWAP`. | Promotes a verified `.part` file without overwrite (`EEXIST` when the destination exists, so the identical-bytes check still decides), or atomically exchanges it with the exact file approved by truncated-repair planning or the preservation-backed layout owner. Both paths are owned `CString`s and remain valid for the call, and callers pass one documented flag. | No safe `std` equivalent for either mode. A direct safe wrapper could move the FFI out of kei. Do not rewrite no-overwrite publication as an existence check followed by `rename`, or the exchange as a sequence of ordinary renames; the first reintroduces a race and the second adds a crash window. |
-| `src/fs_util.rs::move_file_no_replace_blocking` (Windows) | Windows `MoveFileExW(..., MOVEFILE_WRITE_THROUGH)` in `move_file_no_replace_blocking`. | Promotes media staging files and private migration-backup directories without replacement or cross-volume copy fallback. The lossless UTF-16 paths are absolute, NUL-terminated and live for the call, with extended drive or UNC namespaces for ordinary paths. | Not cleanly removable with `std` while preserving native write-through behavior. This is the Windows publication contract, not a claim of POSIX directory-fsync equivalence or physical power-loss survival. |
+| `src/download/file/platform.rs::renameat2_blocking` | `libc::syscall(SYS_renameat2, ...)` with `RENAME_NOREPLACE` or `RENAME_EXCHANGE`. | Promotes a verified `.part` file without overwrite, or atomically exchanges it with a saved copy that still matches its recorded fingerprint, for a new iCloud version or a metadata write. The paths are owned `CString`s and no Rust references are retained by the kernel. | No safe `std` equivalent for either Linux rename mode. A direct `rustix` fs dependency can replace this with `renameat_with` and matching flags. Do not rewrite either path as an existence check followed by `rename`; that would reintroduce a race. |
+| `src/download/file/platform.rs::renamex_blocking` (macOS) | `libc::renamex_np(..., flags)` with `RENAME_EXCL` or `RENAME_SWAP`. | Promotes a verified `.part` file without overwrite (`EEXIST` when the destination exists, so the identical-bytes check still decides), or atomically exchanges it with a saved copy that still matches its recorded fingerprint, for a new iCloud version or a metadata write. Both paths are owned `CString`s and remain valid for the call, and callers pass one documented flag. | No safe `std` equivalent for either mode. A direct safe wrapper could move the FFI out of kei. Do not rewrite no-overwrite publication as an existence check followed by `rename`, or the exchange as a sequence of ordinary renames; the first reintroduces a race and the second adds a crash window. |
+| `src/fs_util.rs::move_file_no_replace_blocking` (Windows) | Windows `MoveFileExW(..., MOVEFILE_WRITE_THROUGH)` in `move_file_no_replace_blocking`. | Promotes media staging files, and restores a replacement's backup, without replacement or cross-volume copy fallback. The lossless UTF-16 paths are absolute, NUL-terminated and live for the call, with extended drive or UNC namespaces for ordinary paths. | Not cleanly removable with `std` while preserving native write-through behavior. This is the Windows publication contract, not a claim of POSIX directory-fsync equivalence or physical power-loss survival. |
 | `src/fs_util.rs::macos_filesystem_type` (macOS) | `std::mem::zeroed::<libc::statfs>()` in `macos_filesystem_type`. | Creates an output buffer for `statfs`. The struct holds integers and fixed-size `c_char` arrays, for which all zeros is valid, and the following call overwrites it on success. | No safe `std` equivalent for the filesystem type name. A direct `rustix` fs dependency could replace both calls with `rustix::fs::statfs`, which returns the struct safely; `nix::sys::statfs` is another option. Dropping it would only drop the startup warning for a data directory on a network filesystem. |
 | `src/fs_util.rs::macos_filesystem_type` (macOS) | `libc::statfs(c_path.as_ptr(), &raw mut stat)` in `macos_filesystem_type`. | Reads the mount's `f_fstypename` through a NUL-terminated path and a valid output pointer that outlives the call. The name is read only up to its first NUL and never past the array. | Removable with the same `rustix::fs::statfs` rewrite. |
-| `src/download/file/platform.rs::replace_file_with_backup_blocking` (Windows) | Windows `ReplaceFileW(..., REPLACEFILE_WRITE_THROUGH)` in `replace_file_with_backup_blocking`. | Atomically replaces an explicitly authorized truncated file and moves its old bytes to a distinct backup path for post-exchange verification or restoration. Every lossless UTF-16 path is absolute, NUL-terminated and valid for the call, with extended drive or UNC namespaces for ordinary paths. | No safe `std` equivalent provides atomic replacement with a backup. A safe Windows wrapper could move the FFI out of kei, but ordinary remove and rename calls would weaken crash and race safety. |
+| `src/download/file/platform.rs::replace_file_with_backup_blocking` (Windows) | Windows `ReplaceFileW(..., REPLACEFILE_WRITE_THROUGH)` in `replace_file_with_backup_blocking`. | Atomically replaces a saved copy that still matches its recorded fingerprint and moves its old bytes to a distinct backup path for post-exchange verification or restoration. Every lossless UTF-16 path is absolute, NUL-terminated and valid for the call, with extended drive or UNC namespaces for ordinary paths. | No safe `std` equivalent provides atomic replacement with a backup. A safe Windows wrapper could move the FFI out of kei, but ordinary remove and rename calls would weaken crash and race safety. |
 | `src/download/metadata.rs::exif_datetime_to_iso` | `String::as_bytes_mut()` in `exif_datetime_to_iso`. | Mutates three delimiter bytes in an owned `String`. The length and delimiter checks prove the byte positions exist, and the replacement bytes are ASCII, so UTF-8 stays valid. | Removable. Build a `Vec<u8>` from `s.as_bytes()`, mutate the vector with safe indexing after the same length checks, and convert with `String::from_utf8`. A formatting-based rewrite would also work. |
 
 ## Reconciliation leaf checks
@@ -49,9 +47,8 @@ The Linux sidecar receipt regression uses a one-byte shared mapping of its priva
   without following it, so a swapped parent or a leaf link is never followed.
 - `src/fs_util.rs::windows_file_information` and Windows attribute probes use
   live handles and correctly sized output storage. Initialization is assumed
-  only after the syscall succeeds. The same initialized structure supplies
-  the link count used to reject shared file objects during legacy preservation;
-  stable `std` does not expose that Windows handle field.
+  only after the syscall succeeds. kei reads only the file attributes from
+  that structure.
 - `std` has no equivalent descriptor-relative traversal/publication API.
   Replacing these calls with ordinary path operations would restore the race.
 
@@ -63,7 +60,7 @@ The easiest local removals are:
    both Unix expressions and the Windows FFI call.
 2. Rewrite `exif_datetime_to_iso` without `String::as_bytes_mut`, removing
    its local `unsafe` block.
-3. Add a direct `rustix` dependency for process, fs, and termios wrappers. That
+3. Add a direct `rustix` dependency for process and fs wrappers. That
    would remove most Unix syscall wrappers while preserving their semantics.
 
 ## Rename-flag fallback test

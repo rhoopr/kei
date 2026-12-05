@@ -17,8 +17,8 @@ schedule, or automatic retry after a stale result is discarded.
 Two independent reviews inspect the same pinned current-main SHA and issue
 content snapshot:
 
-- **Product Review** reads the complete docs/product-charter.md and
-  docs/architecture.md. It recommends address, defer, out_of_scope, or
+- **Product Review** reads the complete docs/dev/product-charter.md and
+  docs/dev/architecture.md. It recommends address, defer, out_of_scope, or
   needs_information, with direction, scope, invariant, and risk reasoning.
   This recommendation does not validate the issue's technical claims.
 - **Code Validation** inspects selected main source and tests. It distinguishes

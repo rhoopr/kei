@@ -347,8 +347,8 @@ KEI_FULL_TEST_CROSS_ZONE_ALBUM="album-name" just full-test
 ```
 
 The phase syncs that album with `libraries = ["all"]` using the release
-binary. It then checks the fresh state DB for downloaded album rows where
-`assets.library <> 'PrimarySync'`. Set
+binary. It then checks the fresh `*.sync.db` for saved, wanted copies in that
+album whose `files.zone <> 'PrimarySync'`. Set
 `KEI_FULL_TEST_CROSS_ZONE_MIN_FILES` if the fixture should prove more than one
 non-primary asset.
 

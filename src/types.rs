@@ -305,8 +305,8 @@ mod tests {
     }
 }
 
-/// Placement of selected adjusted renditions. Primary mode opts into
-/// preservation-backed management of kei-owned current paths.
+/// Naming of selected edited versions. `Primary` gives the edit the plain
+/// file name and the original an `_original` suffix.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditedNaming {

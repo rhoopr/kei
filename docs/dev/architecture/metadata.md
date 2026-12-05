@@ -68,33 +68,24 @@ the source, mark the copy locally modified, and leave any ambiguously displaced
 entry at its reported sibling path. The
 replacement file retains the source permissions and mtime.
 
-On Linux, filesystems that reject `RENAME_EXCHANGE` use a journaled fallback.
-An exclusively created, owner-only sibling directory holds a version-1 JSON
-manifest with lossless filename bytes and both SHA-256 fingerprints. Its name
-is `.kei-replace-` plus the SHA-256 hash of the destination filename. The
-prepared file is hard-linked into that directory and synced before the
-original is displaced. Installation and restoration use hard links that refuse
-an existing destination. The final path can be absent between displacement and
-installation. Directory syncs precede the durable commit marker. Normal
-completion removes only byte-verified recovery entries.
+On Linux, filesystems that reject `RENAME_EXCHANGE`, such as NFS, use a
+move-aside fallback (`src/download/file/move_aside.rs`). The original is
+renamed to `.kei-moved-aside-` plus the SHA-256 hash of the destination
+filename, beside the destination, and checked against its approved
+fingerprint. The prepared file is then published without replacing anything,
+and only after that is the moved-aside original removed. The final path is
+empty between the move and publication.
 
-Before comparing a copy's bytes, the download step and the metadata pass
-recover the journal for that path, and the sidecar writer recovers the sidecar's.
-Directory reads require `/proc/self/fd`. Journal links are rejected. Previews
-do not recover journals. Recovery restores
-uncommitted originals or completes cleanup of committed replacements. Unknown
-versions, malformed manifests, changed bytes, and conflicting destinations
-retain the journal and fail the operation. Journal file locks prevent local
-writers from recovering an active transaction. Terminal cleanup holds the lock
-through manifest unlink, then closes all manifest handles before directory
-removal. Only `ENOTEMPTY` from removal of a reverified empty, manifest-less
-journal is deferred with a warning; publication still verifies the target and
-removes only its matching prepared inode and bytes. Unknown entries, changed
-bytes or namespaces, other removal errors, and directory fsync failures remain
-errors. Empty journal recovery applies the same bounded cleanup. Historical
-prepared files are not swept by this path. NFS mounts with `nolock` do not
-provide cross-host locking; do not run kei on the same destination from
-multiple NFS clients. See [storage support](../../storage.md). Recovery does not mark a copy saved by itself.
+Before comparing a copy's bytes, the download step, the metadata pass and the
+upgrade's carry-over settle that path, and the sidecar writer settles the
+sidecar's. Settling puts the moved-aside file back when nothing is at the
+destination. Otherwise it removes the file only while it holds the bytes the
+copy's row recorded, or is the very file now at the destination. Anything
+else is kept and logged, and no writer replaces the destination while it is
+there (`refuse_if_blocked`). A `.kei-replace-` folder left by an earlier kei
+is warned about and never removed. Previews do not settle. See
+[storage support](../../storage.md). Settling does not mark a copy saved by
+itself.
 
 ## Movie preparation
 

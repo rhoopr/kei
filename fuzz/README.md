@@ -55,16 +55,16 @@ run. Both directories are gitignored.
 
 | Name | What it fuzzes | Source |
 |------|----------------|--------|
-| `cloudkit_json` | every CloudKit response type (`ZoneListResponse`, `QueryResponse`, `Record`, `ChangesDatabaseResponse`, etc.) via `serde_json::from_slice` | `src/icloud/photos/cloudkit.rs` |
+| `cloudkit_json` | every CloudKit response type (`ZoneListResponse`, `QueryResponse`, `Record`, `ChangesZoneResponse`, `ChangesZoneResult`, `ZoneId`) via `serde_json::from_slice` | `src/icloud/photos/cloudkit.rs` |
 | `enc_decoders` | `decode_string`, `decode_keywords`, `decode_location`, `decode_location_with_fallback` - both the JSON-shape path and the bplist-via-base64 path | `src/icloud/photos/enc.rs` |
-| `paths_sanitization` | `clean_filename`, `sanitize_path_component`, `expand_album_token`, `add_dedup_suffix`, `strip_python_wrapper`, `remove_unicode_chars` | `src/download/paths.rs` |
+| `paths_sanitization` | `clean_filename`, `sanitize_path_component`, `strip_python_wrapper`, `remove_unicode_chars`, and `{album}` expansion through `expand_named_token` (input split on the first NUL into template and album) | `src/download/paths.rs` |
 | `heif_atoms` | The production HEIF layout reader (`FileLayout`: control boxes, primary XMP and Exif items, native capture time), fixed-buffer TIFF GPS parsing, and HEIF content detection over attacker-controlled bytes | `src/download/heif/stream.rs`, `src/download/metadata/source_gps.rs` |
 | `heif_rewrite` | Byte-preserving HEIF XMP insertion and replacement, including non-XMP item payload and opaque `meta` sub-box validation | `src/download/heif.rs` |
 | `xmp_packet` | `XmpMeta::from_str` directly - drives Adobe's vendored XMP Toolkit (C++ via FFI) on arbitrary UTF-8. cargo-fuzz only instruments Rust code, so libfuzzer is blind to coverage inside the C++ and this target is effectively dumb-fuzzed (ASan still catches memory bugs). A starter seed lives at `fuzz/seeds/xmp_packet/minimal.xmp`. | `xmp_toolkit` crate |
 | `heif_xmp_probe` | the `probe_exif_heif` XMP path: read the primary XMP packet through `FileLayout`, then parse it through xmp_toolkit | `src/download/heif/stream.rs` + `xmp_toolkit` |
-| `toml_config` | `TomlConfig` deserializer + custom field deserializers (`folder_structure`, `RecentLimit`) + `deny_unknown_fields` boundary checks | `src/config.rs` |
-| `auth_responses` | `SrpInitResponse`, `AccountLoginResponse`, `TwoFactorChallenge` (with custom deserializer for `fsa_challenge` + `service_errors`) | `src/auth/responses.rs` |
-| `photo_asset_from_record` | Validated `PhotoAsset` record-pair construction: checks required identity and capture-date fields, then drives `decode_filename`, `resolve_item_type`, `extract_versions`, and `metadata::extract`. Splits input on the first NUL into two CloudKit `Record` JSON values | `src/icloud/photos/asset.rs` |
+| `toml_config` | `TomlConfig` deserializer + the custom date deserializers for `[filters].skip_created_before` and `skip_created_after` + `deny_unknown_fields` boundary checks | `src/config/input.rs` |
+| `auth_responses` | `SrpInitResponse`, `AccountLoginResponse` (with its `service_errors` array), `TwoFactorChallenge` (with its optional `fsa_challenge` value) | `src/auth/responses.rs` |
+| `photo_asset_from_record` | `PhotoAsset` record-pair construction: drives `decode_filename`, `resolve_item_type`, `extract_versions_with`, and `metadata::extract`. Splits input on the first NUL into two CloudKit `Record` JSON values | `src/icloud/photos/asset.rs` |
 | `state_enums_from_str` | inherent `from_str` parser on `AssetVersionSize` - inputs come from a sqlite state DB on disk that could be replayed, hand-edited, or corrupted | `src/types.rs` |
 
 ## Findings

@@ -20,4 +20,4 @@ kei is a solo-maintained project. I'll acknowledge reports within a few days and
 
 ## Automated scanning
 
-CI runs `cargo audit` on every pull request to catch known vulnerabilities in dependencies.
+CI runs `cargo deny check` on every push to `main`, every night and before each release. It checks dependencies against the RustSec advisory database and the license, ban and source policy in `deny.toml`. Pull requests do not run it.
