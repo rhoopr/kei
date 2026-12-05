@@ -110,4 +110,4 @@ Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal
 - `kei status` no longer starts with a `Service:` line. Ask the supervisor (`systemctl --user status kei`, `launchctl print`, Task Scheduler, `docker compose ps`) whether kei is running.
 - Setup no longer suggests `kei install` or asks for a PID file. It points to [Background sync](background-sync.md) when you choose watch mode.
 
-See [the sync core](sync-core.md) for the full design and [Backup maintenance](backup-maintenance.md) for checking and repairing a backup.
+See [the sync core](dev/sync-core.md) for the full design and [Backup maintenance](backup-maintenance.md) for checking and repairing a backup.

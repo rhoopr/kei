@@ -862,8 +862,8 @@ fn state_transition_policy_links_resolve() {
 #[test]
 fn safety_contract_checker_rejects_missing_links() {
     let temp = tempfile::tempdir().expect("contract checker fixture");
-    for directory in ["scripts", "docs", "src", "tests"] {
-        std::fs::create_dir(temp.path().join(directory)).unwrap();
+    for directory in ["scripts", "docs/dev", "src", "tests"] {
+        std::fs::create_dir_all(temp.path().join(directory)).unwrap();
     }
     let checker = temp.path().join("scripts/check-contracts");
     std::fs::copy(repo_path("scripts/check-contracts"), &checker).unwrap();
@@ -871,7 +871,7 @@ fn safety_contract_checker_rejects_missing_links() {
     let owner = "// CONTRACT: FILE_PUBLISH_NO_OVERWRITE\n";
     let test = "fn contract_file_publish_no_overwrite() {}\n";
     let run = |catalog: &str, owner: &str, test: &str| {
-        std::fs::write(temp.path().join("docs/architecture.md"), catalog).unwrap();
+        std::fs::write(temp.path().join("docs/dev/architecture.md"), catalog).unwrap();
         std::fs::write(temp.path().join("src/lib.rs"), owner).unwrap();
         std::fs::write(temp.path().join("tests/contract.rs"), test).unwrap();
         Command::new("python3").arg(&checker).output().unwrap()
@@ -3921,26 +3921,28 @@ fn docker_visible_commands() -> Vec<String> {
     commands
 }
 
-/// docs/sync-core.md "Budget" caps the sync core, tests included, at a line
+/// docs/dev/sync-core.md "Budget" caps the sync core, tests included, at a line
 /// count. Every `.rs` file git tracks under `src/sync_core/` counts, as
 /// `wc -l` counts lines. Raising the budget means editing that section, with the reasons.
 #[test]
 fn sync_core_stays_within_its_line_budget() {
-    let doc = repo_file("docs/sync-core.md");
+    let doc = repo_file("docs/dev/sync-core.md");
     let section = doc
         .split_once("\n## Budget\n")
         .map(|(_, rest)| rest.split_once("\n## ").map_or(rest, |(budget, _)| budget))
-        .unwrap_or_else(|| panic!("docs/sync-core.md has no Budget section"));
+        .unwrap_or_else(|| panic!("docs/dev/sync-core.md has no Budget section"));
     assert!(
         section.contains("every `.rs` file under `src/sync_core/`"),
-        "docs/sync-core.md Budget no longer names the files it counts:\n{section}"
+        "docs/dev/sync-core.md Budget no longer names the files it counts:\n{section}"
     );
     let budget: usize = section
         .split_once("stays under ")
         .and_then(|(_, rest)| rest.split_once(" lines"))
         .map(|(number, _)| number.replace(',', ""))
         .and_then(|number| number.parse().ok())
-        .unwrap_or_else(|| panic!("docs/sync-core.md Budget states no line budget:\n{section}"));
+        .unwrap_or_else(|| {
+            panic!("docs/dev/sync-core.md Budget states no line budget:\n{section}")
+        });
 
     // Only tracked files count, so an untracked local file cannot fail it.
     let output = std::process::Command::new("git")
@@ -3969,7 +3971,7 @@ fn sync_core_stays_within_its_line_budget() {
         .sum();
     assert!(
         lines < budget,
-        "src/sync_core/ has {lines} lines, over the {budget}-line budget in docs/sync-core.md \
+        "src/sync_core/ has {lines} lines, over the {budget}-line budget in docs/dev/sync-core.md \
          (Budget). Shrink the change, or raise the budget there and say which decision needs \
          the lines."
     );

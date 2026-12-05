@@ -2,7 +2,7 @@
 //!
 //! A zone's position advances with the records it covers and never waits for
 //! downloads. Owed copies are rows in `files` that later cycles retry. See
-//! `docs/sync-core.md`.
+//! `docs/dev/sync-core.md`.
 
 pub(crate) mod access;
 pub(crate) mod drain;

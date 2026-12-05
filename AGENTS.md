@@ -4,7 +4,7 @@ kei syncs iCloud Photos media and metadata to local storage.
 
 ## Protect the photo library
 
-- For changes to sync, state, or file writes, use the [owner map](docs/architecture.md#owners) and [safety contracts](docs/architecture.md#safety-contract-catalog).
+- For changes to sync, state, or file writes, use the [owner map](docs/dev/architecture.md#owners) and [safety contracts](docs/dev/architecture.md#safety-contract-catalog).
 - Verify media before publication, preserve existing files, and sync the parent directory before finalizing durable state. Replacing media or metadata requires authorization under the applicable contract.
 - Unknown provider identity keeps work pending, and absence from a scan is not deletion. Advance a provider checkpoint only after the observations it covers are durably recorded and any unfinished work can be retried after restart.
 - Keep credentials, Apple IDs, and unredacted provider identifiers out of logs and reports.

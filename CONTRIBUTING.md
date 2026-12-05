@@ -12,12 +12,12 @@ For a nontrivial change, agree on the intended behavior and how to test it in th
 
 ### Work in the owning layer
 
-The [architecture guide](docs/architecture.md) maps decisions to their owners. Update it when ownership, a documented flow, or an invariant changes. For public interfaces or persisted formats, trace their consumers; for format changes, verify migration from the old representation and round trips of the new one.
+The [architecture guide](docs/dev/architecture.md) maps decisions to their owners. Update it when ownership, a documented flow, or an invariant changes. For public interfaces or persisted formats, trace their consumers; for format changes, verify migration from the old representation and round trips of the new one.
 
 ### Protect user data
 
 Follow the architecture guide's
-[data-safety invariants](docs/architecture.md#data-safety-invariants). Media and
+[data-safety invariants](docs/dev/architecture.md#data-safety-invariants). Media and
 metadata must never be lost, corrupted, truncated, overwritten, or silently
 discarded. Local rewrites stay opt-in, provider behavior stays in its adapter,
 and trust-boundary validation and data-loss guards stay intact.
@@ -47,7 +47,7 @@ must cover interruption, retry, partial completion, and stale configuration.
    [test entry points](tests/README.md#running) for focused checks.
    Live-provider and real host-service tests belong on an explicitly approved,
    isolated local fixture when the change needs them, not on every PR.
-   Read [CI qualification](docs/ci.md) for the PR baseline and release prerequisites.
+   Read [CI qualification](docs/dev/ci.md) for the PR baseline and release prerequisites.
    Tool versions are pinned in [.github/workflows/checks.yml](.github/workflows/checks.yml).
 
 4. Open a pull request against `main`.

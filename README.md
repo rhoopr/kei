@@ -171,7 +171,7 @@ Kei automatically saves photo information in its own database. `[metadata].embed
 - [Status](https://github.com/rhoopr/kei/wiki/Status)
 - [Doctor](https://github.com/rhoopr/kei/wiki/Doctor)
 - [Manifest export](https://github.com/rhoopr/kei/wiki/Manifest)
-- [Product charter](docs/product-charter.md)
+- [Product charter](docs/dev/product-charter.md)
 - [Planned work](https://github.com/rhoopr/kei/milestones)
 
 Report bugs or confusing behavior in [Issues](https://github.com/rhoopr/kei/issues).

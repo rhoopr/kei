@@ -124,7 +124,7 @@ that raw extensions always mean sidecar only, even though those files are TIFF
 inside. PNG and movie rewrites are compared with the original before
 publication; anything outside the changes listed above refuses the write and
 keeps the original (see [metadata write
-boundaries](architecture/metadata.md#movie-preparation)).
+boundaries](dev/architecture/metadata.md#movie-preparation)).
 QuickTime text items such as `©nam` and Apple's `mdta` metadata are left as they
 are.
 
