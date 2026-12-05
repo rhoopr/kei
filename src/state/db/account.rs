@@ -130,18 +130,53 @@ pub(crate) fn open_verified_read_only(
 }
 
 pub(super) fn open_read_only(path: &Path) -> Result<Connection, StateError> {
-    let conn =
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|source| {
-            StateError::Open {
-                path: path.to_path_buf(),
-                source,
-            }
-        })?;
+    let conn = match immutable_uri(path) {
+        Some(uri) => Connection::open_with_flags(
+            uri.as_str(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        ),
+        None => Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY),
+    }
+    .map_err(|source| StateError::Open {
+        path: path.to_path_buf(),
+        source,
+    })?;
     conn.set_db_config(
         rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
         true,
     )?;
     Ok(conn)
+}
+
+/// The URI that opens `path` immutable, when that reads all of it.
+///
+/// A read-only connection to a WAL database creates `-wal` and `-shm` beside
+/// it and cannot remove them when it closes, so even a dry run would leave
+/// files in the data folder. With neither a `-wal` nor a `-journal`, no
+/// connection has the file open in WAL mode and no rollback is pending, so
+/// the file itself holds every committed page: an immutable read sees all of
+/// it and creates nothing. A release before v0.30 writes this file only under
+/// the account lock, which a sync, a dry run and `import-existing` hold while
+/// they read copies. Otherwise `None`: read through the WAL, which may hold
+/// committed changes.
+fn immutable_uri(path: &Path) -> Option<url::Url> {
+    if has_companion(path, "-wal") || has_companion(path, "-journal") {
+        return None;
+    }
+    let mut uri = url::Url::from_file_path(std::path::absolute(path).ok()?).ok()?;
+    uri.set_query(Some("mode=ro&immutable=1"));
+    Some(uri)
+}
+
+/// Whether SQLite's `suffix` companion of `path` exists. An entry that
+/// cannot be checked counts as present, so the caller reads through it.
+fn has_companion(path: &Path, suffix: &str) -> bool {
+    let mut companion = path.as_os_str().to_owned();
+    companion.push(suffix);
+    !matches!(
+        std::fs::symlink_metadata(&companion),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 async fn entry_exists(path: &Path) -> Result<bool, StateError> {
