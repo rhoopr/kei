@@ -713,8 +713,8 @@ async fn recover_expired_cycle(
 #[cfg(test)]
 mod tests {
     use crate::auth;
-    use crate::sync_loop::session::should_wait_for_2fa;
-    use crate::sync_loop::session::{
+    use crate::startup::session::should_wait_for_2fa;
+    use crate::startup::session::{
         AuthErrorClass, classify_auth_error, clear_validation_cache_for_reauth,
         reacquire_session_lock_after_idle, should_retry_session_init, take_pending_auth,
     };

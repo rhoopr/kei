@@ -669,7 +669,7 @@ mod tests {
 
         assert!(
             matches!(err, ICloudError::SessionExpired { status: 401 }),
-            "expected SessionExpired {{ 401 }} so sync_loop can invalidate cache and \
+            "expected SessionExpired {{ 401 }} so kei can invalidate cache and \
              re-authenticate, got: {err:?}"
         );
     }
@@ -818,7 +818,7 @@ mod tests {
 
         assert!(
             matches!(err, ICloudError::MisdirectedRequest),
-            "expected MisdirectedRequest so sync_loop can invalidate cache and \
+            "expected MisdirectedRequest so kei can invalidate cache and \
              force SRP re-auth, got: {err:?}"
         );
     }

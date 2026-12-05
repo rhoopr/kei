@@ -352,7 +352,7 @@ mod tests {
             &json!({
                 "remappedRef": {"value": {"recordName": "R1"}},
                 "burstFlags": {"value": 3},
-                "assetSubtype": {"value": 4},
+                "assetVersion": {"value": 4},
                 "adjustmentSimpleDataEnc": {"value": "ZGF0YQ==", "type": "ENCRYPTED_BYTES"},
                 "containerId": {"value": "c1"},
             }),

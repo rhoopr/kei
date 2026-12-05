@@ -93,7 +93,7 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             }
             // Everything observed so far is recorded; sign in again and
             // repeat the cycle from the saved positions.
-            if !crate::sync_loop::session::recover_cycle_unless_stopped(&run, &mut reauth_attempts)
+            if !crate::startup::session::recover_cycle_unless_stopped(&run, &mut reauth_attempts)
                 .await?
             {
                 return crate::shutdown::stop_result(
@@ -144,7 +144,7 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             () = run.shutdown.cancelled() => return Ok(()),
             () = tokio::time::sleep(Duration::from_secs(interval)) => {}
         }
-        if !crate::sync_loop::session::reacquire_session_unless_stopped(&run).await? {
+        if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
             return Ok(());
         }
     }

@@ -1,7 +1,5 @@
-use crate::sync_loop::watch::{
-    refresh_metadata_forces_one_shot, validate_capture_timestamp_repair,
-};
-use crate::sync_loop::{SERVICE_MODE_DEFAULT_WATCH_INTERVAL, service_mode_default_interval};
+use crate::startup::watch::{refresh_metadata_forces_one_shot, validate_capture_timestamp_repair};
+use crate::startup::{SERVICE_MODE_DEFAULT_WATCH_INTERVAL, service_mode_default_interval};
 use crate::{config, download};
 
 #[test]

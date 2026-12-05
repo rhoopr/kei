@@ -1,4 +1,7 @@
-//! Sync command facade. Keeps command-facing paths stable.
+//! Sync startup: signs in, sets up the Photos service and picks libraries,
+//! then hands off to [`crate::sync_core::runner`], which owns the cycle loop.
+//! The runner calls back into `session` to sign in again when iCloud refuses
+//! the session mid-cycle or after a watch-mode wait.
 //!
 //! Ownership: session authentication and recovery (`session`), Photos service
 //! setup and library selection (`photos`), 2FA waits (`two_factor`), and watch

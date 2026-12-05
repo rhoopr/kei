@@ -50,8 +50,6 @@ pub(crate) const DESIRED_KEYS: &[&str] = &[
     "isHidden",
     "importedByDisplayNameEnc",
     "importedByBundleIdentifierEnc",
-    "assetSubtype",
-    "assetSubtypeV2",
     "burstFlags",
     "burstId",
     "captionEnc",
@@ -446,6 +444,8 @@ mod tests {
             "duration",
             "isExpunged",
             "orientation",
+            "assetSubtype",
+            "assetSubtypeV2",
         ] {
             assert!(!DESIRED_KEYS.contains(&field), "{field}");
         }

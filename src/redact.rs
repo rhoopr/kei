@@ -111,6 +111,201 @@ fn apple_error_codes(json: &serde_json::Value) -> Vec<String> {
     codes
 }
 
+/// Shown in place of a value [`Scrubber`] removes.
+const REDACTED: &str = "<redacted>";
+
+/// Line keys whose whole value [`Scrubber`] removes.
+const SENSITIVE_LINE_KEYS: [&str; 12] = [
+    "apple_id", "bearer", "cookie", "password", "private", "record", "session", "token", "trust",
+    "url", "username", "webhook",
+];
+
+/// Inline `key=value` and `key:value` markers whose value [`Scrubber`]
+/// removes. Each also matches longer keys that end in it, such as
+/// `session_token=`.
+const SENSITIVE_MARKERS: [&str; 5] = ["password", "session", "cookie", "bearer", "token"];
+
+/// Removes secrets from text kei did not build itself, such as a config
+/// parse error that quotes the user's config file. Text kei builds should
+/// use the forms above instead, which never carry the secret in the first
+/// place.
+///
+/// [`Scrubber::scrub`] removes the known values given to [`Scrubber::add`]
+/// (the Apple ID, password and the like), the value after an inline
+/// `password=` or `token:` style marker, the word after `Bearer`, and
+/// anything that looks like an email address. [`Scrubber::scrub_config`]
+/// also removes everything after the first `=` or `:` of a line that
+/// mentions a sensitive key, for text quoting a config file.
+#[derive(Debug, Default)]
+pub(crate) struct Scrubber {
+    known: Vec<String>,
+}
+
+impl Scrubber {
+    /// Remove `value` wherever it appears. Values shorter than 3 bytes are
+    /// ignored: removing them would mangle ordinary words.
+    pub(crate) fn add(&mut self, value: &str) {
+        if value.len() >= 3 && !self.known.iter().any(|known| known == value) {
+            self.known.push(value.to_owned());
+        }
+    }
+
+    pub(crate) fn scrub(&self, input: &str) -> String {
+        scrub_words(&scrub_after_markers(&self.scrub_known(input)))
+    }
+
+    /// [`Scrubber::scrub`] for text that may quote the config file, such as
+    /// a parse error. Not for other messages: a line like `session check
+    /// failed: HTTP 503` would lose its status.
+    pub(crate) fn scrub_config(&self, input: &str) -> String {
+        scrub_words(&scrub_after_markers(&scrub_sensitive_lines(
+            &self.scrub_known(input),
+        )))
+    }
+
+    /// Every match is found in `input` itself, so a value that overlaps
+    /// another, or that also appears in `<redacted>`, is still removed whole.
+    fn scrub_known(&self, input: &str) -> String {
+        let mut hidden = vec![false; input.len()];
+        for known in &self.known {
+            for (at, _) in input.match_indices(known.as_str()) {
+                hidden
+                    .iter_mut()
+                    .skip(at)
+                    .take(known.len())
+                    .for_each(|byte| *byte = true);
+            }
+        }
+        let mut out = String::with_capacity(input.len());
+        let mut in_run = false;
+        for (at, c) in input.char_indices() {
+            if hidden.get(at).copied().unwrap_or_default() {
+                if !in_run {
+                    out.push_str(REDACTED);
+                }
+                in_run = true;
+            } else {
+                out.push(c);
+                in_run = false;
+            }
+        }
+        out
+    }
+}
+
+/// Keep only the key of a line whose key looks sensitive:
+/// `password = "x"` becomes `password = <redacted>`.
+fn scrub_sensitive_lines(input: &str) -> String {
+    input
+        .lines()
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            if !SENSITIVE_LINE_KEYS.iter().any(|key| lower.contains(key)) {
+                return line.to_owned();
+            }
+            match line
+                .find('=')
+                .or_else(|| line.find(':'))
+                .and_then(|separator| line.get(..=separator))
+            {
+                Some(key) => format!("{key} {REDACTED}"),
+                None => line.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Remove the value after every sensitive inline marker, up to whitespace,
+/// a comma, a closing brace or a quote.
+fn scrub_after_markers(input: &str) -> String {
+    // ASCII lower-casing keeps every byte offset, so offsets found in
+    // `lower` slice `input` on the same character boundaries.
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut copied = 0;
+    let mut search = 0;
+    while let Some((key_start, key_len)) = SENSITIVE_MARKERS
+        .iter()
+        .filter_map(|key| {
+            let offset = lower.get(search..)?.find(key)?;
+            Some((search + offset, key.len()))
+        })
+        .min()
+    {
+        search = key_start + key_len;
+        let Some(value_start) = value_after_marker(lower.as_bytes(), key_start, key_len) else {
+            continue;
+        };
+        let value_end = input
+            .get(value_start..)
+            .and_then(|rest| rest.find(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | '"')))
+            .map_or(input.len(), |offset| value_start + offset);
+        if value_end > value_start {
+            out.push_str(input.get(copied..value_start).unwrap_or_default());
+            out.push_str(REDACTED);
+            copied = value_end;
+            search = value_end;
+        }
+    }
+    out.push_str(input.get(copied..).unwrap_or_default());
+    out
+}
+
+/// Where the value after a marker key starts, or `None` when the key is not
+/// followed by `=` or `:`. A closing quote may sit before the separator and
+/// an opening quote after it, as in JSON. Spaces after the separator are
+/// skipped only when the key is part of a longer name or starts a line, as
+/// in `X-Apple-Session-Token: abc`. After a key in a sentence, such as
+/// `the saved session: expired`, they end the value, so the reason stays.
+fn value_after_marker(lower: &[u8], key_start: usize, key_len: usize) -> Option<usize> {
+    let mut at = key_start + key_len;
+    if lower.get(at) == Some(&b'"') {
+        at += 1;
+    }
+    if !matches!(lower.get(at), Some(b'=' | b':')) {
+        return None;
+    }
+    at += 1;
+    let joined = key_start
+        .checked_sub(1)
+        .and_then(|before| lower.get(before))
+        .is_none_or(|&before| before == b'\n' || !before.is_ascii_whitespace());
+    if joined {
+        while lower.get(at) == Some(&b' ') {
+            at += 1;
+        }
+    }
+    if lower.get(at) == Some(&b'"') {
+        at += 1;
+    }
+    Some(at)
+}
+
+/// Remove the word after `Bearer` and any word that looks like an email
+/// address.
+fn scrub_words(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut after_bearer = false;
+    for piece in input.split_inclusive(char::is_whitespace) {
+        let word = piece.trim_end_matches(char::is_whitespace);
+        let space = piece.get(word.len()..).unwrap_or_default();
+        if !word.is_empty() {
+            let trimmed =
+                word.trim_matches(|c: char| c.is_ascii_punctuation() && c != '@' && c != '.');
+            let email = trimmed.contains('@') && trimmed.contains('.');
+            out.push_str(if after_bearer || email {
+                REDACTED
+            } else {
+                word
+            });
+            after_bearer = !after_bearer && word.eq_ignore_ascii_case("bearer");
+        }
+        out.push_str(space);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +395,111 @@ mod tests {
         assert_eq!(alias(&name).len(), 8);
         assert_ne!(alias(&name), alias("other"));
         assert!(!alias(&name).contains(CANARY));
+    }
+
+    #[test]
+    fn scrubber_removes_known_values_and_inline_tokens() {
+        let mut scrubber = Scrubber::default();
+        scrubber.add("user@example.com");
+        scrubber.add("secret-password");
+        let text = "user@example.com password=secret-password session_token=abc123 cookie:jar-value\nAuthorization: Bearer header-token";
+        let scrubbed = scrubber.scrub(text);
+
+        for secret in [
+            "user@example.com",
+            "secret-password",
+            "abc123",
+            "jar-value",
+            "header-token",
+        ] {
+            assert!(!scrubbed.contains(secret), "{secret}: {scrubbed}");
+        }
+        assert!(scrubbed.contains('\n'));
+    }
+
+    #[test]
+    fn scrubber_removes_config_snippet_values() {
+        let text = "TOML parse error\n4 | username = \"user@example.com\"\n5 | password = \"secret\"\n6 | webhook_url = \"https://hooks.example/token\"";
+        let scrubbed = Scrubber::default().scrub_config(text);
+
+        assert!(!scrubbed.contains("user@example.com"));
+        assert!(!scrubbed.contains("secret"));
+        assert!(!scrubbed.contains("hooks.example"));
+        assert_eq!(scrubbed.matches(REDACTED).count(), 3, "{scrubbed}");
+    }
+
+    /// Every marker is removed, not only the first of each kind.
+    #[test]
+    fn scrubber_removes_every_repeated_marker() {
+        let text = format!("retry token={CANARY}-1 then token={CANARY}-2, password:{CANARY}-3");
+        let scrubbed = Scrubber::default().scrub(&text);
+        assert!(!scrubbed.contains(CANARY), "{scrubbed}");
+        assert_eq!(
+            scrubbed,
+            "retry token=<redacted> then token=<redacted>, password:<redacted>"
+        );
+    }
+
+    #[test]
+    fn scrubber_keeps_ordinary_text() {
+        let text = "download folder is writable: /photos\nstate DB opened: 3 saved, 0 owed";
+        assert_eq!(Scrubber::default().scrub(text), text);
+        assert_eq!(Scrubber::default().scrub_config(text), text);
+    }
+
+    /// Only config text loses the rest of a line that names a sensitive key.
+    #[test]
+    fn scrubber_keeps_status_codes_in_messages() {
+        for text in [
+            "iCloud no longer accepts the saved session: HTTP 401",
+            "the saved session: expired",
+        ] {
+            assert_eq!(Scrubber::default().scrub(text), text);
+        }
+        let text = "live iCloud session validation failed: iCloud is busy (HTTP 503)";
+        assert_eq!(Scrubber::default().scrub(text), text);
+        assert_eq!(
+            Scrubber::default().scrub_config(text),
+            "live iCloud session validation failed: <redacted>"
+        );
+    }
+
+    /// Header and JSON forms, with a space or quotes around the separator.
+    #[test]
+    fn scrubber_removes_header_and_json_values() {
+        let text = format!(
+            "X-Apple-Session-Token: {CANARY}-1 body {{\"password\":\"{CANARY}-2\", \"trust_token\": \"{CANARY}-3\"}}\npassword: {CANARY}-4"
+        );
+        let scrubbed = Scrubber::default().scrub(&text);
+        assert!(!scrubbed.contains(CANARY), "{scrubbed}");
+        assert_eq!(
+            scrubbed,
+            "X-Apple-Session-Token: <redacted> body {\"password\":\"<redacted>\", \"trust_token\": \"<redacted>\"}\npassword: <redacted>"
+        );
+    }
+
+    /// A short known value that also appears in `<redacted>` does not break
+    /// an earlier replacement.
+    #[test]
+    fn scrubber_matches_known_values_in_the_original_text() {
+        let mut scrubber = Scrubber::default();
+        scrubber.add("someone@example.com");
+        scrubber.add("act");
+        assert_eq!(
+            scrubber.scrub("someone@example.com: exact"),
+            "<redacted>: ex<redacted>"
+        );
+        let mut scrubber = Scrubber::default();
+        scrubber.add("abcd");
+        scrubber.add("cdef");
+        assert_eq!(scrubber.scrub("xabcdefx"), "x<redacted>x");
+    }
+
+    #[test]
+    fn scrubber_removes_a_known_value_inside_another_whole() {
+        let mut scrubber = Scrubber::default();
+        scrubber.add("abc");
+        scrubber.add("xabcx");
+        assert_eq!(scrubber.scrub("see xabcx"), "see <redacted>");
     }
 }

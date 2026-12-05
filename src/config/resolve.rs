@@ -31,7 +31,7 @@ use std::path::PathBuf;
 ///
 /// Returns the parsed [`crate::selection::LibrarySelector`]; the matching
 /// against live CloudKit zones happens in
-/// `sync_loop::resolve_libraries`. Errors name `--library` when command-line
+/// `startup::resolve_libraries`. Errors name `--library` when command-line
 /// values were given and `[filters].libraries` otherwise.
 pub(crate) fn resolve_library_selector(
     cli_libraries: Vec<String>,
@@ -564,7 +564,7 @@ impl Config {
             },
             ui: UiConfig {
                 // Supplied by the caller. Config::build() (used by tests and
-                // non-sync commands) defaults to Off/None; sync_loop::run_sync
+                // non-sync commands) defaults to Off/None; startup::run_sync
                 // calls build_inner() directly with the resolved Mode from
                 // lib.rs's gate (CLI > TOML > default-on-for-TTY, then
                 // environmental hard-off check).
