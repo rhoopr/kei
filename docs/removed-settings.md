@@ -72,7 +72,7 @@ See [Monitoring](monitoring.md) for the fields kei writes now.
 
 v0.20 moved settings you keep into the config file. Command-line flags became one-run controls, and environment variables were kept for passwords, file locations and container setup.
 
-Removed flags stop with `unexpected argument` and a note to move the setting into `config.toml`. kei ignores the removed environment variables. When it stops for a missing download folder, it names the ones it found. The Docker image stops with `/config/config.toml is required for v0.20 Docker sync settings` when it finds them and no `/config/config.toml`.
+Removed flags stop with `unexpected argument` and a note to move the setting into `config.toml`. kei ignores the removed environment variables. When it stops for a missing download folder, it names the ones it found. The Docker image stops with `no /config/config.toml was found, and sync settings now go in that file` when it finds them and no `/config/config.toml`. `KEI_LIBRARY` is among them for sync, but still applies to `kei list albums`.
 
 The tables give the v0.20 replacement only where it still applies. Where v0.30 removed that too, the right column says what to use now.
 

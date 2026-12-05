@@ -69,12 +69,13 @@ Review these effects before you mount an existing archive: the first start can c
 
 Put settings in `/config/config.toml`. Use environment variables for the container itself and for secrets.
 
+The image has no time zone data, so kei runs in UTC and setting `TZ` changes nothing. kei uses UTC to date photos that iCloud sends without a time zone, and for date filters that include a time.
+
 | Variable | Read by | What it does |
 |---|---|---|
 | `PUID`, `PGID` | Container startup | Run kei as this user and group; see [above](#run-as-your-user-puid-and-pgid) |
 | `KEI_CHOWN_PHOTOS` | Container startup | `0` leaves `/photos` ownership alone. Default `1` |
 | `KEI_HEALTHCHECK_PORT` | Health check | Port the health check calls. Default `9090`. Set it when you change `[server].port` |
-| `TZ` | kei | The container's time zone, such as `Europe/Berlin`. kei uses it to date photos that iCloud has no time zone for, and for date filters that include a time |
 | `KEI_DATA_DIR` | kei | Set to `/config` by the image. Leave it |
 | `MALLOC_ARENA_MAX` | kei | Set to `2` by the image to keep memory use down in long runs. Leave it |
 | `KEI_CONFIG` | kei | Path of the config file, if not `/config/config.toml` |
@@ -243,7 +244,6 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
-      TZ: "America/New_York"
       PUID: "1026"
       PGID: "100"
     volumes:

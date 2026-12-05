@@ -101,7 +101,7 @@ Changing a template later affects only new copies. Existing files keep their pat
 
 ### Date folders
 
-Kei uses the photo's capture timezone when Apple supplies a usable offset. Otherwise it uses the timezone of the computer running kei. Your Python archive may have used a different timezone, so the expected date folder can differ, especially for travel photos or downloads made on a UTC server.
+Kei uses the photo's capture timezone when Apple supplies a usable offset. Otherwise it uses the timezone of the computer running kei; in the Docker image that is always UTC. Your Python archive may have used a different timezone, so the expected date folder can differ, especially for travel photos or downloads made on a UTC server.
 
 Import does not move files between date folders or search every folder for a possible match. If the paths differ, a normal sync may download another copy in the expected folder and leave the old copy in place. Review those differences before syncing; don't delete the original to force a match.
 
@@ -294,7 +294,6 @@ services:
     container_name: kei
     stop_grace_period: 30s
     environment:
-      TZ: "${TZ:-UTC}"
       KEI_CHOWN_PHOTOS: "0"
     volumes:
       - ./config:/config

@@ -1129,7 +1129,7 @@ fn run_config_show_error(body: &str) -> String {
 
 fn assert_removed_env_config_hint(stderr: &str) {
     assert!(
-        stderr.contains("found removed v0.20 env config"),
+        stderr.contains("kei sync and kei import-existing ignore these environment variables"),
         "stale sync env vars should emit a migration hint; stderr: {stderr}"
     );
     assert!(
@@ -1625,6 +1625,7 @@ fn removed_sync_env_vars_do_not_supply_sync_config() {
         .env("KEI_DOWNLOAD_DIR", "/legacy/photos")
         .env("KEI_ALBUM", "Legacy Album")
         .env("KEI_THREADS", "4")
+        .env("KEI_LIBRARY", "primary")
         .args(["sync", "--only-print-filenames"])
         .assert()
         .code(1)
@@ -1637,8 +1638,12 @@ fn removed_sync_env_vars_do_not_supply_sync_config() {
     );
     assert_removed_env_config_hint(&stderr);
     assert!(
-        stderr.contains("ignored in v0.20"),
-        "stale sync env vars should explain they are ignored; stderr: {stderr}"
+        stderr.contains("Since v0.20 these settings go in config.toml"),
+        "stale sync env vars should say where the settings go; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("KEI_LIBRARY still applies to `kei list albums`"),
+        "KEI_LIBRARY should be named as still used by kei list; stderr: {stderr}"
     );
     assert!(
         !stderr.contains("unexpected argument"),

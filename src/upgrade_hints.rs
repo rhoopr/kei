@@ -46,10 +46,14 @@ pub(crate) fn stale_env_hint() -> Option<String> {
         return None;
     }
 
-    Some(format!(
-        "note: found removed v0.20 env config: {}.\n      These env vars are ignored in v0.20. Move durable sync settings into config.toml.\n      See {V020_MIGRATION_URL}",
+    let mut hint = format!(
+        "note: kei sync and kei import-existing ignore these environment variables: {}.\n      Since v0.20 these settings go in config.toml. See {V020_MIGRATION_URL}",
         present.join(", ")
-    ))
+    );
+    if present.contains(&"KEI_LIBRARY") {
+        hint.push_str("\n      KEI_LIBRARY still applies to `kei list albums`.");
+    }
+    Some(hint)
 }
 
 pub(crate) fn with_stale_env_hint(mut message: String) -> String {

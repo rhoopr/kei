@@ -5,7 +5,6 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
-      - TZ=${TZ:-UTC}
       # The image sets MALLOC_ARENA_MAX=2 by default. Keep it unless you are
       # debugging allocator behavior; it keeps long-running watch containers
       # from reserving large amounts of virtual address space on glibc hosts.
@@ -32,10 +31,10 @@ services:
       # these the container runs as root.
       # - PUID=1000
       # - PGID=1000
-      # Both UID and GID are repaired recursively on /config and /photos
-      # at every startup. This scans every inode, even when ownership matches.
-      # For a large or pre-owned library, skip /photos repair and manage its
-      # permissions on the host; /config is still repaired:
+      # At every start, kei gives every file under /config and /photos to
+      # PUID:PGID, checking each file even when it already belongs to them.
+      # For a large library, or one whose owner you manage on the host, skip
+      # /photos; /config is still checked:
       # - KEI_CHOWN_PHOTOS=0
       #
       # If [server].port differs from 9090, match it here for HEALTHCHECK:
@@ -46,19 +45,18 @@ services:
 
     # Default command:
     #   kei service run --config /config/config.toml
-    # service run uses a 24h watch fallback when [watch].interval is unset.
-    # If Apple returns a terminal auth error during SRP sign-in, kei exits 4
-    # and prints the account recovery or stored-password update steps. This
-    # sample still restarts because restart: unless-stopped is set above; use
-    # external monitoring if you want to alert on exit 4.
+    # It syncs once a day unless [watch].interval is set.
+    # If Apple rejects the password or the account is locked, kei exits with
+    # code 4 and prints what to do. restart: unless-stopped then starts it
+    # again, so alert on exit code 4 if you want to hear about it.
 
     # ── Credential options (pick one) ──────────────────────────────
     #
-    # Option 1 (recommended): Encrypted credential store
-    #   First run:  docker exec -it kei kei password set
-    #   Subsequent: kei decrypts from /config automatically on each re-auth.
+    # Option 1 (recommended): kei's encrypted password file in /config
+    #   Once: docker compose run --rm -it kei password set --config /config/config.toml
+    #   kei reads it whenever it signs in.
     #
-    # Option 2: Docker secrets (file-based)
+    # Option 2: a Docker secret
     #   secrets:
     #     - icloud_password
     #   command: >-
@@ -66,11 +64,7 @@ services:
     #     --config /config/config.toml
     #     --password-file /run/secrets/icloud_password
     #
-    # Option 3: External secret manager (zero password on host)
-    #   command: >-
-    #     service run
-    #     --config /config/config.toml
-    #     --password-command "cat /run/secrets/icloud_password"
+    # Other password sources: https://github.com/rhoopr/kei/blob/main/docs/sign-in.md#passwords
 
 # Uncomment for Docker secrets (Option 2):
 # secrets:
