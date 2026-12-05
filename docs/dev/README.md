@@ -6,7 +6,7 @@ These pages are for people changing kei. User guides are in the [parent folder](
   - [Startup and local state](architecture/startup.md)
   - [Metadata write boundaries](architecture/metadata.md)
   - [Diagnostic evidence](architecture/support.md)
-- [v0.30 sync core](sync-core.md): the sync engine's design, state tables and line budget.
+- [v0.30 sync core](sync-core.md): the sync engine's design, state tables and size.
 - [CI qualification](ci.md): the PR baseline, broader checks, nightly runs and releases.
 - [OpenCode advisory reviews](opencode-review.md): the review bot and issue intake.
 - [Product charter](product-charter.md): what kei is for, its principles and non-goals.
