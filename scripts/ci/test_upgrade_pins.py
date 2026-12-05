@@ -56,6 +56,9 @@ class UpgradePinTests(unittest.TestCase):
             lambda pins: pins["releases"][2].update(schema_file="tests/data/missing.sql"),
             lambda pins: pins["releases"][2].update(changed_label="CORRUPTED:"),
             lambda pins: pins["releases"][2].update(role="other"),
+            lambda pins: pins["releases"][0].update(tag="v0.30.0-rc.1", version="kei 0.30.0-rc.1"),
+            lambda pins: pins["releases"][1].update(tag="v0.30.0", version="kei 0.30.0"),
+            lambda pins: pins["releases"][1].update(tag="v0.30.0-alpha.1", version="kei 0.30.0-alpha.1"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "pins.json"
@@ -65,6 +68,18 @@ class UpgradePinTests(unittest.TestCase):
                 path.write_text(json.dumps(pins))
                 with self.subTest(change=index), self.assertRaises(qualify.QualificationError):
                     qualify.load_pins(path)
+
+    def test_the_beta_pin_may_be_a_beta_or_a_release_candidate(self):
+        good = json.loads(qualify.PINS.read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pins.json"
+            for tag in ("v0.30.0-beta.5", "v0.30.0-rc.2"):
+                pins = copy.deepcopy(good)
+                beta = next(pin for pin in pins["releases"] if pin["role"] == "beta")
+                beta.update(tag=tag, version=f"kei {tag[1:]}")
+                path.write_text(json.dumps(pins))
+                with self.subTest(tag=tag):
+                    self.assertIn(tag, [pin["tag"] for pin in qualify.load_pins(path)])
 
     def test_archive_must_match_the_pin_and_the_published_checksums(self):
         archive = tarball([("kei", b"binary")])

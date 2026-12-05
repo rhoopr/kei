@@ -17,7 +17,8 @@ from pathlib import Path
 
 CONTEXT = "Release local qualification"
 MAX_AGE = timedelta(days=7)
-BASE_PHASES = {"build_release", "build_live_container", "live_provider", "live_import_rehearsal"}
+BASE_PHASES = {"build_release", "build_live_container", "live_provider", "live_import_rehearsal",
+               "live_released_upgrade"}
 LIVE_COMMANDS = {"live_status", "live_libraries", "live_albums", "live_dryrun", "live_config_show",
                  "live_verify", "live_reconcile_dryrun", "live_password_backend", "live_import_dryrun"}
 

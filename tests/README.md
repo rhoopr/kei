@@ -55,6 +55,7 @@ tests/
 | `tests/shell/docker.sh` | yes | `just test docker` |
 | `scripts/qualify-released-upgrade.py` | yes | Heavy qualification (`Released upgrade`) |
 | `scripts/full-test/run_live_import_rehearsal.sh` | yes | `just full-test` |
+| `scripts/full-test/run_live_released_upgrade.sh` | yes | `just release-local` |
 | `scripts/full-test/run_cross_zone_album_hydration.sh` | yes | `just full-test` when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set |
 | `scripts/full-test/run_docker_puid_smoke.sh` | no | `just full-test` |
 | `scripts/full-test/run_release_archive_smoke.sh` | no | `just full-test` |
@@ -417,6 +418,19 @@ happens:
   copies, a repeat dry-run finds them recorded, and a following sync neither
   downloads nor adopts. `just test live-smoke` runs this after the
   release-binary live CLI smokes.
+- **`scripts/full-test/run_live_released_upgrade.sh`** - live upgrade from the
+  `stable` pin in `scripts/ci/upgrade-pins.json`. The released binary, checked
+  against the pin and the release's checksums, syncs the bounded selection
+  into fresh state with its default config. The candidate must refuse that
+  config without writing state, dry-run the upgrade without changing files
+  or state, download exactly what the dry run counted while keeping every
+  file the released binary saved, download nothing on two repeats, and pass
+  `verify --checksums`. For a stable release whose config has no version,
+  such as v0.26.0, the dry run must count at least one edit, so the live
+  dates must include an edited photo. The released binary reuses a copy of
+  the test session; if it cannot, sign it in once with that release. Set
+  `KEI_RELEASED_UPGRADE_ASSETS=DIR`, with `DIR/<tag>/` holding the archive and
+  `SHA256SUMS.txt`, to skip the download. `just release-local` requires it.
 - **`scripts/full-test/run_cross_zone_album_hydration.sh`** - opt-in live
   release-binary check for accounts with a prepared cross-zone album fixture.
   It selects the named album with `libraries = ["all"]` and fails unless the

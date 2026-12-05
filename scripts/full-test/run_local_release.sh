@@ -50,6 +50,9 @@ phase --live live_provider -- just test live
 scripts/full-test/run_shell_suites.sh
 scripts/full-test/run_live_smokes.sh
 phase --live live_import_rehearsal -- scripts/full-test/run_live_import_rehearsal.sh
+# Upgrades a bounded selection that the pinned stable release saved from the
+# real library; it lists the library from the start, as an upgrade does.
+phase --live live_released_upgrade -- scripts/full-test/run_live_released_upgrade.sh
 if [[ -n "${KEI_FULL_TEST_CROSS_ZONE_ALBUM:-}" ]]; then
     phase --live live_cross_zone_album -- scripts/full-test/run_cross_zone_album_hydration.sh
 fi
