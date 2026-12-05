@@ -98,7 +98,7 @@ docker compose run --rm -it kei sync --config /config/config.toml
 docker compose up -d
 ```
 
-Stop the service first. kei allows one process per Apple ID at a time; a second one waits a few seconds and then stops. Command names such as `sync`, `status` or `password` can follow the service name directly; the container adds `kei` in front.
+Stop the service first. kei allows one process per Apple ID at a time. `login` and `list` wait about 15 seconds for the lock, and other commands stop at once. Between syncs the service lets go of the lock, so a command you run then may work, but the service stops when it next wakes and finds the lock taken. See [Background sync](background-sync.md#who-does-what). Command names such as `sync`, `status` or `password` can follow the service name directly; the container adds `kei` in front.
 
 To run a quick command in the running container, use `docker compose exec` with `--user` set to the `PUID:PGID` numbers, or `0:0` if you didn't set them:
 
