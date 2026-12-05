@@ -4150,6 +4150,132 @@ async fn an_upgrade_reads_the_released_v0240_schema_after_ownership_is_bound() {
     assert_eq!((import.imported, import.outside), (0, 2));
 }
 
+/// Record `media/IMG_0001.JPG` (`b"one"`) as downloaded in `conn`.
+fn record_legacy_copy(conn: &rusqlite::Connection, media: &Path) {
+    let path = media.join("IMG_0001.JPG");
+    std::fs::write(&path, b"one").unwrap();
+    conn.execute(
+        "INSERT INTO assets (library, id, version_size, checksum, filename, created_at, size_bytes,
+             media_type, status, local_path, last_seen_at, local_checksum)
+         VALUES ('PrimarySync', 'M1', 'original', 'AQID', 'IMG_0001.JPG', 0, 3, 'photo', 'downloaded', ?1, 0, ?2)",
+        rusqlite::params![path.to_string_lossy(), sha256_hex(b"one")],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_upgrade_reads_the_previous_state_without_writing_beside_it() {
+    // A dry run upgrades into a scratch file. Reading a WAL-mode file that
+    // a previous release closed cleanly must leave its folder as it was,
+    // without the `-wal` and `-shm` a read-only connection would create.
+    let data = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let media = elsewhere.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let owner = account("previous@example.invalid");
+    let legacy = data.path().join("account.db");
+    crate::test_helpers::legacy_state_db(&legacy, &owner);
+    let conn = rusqlite::Connection::open(&legacy).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    record_legacy_copy(&conn, &media);
+    drop(conn);
+    assert_eq!(entries(data.path()), ["account.db"]);
+    let before = std::fs::read(&legacy).unwrap();
+
+    // Each dry run builds a fresh scratch file; the second finds the folder
+    // exactly as the first left it.
+    for run in ["first", "second"] {
+        let target = elsewhere.path().join(format!("{run}-preview.db"));
+        let import = upgrade::prepare(&legacy, &target, &owner, &media)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((import.recorded, import.imported), (1, 1), "{run}");
+        assert_eq!(entries(data.path()), ["account.db"], "{run}");
+        assert_eq!(std::fs::read(&legacy).unwrap(), before, "{run}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_upgrade_reads_the_wal_beside_a_linked_previous_state() {
+    // SQLite keeps `-wal` beside the file a link points to, so the check for
+    // committed changes there must follow the link too.
+    let data = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let media = elsewhere.path().join("media");
+    let volume = elsewhere.path().join("volume");
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::create_dir_all(&volume).unwrap();
+    let owner = account("linked@example.invalid");
+    let real = volume.join("account.db");
+    crate::test_helpers::legacy_state_db(&real, &owner);
+    let conn = rusqlite::Connection::open(&real).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    record_legacy_copy(&conn, &media);
+    drop(conn);
+    assert!(
+        std::fs::metadata(volume.join("account.db-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+    let legacy = data.path().join("account.db");
+    std::os::unix::fs::symlink(&real, &legacy).unwrap();
+
+    let target = elsewhere.path().join("preview.db");
+    let import = upgrade::prepare(&legacy, &target, &owner, &media)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!((import.recorded, import.imported), (1, 1));
+    assert_eq!(entries(data.path()), ["account.db"]);
+}
+
+#[tokio::test]
+async fn an_upgrade_reads_copies_a_stopped_previous_release_left_in_its_wal() {
+    // A previous release that stopped before its WAL was checkpointed left
+    // committed rows only there. The upgrade must still read them, and must
+    // not write them into the previous release's file.
+    let data = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let media = elsewhere.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let owner = account("stopped@example.invalid");
+    let legacy = data.path().join("account.db");
+    crate::test_helpers::legacy_state_db(&legacy, &owner);
+    let conn = rusqlite::Connection::open(&legacy).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .unwrap();
+    let before = std::fs::read(&legacy).unwrap();
+    record_legacy_copy(&conn, &media);
+    drop(conn);
+    let wal = data.path().join("account.db-wal");
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+    assert_eq!(std::fs::read(&legacy).unwrap(), before);
+
+    let target = elsewhere.path().join("preview.db");
+    let import = upgrade::prepare(&legacy, &target, &owner, &media)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!((import.recorded, import.imported), (1, 1));
+    assert_eq!(std::fs::read(&legacy).unwrap(), before);
+}
+
 #[tokio::test]
 async fn confirmed_damage_is_replaced_by_the_next_sync_only_while_unchanged() {
     let h = Harness::new().await;
