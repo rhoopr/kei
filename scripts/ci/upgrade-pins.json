@@ -1,5 +1,5 @@
 {
-  "comment": "Released binaries the candidate must upgrade from (stable, beta) and releases whose checked-in schema must match what they create (schema). Update at each release: see docs/ci.md, Local release prerequisites.",
+  "comment": "Released binaries the candidate must upgrade from (stable, beta) and releases whose checked-in schema must match what they create (schema). Update at each release: see docs/dev/ci.md, Local release prerequisites.",
   "releases": [
     {
       "role": "stable",
