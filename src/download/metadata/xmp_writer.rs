@@ -165,6 +165,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         let movie_dates =
             movie.then(|| MOVIE_HEADER_DATES.map(|name| meta.property(xmp_ns::XMP, name)));
         apply_to_xmp(&mut meta, write)?;
+        super::xmp_fields::remove_retired_embedded_fields(&mut meta)?;
         if let Some(dates) = movie_dates {
             for (name, value) in MOVIE_HEADER_DATES.into_iter().zip(dates) {
                 match value {
@@ -404,8 +405,9 @@ mod tests {
     use super::super::prepared::publish_prepared_embed;
     use super::super::probe::probe_exif;
     use super::super::test_support::{
-        apply_metadata_with_default_suffix, embed_temp_entries, fresh_jpeg, minimal_jpeg,
-        read_meta, test_tmp_dir,
+        OTHER_APP_NS, apply_metadata_with_default_suffix, embed_temp_entries, fresh_jpeg,
+        has_retired_kei_fields, minimal_jpeg, packet_with_retired_kei_fields, read_meta,
+        test_tmp_dir,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::prepare_metadata_xmp_toolkit;
@@ -1433,5 +1435,47 @@ mod tests {
         );
         assert!(!super::super::is_lasting_refusal(&error));
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
+    /// kei 0.10 to 0.26 wrote `kei:hidden` and three other provider values
+    /// into the photo with `embed_xmp` on. The next metadata write removes
+    /// them and keeps everything else.
+    #[test]
+    fn apply_metadata_removes_retired_kei_fields_from_a_jpeg() {
+        let dir = test_tmp_dir("meta_retired_kei");
+        let path = fresh_jpeg(&dir, "retired_kei.jpg");
+        {
+            let mut file = xmp_toolkit::XmpFile::new().unwrap();
+            file.open_file(&path, xmp_toolkit::OpenFileOptions::default().for_update())
+                .unwrap();
+            file.put_xmp(&packet_with_retired_kei_fields()).unwrap();
+            file.try_close().unwrap();
+        }
+        assert!(has_retired_kei_fields(&read_meta(&path)), "seeded");
+
+        apply_metadata_with_default_suffix(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+        )
+        .expect("JPEG metadata update");
+
+        let meta = read_meta(&path);
+        assert!(!has_retired_kei_fields(&meta));
+        assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 4);
+        assert_eq!(
+            meta.localized_text(xmp_ns::DC, "title", None, "x-default")
+                .unwrap()
+                .0
+                .value,
+            "Old title"
+        );
+        assert_eq!(
+            meta.property(OTHER_APP_NS, "label").unwrap().value,
+            "keep me"
+        );
+        fs::remove_file(&path).ok();
     }
 }

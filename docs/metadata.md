@@ -32,6 +32,8 @@ Configs from v0.26 and earlier chose metadata output with nine switches. kei no 
 
 Drop `location` from `sidecar` if sidecars should not carry GPS.
 
+With `embed_xmp` on, v0.10 to v0.26 also wrote `kei:hidden`, `kei:archived`, `kei:mediaSubtype` and `kei:burstId` into photo files. Nothing reads them, and their values date from that write. kei removes them the next time it writes metadata into the file, and never rewrites a file just for this. They are safe to ignore. Removing them with another tool makes kei treat the file as locally modified, so it stops updating it.
+
 ## Capture, output, and repair
 
 kei stores each photo's provider record in its catalog as it lists the library.

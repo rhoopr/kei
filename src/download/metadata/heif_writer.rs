@@ -76,6 +76,7 @@ pub(super) fn prepare_metadata_heif<'a>(
         };
         let before = super::xmp_fields::embedded_fields(&meta);
         apply_to_xmp(&mut meta, write)?;
+        super::xmp_fields::remove_retired_embedded_fields(&mut meta)?;
         let embedded_fields =
             write.ownership_after(&before, &super::xmp_fields::embedded_fields(&meta));
         let xmp = meta.to_string().into_bytes();
@@ -298,8 +299,9 @@ mod tests {
     #[cfg(test)]
     use super::super::test_support::temp_path_for;
     use super::super::test_support::{
-        SAMPLE_AVIF, SAMPLE_HEIC, apply_metadata_with_default_suffix, embed_temp_entries,
-        fresh_heic, heic_with_xmp_packet, minimal_jpeg, test_tmp_dir, write_seeded_heic,
+        OTHER_APP_NS, SAMPLE_AVIF, SAMPLE_HEIC, apply_metadata_with_default_suffix,
+        embed_temp_entries, fresh_heic, has_retired_kei_fields, heic_with_xmp_packet, minimal_jpeg,
+        packet_with_retired_kei_fields, test_tmp_dir, write_seeded_heic,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
     #[cfg(test)]
@@ -666,6 +668,46 @@ mod tests {
             find_mdat_bytes(&rewritten),
             "HEIC image data must remain byte-for-byte stable"
         );
+        fs::remove_file(&path).ok();
+    }
+
+    /// The HEIC writer removes the retired `kei:` values too, and keeps the
+    /// rest of the packet and the image data.
+    #[test]
+    fn apply_metadata_removes_retired_kei_fields_from_a_heic() {
+        let dir = test_tmp_dir("meta_heic_tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("retired_kei.heic");
+        let seed = packet_with_retired_kei_fields().to_string();
+        fs::write(&path, heic_with_xmp_packet(seed.as_bytes())).unwrap();
+        let source = fs::read(&path).unwrap();
+        assert!(has_retired_kei_fields(&read_heif_meta(&source)), "seeded");
+
+        apply_metadata_with_default_suffix(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+        )
+        .expect("HEIC metadata update");
+
+        let rewritten = fs::read(&path).unwrap();
+        let meta = read_heif_meta(&rewritten);
+        assert!(!has_retired_kei_fields(&meta));
+        assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 4);
+        assert_eq!(
+            meta.localized_text(xmp_ns::DC, "title", None, "x-default")
+                .unwrap()
+                .0
+                .value,
+            "Old title"
+        );
+        assert_eq!(
+            meta.property(OTHER_APP_NS, "label").unwrap().value,
+            "keep me"
+        );
+        assert_eq!(find_mdat_bytes(&source), find_mdat_bytes(&rewritten));
         fs::remove_file(&path).ok();
     }
 
