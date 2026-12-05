@@ -186,6 +186,13 @@ pub(crate) enum Outcome<T> {
     /// The writer refused these bytes for their layout. Retrying the same
     /// bytes with the same values gives the same answer.
     Refused,
+    /// Not written now and still due: a file an interrupted replacement
+    /// left beside it blocks replacing it.
+    #[cfg_attr(
+        not(feature = "xmp"),
+        expect(dead_code, reason = "only the sidecar writer defers")
+    )]
+    Deferred,
 }
 
 /// A prepared embedded rewrite, not yet published.
@@ -268,6 +275,7 @@ pub(crate) async fn plan_embed(
                 Outcome::Changed => Outcome::Changed,
                 Outcome::Failed => Outcome::Failed,
                 Outcome::Refused => Outcome::Refused,
+                Outcome::Deferred => Outcome::Deferred,
             }
         })
     })
@@ -320,6 +328,7 @@ pub(crate) async fn embed_needed(
                 Outcome::Changed => Outcome::Changed,
                 Outcome::Failed => Outcome::Failed,
                 Outcome::Refused => Outcome::Refused,
+                Outcome::Deferred => Outcome::Deferred,
             }
         })
     })
@@ -619,6 +628,11 @@ pub(crate) async fn write_sidecar(
     {
         Ok(true) => Outcome::Written(()),
         Ok(false) => Outcome::Unchanged,
+        // Recovery already warned about the file beside it.
+        Err(error) if error.is::<super::metadata::SidecarReplacementBlocked>() => {
+            tracing::debug!(path = %path.display(), error = %format!("{error:#}"), "XMP sidecar update waits");
+            Outcome::Deferred
+        }
         Err(error) => {
             crate::support::metadata_error(path, "sidecar_write", &error, None);
             tracing::warn!(path = %path.display(), error = %format!("{error:#}"), "Could not write the XMP sidecar; kei tries again on the next sync");

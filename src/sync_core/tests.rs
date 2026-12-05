@@ -5554,6 +5554,40 @@ mod metadata_pass {
         assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
     }
 
+    /// A file an interrupted replacement left beside a sidecar, that kei
+    /// cannot identify, keeps the sidecar's update due without failing it.
+    /// Once the file is gone, the next cycle writes the sidecar.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sidecar_update_waits_while_an_unidentified_file_blocks_replacing_it() {
+        use sha2::Digest as _;
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(sidecar);
+        downloaded_photo(&h).await;
+        let before = h.file("2023/IMG_0001.JPG.xmp").expect("sidecar written");
+        let path = h.photos().join("2023/IMG_0001.JPG.xmp");
+        let name = path.file_name().unwrap().as_encoded_bytes();
+        let left =
+            path.with_file_name(format!(".kei-moved-aside-{:x}", sha2::Sha256::digest(name)));
+        std::fs::write(&left, b"bytes no row recorded").unwrap();
+
+        h.push(favorite("A1", "M1", false));
+        for _ in 0..2 {
+            let report = h.run().await;
+            assert_eq!(report.zones[0].metadata.deferred, 1, "{report:?}");
+            assert_eq!(report.zones[0].metadata.failed, 0, "{report:?}");
+            assert_eq!(h.file("2023/IMG_0001.JPG.xmp").unwrap(), before);
+            assert_eq!(std::fs::read(&left).unwrap(), b"bytes no row recorded");
+        }
+
+        std::fs::remove_file(&left).unwrap();
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        assert_ne!(h.file("2023/IMG_0001.JPG.xmp").unwrap(), before);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    }
+
     /// #1048: a new iCloud version replacing the copy settles the receipt
     /// too, where the copy's interrupted replacements are settled, without
     /// the metadata pass.

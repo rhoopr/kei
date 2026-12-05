@@ -217,6 +217,12 @@ const RETIRED_FIELDS: [ManagedXmpField; 4] = [
 /// their values are as old as that write. Called only while kei writes the
 /// file's metadata anyway, never to rewrite a file just for this.
 pub(super) fn remove_retired_embedded_fields(meta: &mut XmpMeta) -> xmp_toolkit::XmpResult<()> {
+    // Registering kei's namespace may fail, and parsing a packet that uses
+    // it registers it. Unregistered, no packet here holds these values, and
+    // deleting from an unregistered namespace would fail the whole write.
+    if XmpMeta::namespace_prefix(KEI_XMP_NS).is_none() {
+        return Ok(());
+    }
     for field in RETIRED_FIELDS {
         field.delete(meta)?;
     }
