@@ -123,7 +123,7 @@ With the defaults, kei backs up your personal library. Each album gets its own f
 albums = ["none"]
 ```
 
-[Configuration](docs/configuration.md) covers Shared Libraries, choosing albums, leaving out videos, folder names and every other setting. Leave out the `config_version` line for v0.26 and earlier.
+[Configuration](docs/configuration.md) covers Shared Libraries, choosing albums, leaving out videos, folder names and every other setting.
 
 Later syncs download only what is new or changed. Sync never deletes files, and it never replaces a file you changed.
 

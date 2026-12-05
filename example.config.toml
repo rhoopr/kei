@@ -29,7 +29,7 @@ config_version = 2
 # Option: log_level
 # Default value: info
 # Valid values: debug, info, warn, error
-# Description: Sets the tracing log level when --log-level is not provided.
+# Description: Sets how much kei logs when --log-level is not given.
 log_level = "info"
 
 [auth]
@@ -76,19 +76,19 @@ folder_structure = "%Y/%m/%d"
 # Option: download.folder_structure_albums
 # Default value: {album}
 # Valid values: strftime template plus optional leading {library} and leading {album}
-# Description: Directory template for album passes. Put date folders after {album}, for example {album}/%Y/%m. Date tokens render the capture-local date when Apple supplies a usable timezone offset, otherwise the backup host's local date. A photo iCloud sends without a capture date goes to an unknown-date folder in place of its date folders.
+# Description: Directory template for album copies. Put date folders after {album}, for example {album}/%Y/%m. Date tokens render the capture-local date when Apple supplies a usable timezone offset, otherwise the backup host's local date. A photo iCloud sends without a capture date goes to an unknown-date folder in place of its date folders.
 folder_structure_albums = "{album}"
 
 # Option: download.folder_structure_smart_folders
 # Default value: {smart-folder}
 # Valid values: strftime template plus optional leading {library} and leading {smart-folder}
-# Description: Directory template for smart-folder passes. Put date folders after {smart-folder}. Date tokens render the capture-local date when Apple supplies a usable timezone offset, otherwise the backup host's local date. A photo iCloud sends without a capture date goes to an unknown-date folder in place of its date folders.
+# Description: Directory template for smart-folder copies. Put date folders after {smart-folder}. Date tokens render the capture-local date when Apple supplies a usable timezone offset, otherwise the backup host's local date. A photo iCloud sends without a capture date goes to an unknown-date folder in place of its date folders.
 folder_structure_smart_folders = "{smart-folder}"
 
 # Option: download.threads
 # Default value: 10; default becomes 1 when bandwidth_limit is set and threads is unset
 # Valid values: integer 1..64
-# Description: Maximum parallel download workers across all active passes. Full enumeration divides this limit equally between concurrent passes, rounds down, and leaves any remainder unused.
+# Description: Maximum downloads at once. kei syncs one library at a time, each with this many downloads.
 threads = 10
 
 # Option: download.bandwidth_limit
@@ -109,20 +109,20 @@ threads = 10
 [filters]
 # Option: filters.libraries
 # Default value: ["primary"]
-# Valid values: array of selectors: primary, shared, all, none, zone name, !name exclusion, =literal escape
+# Valid values: array of selectors: primary, shared, all, none, a library name as kei list libraries shows it, !name exclusion, =literal escape
 # Description: Selects which iCloud Photos libraries are synced. Albums, smart folders and unfiled photos come only from these libraries.
 libraries = ["primary"]
 
 # Option: filters.albums
 # Default value: ["all"]
 # Valid values: array of selectors: all, none, album name, !name exclusion, =literal escape
-# Description: Selects user album passes. Albums are looked up only in the libraries [filters].libraries selects. A photo gets one copy in each selected album it is in. Set ["none"] to keep one copy of each photo in the date folders instead.
+# Description: Selects user albums. Albums are looked up only in the libraries [filters].libraries selects. A photo gets one copy in each selected album it is in. Set ["none"] to keep one copy of each photo in the date folders instead.
 albums = ["all"]
 
 # Option: filters.smart_folders
 # Default value: ["none"]
 # Valid values: array of selectors: none, all, all-with-sensitive, folder name, !name exclusion, =literal escape
-# Description: Selects Apple smart-folder passes. all excludes Hidden and Recently Deleted unless all-with-sensitive is used.
+# Description: Selects Apple smart folders. all excludes Hidden and Recently Deleted unless all-with-sensitive is used.
 smart_folders = ["none"]
 
 # Option: filters.unfiled
@@ -185,7 +185,7 @@ edited_as_primary = false
 # Option: metadata.embed
 # Default value: []
 # Valid values: list of fields; title, keywords, albums and people need the xmp feature, available in default builds
-# Description: Fields written into the media file. Capture date and GPS are written only when the file has none; capture repair can replace capture dates. Orientation fills absent orientation on checksum-qualified, untransformed original JPEG/TIFF files. Provider-internal fields are excluded.
+# Description: Fields written into the media file. Capture date and GPS are written only when the file has none; capture repair can replace capture dates. Orientation fills absent orientation on checksum-qualified, untransformed original JPEG/TIFF files. iCloud's internal IDs are never written.
 embed = []
 
 # Option: metadata.sidecar
@@ -218,7 +218,7 @@ sidecar = []
 # Option: report.json
 # Default value: unset
 # Valid values: filesystem path; ~ expands to your home directory
-# Description: Atomically writes the latest sync report JSON after each cycle. The file is private: it names your Apple ID and download folder, and on Linux and macOS kei creates it readable by its owner only.
+# Description: Atomically writes the latest sync report JSON after each cycle. The file is private: it names your download folder and albums and lists the iCloud IDs of failed photos, and on Linux and macOS kei creates it readable by its owner only.
 # json = "/config/sync_report.json"
 
 [server]

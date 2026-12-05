@@ -171,7 +171,7 @@ Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` w
 
 The image has a health check. Every 60 seconds it calls `http://localhost:9090/healthz` inside the container. It allows 15 minutes after start before failures count, and marks the container unhealthy after three failures in a row. `docker compose ps` shows the result.
 
-`/healthz` reports a problem after repeated failed cycles, or when the last good cycle is too old. It also serves `/metrics` for Prometheus. The server only runs under `kei service run`, or `kei sync` with `[watch].interval`. [Monitoring](monitoring.md) explains both.
+`/healthz` reports a problem when the last cycle had one, or when the last good cycle is too old. It also serves `/metrics` for Prometheus. The server only runs under `kei service run`, or `kei sync` with `[watch].interval`. [Monitoring](monitoring.md) explains both.
 
 The server listens on `[server].bind` and `[server].port`, `0.0.0.0` and `9090` by default. If you change the port, set `KEI_HEALTHCHECK_PORT` to the same number, or the health check fails.
 

@@ -19,7 +19,7 @@ Finish a first sync in a terminal before you set up background sync: run `kei co
 | Config, saved login and state | Reads them from the paths below | Runs kei as the user who owns them |
 | Upgrades | | Replace the binary or image, then restart the service |
 
-kei locks each account's session while it runs, so a second kei for the same account waits a few seconds and then stops instead of syncing alongside the first. Run one background service per account, and stop it before running `kei sync` or other commands that change state against the same data.
+kei locks each account's session while it runs, so two kei processes never sync the same account at once. A background service lets go of the lock while it waits between cycles, so a `kei sync` you start then usually runs, and the service stops with exit code 3 when it wakes and finds the lock taken. `kei login` and `kei list` wait about 15 seconds for the lock; other commands stop at once. Run one background service per account, and stop it before running `kei sync` or other commands that change state against the same data.
 
 ## Paths and credentials
 

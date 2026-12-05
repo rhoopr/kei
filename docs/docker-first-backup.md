@@ -25,7 +25,7 @@ username = "you@example.com"
 directory = "/photos"
 ```
 
-Leave out the `config_version` line for v0.26 and earlier. [Configuration](configuration.md) explains every setting, such as which albums and libraries to back up.
+[Configuration](configuration.md) explains every setting, such as which albums and libraries to back up.
 
 Create `compose.yaml` next to the two folders:
 

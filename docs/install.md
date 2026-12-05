@@ -46,7 +46,7 @@ Each archive holds only the `kei` program (`kei.exe` on Windows).
 2. Check the archive against its line in `SHA256SUMS.txt`. Run `shasum -a 256 kei-macos-aarch64.tar.gz` on macOS, `sha256sum kei-linux-x86_64.tar.gz` on Linux, or `Get-FileHash kei-windows-x86_64.zip -Algorithm SHA256` in PowerShell. The two values must match. If they don't, delete the download and try again.
 3. Unpack the archive and move `kei` to a folder on your PATH, such as `/usr/local/bin` or `~/.local/bin`. On Windows, choose a folder and add it to your user PATH, then open a new terminal.
 
-Releases from v0.30.0-beta.5 on also carry a GitHub build attestation. With the [GitHub CLI](https://cli.github.com/), `gh attestation verify kei-linux-x86_64.tar.gz --repo rhoopr/kei` checks that the archive was built by kei's release workflow.
+Releases from v0.30.0-beta.3 on also carry a GitHub build attestation. With the [GitHub CLI](https://cli.github.com/), `gh attestation verify kei-linux-x86_64.tar.gz --repo rhoopr/kei` checks that the archive was built by kei's release workflow.
 
 The macOS programs are not signed by Apple. If you downloaded the archive in a browser and macOS says kei "cannot be opened because the developer cannot be verified", remove the download mark once:
 

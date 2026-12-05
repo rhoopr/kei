@@ -37,9 +37,9 @@ After the next cycle, check the recorded backup result with the same `UID:GID` a
 docker compose exec --user UID:GID kei kei --config /config/config.toml status
 ```
 
-Look for `Last sync completed` later than the restart. Check the last sync for errors or interruption and the `Pending` and `Failed` asset counts for unfinished work. If a cycle is still running, check again after it finishes. If the logs say kei skipped a cycle because no selected library changed, the last completion time can stay unchanged.
+Look for a `Last sync finished:` time later than the restart, and check its outcome and failed count. The `Backup record:` line below it says whether any copies are still owed or failed. If `kei status` says `Sync in progress`, check again after it finishes.
 
-Use `last_success_at` and `consecutive_failures` in `./config/health.json` (or your configured data directory) to monitor process health. On development builds a partial backup can still advance `last_success_at` and leave `consecutive_failures` at zero. For the daily service, check both health and the recorded backup result each day unless you have tested alerts for stale cycles and incomplete backups.
+Use `last_success_at` and `consecutive_failures` in `./config/health.json` (or your configured data directory) to check that syncs keep running. A sync that leaves copies owed, or where some downloads failed while others succeeded, still counts as a success there. For the daily service, check both health and the backup record each day unless you have tested alerts for stale syncs and incomplete backups.
 
 ## Other Docker installations
 
@@ -75,93 +75,89 @@ them separately.
 
 ## What the file contains
 
-The version 2 export has a versioned allowlist and these sections:
+The version 2 export includes only fields kei allows, in these sections:
 
-- Exact available build revision, version, platform, features and detected
-  installation method. A missing Docker digest is explicitly unavailable.
-- Current file/environment configuration shape and retained effective cycle
-  settings: counts, booleans and fixed modes. Names and paths are excluded.
-- Observed local filesystem family, health timestamps and failure counts.
-  Host OOM, supervisor and container restart evidence is unavailable.
-- Bounded read-only account state totals and durable retry, unresolved identity,
-  metadata, publication and reconciliation work counts.
-- Retained operation/cycle IDs, UTC times, outcomes, the cycle's counters
-  (photos seen, copies downloaded and failed, bytes transferred, metadata write
-  failures, elapsed time, interruption) and why a library was listed in full.
-- Grouped typed evidence of four kinds: library discovery, metadata writes,
-  task errors and process startup and shutdown. New free-text provider failures
-  remain unavailable until an explicit safe contract is added.
+- The exact build: revision, version, platform, features and how kei was
+  installed. A missing Docker image digest is shown as unavailable.
+- The shape of your current config file and environment, and the settings each
+  recorded sync used: counts, on/off switches and fixed modes. Names and paths
+  are left out.
+- The kind of filesystem the data folder is on, and the times and failure
+  counts from `health.json`. Out-of-memory kills and restarts by Docker or a
+  service manager are not recorded.
+- Totals from the state file: saved, owed, failed, locally modified and
+  no-longer-wanted copies, the libraries kei knows and has listed, and the
+  copies carried over from an earlier release.
+- For each recorded sync: its ID, UTC times, outcome, counters (photos seen,
+  copies downloaded and failed, bytes transferred, metadata write failures,
+  elapsed time, whether it was interrupted) and why a library was listed in
+  full.
+- Grouped evidence of four kinds: finding your libraries, metadata writes,
+  download and metadata errors, and kei starting and stopping. New kinds of
+  iCloud error are left out until kei has a safe way to record them.
 
-Discovery records distinguish primary and other zones, validated private-primary
-eligibility, selected indexing and actual publication of the qualified primary
-library. Indexing an unrelated private zone does not establish primary
-ownership. Owners are recorded as a fixed category and JSON type, never the
-owner value. Missing historical fields remain unavailable; they are not filled
-with absent-owner or successful-publication claims.
+The library records say whether each library was your personal library or
+another one, and whether kei could confirm that the personal library belongs to
+your account. The account field iCloud sent is recorded only as a category,
+such as missing or malformed, and never as its value. Fields older records did
+not have stay unavailable; they are never filled in.
 
-Metadata records describe the planned and verified capture-time precision in
-booleans, never capture dates or locations. Task errors carry a fixed operation,
-stage and class with the errno, HTTP status or SQLite code; a metadata write
-failure does not assert whether replacement committed when that is unknown.
+Metadata records say, as yes or no, whether the capture time kei planned and
+wrote kept fractions of a second and whether the write was checked afterwards.
+They never contain dates or locations. Error records name the step that failed
+and a fixed error class, with the system error number, HTTP status or database
+error code when there is one. When kei cannot tell whether a metadata write
+replaced the file, the record says so instead of guessing.
 
-No credentials, cookies, tokens, Apple IDs, provider IDs, album names, private
-paths, checksums, provider URLs, responses or arbitrary error text are exported.
+No credentials, cookies, tokens, Apple IDs, iCloud IDs, album names, private
+paths, checksums, iCloud URLs, responses or free-form error text are exported.
 
-Version 2 removed the inventory, lookup, sync-token, checkpoint, transfer-pass,
-import, publication and recovery records, the storage and compaction counters,
-and the settings that no longer exist, which earlier releases recorded. Nothing
-in this release writes them. Records an earlier release saved are left out of
-the export and counted in their record's `observations_omitted`, so the export
-reports partial evidence until those records rotate out.
+Version 2 dropped several kinds of records and counters that earlier releases
+wrote, and the settings that no longer exist. Records an earlier release saved
+are left out of the export and counted in that record's `observations_omitted`,
+so the export reports partial evidence until those records rotate out.
 
 ## Limits and partial evidence
 
-Normal sync, service-run and import operations retain evidence independently of
-log verbosity. Recording is optional evidence and cannot change backup or
-checkpoint decisions. History is account-scoped and persists across restarts.
-Normal sync/import/service startup may create the support history and its lock
-before pre-authentication validation completes, so validation failures can be
-reported later. Authentication/session/database state is still not created by
-failed pre-authentication validation. The export command creates only its
-requested output file.
-It retains at most 16 records, 128 diagnostic groups per record and 512 KiB.
-Metadata details, other than failed verifications, are sampled at 64 groups
-per record. Later failures
-can replace older detail/failure groups, and startup and shutdown records take
-priority over both. Each new record reports observations_total,
-observations_shown and observations_omitted; these count observations, not
-distinct assets. Older saved records without accounting report null for these
-fields. Group omissions and queue drops remain explicit, so sampled detail is
-never presented as exhaustive.
-An asynchronous queue holds at most 256 observations. If a cycle handoff is
-lost, its later observations are omitted rather than assigned to a prior cycle. Repeated observations
-with identical fixed fields are grouped; overflow and rotation are counted.
-The worker serializes accepted observations, fsyncs a private staging file and
-atomically replaces the history under a single-writer lock. Writes coalesce for up to 500 ms; orderly shutdown
-flushes accepted observations. An abrupt exit can lose that unsaved tail. An interrupted
-staging write leaves the previous snapshot usable. A later writer clears its
-owned staging file. A second process cannot write the same history concurrently.
+kei records this history during syncs, background service runs and imports,
+whatever the log level. Recording never changes what kei backs up. The history
+belongs to the account and survives restarts. A sync, import or service start
+can create the history file before it checks your settings, so a settings
+error is still recorded. A failed settings check creates no saved session or
+state file. The export command creates only the file you ask for.
 
-Read inputs are bounded: configuration 1 MiB, health 32 KiB and history 512 KiB.
-State queries inspect at most 10,001 rows per table; the extra row signals that
-a 10,000-row sample is incomplete. Omitted row counts are unknown. Export size
-is capped at 2 MiB. Counts refer to their documented operation/account scope,
-and diagnostic observation counts can overlap.
+The history keeps at most 16 records, 128 groups per record and 512 KiB.
+Metadata details, other than failed checks, are sampled at 64 groups per
+record. Newer failures can replace older details and failures, and start and
+stop records are kept first. Each new record reports `observations_total`,
+`observations_shown` and `observations_omitted`; these count events, not
+photos. Older records without these counts show null. Dropped groups are always
+counted, so a sample never looks complete when it is not.
 
-The collector rejects live nonempty WAL/journal evidence and detects observed
-main-file changes during collection. It explicitly reports an unavailable
-snapshot instead of reading a stale WAL checkpoint. Stop the sync process
-cleanly before trying again; a new sync is unnecessary. Unsupported, older,
-missing, unreadable or mismatched-account state is reported without migration.
-Immutable SQLite collection creates no WAL, SHM or journal files.
+At most 256 events wait to be saved. Events kei cannot tie to their sync are
+left out rather than added to an earlier one. Repeated identical events are
+grouped, and overflow and rotation are counted. kei saves the history at most
+every 500 ms, and saves what it holds when it stops normally. If the process is
+killed, events not yet saved are lost. A save that is cut off leaves the
+previous history readable. Only one kei process writes the history at a time.
 
-An unfinished record means that completion was not saved. It does not prove a
-crash. Absent fields were not recorded. Current CLI overrides appear in
-retained effective settings rather than the collector's current-file view.
+The export reads at most 1 MiB of config, 32 KiB of health and 512 KiB of
+history, and writes at most 2 MiB. The state totals count every row. Counts
+cover the account or sync they belong to, and event counts can overlap.
 
-History can be unavailable when recording cannot start or save, for example
-because the data directory is unwritable. Compare record timestamps with the
-incident window. The command gives next actions for missing, unfinished and
-truncated evidence. A maintainer may still request case-specific evidence for a
-novel provider field, external restart cause or real-platform media
-verification.
+The export reads the state file without changing it. If a sync is running, or
+stopped without closing the file cleanly, the export reports the state as
+unavailable instead of reading half-written data. Stop the sync cleanly and try
+again; no new sync is needed. A state file that is missing, unreadable, from an
+older release or for another Apple ID is reported as such and never upgraded.
+
+A record marked unfinished means kei did not save the end of that run. It does
+not prove kei crashed. Fields that are absent were not recorded. Settings given
+as command-line flags appear in that sync's recorded settings, not in the view
+of the current config file.
+
+History can be unavailable when kei cannot start or save it, for example
+because the data folder is not writable. Compare record times with when the
+problem happened. The command says what to do next about missing, unfinished
+and cut-off evidence. A maintainer may still ask for more for a new iCloud
+field, a restart kei did not record, or a check on real media.
