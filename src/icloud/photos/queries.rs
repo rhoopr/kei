@@ -444,6 +444,8 @@ mod tests {
             "duration",
             "isExpunged",
             "orientation",
+            "assetSubtype",
+            "assetSubtypeV2",
         ] {
             assert!(!DESIRED_KEYS.contains(&field), "{field}");
         }
