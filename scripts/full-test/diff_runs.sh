@@ -77,6 +77,7 @@ PHASE_META = {
     "live_import_dryrun":       (78, "live-bin", None),
     "live_import_rehearsal":    (79, "live-bin", None),
     "live_cross_zone_album":    (80, "live-bin", None),
+    "live_released_upgrade":    (81, "live-bin", None),
     # Legacy phase names from earlier full-test layouts.
     "gate":                     (10, "0", 1990),
     "nodefault":                (15, "0.5", None),

@@ -28,6 +28,7 @@ PHASE_ORDER = {
     "live_import_dryrun": 78,
     "live_import_rehearsal": 79,
     "live_cross_zone_album": 80,
+    "live_released_upgrade": 81,
     # Legacy phase names from earlier full-test layouts.
     "gate": 10,
     "nodefault": 15,

@@ -42,6 +42,7 @@ class LocalRunnerTests(unittest.TestCase):
                        '"${KEI_LIVE_LISTING_CACHE_DIR-unset}" >> "$CALLS"\n'
                        'mkdir -p "$KEI_LIVE_LISTED_STATE_DIR" && : > "$KEI_LIVE_LISTED_STATE_DIR/state"\n')
             executable(scripts / "run_live_import_rehearsal.sh", ":\n")
+            executable(scripts / "run_live_released_upgrade.sh", ":\n")
             executable(scripts / "run_live_smokes.sh", "\n".join(
                 f"scripts/full-test/time_phase.sh --live {phase} -- true" for phase in sorted(local_release.LIVE_COMMANDS)))
             def git(*args):

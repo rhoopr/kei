@@ -34,7 +34,7 @@ Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
 
-Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release and the newest beta, each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable and beta pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable and beta pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
+Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release and the newest prerelease, a beta or a release candidate, each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable and beta pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable and beta pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
 
 Seeded fuzzing runs in parallel with source-package and optimized library tests. Each job has a 90-minute limit. Both must pass before release artifacts can be published.
 
@@ -47,7 +47,8 @@ ambiguous. Never use an existing media/state tree as disposable test data. An
 ordinary PR or CI rehearsal does not authorize credential-bearing checks.
 
 1. Make sure `scripts/ci/upgrade-pins.json` names the latest published stable
-   release (`stable`) and the newest published beta (`beta`), and change it in
+   release (`stable`) and the newest published beta or release candidate
+   (`beta`), and change it in
    the release PR when a release since the last update replaced either. For a
    new pin, take `sha256` for `kei-linux-x86_64.tar.gz` from that release's
    `SHA256SUMS.txt` and check it against the downloaded archive, set `version`
@@ -64,7 +65,10 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    The variable is the explicit authorization for credential-bearing checks;
    without it the recipe stops with exit status 64 before any phase runs.
    This builds the live CLI/container fixtures, then runs provider, shell,
-   release-binary and import checks. It does not repeat the hosted offline
+   release-binary and import checks, and upgrades a bounded live selection
+   that the `stable` pin's released binary saved
+   (`scripts/full-test/run_live_released_upgrade.sh`). The live dates must
+   include an edited photo while the stable pin is v0.26.0. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized
    report and private logs.
 4. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.

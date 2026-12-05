@@ -46,11 +46,13 @@ def load_pins(path: Path = PINS) -> list[dict]:
         if set(pin) != FIELDS:
             raise QualificationError(f"{pin.get('tag')}: pin fields must be {sorted(FIELDS)}")
         tag = pin["tag"]
-        if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-beta\.\d+)?", tag):
+        if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?", tag):
             raise QualificationError(f"{tag}: not a release tag")
         if pin["role"] not in {"stable", "beta", "schema"}:
             raise QualificationError(f"{tag}: role must be stable, beta or schema")
-        if pin["role"] != "schema" and ("-beta." in tag) != (pin["role"] == "beta"):
+        # The `beta` pin is the newest prerelease, a beta or a release candidate.
+        prerelease = re.search(r"-(?:beta|rc)\.", tag) is not None
+        if pin["role"] != "schema" and prerelease != (pin["role"] == "beta"):
             raise QualificationError(f"{tag}: role {pin['role']} does not match the tag")
         if not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]):
             raise QualificationError(f"{tag}: sha256 must be the archive's 64-digit hex digest")
