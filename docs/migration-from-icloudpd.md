@@ -141,7 +141,7 @@ the [config update](upgrade.md#update-the-config), including the
 top-level `config_version = 2` marker. See
 [example.config.toml](../example.config.toml) for supported settings.
 
-You can try a smaller import with `--recent 100`. Import accepts a count, not a date window. Sync uses fixed capture-date bounds; rolling windows such as `--recent 30d` are no longer supported.
+Import checks the whole selected library; it has no count or date limit. Sync uses fixed capture-date bounds; rolling windows such as `--recent 30d` are no longer supported.
 
 ### Libraries and albums
 
@@ -189,7 +189,7 @@ Keep the saved state as well as your media. It normally lives in `~/.config/kei`
 
 Use `kei password set` to save your password in the operating system keyring or an encrypted file. For a container or another unattended run, use a Docker secret with `--password-file` or an existing secret manager with `--password-command`.
 
-For all settings, see [example.config.toml](../example.config.toml) and [Configuration](https://github.com/rhoopr/kei/wiki/Configuration). For problems, keep the normal output and use [support export](support-export.md); review anything you share for private information.
+For all settings, see [example.config.toml](../example.config.toml) and [Configuration](configuration.md). For problems, keep the normal output and use [support export](support-export.md); review anything you share for private information.
 
 ## Common flag mapping
 
@@ -208,7 +208,7 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `--threads-num` | `[download].threads` | Default is 10. With `[download].bandwidth_limit` and no explicit thread count, default drops to 1. |
 | `--skip-videos`, `--skip-photos` | `[filters].exclude` | Use `exclude = ["videos"]` to skip ordinary videos, or `exclude = ["photos"]` to skip ordinary photos. |
 | `--skip-live-photos` | `[filters].exclude = ["live-photo-stills", "live-photo-videos"]` | Both components are excluded independently of ordinary photos and videos. |
-| `--recent 100` | `kei import-existing --recent 100` | Import-only sampling. Sync count limits are retired. |
+| `--recent 100` | No equivalent | Count limits are retired for sync and import. Use fixed date bounds to sync a sample. |
 | `--recent 30d` | Fixed sync date bounds | Choose explicit `skip_created_before` and `skip_created_after` dates. Rolling windows are retired. |
 | `--set-exif-datetime` | `[metadata].embed = ["capture-date"]` | kei can also embed rating, location, description and other fields. |
 | `--keep-unicode-in-filenames` | `[photos].keep_unicode_in_filenames = true` | Set this before import. |
@@ -336,7 +336,7 @@ docker compose run --rm -it kei sync --config /config/config.toml
 
 Review each result before proceeding to the next command.
 
-Avoid putting `ICLOUD_PASSWORD` in the Compose environment: it is visible through `docker inspect`. Use a Docker secret with `--password-file /run/secrets/icloud_password`, an existing secret manager through `--password-command`, or `kei password set` inside the container where supported. See [Credentials](https://github.com/rhoopr/kei/wiki/Credentials).
+Avoid putting `ICLOUD_PASSWORD` in the Compose environment: it is visible through `docker inspect`. Use a Docker secret with `--password-file /run/secrets/icloud_password`, an existing secret manager through `--password-command`, or `kei password set` inside the container where supported. See [Passwords](sign-in.md#passwords).
 
 Once normal sync works as expected, follow [Run unattended](docker-first-backup.md#run-unattended); for a native install, follow [Background sync](background-sync.md). The image's default command is `kei service run --config /config/config.toml`; it repeats every 24 hours when no watch interval is set. Keep scheduled icloudpd runs stopped so both tools do not write to the archive.
 

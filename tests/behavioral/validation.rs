@@ -158,7 +158,7 @@ fn sync_requires_directory() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("[download].directory is not set"))
-        .stderr(predicate::str::contains("kei setup"));
+        .stderr(predicate::str::contains("kei config setup"));
 }
 
 #[test]

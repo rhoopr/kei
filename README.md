@@ -32,7 +32,7 @@ It supports large libraries, Shared Libraries, albums, Live Photos, RAW files an
   turned off. Turning off ADP removes end-to-end encryption for Photos and the
   other data categories it protects; Apple then holds the recovery keys under
   standard data protection. Read [Apple's explanation](https://support.apple.com/en-us/108756)
-  and [kei authentication requirements](https://github.com/rhoopr/kei/wiki/Authentication)
+  and [kei authentication requirements](docs/sign-in.md#account-requirements)
   before deciding. If you want to keep ADP enabled, stop here: kei cannot back up
   that library. Web access alone does not make ADP compatible.
 
@@ -50,7 +50,7 @@ On macOS with Homebrew:
 brew install rhoopr/kei/kei
 ```
 
-For macOS, Linux or Windows without Homebrew, download the matching file from [Releases](https://github.com/rhoopr/kei/releases), unpack it, and put `kei` in a folder on your PATH so you can run it from a terminal. Check the installed version with `kei --version`. Instructions for building from source and using FreeBSD are in [Install](https://github.com/rhoopr/kei/wiki/Install).
+For macOS, Linux or Windows without Homebrew, download the matching file from [Releases](https://github.com/rhoopr/kei/releases), unpack it, and put `kei` in a folder on your PATH so you can run it from a terminal. Check the installed version with `kei --version`. Instructions for building from source and using FreeBSD are in [Install](docs/install.md).
 
 ### Docker or NAS
 
@@ -68,7 +68,7 @@ Choose an empty destination such as `~/Photos/kei-first-backup`, your main libra
 
 If you choose watch mode instead, the setup wizard still runs only once. Later `kei sync` commands can use the repeat interval you saved.
 
-The setup wizard writes `config.toml` under the kei directory described below and offers to save your login details. If it creates an environment file, follow the printed instructions to load it before the next command. Then try a small backup. Replace both example dates below with your own small range; the dates are inclusive and use each photo's capture-local calendar date:
+The setup wizard writes `config.toml` under the kei directory described below and offers to save your login details. Then try a small backup. Replace both example dates below with your own small range; the dates are inclusive and use each photo's capture-local calendar date:
 
 ```sh
 kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07
@@ -131,13 +131,13 @@ For a daily unattended run, add this table to your existing config:
 interval = 86400
 ```
 
-`kei service run` keeps syncing on that schedule until it is stopped. To run it in the background, start it from systemd, launchd or Task Scheduler; [Background sync](docs/background-sync.md) has examples, and steps to remove a service that `kei install` set up before v0.30. Follow [Authentication](https://github.com/rhoopr/kei/wiki/Authentication) for saved login details and what to do when Apple asks you to sign in again. Docker users should finish the [container guide](docs/docker-first-backup.md#run-unattended).
+`kei service run` keeps syncing on that schedule until it is stopped. To run it in the background, start it from systemd, launchd or Task Scheduler; [Background sync](docs/background-sync.md) has examples, and steps to remove a service that `kei install` set up before v0.30. Follow [Sign in](docs/sign-in.md) for saved login details and what to do when Apple asks you to sign in again. Docker users should finish the [container guide](docs/docker-first-backup.md#run-unattended).
 
 <a id="get-help-or-maintain-a-backup"></a>
 
 ## Get help
 
-If a sync fails, check that kei can write to the destination, that there is enough free space, and that you selected the library and albums you intended. Check the [sign-in requirements](https://github.com/rhoopr/kei/wiki/Authentication) too. The [Status](https://github.com/rhoopr/kei/wiki/Status) and [Doctor](https://github.com/rhoopr/kei/wiki/Doctor) guides explain how to check your setup.
+If a sync fails, check that kei can write to the destination, that there is enough free space, and that you selected the library and albums you intended. Check the [sign-in requirements](docs/sign-in.md#account-requirements) too. [`kei status`](docs/commands.md#status) and [`kei doctor`](docs/commands.md#doctor) help you check your setup.
 
 For a bug or confusing result, open an [issue](https://github.com/rhoopr/kei/issues) with your kei version, what you expected and what happened. When available, run `kei support-export --output kei-support.json` with the same configuration and data directory. It collects details already saved by kei without another sync and uploads nothing automatically. Review the file before attaching it. You can still report a problem if you're using an older version or the export is incomplete. See [Support export](docs/support-export.md) for details and Docker instructions.
 
@@ -157,20 +157,18 @@ Kei automatically saves photo information in its own database. `[metadata].embed
 
 ## Docs
 
-- [Install](https://github.com/rhoopr/kei/wiki/Install)
+The [documentation index](docs/README.md) lists every guide. The most used ones:
+
+- [Install](docs/install.md)
+- [Sign in](docs/sign-in.md)
+- [Configuration](docs/configuration.md)
+- [Commands](docs/commands.md)
+- [Docker](docs/docker.md)
+- [Background sync](docs/background-sync.md)
+- [Monitor kei](docs/monitoring.md)
 - [Upgrade and compatibility](docs/upgrade.md)
-- [Account state migration](docs/account-state-migration.md)
 - [Backup maintenance](docs/backup-maintenance.md)
 - [Metadata output](docs/metadata.md)
-- [Choose which rendition gets the original filename](docs/edited-primary.md)
-- [Configuration](https://github.com/rhoopr/kei/wiki/Configuration)
-- [Docker](https://github.com/rhoopr/kei/wiki/Docker)
-- [Background sync](docs/background-sync.md)
-- [Commands](https://github.com/rhoopr/kei/wiki/Home#commands)
-- [Credentials](https://github.com/rhoopr/kei/wiki/Credentials)
-- [Status](https://github.com/rhoopr/kei/wiki/Status)
-- [Doctor](https://github.com/rhoopr/kei/wiki/Doctor)
-- [Manifest export](https://github.com/rhoopr/kei/wiki/Manifest)
 - [Product charter](docs/dev/product-charter.md)
 - [Planned work](https://github.com/rhoopr/kei/milestones)
 

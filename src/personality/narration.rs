@@ -57,7 +57,7 @@ pub fn libraries_resolved_to_stderr(mode: Mode, library_count: usize) {
 pub fn stop_signal_to_stderr(mode: Mode) {
     line_to_stderr(
         mode,
-        "Stopping. Finishing in-flight downloads. Press Ctrl+C again to exit immediately.",
+        "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.",
     );
 }
 
@@ -122,7 +122,7 @@ mod tests {
             line(
                 w,
                 m,
-                "Stopping. Finishing in-flight downloads. Press Ctrl+C again to exit immediately.",
+                "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.",
             )
             .unwrap();
         });
@@ -135,13 +135,13 @@ mod tests {
             line(
                 w,
                 m,
-                "Stopping. Finishing in-flight downloads. Press Ctrl+C again to exit immediately.",
+                "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.",
             )
             .unwrap();
         });
         assert_eq!(
             out,
-            "Stopping. Finishing in-flight downloads. Press Ctrl+C again to exit immediately.\n",
+            "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.\n",
         );
     }
 

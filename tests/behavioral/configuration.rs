@@ -428,7 +428,7 @@ fn sync_without_a_config_file_points_to_setup_and_writes_none() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "No config file was found, so [download].directory is not set. Run `kei setup`",
+            "No config file was found, so [download].directory is not set. Run `kei config setup`",
         ));
 
     assert!(

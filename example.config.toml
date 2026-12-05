@@ -15,9 +15,9 @@
 # not accidentally enable a feature, write to a path, or use a secret source.
 
 # Option: config_version
-# Default value: required in existing config files
-# Valid values: 1, 2
-# Description: 2 chooses metadata output with [metadata].embed and [metadata].sidecar. Files with 1 keep the older metadata switches and write what they wrote before; see docs/metadata.md. Review exclusions and remove retired restrictions before upgrading an existing config.
+# Default value: required in every config file
+# Valid values: 2
+# Description: Put it at the top of the file, before any section heading. kei refuses a file without it, or with another number, and changes nothing. To update an older config, see docs/upgrade.md#update-the-config.
 config_version = 2
 
 # Option: data_dir
