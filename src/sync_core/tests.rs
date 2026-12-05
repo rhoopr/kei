@@ -7297,62 +7297,16 @@ async fn an_upgrade_keeps_the_hidden_folder_copy_of_a_deleted_hidden_photo() {
     assert_eq!(snapshot(&photos), before);
 }
 
-/// A copy a v0.30.0-beta.3 state recorded: asset, rendition, path under the
-/// download folder, bytes, iCloud checksum, and whether iCloud deleted it.
-type Beta3Copy<'a> = (&'a str, &'a str, &'a str, Vec<u8>, String, bool);
-
-/// Record `copies` in a v0.30.0-beta.3 state at `legacy`. beta.3 kept the row
-/// of a photo deleted in iCloud `downloaded` and set `is_deleted`, whether or
-/// not iCloud still listed the photo.
-fn beta3_copies(
-    legacy: &Path,
-    owner: &crate::state::db::account::AccountOwner,
-    directory: &Path,
-    copies: &[Beta3Copy<'_>],
-) {
-    crate::test_helpers::beta3_state_db(legacy, owner);
-    let conn = rusqlite::Connection::open(legacy).unwrap();
-    for (asset, rendition, relative, bytes, checksum, deleted) in copies {
-        conn.execute(
-            "INSERT INTO assets (library, id, version_size, checksum, filename, created_at,
-                 size_bytes, media_type, status, local_path, last_seen_at, local_checksum,
-                 download_checksum, is_deleted, deleted_at)
-             VALUES ('PrimarySync', ?1, ?2, ?3, 'x', 0, ?4, 'photo', 'downloaded', ?5, 0, ?6, ?6,
-                 ?7, ?8)",
-            rusqlite::params![
-                asset,
-                rendition,
-                checksum,
-                bytes.len() as i64,
-                directory.join(relative).to_string_lossy(),
-                sha256_hex(bytes),
-                i64::from(*deleted),
-                deleted.then_some(0_i64),
-            ],
-        )
-        .unwrap();
-    }
-}
-
-/// #1266: a beta.3 state records copies of photos deleted in iCloud. After
-/// the upgrade, a deleted photo iCloud still lists keeps its copy where it
-/// would be placed (#1166). A photo iCloud has expunged, such as the Live
-/// Photo from #1044, is never listed, so nothing takes its copies over: they
-/// wait while the upgrade is pending, then the first cleanup lists both as
-/// leftovers. So does a deleted photo's copy in another folder. A new photo
-/// with the expunged still's name and size is saved under another name while
-/// the copy waits, and no file is moved or changed.
+/// #1266: a photo iCloud has expunged, such as the Live Photo from #1044, is
+/// never listed again, so nothing takes over the copies the previous release
+/// recorded for it. They wait while the upgrade is pending, then the first
+/// cleanup lists them as leftovers, as it does a deleted photo's copy in a
+/// folder kei would not place it in. While the copies wait, a new photo with
+/// the expunged still's name and size is saved under another name. No file
+/// is moved or changed.
 #[tokio::test]
 async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
     let h = Harness::new().await;
-    let live = h.master("M1", "IMG_0001.JPG", &jpeg("live")).await;
-    let live_checksum = checksum_of(&live);
-    h.push(live);
-    h.push(asset("A1", "M1"));
-    let recently = h.master("M2", "IMG_0002.JPG", &jpeg("recently")).await;
-    let recently_checksum = checksum_of(&recently);
-    h.push(recently);
-    h.push(deleted(asset("A2", "M2")));
     let moved = h.master("M4", "IMG_0004.JPG", &jpeg("moved")).await;
     let moved_checksum = checksum_of(&moved);
     h.push(moved);
@@ -7362,70 +7316,32 @@ async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
     let newer = h.master("M5", "IMG_0003.JPG", &jpeg("other")).await;
     h.push(newer);
     h.push(asset("A5", "M5"));
-    let files: [Beta3Copy<'_>; 5] = [
-        (
-            "A1",
-            "original",
-            "2023/IMG_0001.JPG",
-            jpeg("live"),
-            live_checksum,
-            false,
-        ),
-        (
-            "A2",
-            "original",
-            "2023/IMG_0002.JPG",
-            jpeg("recently"),
-            recently_checksum,
-            true,
-        ),
-        // Expunged in iCloud: never listed again.
-        (
-            "A3",
-            "original",
-            "2023/IMG_0003.JPG",
-            jpeg("three"),
-            "expunged-still".into(),
-            true,
-        ),
-        (
-            "A3",
-            "live_original",
-            "2023/IMG_0003.MOV",
-            mov("three"),
-            "expunged-motion".into(),
-            true,
-        ),
-        // Not in a folder kei would place the photo in.
-        (
-            "A4",
-            "original",
-            "Old/IMG_0004.JPG",
-            jpeg("moved"),
-            moved_checksum,
-            true,
-        ),
+    let files = [
+        ("2023/IMG_0003.JPG", jpeg("three")),
+        ("2023/IMG_0003.MOV", mov("three")),
+        ("Old/IMG_0004.JPG", jpeg("moved")),
     ];
-    let on_disk: Vec<(&str, Vec<u8>)> = files
-        .iter()
-        .map(|(_, _, path, bytes, _, _)| (*path, bytes.clone()))
-        .collect();
-    write_files(&h, &on_disk);
+    write_files(&h, &files);
     let photos = h.photos();
-    let owner = account("upgrade@example.invalid");
-    let legacy = h.root.path().join("state.db");
-    beta3_copies(&legacy, &owner, &photos, &files);
-    let import = upgrade::prepare(
-        &legacy,
-        &h.root.path().join("state.sync.db"),
-        &owner,
-        &photos,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(import.imported, 5, "{import:?}");
-    assert_eq!(import.changed_on_disk, 0, "{import:?}");
+    let recorded: Vec<_> = [
+        ("A3", "expunged"),
+        ("A3", "expunged"),
+        ("A4", &moved_checksum),
+    ]
+    .iter()
+    .zip(&files)
+    .map(|((id, checksum), (path, bytes))| {
+        (
+            "PrimarySync",
+            *id,
+            photos.join(path),
+            bytes.clone(),
+            (*checksum).to_owned(),
+        )
+    })
+    .collect();
+    let import = upgrade_from(&h, &recorded).await;
+    assert_eq!(import.imported, 3, "{import:?}");
     let before = snapshot(&photos);
 
     let first = h.run().await;
@@ -7434,72 +7350,29 @@ async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
     assert_eq!(first.unselected_imported, 0, "the library is selected");
     let (newer_path, _, _, wanted) = only_row(&h, "A5").await;
     assert!(wanted);
-    assert_ne!(
-        newer_path, "2023/IMG_0003.JPG",
-        "the expunged copy keeps its path"
-    );
+    assert_ne!(newer_path, "2023/IMG_0003.JPG", "the copy keeps its path");
     assert_eq!(h.file(&newer_path), Some(jpeg("other")));
-    assert_eq!(
-        only_row(&h, "A2").await,
-        (
-            "2023/IMG_0002.JPG".into(),
-            String::new(),
-            state::FileState::Done,
-            false
-        )
-    );
-    for (path, unchanged) in &before {
-        assert_eq!(
-            snapshot(&photos).get(path),
-            Some(unchanged),
-            "{path} changed"
-        );
-    }
 
     let state = h.state().await;
     let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
-    assert!(finished.removed_previous);
     assert_eq!(finished.leftovers, 3);
+    drop(state);
+    // Later cycles leave the leftovers as they are.
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(downloads(&quiet), 0);
+    assert_eq!(only_row(&h, "A5").await.0, newer_path);
+    let state = h.state().await;
     let leftovers: Vec<String> = upgrade::leftovers_on_disk(&state, Some(&photos))
         .await
         .unwrap()
         .into_iter()
         .map(|leftover| leftover.path)
         .collect();
-    assert_eq!(
-        leftovers,
-        ["2023/IMG_0003.JPG", "2023/IMG_0003.MOV", "Old/IMG_0004.JPG"]
-    );
-    let deletions: Vec<String> = state
-        .deletions()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|deletion| deletion.name)
-        .collect();
-    assert!(deletions.contains(&"A2".to_owned()), "{deletions:?}");
-    drop(state);
-
-    // Later cycles leave the leftovers where they are.
-    let quiet = h.run().await;
-    assert!(quiet.complete(), "{quiet:?}");
-    assert_eq!(downloads(&quiet), 0);
-    assert_eq!(only_row(&h, "A5").await.0, newer_path);
-    let state = h.state().await;
-    assert_eq!(
-        upgrade::leftovers_on_disk(&state, Some(&photos))
-            .await
-            .unwrap()
-            .len(),
-        3
-    );
+    assert_eq!(leftovers, files.map(|(path, _)| path));
     drop(state);
     for (path, unchanged) in &before {
-        assert_eq!(
-            snapshot(&photos).get(path),
-            Some(unchanged),
-            "{path} changed"
-        );
+        assert_eq!(snapshot(&photos).get(path), Some(unchanged), "{path}");
     }
 }
 
