@@ -240,6 +240,9 @@ static LOG_PROGRESS: std::sync::OnceLock<Arc<LogProgress>> = std::sync::OnceLock
 /// the queue is full, so the counts may never meet.
 const LOG_DRAIN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// Longest kei waits at exit for notification scripts it started.
+const EXIT_SCRIPT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Wait, briefly, until the log lines already logged have been written, so a
 /// prompt printed next does not land in the middle of them (#1262).
 pub(crate) fn wait_for_log_output() {
@@ -851,6 +854,15 @@ async fn run(
         input_mode,
     )
     .await;
+    // A notification sent just before exit, such as `sync_complete` or
+    // `2fa_required` in a one-time sync, runs in its own task. Let it finish
+    // while logging still works; dropping the runtime would stop it.
+    if !notifications::wait_for_scripts(EXIT_SCRIPT_WAIT).await {
+        tracing::warn!(
+            "A notification script was still running after {} seconds; kei is exiting without waiting for it",
+            EXIT_SCRIPT_WAIT.as_secs()
+        );
+    }
     let mut end = match &result {
         Ok(()) => serde_json::json!({"phase": "shutdown", "outcome": "success"}),
         Err(error) => support::classify_support_error("startup", error),

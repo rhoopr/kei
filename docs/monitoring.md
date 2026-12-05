@@ -102,9 +102,8 @@ In watch mode, `/metrics` returns Prometheus (OpenMetrics) text. Counters start 
 | `kei_sync_cycle_duration_seconds` | Gauge | How long the last cycle took. |
 | `kei_sync_downloaded_total` | Counter | Copies downloaded. |
 | `kei_sync_bytes_downloaded_total` | Counter | Bytes downloaded. |
-| `kei_sync_failed_total` | Counter | Adds the number of failed copies left after each cycle, so a copy that keeps failing is counted once per cycle. Use `kei_db_assets_total{status="failed"}` for the current number. |
-| `kei_sync_assets_seen_total` | Counter | Adds `kei_db_last_sync_assets_seen` after each cycle. |
-| `kei_sync_exif_failures_total` | Counter | Metadata writes that failed, were refused for the file's layout, or are waiting, per cycle. |
+| `kei_sync_failed_total` | Counter | Downloads that failed. A copy kei tries again and that fails again counts again. Use `kei_db_assets_total{status="failed"}` for the number of copies failing now. |
+| `kei_sync_exif_failures_total` | Counter | Metadata writes that failed. Writes refused for the file's layout, and writes waiting for an earlier rewrite to be cleaned up, are not counted. |
 | `kei_sync_interrupted_cycles_total` | Counter | Cycles stopped by a signal. |
 | `kei_sync_session_expirations_total` | Counter | Cycles in which iCloud ended the session. kei signs in again and repeats the cycle. |
 | `kei_sync_full_enumeration_reason_total{reason="..."}` | Counter | Cycles that listed a library from the start. `reason` is `no_stored_token` (no saved position, as on the first sync or after `kei reset sync-token`) or `position_rejected` (iCloud refused the saved position). |
@@ -234,7 +233,7 @@ script = "/config/notify.sh"
 | `sync_started` | A cycle is about to start. |
 | `sync_complete` | A cycle ended with `status` `success`. |
 | `sync_failed` | A cycle ended with `partial_failure` or `interrupted`. |
-| `2fa_required` | iCloud needs a new two-factor code. Watch mode waits for it. A one-time sync that needs a code during the sync sends this and exits with code 3; one that needs a code when it starts exits with code 3 without sending it. |
+| `2fa_required` | iCloud needs a new two-factor code. Watch mode waits for it. A one-time sync sends this and exits with code 3. |
 | `session_expired` | iCloud ended the session and kei could not sign in again. |
 
 Every run gets `KEI_EVENT`, `KEI_MESSAGE` (a short sentence) and `KEI_ICLOUD_USERNAME` (your Apple ID). After a cycle, `sync_complete` and `sync_failed` also get:
@@ -252,7 +251,7 @@ Every run gets `KEI_EVENT`, `KEI_MESSAGE` (a short sentence) and `KEI_ICLOUD_USE
 | `KEI_INTERRUPTED` | `true` or `false`. |
 | `KEI_REPORT_JSON` | The path of the JSON report, when `[report].json` is set. |
 
-kei runs the script with `/bin/sh`, with no input. Its standard output is discarded and its error output goes to kei's log. A script that runs longer than 30 seconds is stopped. At most 8 scripts run at once; when 8 are still running, kei skips the next notification and logs a warning. A script that fails or is missing is logged and does not affect the sync. Notification scripts do not run on Windows; kei logs a warning and ignores the setting.
+kei runs the script with `/bin/sh`, with no input. Its standard output is discarded and its error output goes to kei's log. A script that runs longer than 30 seconds is stopped. Before kei exits, it waits up to 10 seconds for scripts still running, then exits and leaves them running. At most 8 scripts run at once; when 8 are still running, kei skips the next notification and logs a warning. A script that fails or is missing is logged and does not affect the sync. Notification scripts do not run on Windows; kei logs a warning and ignores the setting.
 
 A minimal script that alerts only when something needs attention:
 

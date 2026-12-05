@@ -71,7 +71,6 @@ pub(crate) struct MetricsHandle {
     /// Protects the /healthz snapshot only.
     inner: Arc<Mutex<Inner>>,
     // Metric handles use atomics internally; no lock needed for updates.
-    assets_seen: Counter,
     downloaded: Counter,
     failed: Counter,
     bytes_downloaded: Counter,
@@ -94,13 +93,6 @@ impl MetricsHandle {
     pub(crate) fn new(staleness_threshold: Option<chrono::Duration>) -> Self {
         let mut registry = Registry::default();
 
-        let assets_seen = Counter::default();
-        registry.register(
-            "kei_sync_assets_seen",
-            "Total number of assets enumerated from iCloud across all sync cycles",
-            assets_seen.clone(),
-        );
-
         let downloaded = Counter::default();
         registry.register(
             "kei_sync_downloaded",
@@ -111,7 +103,7 @@ impl MetricsHandle {
         let failed = Counter::default();
         registry.register(
             "kei_sync_failed",
-            "Total number of asset download failures",
+            "Total number of copy downloads that failed",
             failed.clone(),
         );
 
@@ -125,7 +117,7 @@ impl MetricsHandle {
         let exif_failures = Counter::default();
         registry.register(
             "kei_sync_exif_failures",
-            "Total number of EXIF stamping failures",
+            "Total number of metadata writes that failed, not counting refused or waiting writes",
             exif_failures.clone(),
         );
 
@@ -204,7 +196,6 @@ impl MetricsHandle {
                 health_snapshot: None,
                 staleness_threshold,
             })),
-            assets_seen,
             downloaded,
             failed,
             bytes_downloaded,
@@ -228,11 +219,10 @@ impl MetricsHandle {
     /// latest value. Call this after every cycle that actually ran.
     pub(crate) async fn update(&self, stats: &SyncStats, health: &HealthStatus) {
         // Counters — increment by this cycle's values.
-        self.assets_seen.inc_by(stats.assets_seen);
         self.downloaded.inc_by(stats.downloaded as u64);
-        self.failed.inc_by(stats.failed as u64);
+        self.failed.inc_by(stats.failed_this_cycle);
         self.bytes_downloaded.inc_by(stats.bytes_downloaded);
-        self.exif_failures.inc_by(stats.exif_failures as u64);
+        self.exif_failures.inc_by(stats.metadata_failed);
         if let Some(reason) = stats.full_enumeration_reason {
             self.full_enumeration_reasons
                 .get_or_create(&FullEnumerationLabels {
@@ -464,10 +454,10 @@ mod tests {
         h
     }
 
-    fn stats_with(downloaded: usize, failed: usize, bytes: u64) -> SyncStats {
+    fn stats_with(downloaded: usize, failed: u64, bytes: u64) -> SyncStats {
         SyncStats {
             downloaded,
-            failed,
+            failed_this_cycle: failed,
             bytes_downloaded: bytes,
             ..SyncStats::default()
         }
@@ -550,6 +540,38 @@ mod tests {
         );
         assert!(
             output.contains("kei_sync_bytes_downloaded_total 800"),
+            "output:\n{output}"
+        );
+    }
+
+    /// The counters add what happened this cycle, not the totals the report
+    /// carries: copies still failing from earlier cycles, the library size,
+    /// and metadata writes refused or waiting.
+    #[tokio::test]
+    async fn counters_add_this_cycles_events_not_backlog_totals() {
+        let handle = MetricsHandle::new(None);
+        let stats = SyncStats {
+            assets_seen: 5000,
+            failed: 40,
+            failed_this_cycle: 3,
+            exif_failures: 9,
+            metadata_failed: 2,
+            ..SyncStats::default()
+        };
+        handle.update(&stats, &healthy_status(0)).await;
+        handle.update(&stats, &healthy_status(0)).await;
+
+        let output = render_metrics(&handle).await;
+        assert!(
+            output.contains("kei_sync_failed_total 6"),
+            "output:\n{output}"
+        );
+        assert!(
+            output.contains("kei_sync_exif_failures_total 4"),
+            "output:\n{output}"
+        );
+        assert!(
+            !output.contains("kei_sync_assets_seen_total"),
             "output:\n{output}"
         );
     }
@@ -965,7 +987,7 @@ mod tests {
         );
         let body = metrics_resp.text().await.unwrap();
         assert!(
-            body.contains("kei_sync_assets_seen_total"),
+            body.contains("kei_sync_downloaded_total"),
             "expected kei_sync_* counters in body:\n{body}"
         );
 

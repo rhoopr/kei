@@ -85,11 +85,23 @@ pub struct SyncStats {
     pub assets_seen: u64,
     /// Copies downloaded this cycle.
     pub downloaded: usize,
-    /// Wanted copies whose last download failed.
+    /// Wanted copies whose last download failed, after the cycle. A copy
+    /// that keeps failing is counted every cycle.
     pub failed: usize,
     pub bytes_downloaded: u64,
-    /// Copies whose metadata write failed this cycle.
+    /// Metadata writes that failed, were refused for the file's layout, or
+    /// are waiting, this cycle. A refused write is counted every cycle.
     pub exif_failures: usize,
+    /// Copies whose download failed this cycle. Feeds
+    /// `kei_sync_failed_total`; not in the report or the notification
+    /// script, which keep `failed`.
+    #[serde(skip)]
+    pub failed_this_cycle: u64,
+    /// Metadata writes that failed this cycle, not counting refused or
+    /// waiting ones. Feeds `kei_sync_exif_failures_total`; not in the report
+    /// or the notification script, which keep `exif_failures`.
+    #[serde(skip)]
+    pub metadata_failed: u64,
     pub elapsed_secs: f64,
     pub interrupted: bool,
     /// Bounded reason explaining why this run used full enumeration instead
