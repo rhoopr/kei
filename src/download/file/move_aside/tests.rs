@@ -111,6 +111,41 @@ fn replace_refuses_while_an_earlier_file_is_moved_aside() {
     assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
 }
 
+/// The swap a filesystem that supports it uses is refused as well, so the
+/// warning that kei does not replace the file holds on every filesystem.
+#[test]
+fn every_replacement_route_refuses_while_an_earlier_file_is_moved_aside() {
+    let f = fixture();
+    let aside = aside_path(&f.target).unwrap();
+    fs::write(&aside, b"earlier").unwrap();
+    assert!(super::super::replacement_blocked_blocking(&f.target).unwrap());
+    let error = crate::download::file::publish_file_if_unchanged_blocking(
+        &f.part,
+        &f.target,
+        fingerprint(&f.target),
+        fingerprint(&f.part),
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Check it, then delete it"),
+        "{error:#}"
+    );
+    assert_eq!(fs::read(&f.target).unwrap(), b"original");
+    assert_eq!(fs::read(&aside).unwrap(), b"earlier");
+    assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
+
+    fs::remove_file(&aside).unwrap();
+    assert!(!super::super::replacement_blocked_blocking(&f.target).unwrap());
+    crate::download::file::publish_file_if_unchanged_blocking(
+        &f.part,
+        &f.target,
+        fingerprint(&f.target),
+        fingerprint(&f.part),
+    )
+    .unwrap();
+    assert_eq!(fs::read(&f.target).unwrap(), b"replaced");
+}
+
 #[test]
 fn replace_refuses_the_target_as_its_new_version() {
     let f = fixture();

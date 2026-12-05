@@ -127,6 +127,26 @@ pub(crate) async fn write_sidecar(
     Ok(true)
 }
 
+/// kei did not update a sidecar because a file an interrupted replacement
+/// left beside it, which kei cannot identify, blocks replacing it. Nothing
+/// was staged. The write is due again once the file is gone.
+#[derive(Debug)]
+pub(crate) struct SidecarReplacementBlocked {
+    pub(crate) sidecar: PathBuf,
+}
+
+impl std::fmt::Display for SidecarReplacementBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Did not update the XMP sidecar {}: an interrupted replacement left a file beside it that kei cannot identify",
+            self.sidecar.display()
+        )
+    }
+}
+
+impl std::error::Error for SidecarReplacementBlocked {}
+
 enum PreparedSidecar {
     Publish(SidecarPublication),
     Unchanged(ReconciledSidecarSnapshot),
@@ -206,6 +226,13 @@ fn prepare_sidecar_write(
         Some(snapshot) => Some(fingerprint_bytes(&snapshot.bytes)?),
         None => None,
     };
+    // Replacing the sidecar would be refused, so stage nothing.
+    if expected.is_some() && crate::download::file::replacement_blocked_blocking(&sidecar_path)? {
+        return Err(SidecarReplacementBlocked {
+            sidecar: sidecar_path,
+        }
+        .into());
+    }
 
     let (mut temp, tmp_path) = create_unique_sidecar_temp(&sidecar_path, temp_suffix)?;
     let guard = TmpGuard::new(&tmp_path);

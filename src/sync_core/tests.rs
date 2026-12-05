@@ -2093,6 +2093,56 @@ async fn contract_replace_requires_recorded_bytes_a_stopped_move_aside_is_finish
     }
 }
 
+/// A file an interrupted replacement left beside a copy, that kei cannot
+/// identify, blocks replacing the copy. A new version then waits without a
+/// download, every cycle, instead of being downloaded and refused. Once the
+/// file is gone, the next cycle downloads and saves the new version.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_new_version_waits_without_downloading_while_an_unidentified_file_blocks_it() {
+    use sha2::Digest as _;
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    let copy = h.photos().join("2023/IMG_0001.JPG");
+    let name = copy.file_name().unwrap().as_encoded_bytes();
+    let left = copy.with_file_name(format!(".kei-moved-aside-{:x}", sha2::Sha256::digest(name)));
+    std::fs::write(&left, b"bytes no row recorded").unwrap();
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
+    h.push(m1);
+    let last_error = || {
+        rusqlite::Connection::open(h.root.path().join("state.sync.db"))
+            .unwrap()
+            .query_row(
+                "SELECT last_error FROM files WHERE path = '2023/IMG_0001.JPG'",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    };
+
+    for _ in 0..2 {
+        let requests = media_requests(&h).await;
+        let report = h.run().await;
+        assert_eq!(media_requests(&h).await, requests, "nothing downloaded");
+        assert_eq!(report.zones[0].drain.downloaded, 0);
+        assert_eq!(report.zones[0].drain.failed, 0);
+        assert_eq!(report.zones[0].drain.waiting, 1);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+        assert_eq!(std::fs::read(&left).unwrap(), b"bytes no row recorded");
+        assert_eq!(
+            last_error().as_deref(),
+            Some(super::drain::BLOCKED_BY_MOVED_ASIDE)
+        );
+    }
+
+    std::fs::remove_file(&left).unwrap();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+}
+
 #[tokio::test]
 async fn contract_sync_never_deletes_album_paths_are_stable_and_departed_copies_stay() {
     let h = Harness::new().await;
@@ -5471,6 +5521,71 @@ mod metadata_pass {
             sorted_files(&h.photos()),
             ["2023/IMG_0001.JPG", "2023/IMG_0001.JPG.xmp"]
         );
+    }
+
+    /// A file an interrupted replacement left beside the copy, that kei
+    /// cannot identify, blocks the embedded rewrite: kei prepares nothing,
+    /// still writes the sidecar, and writes into the file once it is gone.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_embedded_write_waits_while_an_unidentified_file_blocks_replacing_the_copy() {
+        use sha2::Digest as _;
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let copy = h.photos().join("2023/IMG_0001.JPG");
+        let name = copy.file_name().unwrap().as_encoded_bytes();
+        let left =
+            copy.with_file_name(format!(".kei-moved-aside-{:x}", sha2::Sha256::digest(name)));
+        std::fs::write(&left, b"bytes no row recorded").unwrap();
+
+        *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
+        let report = h.run().await;
+        assert_eq!(report.zones[0].metadata.deferred, 1, "{report:?}");
+        assert_eq!(report.zones[0].metadata.failed, 0, "{report:?}");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+        assert!(h.file("2023/IMG_0001.JPG.xmp").is_some(), "sidecar written");
+        assert_eq!(temp_receipt(&h).await, None, "nothing prepared");
+        assert_eq!(std::fs::read(&left).unwrap(), b"bytes no row recorded");
+
+        std::fs::remove_file(&left).unwrap();
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    }
+
+    /// A file an interrupted replacement left beside a sidecar, that kei
+    /// cannot identify, keeps the sidecar's update due without failing it.
+    /// Once the file is gone, the next cycle writes the sidecar.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sidecar_update_waits_while_an_unidentified_file_blocks_replacing_it() {
+        use sha2::Digest as _;
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(sidecar);
+        downloaded_photo(&h).await;
+        let before = h.file("2023/IMG_0001.JPG.xmp").expect("sidecar written");
+        let path = h.photos().join("2023/IMG_0001.JPG.xmp");
+        let name = path.file_name().unwrap().as_encoded_bytes();
+        let left =
+            path.with_file_name(format!(".kei-moved-aside-{:x}", sha2::Sha256::digest(name)));
+        std::fs::write(&left, b"bytes no row recorded").unwrap();
+
+        h.push(favorite("A1", "M1", false));
+        for _ in 0..2 {
+            let report = h.run().await;
+            assert_eq!(report.zones[0].metadata.deferred, 1, "{report:?}");
+            assert_eq!(report.zones[0].metadata.failed, 0, "{report:?}");
+            assert_eq!(h.file("2023/IMG_0001.JPG.xmp").unwrap(), before);
+            assert_eq!(std::fs::read(&left).unwrap(), b"bytes no row recorded");
+        }
+
+        std::fs::remove_file(&left).unwrap();
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        assert_ne!(h.file("2023/IMG_0001.JPG.xmp").unwrap(), before);
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
     }
 
     /// #1048: a new iCloud version replacing the copy settles the receipt

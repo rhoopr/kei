@@ -39,7 +39,9 @@ pub(crate) struct MetadataStats {
     pub(crate) failed: u64,
     /// Embedded writes refused for the file's layout; they need the user.
     pub(crate) refused: u64,
-    /// Embedded writes waiting for a temporary file to be settled.
+    /// Copies whose metadata waits: an embedded write for a temporary file
+    /// to be settled, or either write for a file an interrupted replacement
+    /// left beside the copy or sidecar to be removed.
     pub(crate) deferred: u64,
     /// Copies whose embedded metadata kei left out because kei did not
     /// write the file or it is read-only. They need the user.
@@ -163,7 +165,11 @@ async fn visit(
     // receipt is kept per copy, so a new one would forget a file kei can
     // still prove is its own. The rest of the visit goes on, so the sidecar
     // is written; the embedded write waits for a later cycle.
-    let mut temp_unsettled = false;
+    // The embedded rewrite waits while a file an interrupted replacement
+    // left beside the copy blocks replacing it; the sidecar is still
+    // written. Recovery above already warned about it.
+    let mut temp_unsettled =
+        writers::embeds_into(settings, &path) && core_io::replacement_blocked(&path).await?;
     if let Some(receipt) = row.meta_temp.take()
         && let Err(error) = settle_temp(state, directory, &path, row.id, &row.path, &receipt).await
     {
@@ -257,6 +263,7 @@ async fn visit(
                 Outcome::Changed => Outcome::Changed,
                 Outcome::Failed => Outcome::Failed,
                 Outcome::Refused => Outcome::Refused,
+                Outcome::Deferred => Outcome::Deferred,
             },
             None => match writers::plan_embed(
                 settings,
@@ -281,6 +288,7 @@ async fn visit(
                 Outcome::Changed => Outcome::Changed,
                 Outcome::Failed => Outcome::Failed,
                 Outcome::Refused => Outcome::Refused,
+                Outcome::Deferred => Outcome::Deferred,
             },
         };
         match outcome {
@@ -317,7 +325,7 @@ async fn visit(
                         state.mark_modified(row.id).await?;
                         return Ok(Visit::Modified);
                     }
-                    Outcome::Unchanged | Outcome::Failed | Outcome::Refused => {
+                    Outcome::Unchanged | Outcome::Failed | Outcome::Refused | Outcome::Deferred => {
                         return Ok(Visit::Failed);
                     }
                 }
@@ -330,9 +338,11 @@ async fn visit(
             // The sidecar does not depend on the media rewrite; still write it.
             Outcome::Failed => embed_failed = true,
             Outcome::Refused => embed_refused = true,
+            Outcome::Deferred => embed_deferred = true,
         }
     }
     let mut sidecar = false;
+    let mut sidecar_deferred = false;
     if settings_writes_sidecar(settings) {
         match writers::write_sidecar(
             settings,
@@ -345,6 +355,7 @@ async fn visit(
         {
             Outcome::Written(()) => sidecar = true,
             Outcome::Unchanged => {}
+            Outcome::Deferred => sidecar_deferred = true,
             Outcome::Changed | Outcome::Failed | Outcome::Refused => {
                 // Keep any embedded write that already landed.
                 if let Some((installed, fields)) = written {
@@ -358,6 +369,16 @@ async fn visit(
     if embed_failed {
         // Still due; the embedded write is retried next cycle.
         return Ok(Visit::Failed);
+    }
+    if sidecar_deferred {
+        // Still due: the sidecar is written once the file an interrupted
+        // replacement left beside it is gone. Keep any embedded write that
+        // already landed.
+        if let Some((installed, fields)) = written {
+            state.set_pending(row.id, &installed, Some(fields)).await?;
+            state.accept_pending(row.id).await?;
+        }
+        return Ok(Visit::Deferred);
     }
     if embed_refused {
         state.metadata_refused(row.id, &refused).await?;
@@ -415,6 +436,7 @@ async fn prepare_recorded(
                 Outcome::Unchanged => Outcome::Unchanged,
                 Outcome::Changed => Outcome::Changed,
                 Outcome::Refused => Outcome::Refused,
+                Outcome::Deferred => Outcome::Deferred,
                 Outcome::Written(_) | Outcome::Failed => Outcome::Failed,
             }
         }

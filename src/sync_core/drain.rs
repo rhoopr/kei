@@ -37,7 +37,8 @@ pub(crate) struct DrainStats {
     /// that fails the same way every cycle does not count again.
     pub(crate) newly_failed: u64,
     pub(crate) modified: u64,
-    /// Copies whose photo or version iCloud did not return; still owed.
+    /// Copies whose photo or version iCloud did not return, or whose new
+    /// version waits for a file an interrupted replacement left; still owed.
     pub(crate) waiting: u64,
     /// Copies owed a new version that kei kept as they are, because kei
     /// did not write them or they are read-only. They need the user.
@@ -192,6 +193,9 @@ pub(crate) async fn drain_zone(
     }
     Ok(stats.stats)
 }
+
+/// Why a copy owed a new version was not downloaded this cycle.
+pub(crate) const BLOCKED_BY_MOVED_ASIDE: &str = "An interrupted replacement left a file beside this one that kei cannot identify. Check it, then delete it; kei then downloads the new version";
 
 /// Owe again the kept copies whose reason went away: a read-only file that
 /// is writable now, or any kept file that is gone, so kei saves it again.
@@ -565,6 +569,14 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
                     if let Some(hold) = hold_for(row.may_replace, &path).await? {
                         state.hold(row.id, hold).await?;
                         out.held += 1;
+                        continue;
+                    }
+                    // The replacement would be refused, so download nothing
+                    // until the file left beside the copy is gone. Recovery
+                    // above already warned about it.
+                    if core_io::replacement_blocked(&path).await? {
+                        state.note_waiting(row.id, BLOCKED_BY_MOVED_ASIDE).await?;
+                        out.waiting += 1;
                         continue;
                     }
                     Some(recorded)

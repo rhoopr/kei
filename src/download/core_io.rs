@@ -188,6 +188,15 @@ pub(crate) async fn recover_replacement(
     .await?
 }
 
+/// Whether kei may not replace `path` because an interrupted replacement
+/// left a file beside it that [`recover_replacement`] could not identify.
+/// Callers skip the download or rewrite they would otherwise prepare, since
+/// the replacement would be refused.
+pub(crate) async fn replacement_blocked(path: &Path) -> anyhow::Result<bool> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || super::file::replacement_blocked_blocking(&path)).await?
+}
+
 /// Test seam: the staging path a download of `checksum` (iCloud's base64
 /// checksum) to `path` uses.
 #[cfg(test)]

@@ -76,6 +76,26 @@ fn put_back(aside: &Path, target: &Path) -> Result<bool> {
     }
 }
 
+/// The file an interrupted replacement of `target` left beside it, when
+/// there is one. kei replaces `target` by no route while it is there:
+/// [`settle`] kept it because kei could not identify it.
+pub(super) fn blocking_entry(target: &Path) -> Result<Option<PathBuf>> {
+    let aside = aside_path(target)?;
+    Ok(exists(&aside)?.then_some(aside))
+}
+
+/// Refuse to replace `target` while [`blocking_entry`] finds a file beside it.
+pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
+    if let Some(aside) = blocking_entry(target)? {
+        anyhow::bail!(
+            "Did not replace {}: an interrupted replacement left {} beside it, which may hold an earlier version. Check it, then delete it",
+            target.display(),
+            aside.display()
+        );
+    }
+    Ok(())
+}
+
 /// Replace `target` with `part` while `target` holds `expected` (and, with
 /// `modified`, carries that time). With `expected_replacement`, the file
 /// installed must still hold those bytes. Same error types as the swap.
@@ -90,14 +110,8 @@ pub(super) fn replace(
         part != target,
         "The new file must differ from the one it replaces"
     );
+    refuse_if_blocked(target)?;
     let aside = aside_path(target)?;
-    if exists(&aside)? {
-        anyhow::bail!(
-            "Did not replace {}: an interrupted replacement left {} beside it, which may hold an earlier version. Check it, then delete it",
-            target.display(),
-            aside.display()
-        );
-    }
     std::fs::rename(target, &aside)
         .with_context(|| format!("Could not move {} aside to replace it", target.display()))?;
     sync(target).map_err(|error| retain(error, target, vec![aside.clone()]))?;
