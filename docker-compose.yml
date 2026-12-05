@@ -5,10 +5,12 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
-      # The image sets MALLOC_ARENA_MAX=2 by default. Keep it unless you are
-      # debugging allocator behavior; it keeps long-running watch containers
-      # from reserving large amounts of virtual address space on glibc hosts.
-      # - MALLOC_ARENA_MAX=2
+      # The image already sets MALLOC_ARENA_MAX=2, and it is repeated here so
+      # this list is never empty: Compose refuses an empty environment list.
+      # Keep it unless you are debugging allocator behavior; it keeps
+      # long-running watch containers from reserving large amounts of
+      # virtual address space on glibc hosts.
+      - MALLOC_ARENA_MAX=2
       # Put persistent settings in ./config/config.toml:
       #
       # [auth]

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A first sync that stopped just after it started, for example because kei's data folder was full or kei was killed, could leave a state file that every later run refused as belonging to a different Apple ID. The next sync now replaces that file and carries on, and a stopped first sync no longer leaves one.
+- The sample `docker-compose.yml` did not start: Docker Compose stopped with `services.kei.environment must be a mapping` unless you uncommented one of its settings. It now starts as shipped.
 - After an upgrade from v0.26 or earlier, `kei sync --dry-run` said nothing was changed but left two files ending in `.db-wal` and `.db-shm` beside the old state file in kei's data folder. It now leaves the folder as it was, and any such files go with the old state file after the first full sync.
 
 ## [0.30.0-rc.2] - 2026-12-05

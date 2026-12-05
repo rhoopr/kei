@@ -390,6 +390,33 @@ fn docker_packaging_defaults_to_service_run() {
     );
 }
 
+/// Compose refuses a key such as `environment:` whose entries are all
+/// commented out, so the sample would not start as shipped. Every key with
+/// no value on its line must have an uncommented entry below it.
+#[test]
+fn docker_compose_sample_has_no_empty_sections() {
+    let compose = repo_file("docker-compose.yml");
+    let lines: Vec<&str> = compose
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.is_empty() && !trimmed.starts_with('#')
+        })
+        .collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    for (index, line) in lines.iter().enumerate() {
+        if !line.trim_end().ends_with(':') {
+            continue;
+        }
+        let next = lines.get(index + 1).copied().unwrap_or_default();
+        assert!(
+            indent(next) > indent(line),
+            "docker-compose.yml: `{}` has no uncommented entry",
+            line.trim()
+        );
+    }
+}
+
 #[test]
 fn docker_runtime_is_version_pinned_and_maintained() {
     let dockerfile = repo_file("Dockerfile");

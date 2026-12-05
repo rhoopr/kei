@@ -2999,7 +2999,7 @@ fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {
 
 /// The `kv` entry that records which [`paths::PATH_KEY_VERSION`] the stored
 /// path keys were computed with.
-const PATH_KEY_VERSION_KEY: &str = "path_key_version";
+pub(super) const PATH_KEY_VERSION_KEY: &str = "path_key_version";
 
 /// Give every copy row and carried-over copy its path key: all of them when
 /// the keys were computed with another version of [`paths::path_key`] or

@@ -100,7 +100,7 @@ The provider inbox and catalog, selection generations and decisions, rank pages,
 
 ## Commands
 
-Every command that reads state uses `src/sync_core/access.rs`. It resolves `<account>.sync.db`, upgrades a previous-engine file first if one exists, and refuses state bound to another account before reading or changing anything. Offline commands check the configured account; signed-in commands also check, or first record, the provider identity.
+Every command that reads state uses `src/sync_core/access.rs`. It resolves `<account>.sync.db`, upgrades a previous-engine file first if one exists, and refuses state bound to another account before reading or changing anything. New state is built and bound under its own name, then renamed into place. Offline commands check the configured account; signed-in commands also check, or first record, the provider identity.
 
 | Command | Behavior on the sync core |
 |---|---|

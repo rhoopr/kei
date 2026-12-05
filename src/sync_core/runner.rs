@@ -322,7 +322,7 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     let config = run.config;
     let scratch = location.current.with_extension("preview.db");
     super::upgrade::remove_sqlite_files(&scratch).await?;
-    if location.current.exists() {
+    if location.current_exists() {
         let state = super::access::open(location, run.owner, Some(&config.download.directory))
             .await?
             .ok_or_else(|| anyhow::anyhow!("Sync state disappeared"))?;
