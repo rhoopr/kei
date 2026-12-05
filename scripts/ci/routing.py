@@ -55,12 +55,13 @@ PLATFORM_TOKEN = re.compile(r"\b(?:windows|unix|target_os|target_family)\b")
 # checks that read docs (the contract catalog in docs/dev/architecture.md and
 # the Python tests).
 #
-# Except the docs that tests/branch_static.rs and tests/behavioral/validation.rs
-# read. Sync safety runs those tests, so an edit to one of these runs the
-# build jobs. test_routing.py fails when the tests read a doc missing here.
+# Except the docs that the Rust tests in DOC_TESTS read. Sync safety runs
+# those tests, so an edit to one of these docs runs the build jobs.
+# test_routing.py fails when those tests read a doc missing here.
 DOCS_TREES = ("docs/", "assets/")
 DOCS_SUFFIXES = (".md",)
 DOCS_FILES = frozenset({"LICENSE"})
+DOC_TESTS = ("tests/branch_static.rs", "tests/behavioral/validation.rs", "tests/media_fixtures.rs")
 DOC_TEST_INPUTS = frozenset({
     ".github/pull_request_template.md",
     "CHANGELOG.md",
@@ -71,6 +72,7 @@ DOC_TEST_INPUTS = frozenset({
     "docs/migration-from-icloudpd.md",
     "docs/upgrade.md",
     "tests/README.md",
+    "tests/data/README.md",
 })
 
 

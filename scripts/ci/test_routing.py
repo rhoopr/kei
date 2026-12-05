@@ -20,7 +20,7 @@ def route(*changes, sources=None):
 
 class ClassifyTests(unittest.TestCase):
     def test_docs_only_changes_skip_the_build_jobs(self):
-        for paths in [("README.md",), ("docs/dev/ci.md", "SECURITY.md"), ("tests/data/README.md", "docs/storage.md"),
+        for paths in [("README.md",), ("docs/dev/ci.md", "SECURITY.md"), ("fuzz/README.md", "docs/storage.md"),
                       ("LICENSE", "assets/logo.png", ".github/ISSUE_TEMPLATE/notes.md"), ("docs/Architecture.MD",)]:
             with self.subTest(paths=paths):
                 result = route(*paths)
@@ -42,19 +42,31 @@ class ClassifyTests(unittest.TestCase):
                 self.assertIn(path, result.reasons[0])
 
     def test_doc_test_inputs_match_the_docs_the_rust_tests_read(self):
-        # Every Markdown file in the repository that the two tests name.
-        # docs/dev/architecture.md is named only as a path in a temporary
-        # directory; Quality checks the real catalog.
+        # Every Markdown file the doc tests name. `include_str!` paths are
+        # relative to the test file; other paths, as `repo_file` takes them,
+        # to the repository root. A name that is no file must be listed here
+        # as text the tests use for something else.
+        not_files = {
+            "background-sync.md",  # a link the upgrade guide must contain
+            "missing.md",  # a broken link the link checker must reject
+        }
+        # Named only as a path in a temporary directory; Quality checks the
+        # real catalog.
+        not_read = {"docs/dev/architecture.md"}
         root = SCRIPT.parents[2]
-        named = set()
-        for test in ["tests/branch_static.rs", "tests/behavioral/validation.rs"]:
+        named, unknown = set(), []
+        for test in routing.DOC_TESTS:
             text = (root / test).read_text(encoding="utf-8")
+            included = set(re.findall(r'include_str!\(\s*"([^"\\\n]+\.md)"\s*\)', text))
             for literal in re.findall(r'"([^"\\\n]+\.md)"', text):
-                path = os.path.normpath(os.path.join(os.path.dirname(test), literal)) \
-                    if literal.startswith("../") else literal
+                base = os.path.dirname(test) if literal in included else ""
+                path = os.path.normpath(os.path.join(base, literal)).replace(os.sep, "/")
                 if (root / path).is_file():
-                    named.add(path.replace(os.sep, "/"))
-        self.assertEqual(named - {"docs/dev/architecture.md"}, routing.DOC_TEST_INPUTS)
+                    named.add(path)
+                elif literal not in not_files:
+                    unknown.append(f"{test}: {literal}")
+        self.assertEqual(unknown, [], "a doc test names a Markdown file that does not exist")
+        self.assertEqual(named - not_read, routing.DOC_TEST_INPUTS)
 
     def test_a_deleted_document_is_not_docs_only(self):
         # tests/behavioral/validation.rs includes docs/backup-maintenance.md.

@@ -48,6 +48,9 @@ class PullRequestTests(unittest.TestCase):
             cargo = Path(directory) / "cargo"
             cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$LIBTEST_OUTPUT"\nexit "$CARGO_STATUS"\n')
             cargo.chmod(0o755)
+            just = Path(directory) / "just"
+            just.write_text("#!/bin/sh\nexit 0\n")
+            just.chmod(0o755)
             names = [
                 "download::file::publication::tests::contract_file_publish_no_overwrite_destination_already_exists",
                 "sync_core::tests::an_interrupted_listing_resumes_from_its_last_saved_page",
