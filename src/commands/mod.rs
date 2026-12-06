@@ -44,7 +44,14 @@ pub(crate) async fn core_state(
             .await?;
     let owner = crate::state::db::account::AccountOwner::configured(&username, domain.as_str());
     let directory = download_directory(toml);
-    let state = crate::sync_core::access::open(&location, &owner, directory.as_deref()).await?;
+    let lock = crate::sync_core::access::AccountLock {
+        cookie_dir: &cookie_dir,
+        username: &username,
+        realm: domain.as_str(),
+    };
+    let state =
+        crate::sync_core::access::open_unlocked(&location, &owner, directory.as_deref(), lock)
+            .await?;
     Ok((location, state))
 }
 

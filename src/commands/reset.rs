@@ -71,7 +71,12 @@ pub(crate) async fn run_reset_state(
         }
     }
 
-    let report = upgrade::reset(&location, &owner, directory.as_deref()).await?;
+    let lock = access::AccountLock {
+        cookie_dir: &cookie_dir,
+        username: &username,
+        realm: domain.as_str(),
+    };
+    let report = upgrade::reset(&location, &owner, directory.as_deref(), lock).await?;
     println!(
         "State database reset. {} saved file{} kept for the next sync to take over; any it does not take over are listed by `{}`.",
         report.carried,

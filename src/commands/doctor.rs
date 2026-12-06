@@ -307,7 +307,12 @@ async fn check_state_db(
         };
     }
     let owner = state::db::account::AccountOwner::configured(username, realm);
-    let opened = crate::sync_core::access::open(&location, &owner, directory).await;
+    let lock = crate::sync_core::access::AccountLock {
+        cookie_dir,
+        username,
+        realm,
+    };
+    let opened = crate::sync_core::access::open_unlocked(&location, &owner, directory, lock).await;
     let completeness = match opened {
         Ok(Some(state)) => state.completeness().await,
         Ok(None) => Err(anyhow::anyhow!("state DB disappeared")),

@@ -17,7 +17,7 @@ use crate::state::db::account::{AccountOwner, open_verified_read_only};
 use super::state::{ImportedCopy, State};
 
 /// `kv` key naming the old state file while its cleanup is pending.
-const LEGACY_KEY: &str = "legacy_state";
+pub(super) const LEGACY_KEY: &str = "legacy_state";
 /// `kv` key set while copies `kei reset state` carried over wait to be
 /// taken over.
 const RESET_KEY: &str = "reset_carried";
@@ -183,13 +183,17 @@ pub(crate) async fn reset(
     location: &super::access::Location,
     owner: &AccountOwner,
     directory: Option<&Path>,
+    lock: super::access::AccountLock<'_>,
 ) -> anyhow::Result<ResetReport> {
     super::access::check_existing(location, owner).await?;
-    if !exists(&location.current).await? {
+    if !location.current_exists() {
         if !exists(&location.legacy).await? {
             return Ok(ResetReport::default());
         }
         let directory = directory.context(PREVIOUS_NEEDS_DIRECTORY)?;
+        // A file a stopped first sync left holds nothing, and the upgrade
+        // builds the state only where none is.
+        super::access::discard_unfinished(location, Some(lock)).await?;
         prepare(&location.legacy, &location.current, owner, directory).await?;
     }
 
