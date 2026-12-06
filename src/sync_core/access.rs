@@ -102,13 +102,44 @@ fn holds_nothing(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
+/// Where a command that runs without the account lock, such as `kei
+/// status`, takes it before it removes a state file.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AccountLock<'a> {
+    pub(crate) cookie_dir: &'a Path,
+    pub(crate) username: &'a str,
+    pub(crate) realm: &'a str,
+}
+
 /// Open the account's state, upgrading a previous-engine file first if
 /// needed. Returns `None` when the account has no state. `directory` is the
-/// download directory the upgrade resolves recorded paths against.
+/// download directory the upgrade resolves recorded paths against. The
+/// caller holds the account lock, as `kei sync` does.
 pub(crate) async fn open(
     location: &Location,
     owner: &AccountOwner,
     directory: Option<&Path>,
+) -> anyhow::Result<Option<State>> {
+    open_as(location, owner, directory, None).await
+}
+
+/// [`open`] for a command that runs without the account lock. It takes the
+/// lock only to remove a file a stopped first sync left, and refuses while
+/// another kei holds it.
+pub(crate) async fn open_unlocked(
+    location: &Location,
+    owner: &AccountOwner,
+    directory: Option<&Path>,
+    lock: AccountLock<'_>,
+) -> anyhow::Result<Option<State>> {
+    open_as(location, owner, directory, Some(lock)).await
+}
+
+async fn open_as(
+    location: &Location,
+    owner: &AccountOwner,
+    directory: Option<&Path>,
+    lock: Option<AccountLock<'_>>,
 ) -> anyhow::Result<Option<State>> {
     if !location.current_exists() {
         if !location.legacy.exists() {
@@ -119,7 +150,7 @@ pub(crate) async fn open(
         )?;
         // A file a stopped first sync left holds nothing, and the upgrade
         // builds the state only where none is, so it goes first.
-        discard_unfinished(location).await?;
+        discard_unfinished(location, lock).await?;
         if let Some(import) =
             super::upgrade::prepare(&location.legacy, &location.current, owner, directory).await?
         {
@@ -202,7 +233,33 @@ pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow:
 
 /// Remove the state file, and its log, when a first sync left it before it
 /// recorded the account (see [`unfinished`]). Anything else is kept.
-async fn discard_unfinished(location: &Location) -> anyhow::Result<()> {
+///
+/// The check and the removal run under the account lock: a caller without
+/// it passes `lock`, and this takes the lock first, or refuses while another
+/// kei holds it. Otherwise a sync could put its upgraded state at the path
+/// between the two, and this would remove it.
+// CONTRACT: RESTART_RESUMES_OWED_WORK
+// Only a file that records no account and nothing else is removed. Such a
+// file holds no owed work, and the upgrade that follows rebuilds the state
+// from the previous release's file, which is kept.
+pub(super) async fn discard_unfinished(
+    location: &Location,
+    lock: Option<AccountLock<'_>>,
+) -> anyhow::Result<()> {
+    if !tokio::fs::try_exists(&location.current).await? {
+        return Ok(());
+    }
+    let _guard = match lock {
+        Some(lock) => Some(
+            crate::auth::session::SessionStateGuard::acquire(
+                lock.cookie_dir,
+                lock.username,
+                lock.realm,
+            )
+            .await?,
+        ),
+        None => None,
+    };
     let current = location.current.clone();
     if tokio::task::spawn_blocking(move || unfinished(&current)).await? {
         super::upgrade::remove_sqlite_files(&location.current).await?;
@@ -296,6 +353,14 @@ mod tests {
         Location::resolve(root, user, "com").await.unwrap()
     }
 
+    fn lock<'a>(root: &'a Path, user: &'a str) -> AccountLock<'a> {
+        AccountLock {
+            cookie_dir: root,
+            username: user,
+            realm: "com",
+        }
+    }
+
     #[tokio::test]
     async fn state_opens_only_for_its_own_account() {
         let root = tempfile::tempdir().unwrap();
@@ -336,6 +401,7 @@ mod tests {
                 &theirs,
                 &AccountOwner::configured("them@example.invalid", "com"),
                 None,
+                lock(root.path(), "them@example.invalid"),
             )
             .await
             .is_err()
@@ -356,9 +422,14 @@ mod tests {
         upgraded.close().await.unwrap();
         assert!(mine.current.exists() && mine.legacy.exists());
         let configured = AccountOwner::configured("me@example.invalid", "com");
-        super::super::upgrade::reset(&mine, &configured, None)
-            .await
-            .unwrap();
+        super::super::upgrade::reset(
+            &mine,
+            &configured,
+            None,
+            lock(root.path(), "me@example.invalid"),
+        )
+        .await
+        .unwrap();
         assert!(mine.current.exists() && !mine.legacy.exists());
         let state = open(&mine, &owner, None).await.unwrap().unwrap();
         assert!(state.zones().await.unwrap().is_empty());
@@ -467,6 +538,78 @@ mod tests {
                 "the next run changes nothing"
             );
         }
+    }
+
+    /// A command without the account lock removes a file a stopped first
+    /// sync left only while no other kei holds the lock. While a sync holds
+    /// it, the command refuses and the file stays for the sync to replace.
+    #[tokio::test]
+    async fn state_a_first_sync_left_is_removed_only_under_the_account_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = AccountOwner::configured("me@example.invalid", "com");
+        let mine = location(root.path(), "me@example.invalid").await;
+        crate::test_helpers::legacy_state_db(&mine.legacy, &signed_in("me@example.invalid", "1"));
+        std::fs::write(&mine.current, b"").unwrap();
+
+        let sync = crate::auth::session::SessionStateGuard::acquire(
+            root.path(),
+            "me@example.invalid",
+            "com",
+        )
+        .await
+        .unwrap();
+        let held = lock(root.path(), "me@example.invalid");
+        let error = open_unlocked(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Another kei instance is running"),
+            "{error:#}"
+        );
+        let error = super::super::upgrade::reset(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Another kei instance is running"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::metadata(&mine.current).unwrap().len(), 0);
+        drop(sync);
+
+        let state = open_unlocked(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(state);
+        assert!(mine.current_exists() && mine.legacy.exists());
+    }
+
+    /// `kei reset state` upgrades the previous release's state over a file
+    /// a stopped first sync left, instead of refusing it as another Apple
+    /// ID's.
+    #[tokio::test]
+    async fn reset_replaces_a_file_a_first_sync_left_beside_previous_state() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = signed_in("me@example.invalid", "1");
+        let mine = location(root.path(), "me@example.invalid").await;
+        crate::test_helpers::legacy_state_db(&mine.legacy, &owner);
+        std::fs::write(&mine.current, b"").unwrap();
+        let configured = AccountOwner::configured("me@example.invalid", "com");
+
+        super::super::upgrade::reset(
+            &mine,
+            &configured,
+            Some(root.path()),
+            lock(root.path(), "me@example.invalid"),
+        )
+        .await
+        .unwrap();
+        assert!(mine.current_exists() && !mine.legacy.exists());
+        let state = open(&mine, &owner, None).await.unwrap().unwrap();
+        assert_eq!(
+            bound_provider(&state).await.unwrap().as_deref(),
+            owner.provider_key()
+        );
     }
 
     /// A file with any record but no account is not one a stopped first

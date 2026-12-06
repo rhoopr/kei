@@ -183,13 +183,17 @@ pub(crate) async fn reset(
     location: &super::access::Location,
     owner: &AccountOwner,
     directory: Option<&Path>,
+    lock: super::access::AccountLock<'_>,
 ) -> anyhow::Result<ResetReport> {
     super::access::check_existing(location, owner).await?;
-    if !exists(&location.current).await? {
+    if !location.current_exists() {
         if !exists(&location.legacy).await? {
             return Ok(ResetReport::default());
         }
         let directory = directory.context(PREVIOUS_NEEDS_DIRECTORY)?;
+        // A file a stopped first sync left holds nothing, and the upgrade
+        // builds the state only where none is.
+        super::access::discard_unfinished(location, Some(lock)).await?;
         prepare(&location.legacy, &location.current, owner, directory).await?;
     }
 

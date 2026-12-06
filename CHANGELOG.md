@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- If a v0.30 first sync was stopped early and you then ran v0.26 or earlier on the same data folder, v0.30 refused every later run with `This state database belongs to a different Apple ID`. kei now removes the empty file the stopped sync left and upgrades the older state.
+- If a first sync with a v0.30 beta or release candidate was stopped early and you then ran v0.26 or earlier on the same data folder, v0.30 refused every later run with `This state database belongs to a different Apple ID`. kei now removes the empty file the stopped sync left and upgrades the older state.
 
 ## [0.30.0] - 2026-12-05
 
