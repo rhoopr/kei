@@ -74,6 +74,11 @@ def check_docker_publish(errors: list[str]) -> None:
         errors.append("docker.yml: release publication must go through release qualification")
     if "push: true" not in text:
         errors.append("docker.yml: publishing workflow must still publish images")
+    # Rebuild the published image whenever an input to its build changes.
+    paths = {line.strip() for line in text.splitlines()}
+    for build_input in ("docker/**", ".dockerignore", "build.rs", ".github/workflows/docker.yml"):
+        if f"- {build_input}" not in paths:
+            errors.append(f"docker.yml: publishing workflow must rebuild when {build_input} changes")
 
 
 def check_docker_test(errors: list[str]) -> None:
@@ -183,7 +188,6 @@ def check_rust_ci(errors: list[str]) -> None:
     for needle in (
         "run: python3 scripts/ci/policy.py",
         "run: python3 scripts/check-contracts",
-        "LIGHT_ENABLED: ${{ vars.CI_LIGHT_PR_ENABLED }}",
         "if: inputs.heavy",
         "HEAVY: ${{ inputs.heavy }}",
         "\n  machete:\n",
@@ -191,22 +195,33 @@ def check_rust_ci(errors: list[str]) -> None:
         "tool: cargo-machete",
         "run: cargo machete",
         "\n      - machete\n",
+        "\n      - static\n",
+        "\n      - test_no_default\n",
+        "\n      - copies-stress\n",
+        "run: bash scripts/ci/lint.sh",
     ):
         if needle not in text:
             errors.append(f"checks.yml: missing required routing/gate guard: {needle}")
+    # Every main commit gets its own run; a later push must not cancel it.
+    if "group: ci-${{ github.ref }}-${{ github.sha }}\n  cancel-in-progress: false" not in workflow_text("ci.yml"):
+        errors.append("ci.yml: missing required routing/gate guard: one concurrency group per commit")
 
 
 def check_qualification(errors: list[str]) -> None:
     guards = {
-        "pr.yml": ["needs: [route, quality, clippy, smoke, platform]", "if: always()", "name: CI",
+        "pr.yml": ["needs: [route, quality, clippy, no_default, tests]", "if: always()", "name: CI",
                    "run: python3 scripts/ci/routing.py route", "run: python3 scripts/ci/routing.py gate",
-                   "if: needs.route.outputs.build == 'true'", "if: needs.route.outputs.platform == 'true'",
+                   "if: needs.route.outputs.build == 'true'", "needs.route.outputs.platform == 'true'",
                    "uses: ./.github/workflows/platform-tests.yml",
+                   "run: cargo test --locked --no-default-features",
+                   "run: cargo check --locked --release",
                    "KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}"],
         "ci.yml": ["  push:\n    branches: [main]", "  workflow_dispatch:",
                    "uses: ./.github/workflows/checks.yml"],
-        "checks.yml": ["  test:\n    uses: ./.github/workflows/platform-tests.yml"],
+        "checks.yml": ["  test:\n    uses: ./.github/workflows/platform-tests.yml", "run: cargo check --locked --release"],
         "platform-tests.yml": ["fail-fast: false", "run: cargo test --locked --all-features",
+                               'cargo test --locked --all-features 2>&1 | tee "$RUNNER_TEMP/offline-suite.log"',
+                               'run: python3 scripts/ci/named_tests.py "$RUNNER_TEMP/offline-suite.log"',
                                "run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/check-task-scheduler.ps1",
                                "run: pwsh -NoProfile -File scripts/ci/check-task-scheduler.ps1"],
         "qualification.yml": ["needs: [quality, artifacts, fuzz, optimized, upgrade]",
@@ -215,13 +230,19 @@ def check_qualification(errors: list[str]) -> None:
                               "cargo test --locked --release --all-features --lib",
                               "cargo fetch --locked\n          just test packaging",
                               "bash scripts/ci/seeded-fuzz.sh",
+                              "run: python3 scripts/ci/nightly_evidence.py fuzz",
+                              'FUZZ_REPLAY: "1"',
                               "python3 scripts/ci/artifact.py verify"],
-        "nightly.yml": ["needs: [broad, fuzz, audit, optimized, storage]",
-                        "scripts/ci/gate.py broad fuzz audit optimized storage",
+        "nightly.yml": ["needs: [fuzz, audit, udeps, optimized, packaging, upgrade, storage]",
+                        "scripts/ci/gate.py fuzz audit udeps optimized packaging upgrade storage",
+                        "just test packaging",
+                        "python3 scripts/qualify-released-upgrade.py --download",
+                        "udeps --all-targets",
                         "run: bash scripts/ci/storage-matrix.sh verified",
                         "run: bash scripts/ci/storage-matrix.sh faults",
-                        "run: bash scripts/ci/storage-matrix.sh unverified",
                         "RESULT: ${{ needs.result.result }}", "bash scripts/ci/seeded-fuzz.sh"],
+        "storage-unverified.yml": ["on:\n  workflow_dispatch:\n\npermissions:",
+                                   "run: bash scripts/ci/storage-matrix.sh unverified"],
         "artifacts.yml": ["push: false", "labels: ${{ steps.meta.outputs.labels }}", "run_docker_packaging_smoke.sh", "run_docker_puid_smoke.sh"],
     }
     for name, markers in guards.items():
@@ -234,7 +255,7 @@ def check_qualification(errors: list[str]) -> None:
     if re.search(r"(?m)^\s*schedule\s*:", workflow_text("qualification.yml")):
         errors.append("qualification.yml: heavy qualification must not run on a schedule")
     for name in ("pr.yml", "ci.yml", "checks.yml", "platform-tests.yml", "qualification.yml",
-                 "artifacts.yml", "nightly.yml", "nightly-health.yml"):
+                 "artifacts.yml", "nightly.yml", "storage-unverified.yml"):
         text = workflow_text(name)
         if re.search(r"(?:contents|packages): write|push: true|secrets: inherit", text):
             errors.append(f"{name}: qualification must not receive publication credentials")

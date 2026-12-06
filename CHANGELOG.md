@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Building kei from source now needs Rust 1.94 or newer, the version kei is tested with. Run `rustup update` if Cargo reports that kei requires a newer rustc.
+
 ### Fixed
 
 - If a first sync with a v0.30 beta or release candidate was stopped early and you then ran v0.26 or earlier on the same data folder, v0.30 refused every later run with `This state database belongs to a different Apple ID`. kei now removes the empty file the stopped sync left and upgrades the older state.

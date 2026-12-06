@@ -74,6 +74,10 @@ jobs:
 
   qualification:
     needs: validate
+    # The fuzz job reads nightly's results.
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/qualification.yml
 
   release:

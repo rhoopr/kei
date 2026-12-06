@@ -81,107 +81,9 @@ lint-scripts:
 release-local:
     bash scripts/full-test/run_local_release.sh
 
-# Pre-release battery with phase logs, metrics, Docker smokes, and live smokes.
-# Stops on first failure. Keeps a ~/kei-testing/full-test/logs/kei-full-test-*.log (under KEI_TEST_ROOT) only when failing.
-full-test:
-    #!/usr/bin/env bash
-    set -Eeuo pipefail
-    log_dir="${KEI_FULLTEST_LOG_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/logs}"
-    mkdir -p "$log_dir"
-    log_path=$(mktemp "$log_dir/kei-full-test-$(date +%Y%m%dT%H%M%S)-XXXXXX.log")
-    failed_line=""
-    failed_command=""
-    record_failure() {
-        failed_line="${BASH_LINENO[0]:-unknown}"
-        failed_command="$BASH_COMMAND"
-    }
-    finish() {
-        rc=$?
-        if [ "$rc" -eq 0 ]; then
-            rm -f "$log_path"
-            return 0
-        fi
-        {
-            echo ""
-            echo "full-test: failed with exit code $rc"
-            if [ -n "$failed_command" ]; then
-                echo "full-test: failed command near line $failed_line: $failed_command"
-            fi
-            echo "full-test: log saved at $log_path"
-        } >&2
-        exit "$rc"
-    }
-    trap record_failure ERR
-    trap finish EXIT
-    exec > >(tee "$log_path") 2>&1
-    echo "full-test: keeping failure log at $log_path if this run fails"
-    scripts/full-test/run_all.sh
-
-# Compact history table for previous `just full-test` runs.
-full-test-history N="10":
-    scripts/full-test/history.sh "{{N}}"
-
-# Compact agent preflight: branch, worktree, diff size, and latest full-test record.
-agent-status:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "repo: $(pwd)"
-    echo
-    git status --short --branch
-    echo
-    echo "diff stat:"
-    if git diff --quiet -- . && git diff --cached --quiet -- .; then
-        echo "(clean)"
-    else
-        git diff --stat
-        git diff --cached --stat
-    fi
-    echo
-    runs_dir="${KEI_FULL_TEST_RUNS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/test-runs}"
-    latest=$(find "$runs_dir" -maxdepth 1 -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)
-    echo "latest full-test:"
-    if [[ -n "$latest" ]]; then
-        echo "$latest"
-        if rg -q '"status": "fail"' "$latest"; then
-            result=fail
-        else
-            result=pass
-        fi
-        scripts/full-test/render_summary.py "$latest" --result "$result" | sed -n '1,80p'
-    else
-        echo "(no run records found)"
-    fi
-    echo
-    scripts/just/review-scope.sh --validation-only
-    echo
-    echo "recent full-test history:"
-    scripts/full-test/history.sh 3 2>/dev/null || true
-
 # Exact branch review input plus workspace and validation provenance.
 review-scope BASE="origin/main":
     scripts/just/review-scope.sh "{{BASE}}"
-
-# Summarize the latest full-test phase log, or pass LOG=/path/to/log.
-agent-failure-summary LOG="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    log="{{LOG}}"
-    log="${log#LOG=}"
-    if [[ -z "$log" ]]; then
-        log_dir="${KEI_FULLTEST_LOG_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/full-test/logs}"
-        log=$(find "$log_dir" -maxdepth 1 -type f \( -name 'full-test-*.log' -o -name 'kei-full-test-*.log' \) -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2- || true)
-    fi
-    if [[ -z "$log" || ! -f "$log" ]]; then
-        echo "agent-failure-summary: no log found" >&2
-        exit 1
-    fi
-    echo "log: $log"
-    echo
-    echo "failure markers:"
-    rg -n "FAILED|failures:|error:|panicked|PermissionDenied|Operation not permitted|Failed to bind|Could not resolve|timed out|timeout|rc=[1-9]" "$log" | tail -n 80 || echo "(no common failure markers found)"
-    echo
-    echo "tail:"
-    tail -n 80 "$log"
 
 # Check lightweight source CONTRACT markers against their contract_ tests.
 check-contracts:
@@ -242,9 +144,9 @@ test MODE="" *ARGS="":
             cargo test --test cli --test behavioral --test service_cli
             ;;
         offline)
-            # Offline fixtures own their account/config inputs, including under full-test's .env.
+            # Offline fixtures own their account/config inputs, even with a live .env loaded.
             unset ICLOUD_USERNAME ICLOUD_PASSWORD KEI_DATA_DIR KEI_CONFIG KEI_PASSWORD_FILE KEI_PASSWORD_COMMAND
-            # full-test exports its shared live listing paths before this phase; fixtures that
+            # The local release run exports its shared live listing paths; fixtures that
             # drive the live shell helpers must not build into or read from them.
             unset KEI_LIVE_LISTED_STATE_DIR KEI_LIVE_LISTING_CACHE_DIR
             cargo test --all-features
@@ -546,7 +448,7 @@ fuzz MODE="list" *ARGS="":
             ;;
     esac
 
-# Check local tools needed by gate/full-test/cov/fuzz/docker recipes.
+# Check local tools needed by gate/release-local/cov/fuzz/docker recipes.
 doctor:
     #!/usr/bin/env bash
     set -euo pipefail

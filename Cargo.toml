@@ -3,10 +3,11 @@ name = "kei"
 version = "0.30.1-dev"
 license = "MIT"
 edition = "2024"
-# src/download/paths.rs calls str::floor_char_boundary, stabilized in 1.91.
-# Cargo refuses to build on older toolchains with a clean error naming this
-# version; the clippy::incompatible_msrv lint below catches regressions on PR.
-rust-version = "1.91"
+# The oldest toolchain CI builds and tests with (RUST_STABLE_TOOLCHAIN in the
+# workflows). Cargo refuses to build on older toolchains with a clean error
+# naming this version; the clippy::incompatible_msrv lint below catches
+# regressions on PR. Raise both together.
+rust-version = "1.94"
 
 [[bin]]
 name = "kei"

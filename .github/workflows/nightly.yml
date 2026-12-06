@@ -14,21 +14,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  broad:
-    if: github.ref == 'refs/heads/main'
-    name: Main push CI evidence
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/nightly_evidence.py main
-
   fuzz:
     if: github.ref == 'refs/heads/main'
     name: Seeded fuzzing
@@ -58,7 +43,8 @@ jobs:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-corpus-
-      - run: bash scripts/ci/seeded-fuzz.sh
+      - name: Fuzz every registered target
+        run: bash scripts/ci/seeded-fuzz.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: always()
         with:
@@ -77,6 +63,25 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny check
+
+  # Dependencies declared in Cargo.toml but never used. cargo-udeps needs the
+  # nightly toolchain; main pushes run the faster cargo-machete check.
+  udeps:
+    if: github.ref == 'refs/heads/main'
+    name: Unused dependencies
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # nightly
+        with:
+          toolchain: "nightly-2026-05-15"
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+      - uses: taiki-e/install-action@7170fe35ac006b4d8f0bcdfba8168cf5c431a122 # cargo-udeps
+      - run: cargo +nightly-2026-05-15 udeps --all-targets
 
   optimized:
     name: Optimized library tests
@@ -116,6 +121,68 @@ jobs:
         if: steps.evidence.outputs.run != 'false'
         run: cargo test --locked --release --all-features --lib
 
+  # The source-package route and the released upgrade also run in release
+  # qualification. Running them here finds a break days before a release.
+  packaging:
+    if: github.ref == 'refs/heads/main'
+    name: Source package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: "1.94.1"
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          version: 2026.8.10
+          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
+          mise_toml: |
+            [tools]
+            just = "1.50.0"
+      - name: Source package
+        run: |
+          set -euo pipefail
+          rustup default 1.94.1
+          # The source-package route is offline, including its dev dependencies.
+          cargo fetch --locked
+          just test packaging
+
+  upgrade:
+    if: github.ref == 'refs/heads/main'
+    name: Released upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: "1.94.1"
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor,
+      # and the upgrade test runs in one without a network.
+      - name: Allow the network-disabled namespace
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Upgrade from the pinned stable and beta releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: python3 scripts/qualify-released-upgrade.py --download --scratch "$RUNNER_TEMP/kei-upgrade"
+
   # The publication, replacement, fs_util and sync_core suites on
   # loop-mounted ext4, xfs, btrfs and case-folded ext4, then a full
   # disk, a read-only folder and a lazy unmount. APFS and NTFS are covered by
@@ -142,31 +209,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/ci/storage-matrix.sh faults
 
-  # exFAT, and NFS and SMB shares served from localhost: the unverified tier.
-  # Reported in this job's summary; a failure does not fail nightly.
-  storage-unverified:
-    if: github.ref == 'refs/heads/main'
-    name: Storage matrix (exFAT, NFS and SMB, unverified)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    continue-on-error: true
-    env:
-      RUSTFLAGS: -Dwarnings
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: "1.94.1"
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev exfatprogs nfs-kernel-server samba cifs-utils
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - name: exFAT, and NFS and SMB on localhost
-        run: bash scripts/ci/storage-matrix.sh unverified
-
   result:
     if: always() && github.ref == 'refs/heads/main'
-    needs: [broad, fuzz, audit, optimized, storage]
+    needs: [fuzz, audit, udeps, optimized, packaging, upgrade, storage]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -174,14 +219,14 @@ jobs:
           persist-credentials: false
       - env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/gate.py broad fuzz audit optimized storage
+        run: python3 scripts/ci/gate.py fuzz audit udeps optimized packaging upgrade storage
 
   notify:
     concurrency:
       group: nightly-incident
       cancel-in-progress: false
     if: always() && github.ref == 'refs/heads/main'
-    needs: result
+    needs: [fuzz, audit, udeps, optimized, packaging, upgrade, storage, result]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -193,5 +238,6 @@ jobs:
       - name: Notify only on failure or recovery transitions
         env:
           GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
           RESULT: ${{ needs.result.result }}
         run: python3 scripts/ci/nightly.py report

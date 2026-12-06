@@ -220,9 +220,20 @@ fn schema_objects(conn: &Connection) -> Vec<(String, String, String, String)> {
     .unwrap()
 }
 
+/// SQLite's `-wal`, `-shm` and `-journal` files beside `db` that exist now.
+fn companions(db: &Path) -> Vec<String> {
+    ["-wal", "-shm", "-journal"]
+        .into_iter()
+        .map(|suffix| format!("{}{suffix}", db.display()))
+        .filter(|path| Path::new(path).exists())
+        .collect()
+}
+
 /// What the candidate does with a released history: upgrade it on the first
 /// command, report the copy removed before the upgrade, then leave state,
-/// media and the previous-engine file alone on repeat cycles.
+/// media and the previous-engine file alone on repeat cycles. Reading the
+/// previous-engine file must not leave `-wal` or `-shm` beside it, as rc.2's
+/// `sync --dry-run` did: a dry run reads it through the same upgrade.
 fn candidate_cycles(root: &Path, state_db: &Path, legacy: Option<&Path>) {
     let current = candidate();
     let media = root.join("media");
@@ -233,11 +244,13 @@ fn candidate_cycles(root: &Path, state_db: &Path, legacy: Option<&Path>) {
         .unwrap();
     std::fs::remove_file(media.join("removed.jpg")).unwrap();
     let legacy_bytes = legacy.map(|db| std::fs::read(db).unwrap());
+    let legacy_companions = legacy.map(companions);
     // The first command builds the new state from verified copies and
     // leaves the released file untouched until a full listing completes.
     let verification = run(&current, root, &["verify", "--checksums"], false);
     assert!(verification.contains("MISSING"), "{verification}");
     assert!(verification.contains("removed.jpg"), "{verification}");
+    assert_eq!(legacy.map(companions), legacy_companions);
     let saved = if legacy.is_some() {
         "SELECT path FROM imported ORDER BY path"
     } else {
@@ -276,6 +289,7 @@ fn candidate_cycles(root: &Path, state_db: &Path, legacy: Option<&Path>) {
         if let (Some(db), Some(bytes)) = (legacy, &legacy_bytes) {
             assert_eq!(&std::fs::read(db).unwrap(), bytes);
         }
+        assert_eq!(legacy.map(companions), legacy_companions);
         for (_, _, _, filename, bytes) in ENTRIES {
             assert_eq!(std::fs::read(media.join(filename)).unwrap(), bytes);
         }
@@ -310,7 +324,11 @@ fn released_v0240_history_upgrades_without_changing_the_released_file() {
     std::fs::copy(&db, &legacy).unwrap();
     let adopted = Connection::open(&legacy).unwrap();
     super::support::bind_synthetic_owner(&adopted, USERNAME);
+    // Released state files are in WAL mode. Closing cleanly leaves no -wal
+    // or -shm, so any the candidate leaves are its own.
+    adopted.pragma_update(None, "journal_mode", "WAL").unwrap();
     drop(adopted);
+    assert_eq!(companions(&legacy), Vec::<String>::new());
     candidate_cycles(root, &legacy.with_extension("sync.db"), Some(&legacy));
 }
 

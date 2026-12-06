@@ -70,7 +70,7 @@ The image is published for `linux/amd64` and `linux/arm64`. There is no 32-bit A
 
 You need:
 
-- Rust 1.91 or newer.
+- Rust 1.94 or newer.
 - A C and C++ compiler. The default build compiles Adobe's XMP Toolkit from source. On Debian or Ubuntu, install `build-essential`. On macOS, install the Xcode Command Line Tools. On Windows, install the Visual Studio Build Tools with the C++ workload.
 - On Linux, `pkg-config` and the D-Bus development files, used to reach the system keyring. On Debian or Ubuntu: `sudo apt-get install build-essential pkg-config libdbus-1-dev`.
 - Network access to crates.io and github.com while Cargo downloads dependencies.

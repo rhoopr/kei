@@ -19,6 +19,11 @@ class SeededFuzzScriptTests(unittest.TestCase):
         self.assertRegex(script, r'-max_total_time=\s*"\$fuzz_max_total_time"')
         self.assertRegex(script, r'-timeout=\s*"\$fuzz_timeout"')
 
+    def test_replay_runs_each_saved_input_once(self):
+        script = read("scripts/ci/seeded-fuzz.sh")
+        self.assertIn('if [[ "${FUZZ_REPLAY:-0}" == 1 ]]; then\n    budget=(-runs=0)\n', script)
+        self.assertIn('"${budget[@]}" -timeout="$fuzz_timeout"', script)
+
 
 class NightlyFuzzTests(unittest.TestCase):
     def test_budgets_and_timeout_cover_every_target(self):
@@ -45,11 +50,23 @@ class NightlyFuzzTests(unittest.TestCase):
 
 
 class QualificationFuzzTests(unittest.TestCase):
-    def test_uses_a_larger_fixed_budget_without_the_nightly_cache(self):
+    def test_replays_the_nightly_corpus_after_checking_nightly_fuzzing(self):
         workflow = read(".github/workflows/qualification.yml")
-        self.assertRegex(workflow, r'FUZZ_MAX_TOTAL_TIME:\s*"180"')
-        self.assertIn("bash scripts/ci/seeded-fuzz.sh", workflow)
-        self.assertNotIn("actions/cache", workflow)
+        fuzz = workflow.split("\n  fuzz:\n", 1)[1].split("\n  optimized:\n", 1)[0]
+        self.assertIn('FUZZ_REPLAY: "1"', fuzz)
+        self.assertNotIn("FUZZ_MAX_TOTAL_TIME", fuzz)
+        evidence = fuzz.index("run: python3 scripts/ci/nightly_evidence.py fuzz")
+        restore = fuzz.index("actions/cache/restore@")
+        self.assertLess(evidence, restore)
+        self.assertLess(restore, fuzz.index("run: bash scripts/ci/seeded-fuzz.sh"))
+        self.assertRegex(fuzz, r"(?m)^\s*restore-keys:\s*fuzz-corpus-\s*$")
+        # Only nightly on main writes the corpus.
+        self.assertNotIn("actions/cache/save", workflow)
+        self.assertNotRegex(fuzz, r"(?m)^\s*key:\s*fuzz-corpus-\$")
+        self.assertIn("      actions: read\n", fuzz)
+        release = read(".github/workflows/release.yml")
+        call = release.split("\n  qualification:\n", 1)[1].split("\n  release:\n", 1)[0]
+        self.assertIn("      actions: read\n", call)
 
 
 if __name__ == "__main__":

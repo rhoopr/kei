@@ -7,22 +7,24 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 MARKER = "<!-- kei-nightly-qualification -->"
 RECORDS_HEADER = "Recorded findings:"
 FOOTER = "Release qualification remains independent and must pass on the release commit."
-NIGHTLY_ZONE = ZoneInfo("America/New_York")
 INCIDENT_LABELS = ("@infra", "@test", "nightly fail")
 INCIDENT_TYPE = "Bug"
 INCIDENT_AUTHOR = "github-actions[bot]"
-MISSING_IDENTITY = "missing completed run"
-RUN_RECORD = re.compile(r"^-\s*run (\d+) attempt (\d+)\s*$", re.MULTILINE)
-STALE_RECORD = re.compile(r"^-\s*stale run (\d+)\s*$", re.MULTILINE)
-MISSING_RECORD = re.compile(
-    rf"^-\s*({re.escape(MISSING_IDENTITY)}(?: after run \d+)?)\s*$", re.MULTILINE
-)
+# The jobs nightly's result gate needs, by job id, with the names Actions shows.
+JOBS = {
+    "fuzz": "Seeded fuzzing",
+    "audit": "Dependency policy",
+    "udeps": "Unused dependencies",
+    "optimized": "Optimized library tests",
+    "packaging": "Source package",
+    "upgrade": "Released upgrade",
+    "storage": "Storage matrix",
+}
+RUN_RECORD = re.compile(r"^-\s*run (\d+) attempt (\d+)\b", re.MULTILINE)
 RUN_URL = re.compile(r"/actions/runs/(\d+)(?:/attempts/(\d+))?")
 
 
@@ -33,6 +35,7 @@ class Finding:
     message: str
     url: str
     identity: str | None
+    detail: str = ""
 
     @property
     def healthy(self) -> bool:
@@ -59,59 +62,23 @@ def run_identity(run_id: int | str, attempt: int | str) -> str:
     return f"run {run_id} attempt {attempt}"
 
 
-def missing_identity(last_completed: dict | None) -> str:
-    """Return the missing identity for the episode after the last completed run."""
-    if last_completed is None:
-        return MISSING_IDENTITY
-    return f"{MISSING_IDENTITY} after run {last_completed['id']}"
-
-
-def health(runs: list[dict], now: datetime, last_completed: dict | None = None) -> Finding:
-    eligible = [
-        run
-        for run in runs
-        if run.get("head_branch") == "main"
-        and run.get("event") in {"schedule", "workflow_dispatch"}
-    ]
-    if not eligible:
-        return Finding(
-            "No nightly qualification is available.", "", missing_identity(last_completed)
-        )
-    latest = max(eligible, key=lambda run: (run["created_at"], run["id"]))
-    started = datetime.fromisoformat(latest["created_at"].replace("Z", "+00:00"))
-    local_now = now.astimezone(NIGHTLY_ZONE)
-    slot = local_now.replace(hour=0, minute=5, second=0, microsecond=0)
-    if local_now < slot:
-        slot -= timedelta(days=1)
-    if started < slot or started > now:
-        return Finding(
-            f"Nightly qualification is stale (expected a run since {slot.isoformat()}).",
-            latest["html_url"],
-            f"stale run {latest['id']}",
-        )
-    if latest.get("status") != "completed" or latest.get("conclusion") != "success":
-        return Finding(
-            f"Latest nightly qualification: {latest.get('conclusion') or latest.get('status', 'unknown')}.",
-            latest["html_url"],
-            run_identity(latest["id"], latest.get("run_attempt", 1)),
-        )
-    return Finding("Nightly qualification is current and passed.", latest["html_url"], None)
-
-
 def findings_in(body: str) -> set[str]:
     """Return the failure identities that a body records."""
     records = {run_identity(run_id, attempt) for run_id, attempt in RUN_RECORD.findall(body)}
-    records |= {f"stale run {run_id}" for run_id in STALE_RECORD.findall(body)}
-    records |= set(MISSING_RECORD.findall(body))
     if RECORDS_HEADER not in body:
         # Incidents created before findings were recorded carry only the run URL.
         records |= {run_identity(run_id, attempt or 1) for run_id, attempt in RUN_URL.findall(body)}
     return records
 
 
-def record_finding(body: str, identity: str) -> str:
-    """Return a body that records the identity in addition to its findings."""
-    bullet = f"- {identity}\n"
+def record(finding: Finding) -> str:
+    """The line an incident body records a finding with."""
+    return f"- {finding.identity}: {finding.detail}" if finding.detail else f"- {finding.identity}"
+
+
+def record_finding(body: str, finding: Finding) -> str:
+    """Return a body that records the finding in addition to its findings."""
+    bullet = f"{record(finding)}\n"
     if RECORDS_HEADER in body:
         return body.replace(f"{RECORDS_HEADER}\n", f"{RECORDS_HEADER}\n{bullet}", 1)
     section = f"{RECORDS_HEADER}\n{bullet}\n"
@@ -123,7 +90,7 @@ def incident_body(finding: Finding) -> str:
     lines = [MARKER, finding.message, ""]
     if finding.url:
         lines += [finding.url, ""]
-    lines += [RECORDS_HEADER, f"- {finding.identity}", "", FOOTER]
+    lines += [RECORDS_HEADER, record(finding), "", FOOTER]
     return "\n".join(lines)
 
 
@@ -148,7 +115,7 @@ def ensure_nightly_label(repo: str) -> None:
     labels = paginated(f"repos/{repo}/labels?per_page=100")
     if not any(label["name"] == "nightly fail" for label in labels):
         api(f"repos/{repo}/labels", name="nightly fail", color="B60205",
-            description="Nightly qualification failed or became stale")
+            description="Nightly qualification failed")
 
 
 def notify(repo: str, finding: Finding) -> None:
@@ -180,42 +147,44 @@ def notify(repo: str, finding: Finding) -> None:
             if finding.identity not in acknowledged:
                 body = open_incident.get("body") or ""
                 api(f"repos/{repo}/issues/{number}", method="PATCH",
-                    body=record_finding(body, finding.identity))
+                    body=record_finding(body, finding))
     print(finding.message)
+
+
+def failed_jobs(needs: dict) -> str:
+    """Name the gated jobs that did not succeed, in workflow order."""
+    names = []
+    for job, name in JOBS.items():
+        result = needs.get(job, {}).get("result") if isinstance(needs.get(job), dict) else None
+        if result == "failure":
+            names.append(name)
+        elif result and result != "success":
+            names.append(f"{name} ({result})")
+    return ", ".join(names)
+
+
+def report_finding(repo: str, run_id: str, attempt: str, result: str, needs: dict) -> Finding:
+    url = f"https://github.com/{repo}/actions/runs/{run_id}"
+    if result == "success":
+        return Finding("Nightly qualification passed.", url, None)
+    jobs = failed_jobs(needs)
+    message = f"Nightly qualification failed: {jobs}." if jobs else f"Nightly qualification: {result}."
+    return Finding(message, url, run_identity(run_id, attempt), jobs)
 
 
 def main() -> None:
     repo = os.environ["GITHUB_REPOSITORY"]
     if os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise ValueError("nightly notifications may only run from main")
-    if sys.argv[1:] == ["health"]:
-        path = f"repos/{repo}/actions/workflows/nightly.yml/runs?branch=main&per_page=30"
-        now = datetime.now(timezone.utc)
-        runs = api(path)["workflow_runs"]
-        finding = health(runs, now)
-        if finding.identity == MISSING_IDENTITY:
-            # Anchor a missing episode to the last completed run so a later
-            # episode after recovery is not suppressed by a closed incident.
-            completed_path = (
-                f"repos/{repo}/actions/workflows/nightly.yml/runs"
-                "?branch=main&status=completed&per_page=1"
-            )
-            completed = api(completed_path)["workflow_runs"]
-            if completed:
-                finding = health(runs, now, completed[0])
-    elif sys.argv[1:] == ["report"]:
-        run_id = os.environ["GITHUB_RUN_ID"]
-        result = os.environ["RESULT"]
-        identity = None if result == "success" else run_identity(
-            run_id, os.environ["GITHUB_RUN_ATTEMPT"]
-        )
-        finding = Finding(
-            message=f"Nightly qualification: {result}.",
-            url=f"https://github.com/{repo}/actions/runs/{run_id}",
-            identity=identity,
-        )
-    else:
-        raise ValueError("expected report or health")
+    if sys.argv[1:] != ["report"]:
+        raise ValueError("expected report")
+    try:
+        needs = json.loads(os.environ.get("NEEDS") or "{}")
+    except ValueError:
+        # Still report the failure, without job names.
+        needs = {}
+    finding = report_finding(repo, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
+                             os.environ["RESULT"], needs if isinstance(needs, dict) else {})
     notify(repo, finding)
     if not finding.healthy:
         sys.exit(1)
