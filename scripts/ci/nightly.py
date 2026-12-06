@@ -20,6 +20,8 @@ JOBS = {
     "audit": "Dependency policy",
     "udeps": "Unused dependencies",
     "optimized": "Optimized library tests",
+    "packaging": "Source package",
+    "upgrade": "Released upgrade",
     "storage": "Storage matrix",
 }
 RUN_RECORD = re.compile(r"^-\s*run (\d+) attempt (\d+)\b", re.MULTILINE)

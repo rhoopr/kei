@@ -56,6 +56,8 @@ class HardeningTests(unittest.TestCase):
                 ("qualification.yml", "on:\n  workflow_call:\n", "on:\n  schedule:\n    - cron: \"23 3 * * 0\"\n  workflow_call:\n", "must not run on a schedule"),
                 ("nightly.yml", "contents: read", "contents: write", "publication credentials"),
                 ("nightly.yml", "udeps --all-targets", "udeps --version", "missing qualification guard"),
+                ("nightly.yml", "          just test packaging\n", "", "missing qualification guard"),
+                ("nightly.yml", "\n        run: python3 scripts/qualify-released-upgrade.py --download", "\n        run: echo skipped", "missing qualification guard"),
                 ("storage-unverified.yml", "contents: read", "contents: write", "publication credentials"),
                 ("storage-unverified.yml", "  workflow_dispatch:\n", "  schedule:\n    - cron: \"5 1 * * *\"\n", "missing qualification guard"),
                 ("nightly.yml", "gate.py fuzz audit udeps optimized", "gate.py audit udeps optimized", "missing qualification guard"),
