@@ -198,15 +198,18 @@ def check_rust_ci(errors: list[str]) -> None:
 
 def check_qualification(errors: list[str]) -> None:
     guards = {
-        "pr.yml": ["needs: [route, quality, clippy, smoke, platform]", "if: always()", "name: CI",
+        "pr.yml": ["needs: [route, quality, clippy, no_default, tests]", "if: always()", "name: CI",
                    "run: python3 scripts/ci/routing.py route", "run: python3 scripts/ci/routing.py gate",
-                   "if: needs.route.outputs.build == 'true'", "if: needs.route.outputs.platform == 'true'",
+                   "if: needs.route.outputs.build == 'true'", "needs.route.outputs.platform == 'true'",
                    "uses: ./.github/workflows/platform-tests.yml",
+                   "run: cargo test --locked --no-default-features",
                    "KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}"],
         "ci.yml": ["  push:\n    branches: [main]", "  workflow_dispatch:",
                    "uses: ./.github/workflows/checks.yml"],
         "checks.yml": ["  test:\n    uses: ./.github/workflows/platform-tests.yml"],
         "platform-tests.yml": ["fail-fast: false", "run: cargo test --locked --all-features",
+                               'cargo test --locked --all-features 2>&1 | tee "$RUNNER_TEMP/offline-suite.log"',
+                               'run: python3 scripts/ci/named_tests.py "$RUNNER_TEMP/offline-suite.log"',
                                "run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ci/check-task-scheduler.ps1",
                                "run: pwsh -NoProfile -File scripts/ci/check-task-scheduler.ps1"],
         "qualification.yml": ["needs: [quality, artifacts, fuzz, optimized, upgrade]",

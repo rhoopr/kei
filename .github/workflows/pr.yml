@@ -74,6 +74,9 @@ jobs:
             shfmt = "3.13.1"
       - name: Workflow and script lint
         run: bash scripts/ci/lint.sh
+      - uses: crate-ci/typos@5374cbf686e897b15713110e233094e2874de7ef # master
+      - name: Live test selection guard
+        run: python3 scripts/fixtures/check_live_selection.py
       - name: Contract traceability
         run: python3 scripts/check-contracts
       - name: Workflow hardening
@@ -101,9 +104,10 @@ jobs:
           save-if: false
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
-  # Match the protected workflow's dependency cache for the library test harness.
-  smoke:
-    name: Sync safety
+  # The no-default-features build, as main runs it: clippy, then the tests.
+  # The cache key matches main's job, which saves it.
+  no_default:
+    name: No default features
     needs: route
     if: needs.route.outputs.build == 'true'
     runs-on: ubuntu-latest
@@ -112,10 +116,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
+          components: clippy
       - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
-          shared-key: test
+          shared-key: test_no_default
           save-if: false
       - name: Install just for executable dispatcher tests
         uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
@@ -125,24 +130,25 @@ jobs:
           mise_toml: |
             [tools]
             just = "1.50.0"
-      - name: Run offline sync-safety suite
-        run: bash scripts/ci/pr-smoke.sh
+      - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      - run: cargo test --locked --no-default-features
 
-  # The main-push macOS and Windows suites, before merge, for PRs that change
-  # file publication, metadata writers, platform cfg code or build inputs.
-  platform:
-    name: Platform tests
+  # The complete all-feature offline suite main runs: on Linux for every code
+  # change, and on macOS and Windows too for PRs that change file
+  # publication, metadata writers, platform cfg code or build inputs.
+  tests:
+    name: Tests
     needs: route
-    if: needs.route.outputs.platform == 'true'
+    if: needs.route.outputs.build == 'true'
     uses: ./.github/workflows/platform-tests.yml
     with:
-      platforms: '["macos-latest", "windows-latest"]'
+      platforms: ${{ needs.route.outputs.platform == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]' }}
 
   # Single required check. Fails unless every job the route selected succeeded.
   ci:
     name: CI
     if: always()
-    needs: [route, quality, clippy, smoke, platform]
+    needs: [route, quality, clippy, no_default, tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

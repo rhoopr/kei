@@ -45,8 +45,6 @@ class StorageMatrixTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertRegex(source, rf"#\[ignore = [^\]]*storage-matrix\.sh faults\"\]\nasync fn {name}\(\)")
         self.assertIn('#[cfg(target_os = "linux")]\nmod storage_faults;', (ROOT / "src/sync_core/tests.rs").read_text())
-        # They are ignored, and the PR sync suite requires `0 ignored`.
-        self.assertIn("--skip sync_core::tests::storage_faults::", (ROOT / "scripts/ci/pr-smoke.sh").read_text())
         for var in ("KEI_TEST_STORAGE_FULL", "KEI_TEST_STORAGE_PERMISSION", "KEI_TEST_STORAGE_UNMOUNT"):
             self.assertIn(var, source)
             self.assertIn(var, SCRIPT.read_text())
