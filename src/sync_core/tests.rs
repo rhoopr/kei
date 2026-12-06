@@ -2078,6 +2078,73 @@ async fn contract_replace_requires_recorded_bytes_new_versions_replace_only_unto
     assert_eq!(sorted_files(&h.photos()).len(), 2);
 }
 
+/// #1308: a locally modified copy whose file holds the bytes kei recorded
+/// again is kei's again. The next cycle saves the version it held back, and
+/// the cycle after that has nothing to do.
+#[tokio::test]
+async fn a_locally_modified_copy_restored_to_its_recorded_bytes_is_updated_again() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    let path = h.photos().join("Trip/IMG_0002.JPG");
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, jpeg("edited locally")).unwrap();
+    let m2 = h.master("M2", "IMG_0002.JPG", &jpeg("two v2")).await;
+    h.push(m2);
+    let report = h.run().await;
+    assert_eq!(report.zones[0].drain.modified, 1);
+    assert_eq!(
+        row_at(&h, "Trip/IMG_0002.JPG").await.state,
+        state::FileState::Modified
+    );
+
+    // Still changed: kept, nothing downloaded.
+    let report = h.run().await;
+    assert_eq!(report.completeness.modified, 1, "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("edited locally"));
+
+    // Restored: the held-back version replaces it.
+    std::fs::write(&path, &saved).unwrap();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.completeness.modified, 0);
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two v2"));
+    let row = row_at(&h, "Trip/IMG_0002.JPG").await;
+    assert_eq!(row.state, state::FileState::Done);
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("two v2"))));
+    assert_eq!(sorted_files(&h.photos()).len(), 2);
+
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two v2"));
+}
+
+/// #1308: a locally modified copy whose file is gone stays locally
+/// modified; only a file holding the recorded bytes is taken back.
+#[tokio::test]
+async fn a_missing_locally_modified_copy_is_not_taken_back() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    let path = h.photos().join("Trip/IMG_0002.JPG");
+    std::fs::write(&path, jpeg("edited locally")).unwrap();
+    let m2 = h.master("M2", "IMG_0002.JPG", &jpeg("two v2")).await;
+    h.push(m2);
+    h.run().await;
+    std::fs::remove_file(&path).unwrap();
+
+    let report = h.run().await;
+    assert_eq!(report.completeness.modified, 1, "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    assert!(!path.exists());
+    assert_eq!(
+        row_at(&h, "Trip/IMG_0002.JPG").await.state,
+        state::FileState::Modified
+    );
+}
+
 /// On a Linux filesystem that cannot swap two files, a new version's
 /// replacement moves the old copy aside first. When a run stopped with it
 /// there, the next cycle finishes the job. With nothing at the copy's path,
@@ -5415,6 +5482,42 @@ mod metadata_pass {
         assert_eq!(report.zones[0].metadata.modified, 1, "{report:?}");
         assert_eq!(report.completeness.modified, 1);
         assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), edited);
+    }
+
+    /// #1308: a copy the metadata pass found changed gets its metadata
+    /// once the file holds the bytes kei recorded again. kei cannot tell
+    /// whether those bytes are the current version, so it saves the
+    /// version again before writing the metadata.
+    #[tokio::test]
+    async fn a_locally_edited_copy_restored_to_its_recorded_bytes_gets_metadata() {
+        let h = Harness::new().await;
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        h.run().await;
+        let path = h.photos().join("2023/IMG_0001.JPG");
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::write(&path, [small_jpeg(), b"edited".to_vec()].concat()).unwrap();
+        *h.tweak.lock().unwrap() = Some(rating);
+        let report = h.run().await;
+        assert_eq!(report.zones[0].metadata.modified, 1, "{report:?}");
+
+        std::fs::write(&path, &saved).unwrap();
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.completeness.modified, 0);
+        assert_eq!(report.zones[0].drain.downloaded, 1);
+        assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+        let (sha, state) = recorded(&h, "2023/IMG_0001.JPG").await;
+        assert_eq!(state, FileState::Done);
+        let written = h.file("2023/IMG_0001.JPG").unwrap();
+        assert_ne!(written, saved);
+        assert_eq!(sha, Some(sha256_hex(&written)));
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+        assert_eq!(quiet.zones[0].metadata, Default::default());
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), written);
     }
 
     #[tokio::test]

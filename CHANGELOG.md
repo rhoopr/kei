@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A file you changed stayed "locally modified" even after you put back the bytes kei saved, and `kei reconcile --confirm-damage` refused it. Each sync now checks these files again and updates any that match what kei saved ([#1308](https://github.com/rhoopr/kei/issues/1308)).
+- The docs said `deleted_at` in `kei manifest` is when the photo was deleted. It is when iCloud removes it for good, usually 30 days later ([#1308](https://github.com/rhoopr/kei/issues/1308)).
+
 ## [0.30.0] - 2026-12-05
 
 kei v0.30.0 is the first stable release since v0.26.0, with a new sync engine. Read the [upgrade checklist](docs/upgrade.md) before you update a backup: your config needs `config_version = 2`, some settings and commands are removed, and the first sync may download one more file for each edited photo. A config and state file from v0.30.0-beta.5, rc.1 or rc.2 opens unchanged; for an earlier beta, see [Coming from a v0.30 beta](docs/upgrade.md#coming-from-a-v030-beta).

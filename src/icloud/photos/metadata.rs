@@ -37,6 +37,8 @@ pub fn extract(master_fields: &Value, asset_fields: &Value) -> AssetMetadata {
         meta.rating = Some(5);
     }
     meta.is_deleted = change_flag_is_set(asset_fields, "isDeleted");
+    // `dateExpunged` is when iCloud removes the photo for good, usually 30
+    // days after it was deleted, not the deletion time (#1308).
     meta.deleted_at = f64_field(asset_fields, "dateExpunged").and_then(f64_to_millis_datetime);
 
     if let Some(loc) = enc::decode_location_with_fallback(asset_fields) {

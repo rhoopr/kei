@@ -33,7 +33,7 @@ Sync never deletes files. A photo removed from iCloud, or no longer selected, ke
 | Saved | Downloaded and checked, or adopted, and recorded with its SHA-256. | Nobody |
 | Owed | Wanted but not saved yet. The next cycle downloads it. | kei |
 | Failed | The last download failed. kei tries again later (see [Retries](#retries)). `kei status --failed` lists them with the error. | kei, unless the error repeats |
-| Locally modified | The file no longer holds the bytes kei recorded. kei keeps it as it is. | You |
+| Locally modified | The file no longer holds the bytes kei recorded. kei keeps it as it is. If you put the saved bytes back, the next cycle updates it again. | You |
 | Needs you | A file kei found in place, or a read-only file, kept as it is while iCloud has a newer version or edit of it. `kei status` also lists such files with no new version waiting, on their own lines. | You |
 
 [Backup maintenance](backup-maintenance.md#copies-that-need-you) explains the last two and how to hand a copy back to kei.

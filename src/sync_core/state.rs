@@ -277,6 +277,8 @@ pub(crate) struct FileRow {
     pub(crate) may_replace: bool,
     /// Receipt for a metadata rewrite's temporary file beside this copy.
     pub(crate) meta_temp: Option<String>,
+    /// kei kept this copy as it was for a [`Hold`].
+    pub(crate) held: bool,
 }
 
 /// A saved copy whose metadata the metadata pass checks.
@@ -1556,6 +1558,46 @@ impl State {
         .await
     }
 
+    /// Wanted copies of `zone` marked locally modified for no other reason,
+    /// as `(id, relative path, recorded SHA-256)`.
+    pub(crate) async fn locally_modified(
+        &self,
+        zone: &str,
+    ) -> anyhow::Result<Vec<(i64, String, String)>> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, path, sha256 FROM files
+                 WHERE zone = ?1 AND state = 'modified' AND held IS NULL
+                     AND sha256 IS NOT NULL AND wanted = 1
+                 ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([zone], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// A locally modified copy holds the bytes kei recorded again: owe it
+    /// again, as [`State::release_hold`] does, so the next drain saves the
+    /// current version and the metadata pass checks it. Only while the row
+    /// still records `sha256`. It is still replaced only while the file
+    /// holds those bytes.
+    pub(crate) async fn release_restored(&self, id: i64, sha256: &str) -> anyhow::Result<bool> {
+        let sha256 = sha256.to_owned();
+        self.with(move |conn| {
+            let changed = conn.execute(
+                "UPDATE files SET state = 'pending', meta_dirty = 1
+                 WHERE id = ?1 AND state = 'modified' AND held IS NULL AND sha256 = ?2",
+                params![id, sha256],
+            )?;
+            Ok(changed == 1)
+        })
+        .await
+    }
+
     /// `kei import-existing`: the user hands kei the selected copies of
     /// `zones` that sync found in place, so kei may replace or rewrite them
     /// from now on. A copy kept from a new version for that reason is owed
@@ -2739,7 +2781,7 @@ impl State {
     }
 }
 
-const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted, may_replace, meta_temp FROM files";
+const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted, may_replace, meta_temp, held IS NOT NULL FROM files";
 
 fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>> {
     let state: String = row.get(9)?;
@@ -2762,6 +2804,7 @@ fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>
             wanted: row.get::<_, i64>(13)? != 0,
             may_replace: row.get::<_, i64>(14)? != 0,
             meta_temp: row.get(15)?,
+            held: row.get::<_, i64>(16)? != 0,
         })
     })())
 }
