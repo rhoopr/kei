@@ -5,8 +5,7 @@
 Local iteration uses focused tests. Every PR runs the Linux baseline, plus macOS and Windows tests when it changes platform-sensitive code; pushes to main run complete offline and platform tests. Run live
 provider checks only when relevant and authorized.
 `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` collects the local release
-prerequisites without replaying hosted offline checks. `just full-test` remains
-available for an explicit complete local audit. See [CI qualification](../docs/dev/ci.md).
+prerequisites without replaying hosted offline checks. See [CI qualification](../docs/dev/ci.md).
 
 Everything under `tests/` is either a Rust integration target or a shell
 script that exercises scenarios easier to set up from shell than from
@@ -27,7 +26,7 @@ tests/
   cli.rs                       argument parsing and help output
   behavioral.rs                offline end-to-end behavior (pre-seeded DB, real binary)
   kill_recovery.rs             real `kei sync` killed at named points, then run again (__test_kill_points feature)
-  branch_static.rs             offline packaging, migration, and tooling checks
+  branch_static.rs             offline packaging, migration, and tooling checks (Linux only)
   sync.rs                      live sync flow against iCloud (#[ignore] live tests)
   state_auth.rs                live status / reset / verify / import commands
   import_existing_live.rs      live import-existing scenarios (#[ignore] live tests)
@@ -45,7 +44,7 @@ tests/
 | `cargo test --lib` | no | `just test fast` |
 | `cargo test --test cli` | no | `just test fast` |
 | `cargo test --test behavioral` | no | `just test fast` |
-| `cargo test --features __test_kill_points --test kill_recovery` | no | `just test`, `just gate`, the PR baseline |
+| `cargo test --features __test_kill_points --test kill_recovery` | no | `just test`, `just gate`, the PR baseline's offline suite |
 | `cargo test --test branch_static` | no | `just test offline`, selected scenario slices |
 | `cargo test --all-features --test sync -- --ignored --test-threads=1` | yes | `just test live` |
 | `cargo test --all-features --test state_auth -- --ignored --test-threads=1` | yes | `just test live` |
@@ -54,11 +53,11 @@ tests/
 | `tests/shell/state-machine.sh` | yes | `just test state` |
 | `tests/shell/docker.sh` | yes | `just test docker` |
 | `scripts/qualify-released-upgrade.py` | yes | Heavy qualification (`Released upgrade`) |
-| `scripts/full-test/run_live_import_rehearsal.sh` | yes | `just full-test` |
+| `scripts/full-test/run_live_import_rehearsal.sh` | yes | `just release-local` and `just test live-smoke` |
 | `scripts/full-test/run_live_released_upgrade.sh` | yes | `just release-local` |
-| `scripts/full-test/run_cross_zone_album_hydration.sh` | yes | `just full-test` when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set |
-| `scripts/full-test/run_docker_puid_smoke.sh` | no | `just full-test` |
-| `scripts/full-test/run_release_archive_smoke.sh` | no | `just full-test` |
+| `scripts/full-test/run_cross_zone_album_hydration.sh` | yes | `just release-local` and `just test live-smoke` when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set |
+| `scripts/full-test/run_docker_puid_smoke.sh` | no | `just test docker-full` |
+| `scripts/full-test/run_release_archive_smoke.sh` | no | `just test packaging` |
 | `scripts/test-scenarios/*.sh` | no | `just test scenario NAME` or `just test scenarios` |
 | `scripts/full-test/run_release_regression_smoke.sh` | no | `just release-smoke` |
 
@@ -83,7 +82,7 @@ full set with `just test scenarios`.
 | `auth-session` | Persisted-session reuse, validation caching, 2FA push state, and reauthentication routing | Authentication recovery, session validation, or watch-mode reauthentication |
 | `config-docs` | Supported configuration stays aligned with examples, migration guidance, and contributor commands | Config keys, defaults, examples, migration docs, or gate commands |
 | `config-reconciliation` | Config resolution and stable stored paths when planning settings change | Path settings, config resolution, or replanning |
-| `fulltest-harness` | Full-test phase reachability and rejection of stale or empty scenario filters | `just` dispatch, full-test orchestration, or scenario-runner helpers |
+| `local-runner` | The local release runner's helpers, `just` dispatch, and rejection of stale or empty scenario filters | `just` dispatch, `scripts/full-test/`, or scenario-runner helpers |
 | `identity-deltas` | Change-feed observations, masters, memberships, Shared Library stand-ins and smart folders | CloudKit change parsing, membership, or planning inputs |
 | `path-family` | Collision suffixes, icloudpd layouts and adoption of existing files | Path rendering, collision handling, import matching, or on-disk adoption |
 | `pending-recovery` | Interrupted listings, rejected positions, the position-with-records rule, confirmed damage, publication receipts, the unmounted download folder stop and durable new folders | Sync positions, owed copies, replacement, or download folder checks |
@@ -103,13 +102,13 @@ The user guarantees in the [contract catalog](../docs/dev/architecture.md#user-g
 
 ## Process-kill recovery
 
-`cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud. A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted. The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. At the chosen point kei writes a marker file and stops; the test then kills it with SIGKILL on Unix or TerminateProcess on Windows, runs `kei sync` again normally and checks the files, the state rows, temporary files and an unchanged repeat run. Without the feature the target is not built and the points compile to nothing. The PR baseline runs it on Linux through `scripts/ci/pr-smoke.sh`. The complete offline suite (`cargo test --all-features`) runs it on Linux, macOS and Windows for pushes to main, and on macOS and Windows for PRs with platform-sensitive changes.
+`cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud. A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted. The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. At the chosen point kei writes a marker file and stops; the test then kills it with SIGKILL on Unix or TerminateProcess on Windows, runs `kei sync` again normally and checks the files, the state rows, temporary files and an unchanged repeat run. Without the feature the target is not built and the points compile to nothing. The complete offline suite (`cargo test --all-features`) runs it on Linux for every code PR, on macOS and Windows as well for PRs with platform-sensitive changes, and on all three for pushes to main. On Linux, `scripts/ci/named_tests.py` requires five kill cases by name.
 
 `icloudpd_layout` stages libraries with icloudpd's own fixture names and sizes and runs the adopt-only cycle `import-existing` uses. A divergence from icloudpd's layout leaves a copy owed. Collisions under the default policy get `<stem>-<size><ext>` first, as icloudpd and earlier kei did.
 
 `src/sync_core/state.rs` and `src/sync_core/access.rs` unit tests cover the commit-with-position rule, plan application and account binding. `download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route` reruns the replacement tests with `renameat2` flags refused, so the move-aside fallback for filesystems such as NFS is exercised.
 
-`sync_core::tests::storage_faults` holds three ignored Linux tests for a full volume, a download folder the user may not write to, and a lazy unmount between cycles. They need a volume prepared for them, so only the nightly storage matrix runs them: `bash scripts/ci/storage-matrix.sh faults` (Linux, passwordless sudo, not as root). The same script's `verified` and `unverified` modes run the publication, replacement, `fs_util` and `sync_core` suites on loop-mounted filesystems, and in the unverified tier on exFAT and localhost NFS and SMB shares; see [CI qualification](../docs/dev/ci.md#nightly-operation). Do not run `unverified` on a machine you use: it replaces `/etc/samba/smb.conf`, adds a Samba user, restarts `smbd` and adds an NFS export. It refuses outside GitHub Actions unless `KEI_STORAGE_MATRIX_HOST_SERVICES=1`, and restores `smb.conf` and removes the export and the Samba user on exit.
+`sync_core::tests::storage_faults` holds three ignored Linux tests for a full volume, a download folder the user may not write to, and a lazy unmount between cycles. They need a volume prepared for them, so only the nightly storage matrix runs them: `bash scripts/ci/storage-matrix.sh faults` (Linux, passwordless sudo, not as root). The same script's `verified` and `unverified` modes run the publication, replacement, `fs_util` and `sync_core` suites on loop-mounted filesystems, and in the unverified tier on exFAT and localhost NFS and SMB shares; see [CI qualification](../docs/dev/ci.md#nightly-operation). Nightly runs `verified` and `faults`; the manual **Storage matrix (unverified)** workflow runs `unverified`. Do not run `unverified` on a machine you use: it replaces `/etc/samba/smb.conf`, adds a Samba user, restarts `smbd` and adds an NFS export. It refuses outside GitHub Actions unless `KEI_STORAGE_MATRIX_HOST_SERVICES=1`, and restores `smb.conf` and removes the export and the Samba user on exit.
 
 ## State-transition proof
 
@@ -151,10 +150,9 @@ Choose the route by purpose:
 |---------|---------|-------|
 | Focused iteration | `just test scenario NAME`, `just test fast`, or `just test PATTERN` | Relevant tests with default features; not a complete gate |
 | Optional local offline gate | `just gate` | Static checks, all-feature and no-default suites, and focused-filter catalog checks |
-| Optional combined local battery | `just full-test` | The offline gate's checks plus nightly tools, package, Docker, live provider, and release-binary phases |
 
 `just test offline` runs the behavior and catalog portion of `just gate`.
-It clears inherited account, credential and config-path inputs in its child process so offline fixtures cannot consume the live account loaded by `just full-test`. The parent keeps those inputs for the later live phases.
+It clears inherited account, credential and config-path inputs in its child process so offline fixtures cannot consume a live account loaded from `.env`.
 `just test` runs only the all-feature suite. Existing focused, packaging,
 Docker, and live commands remain available individually.
 
@@ -185,7 +183,6 @@ just static-checks              # fmt, clippy, docs, dependency policy, lint, co
 just gate                       # static checks + offline behavior tests
 just release-smoke              # fast offline release regression smoke
 just release-local              # authorized local release provider prerequisites
-just full-test                  # optional combined battery with logs, live skips, metrics
 ```
 
 Without `just`, run the raw commands directly:
@@ -293,7 +290,7 @@ opt-in (nightly + cargo-fuzz), excluded from `just gate`, and run via
 
 3. Choose an explicit fixed lower capture date containing at least one eligible primary-library asset. Set `KEI_LIVE_SKIP_CREATED_BEFORE` to that `YYYY-MM-DD` before running an authorized general live sync route, for example `KEI_LIVE_SKIP_CREATED_BEFORE=2025-01-01 just test live`. Replace the example date with your own narrowly chosen bound; all selected dates at or after it can download, so this is not a ten-item cap. An unset, invalid or rolling value fails closed before provider preflight.
 
-A first sync lists the whole library whatever the date bounds: about six minutes on a 40k-record account. So the primary library is listed once into scratch state with a selection that matches no photo, and each test gets its own copy of that catalog (`require_preauth`, `kei_seed_listed_state`). `just full-test` and the local release run list it once per run, in the `live_listing` phase, and pass it to every later live phase through `KEI_LIVE_LISTED_STATE_DIR`; outside them, each Rust live test binary and each shell suite lists it for itself. Those two runs also keep the listing's state database, without its session files, in `KEI_LIVE_LISTING_CACHE_DIR`, so the next run catches it up from its saved position instead of listing from the start. A kept listing whose schema differs from `SCHEMA_VERSION` in `src/sync_core/state.rs`, that fails SQLite's quick check, or whose catch-up fails is replaced by a listing from the start in the same run. A test's first sync still plans the whole library, because its selection and download folder differ from the listing's. A test's first sync reads only the changes since and plans its own selection; its download folder is new to the copy, so nothing is treated as moved. Tests of first-listing behavior use `require_preauth_fresh` or fresh state and pay the full listing. The shared session directory never holds sync state. Live commands time out after 30 minutes. Passwords reach `kei` through `--password-file` or the environment, never the command line, so a failed command never prints them.
+A first sync lists the whole library whatever the date bounds: about six minutes on a 40k-record account. So the primary library is listed once into scratch state with a selection that matches no photo, and each test gets its own copy of that catalog (`require_preauth`, `kei_seed_listed_state`). The local release run lists it once per run, in the `live_listing` phase, and pass it to every later live phase through `KEI_LIVE_LISTED_STATE_DIR`; outside it, each Rust live test binary and each shell suite lists it for itself. The run also keeps the listing's state database, without its session files, in `KEI_LIVE_LISTING_CACHE_DIR`, so the next run catches it up from its saved position instead of listing from the start. A kept listing whose schema differs from `SCHEMA_VERSION` in `src/sync_core/state.rs`, that fails SQLite's quick check, or whose catch-up fails is replaced by a listing from the start in the same run. A test's first sync still plans the whole library, because its selection and download folder differ from the listing's. A test's first sync reads only the changes since and plans its own selection; its download folder is new to the copy, so nothing is treated as moved. Tests of first-listing behavior use `require_preauth_fresh` or fresh state and pay the full listing. The shared session directory never holds sync state. Live commands time out after 30 minutes. Passwords reach `kei` through `--password-file` or the environment, never the command line, so a failed command never prints them.
 
 General live tests read the selectors in `tests/data/live-selection.toml`: albums `none`, unfiled enabled and the primary library. Rust `tests/common/live_selection.rs` and shell `tests/shell/lib.sh` add `[filters].skip_created_before` from `KEI_LIVE_SKIP_CREATED_BEFORE` to each generated config. Set optional `KEI_LIVE_SKIP_CREATED_AFTER` to an inclusive fixed upper capture date when the approved fixture is a closed interval. Missing upper dates retain lower-bound-only selection; empty, malformed or inverted dates fail before live authentication. Rust scenarios may narrow the configured interval but cannot widen it. Both bounds reach shell, cross-zone and release-binary sync configs. No named album, filename or media format is required. The listing step is also the preflight: a filename-only run against a copy of the listed state reports the eligible count and fails on an empty selection without downloading media. A passed check is recorded beside the listing with the filters it covered, so later phases of the same run with the same selection skip it. It uses isolated config/state paths and can reuse or refresh cached authentication.
 
@@ -314,14 +311,14 @@ details are baked into test code.
 | `KEI_LIVE_SKIP_CREATED_AFTER` | unset | Optional inclusive fixed `YYYY-MM-DD` upper capture-date bound, written as `[filters].skip_created_after`; must not precede the lower date |
 | `KEI_DOCKER_IMAGE` | `kei:latest` | Docker image under test |
 | `CARGO_TARGET_DIR` | `./target` | Cargo build directory. Full-test packaging, shell, live, and metrics phases use release artifacts from this directory. |
-| `KEI_TEST_ROOT` | `~/kei-testing` | Root for everything the full-test, local release and shell harnesses write: run records, logs, scratch state and downloads. The defaults below sit under it. |
-| `KEI_FULL_TEST_TMPDIR` | `$KEI_TEST_ROOT/full-test/tmp` (`local-release/tmp` for the local release run) | Temporary directory for full-test child processes and shell-suite scratch data. |
-| `KEI_TEST_SCRATCH_DIR` | `$KEI_TEST_ROOT/shell-tests` | Base dir for standalone shell-suite scratch; `just full-test` overrides this to `$KEI_FULL_TEST_TMPDIR/shell` |
-| `KEI_LIVE_LISTED_STATE_DIR` | unset | Set by `just full-test` and the local release run to `$KEI_TEST_SCRATCH_DIR/listed-state-run`: one listing and selection check shared by every live phase, removed when the run ends. Rust live tests fail fast if it is set without a passed check for the current selection. |
-| `KEI_LIVE_LISTING_CACHE_DIR` | unset | Set by `just full-test` and the local release run to `$KEI_TEST_ROOT/live-listing-cache` unless already set: the listing's state database (mode 0600, named for the account) kept between runs and caught up instead of listed again. Set it empty to list from the start. |
+| `KEI_TEST_ROOT` | `~/kei-testing` | Root for everything the local release and shell harnesses write: run records, logs, scratch state and downloads. The defaults below sit under it. |
+| `KEI_FULL_TEST_TMPDIR` | `$KEI_TEST_ROOT/local-release/tmp` | Temporary directory for the local release run's child processes. |
+| `KEI_TEST_SCRATCH_DIR` | `$KEI_TEST_ROOT/shell-tests` | Base dir for standalone shell-suite scratch; the local release run uses `$KEI_TEST_ROOT/local-release/shell` |
+| `KEI_LIVE_LISTED_STATE_DIR` | unset | Set by the local release run to `$KEI_TEST_SCRATCH_DIR/listed-state-run`: one listing and selection check shared by every live phase, removed when the run ends. Rust live tests fail fast if it is set without a passed check for the current selection. |
+| `KEI_LIVE_LISTING_CACHE_DIR` | unset | Set by the local release run to `$KEI_TEST_ROOT/live-listing-cache` unless already set: the listing's state database (mode 0600, named for the account) kept between runs and caught up instead of listed again. Set it empty to list from the start. |
 | `KEI_FULL_TEST_MIN_FREE_MIB` | `4096` | Free space `check_prereqs.sh` requires in `TMPDIR` and `KEI_TEST_SCRATCH_DIR`; less skips the live phases at the start of the run. |
 | `KEI_IMPORT_FIXTURE_DIR` | `$KEI_TEST_ROOT/import-fixture` | Parent directory for isolated import fixture runs retained for failure inspection |
-| `KEI_FULL_TEST_CROSS_ZONE_ALBUM` | unset | Optional full-test album fixture for cross-zone hydration. The album must include at least one asset from a non-primary source zone. |
+| `KEI_FULL_TEST_CROSS_ZONE_ALBUM` | unset | Optional album fixture for cross-zone hydration in the local release run. The album must include at least one asset from a non-primary source zone. |
 | `KEI_FULL_TEST_CROSS_ZONE_MIN_FILES` | `1` | Minimum non-primary downloaded asset rows required when `KEI_FULL_TEST_CROSS_ZONE_ALBUM` is set. |
 | `KEI_FULL_TEST_EXPECT_VERSION` | unset | Optional exact Cargo package version expected by the release-archive smoke |
 
@@ -339,12 +336,12 @@ false bind failure.
 
 ### Cross-zone album fixture
 
-`just full-test` skips cross-zone album hydration by default. To enable it,
+`just release-local` skips cross-zone album hydration by default. To enable it,
 prepare a named album that includes at least one asset whose source library is
 not `PrimarySync`, then run:
 
 ```sh
-KEI_FULL_TEST_CROSS_ZONE_ALBUM="album-name" just full-test
+KEI_RELEASE_LOCAL_AUTHORIZED=1 KEI_FULL_TEST_CROSS_ZONE_ALBUM="album-name" just release-local
 ```
 
 The phase syncs that album with `libraries = ["all"]` using the release
@@ -383,8 +380,8 @@ happens:
 - **`scripts/test-scenarios/`** - focused offline behavior slices named by
   risk class, not release history. Current slices cover URL refresh,
   identity/tombstone deltas, pending recovery, path-family collisions,
-  auth/session flows, service health, config docs, and full-test harness
-  reachability. Each named filter must resolve to at least one current test.
+  auth/session flows, service health, config docs, and the local release
+  runner. Each named filter must resolve to at least one current test.
   Use these before a broad gate when touching the matching owner path.
 - **`shell/concurrency.sh`** - things that need `kill -9` mid-download
   and direct sqlite3 assertions on the state DB (every file on disk is a

@@ -8,7 +8,6 @@ These pages are for people changing kei. User guides are in the [parent folder](
   - [Diagnostic evidence](architecture/support.md)
 - [v0.30 sync core](sync-core.md): the sync engine's design, state tables and size.
 - [CI qualification](ci.md): the PR baseline, broader checks, nightly runs and releases.
-- [OpenCode advisory reviews](opencode-review.md): the review bot and issue intake.
 - [Product charter](product-charter.md): what kei is for, its principles and non-goals.
 - [CloudKit syncToken reference](synctoken-reference.md): how iCloud Photos reports changes, and the record fields kei reads.
 

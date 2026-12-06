@@ -3,6 +3,11 @@
 
 Publishing is explicit. Only phase status and a report digest leave the host.
 Release CI accepts the latest repository-owner attestation, never PR artifacts.
+
+Evidence from another commit counts when that commit has exactly the release
+commit's source tree, so release-local can run on a PR head while CI runs and
+be attested on the merged commit. `waive` attests a release without evidence;
+its written reason is the status description and the release log shows it.
 """
 
 import argparse
@@ -19,13 +24,27 @@ CONTEXT = "Release local qualification"
 MAX_AGE = timedelta(days=7)
 BASE_PHASES = {"build_release", "build_live_container", "live_provider", "live_import_rehearsal",
                "live_released_upgrade"}
+WAIVER_PREFIX = "local qualification waived: "
+# GitHub truncates a status description at 140 characters.
+MAX_REASON = 140 - len(WAIVER_PREFIX)
 LIVE_COMMANDS = {"live_status", "live_libraries", "live_albums", "live_dryrun", "live_config_show",
                  "live_verify", "live_reconcile_dryrun", "live_password_backend", "live_import_dryrun"}
 
 
-def validate_record(record: dict, sha: str, shell_suites: list[str]) -> None:
-    if record.get("head") != sha or record.get("end_head") != sha:
-        raise ValueError("local evidence is not for the release commit")
+def tree(sha: str) -> str | None:
+    """The source tree of `sha`, or None when this clone does not have it."""
+    result = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{sha}^{{tree}}"],
+                            capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def validate_record(record: dict, sha: str, shell_suites: list[str], tree_of=tree) -> None:
+    head = record.get("head")
+    if not isinstance(head, str) or head != record.get("end_head"):
+        raise ValueError("local evidence must start and end on the same commit")
+    if head != sha and (tree_of(head) is None or tree_of(head) != tree_of(sha)):
+        raise ValueError("local evidence is not for the release commit or a commit with the same source tree; "
+                         "fetch the evidence commit if it is missing")
     if record.get("start_worktree_clean") is not True or record.get("end_worktree_clean") is not True:
         raise ValueError("local qualification must start and end with a clean worktree")
     phases = record.get("phases", {})
@@ -53,26 +72,50 @@ def validate_statuses(statuses: list[dict], owner: str, now: datetime) -> dict:
     created = datetime.fromisoformat(latest["created_at"].replace("Z", "+00:00"))
     if not timedelta(0) <= now - created <= MAX_AGE:
         raise ValueError("local release attestation is stale or future-dated")
-    if not re.fullmatch(r"local qualification sha256:[0-9a-f]{32}", latest.get("description", "")):
-        raise ValueError("local qualification is missing its evidence digest")
+    description = latest.get("description", "")
+    if not (re.fullmatch(r"local qualification sha256:[0-9a-f]{32}", description)
+            or (description.startswith(WAIVER_PREFIX) and description[len(WAIVER_PREFIX):].strip())):
+        raise ValueError("local qualification is missing its evidence digest or waiver reason")
     return latest
+
+
+def validate_reason(reason: str) -> str:
+    reason = reason.strip()
+    if not reason or len(reason) > MAX_REASON or not reason.isprintable():
+        raise ValueError(f"give a one-line waiver reason of at most {MAX_REASON} characters")
+    return reason
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["record", "check", "finalize"])
+    parser.add_argument("mode", choices=["record", "check", "finalize", "waive"])
     parser.add_argument("--repo", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--evidence-url")
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--reason", help="why the release goes ahead without local evidence (waive)")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.sha) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
         raise ValueError("expected repository owner/name and full commit SHA")
     if args.mode == "check":
         pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", f"repos/{args.repo}/commits/{args.sha}/statuses?per_page=100"]))
-        validate_statuses([s for page in pages for s in page], args.repo.split("/")[0], datetime.now(timezone.utc))
-        print(f"local release qualification verified for {args.sha}")
+        latest = validate_statuses([s for page in pages for s in page], args.repo.split("/")[0],
+                                   datetime.now(timezone.utc))
+        if latest["description"].startswith(WAIVER_PREFIX):
+            print(f"local release qualification waived by the repository owner for {args.sha}: "
+                  f"{latest['description'][len(WAIVER_PREFIX):]} ({latest.get('target_url', 'no link')})")
+        else:
+            print(f"local release qualification verified for {args.sha}")
+        return
+    if args.mode == "waive":
+        reason = validate_reason(args.reason or "")
+        if not args.publish or not args.evidence_url or not args.evidence_url.startswith(f"https://github.com/{args.repo}/"):
+            raise ValueError("explain the waiver in this repository and supply --publish and --evidence-url")
+        subprocess.run(["gh", "api", f"repos/{args.repo}/statuses/{args.sha}", "-f", "state=success",
+                        "-f", f"context={CONTEXT}", "-f", f"description={WAIVER_PREFIX}{reason}",
+                        "-f", f"target_url={args.evidence_url}"], check=True, stdout=subprocess.DEVNULL)
+        print(f"local release qualification waived for {args.sha}: {reason}")
         return
     if args.report is None:
         raise ValueError("--report is required")
@@ -102,7 +145,8 @@ def main() -> None:
         (directory / ".current.jsonl").unlink()
         print(f"local release evidence: {args.report}")
     digest = hashlib.sha256(args.report.read_bytes()).hexdigest()
-    summary = {"sha": args.sha, "report_sha256": digest, "phases": sorted(record["phases"])}
+    summary = {"sha": args.sha, "evidence_sha": record["head"], "report_sha256": digest,
+               "phases": sorted(record["phases"])}
     print(json.dumps(summary, indent=2))
     if args.publish:
         if not args.evidence_url or not args.evidence_url.startswith(f"https://github.com/{args.repo}/"):

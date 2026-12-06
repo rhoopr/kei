@@ -6,37 +6,37 @@
 |---------|----------|------|--------------|
 | PR | **PR baseline** | The required merge gate. | Replaying the full matrix or heavy qualification. |
 | Push to `main` | **Rust CI** | Deterministic platform suites, no-default-feature checks, copies stress, docs, and dependency policy. | Timed advisory or fuzz checks; release artifacts. |
-| Daily | **Nightly qualification** | The current advisory database, fuzz samples, release-mode canary, main push evidence, and incidents. | Replaying the full suite; building candidates. |
+| Daily | **Nightly qualification** | The current advisory database, fuzz samples, unused dependencies, release-mode canary, source package, released upgrade, storage matrix, and incidents. | Replaying the full suite; building candidates. |
 | Tag or manual | **Heavy qualification** | Self-contained release evidence, archives, containers, and the receipt. | Scheduled regression. |
-| Daily | **Nightly freshness** | Nightly freshness detection. | Qualifying releases. |
 
 ## PR baseline
 
 [PR baseline](../../.github/workflows/pr.yml) runs for every PR, including drafts, on each push. Editing the title or description runs nothing. Its **Route** job compares the PR merge commit with its base and applies the one rule in [`scripts/ci/routing.py`](../../scripts/ci/routing.py):
 
-- **Docs-only:** every changed file is Markdown, under `docs/` or `assets/`, or `LICENSE`, none was deleted, and none is a doc a Rust test reads. Only Quality runs, with the safety contract catalog and the CI Python tests. Clippy and Sync safety are skipped. `tests/branch_static.rs`, `tests/behavioral/validation.rs` and `tests/media_fixtures.rs` read `CHANGELOG.md`, `CONTRIBUTING.md`, `tests/README.md`, `tests/data/README.md`, `.github/pull_request_template.md`, `docs/upgrade.md`, `docs/migration-from-icloudpd.md`, `docs/background-sync.md`, `docs/backup-maintenance.md` and `docs/dev/sync-core.md`. An edit to one of those runs the build jobs, so Sync safety runs those tests. The tests are `DOC_TESTS` and the docs `DOC_TEST_INPUTS` in `routing.py`. `test_routing.py` fails when those tests name a doc missing from the list, or a Markdown file that does not exist. A new test that reads a doc belongs in `DOC_TESTS` and `pr-smoke.sh`.
-- **Platform-sensitive:** the PR changes file publication or replacement (`src/download/file.rs`, `src/download/file/`), `src/fs_util.rs`, `src/sync_core/drain.rs`, a metadata writer (`src/download/metadata.rs`, `src/download/metadata/`, `src/download/heif.rs`, `src/download/heif/`, `src/download/metadata_pass/`), a Rust file with `cfg(windows)`, `cfg(unix)`, `target_os`, `target_family`, `target_env` or `target_vendor` code, or a `std::os::unix`, `windows`, `macos`, `linux` or `wasi` path, before or after the change, any `Cargo.toml`, `Cargo.lock` or `build.rs`, `.github/workflows/`, or the Task Scheduler guide and its check (`docs/background-sync.md`, `scripts/ci/check-task-scheduler.ps1`). The three Linux jobs run, and so does **Platform tests**: the macOS and Windows offline suites from [platform-tests.yml](../../.github/workflows/platform-tests.yml), the same jobs pushes to `main` run. Before its suite, the Windows job runs `scripts/ci/check-task-scheduler.ps1` in Windows PowerShell and PowerShell 7: it registers the Task Scheduler task from the [background sync guide](../background-sync.md#windows) exactly as written, with a stand-in program and task name, checks what Task Scheduler stored, and removes the task without starting it. On Linux, `scripts/ci/test_task_scheduler.py` fails when the guide's block loses its marker or changes a line the check replaces. After its suite, the macOS job creates and mounts an exFAT disk image with `hdiutil`, checks that the mount is exFAT, and runs `kei sync` with its download folder there: the sync must stop before signing in with exit status 1 and the exFAT message, without creating the folder, the state file or any `.kei-tmp` file.
-- **Anything else:** the three Linux jobs.
+- **Docs-only:** every changed file is Markdown, under `docs/` or `assets/`, or `LICENSE`, none was deleted, and none is a doc a Rust test reads. Only Quality runs, with the safety contract catalog and the CI Python tests. The build and test jobs are skipped. `tests/branch_static.rs`, `tests/behavioral/validation.rs` and `tests/media_fixtures.rs` read `CHANGELOG.md`, `CONTRIBUTING.md`, `tests/README.md`, `tests/data/README.md`, `.github/pull_request_template.md`, `docs/upgrade.md`, `docs/migration-from-icloudpd.md`, `docs/background-sync.md`, `docs/backup-maintenance.md` and `docs/dev/sync-core.md`. An edit to one of those runs the build jobs, so the offline suite runs those tests. The tests are `DOC_TESTS` and the docs `DOC_TEST_INPUTS` in `routing.py`. `test_routing.py` fails when those tests name a doc missing from the list, or a Markdown file that does not exist. A new test that reads a doc belongs in `DOC_TESTS`.
+- **Platform-sensitive:** the PR changes file publication or replacement (`src/download/file.rs`, `src/download/file/`), `src/fs_util.rs`, `src/sync_core/drain.rs`, a metadata writer (`src/download/metadata.rs`, `src/download/metadata/`, `src/download/heif.rs`, `src/download/heif/`, `src/download/metadata_pass/`), a Rust file with `cfg(windows)`, `cfg(unix)`, `target_os`, `target_family`, `target_env` or `target_vendor` code, or a `std::os::unix`, `windows`, `macos`, `linux` or `wasi` path, before or after the change, any `Cargo.toml`, `Cargo.lock` or `build.rs`, `.github/workflows/`, or the Task Scheduler guide and its check (`docs/background-sync.md`, `scripts/ci/check-task-scheduler.ps1`). The build jobs run, and **Tests** runs the offline suite on macOS and Windows as well as Linux, the same jobs pushes to `main` run. Before its suite, the Windows job runs `scripts/ci/check-task-scheduler.ps1` in Windows PowerShell and PowerShell 7: it registers the Task Scheduler task from the [background sync guide](../background-sync.md#windows) exactly as written, with a stand-in program and task name, checks what Task Scheduler stored, and removes the task without starting it. On Linux, `scripts/ci/test_task_scheduler.py` fails when the guide's block loses its marker or changes a line the check replaces. After its suite, the macOS job creates and mounts an exFAT disk image with `hdiutil`, checks that the mount is exFAT, and runs `kei sync` with its download folder there: the sync must stop before signing in with exit status 1 and the exFAT message, without creating the folder, the state file or any `.kei-tmp` file.
+- **Anything else:** the build jobs, with **Tests** on Linux only.
 
-No trigger filter selects work, so `CI` reports on every PR. Labels and repository variables do not select work either. Clippy, Sync safety and Platform tests start after Route, which only reads two commits.
+No trigger filter selects work, so `CI` reports on every PR. Labels and repository variables do not select work either. Clippy, No default features and Tests start after Route, which only reads two commits.
 
 | Job | What it checks |
 |-----|----------------|
-| Quality | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, shell/Python/workflow lint, the safety contract catalog, workflow hardening and CI policy tests. |
-| Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`. |
-| Sync safety | Two threads in one all-feature library harness run the safety contract tests and the sync core (cycle acceptance, state and planning), file transfer and publication, metadata pass, asset parsing, destination path, import, selection and `fs_util` groups. The copies stress, benchmark and nightly storage fault tests are skipped. Run `bash scripts/ci/pr-smoke.sh` locally; it needs `just` on your `PATH`. Each group must contribute a passing test, and three named tests must pass: no-overwrite publication, resuming an interrupted listing, and a plain download. It then runs the process-kill recovery target, `tests/kill_recovery.rs`, built with the `__test_kill_points` feature. All its kill cases must pass (seven on Linux, two of them Linux-only), and five are also required by name. Last, it runs the tests that read docs and repository files: `tests/branch_static.rs`, the `validation::` tests in `tests/behavioral.rs`, and `tests/media_fixtures.rs`. Each must pass at least one test with none ignored, and `validation::maintenance_refresh_example_accepts_complete_sweep` is required by name. Some `branch_static` tests run `just`, so the job installs it. |
+| Quality | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, shell/Python/workflow lint, typos, the live test selection guard, the safety contract catalog, workflow hardening and CI policy tests. |
+| Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`, then `cargo check --locked --release`. The release check catches code that only debug and test builds use, which a release build under `-Dwarnings` rejects. Main runs the same check. |
+| No default features | `cargo clippy --locked --all-targets --no-default-features -- -D warnings`, then `cargo test --locked --no-default-features`, as on `main`. This is the build for platforms without the C++ toolchain the XMP library needs. |
+| Tests | The complete offline suite, `cargo test --locked --all-features`, from [platform-tests.yml](../../.github/workflows/platform-tests.yml): on Linux for every code change, and on macOS and Windows too for platform-sensitive changes. It includes the process-kill recovery target, `tests/kill_recovery.rs`, and the tests that read docs. On Linux, [`scripts/ci/named_tests.py`](../../scripts/ci/named_tests.py) then reads the suite's output. It fails unless nine named tests passed: no-overwrite publication, resuming an interrupted listing, a plain download, five kill-recovery cases and `validation::maintenance_refresh_example_accepts_complete_sweep`. It also fails if a test skipped because the host refused a loopback bind. The same checks run on `main`. To run them locally: `cargo test --all-features 2>&1 \| tee suite.log`, then `python3 scripts/ci/named_tests.py suite.log`. Some tests run `just`, so the job installs it. |
 
 Branch protection requires `CI`. It passes only when Route and every job Route selected succeed for the PR merge commit; a failed or missing Route fails it. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates without platform-sensitive changes. PRs with them also wait for the macOS and Windows suites. Track cold and warm builds, code-changing PRs and platform-routed PRs separately.
 
 ## Broader checks
 
-Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-default-feature checks, copies stress, docs, the dependency policy and a fast `cargo-machete` unused-dependency check. They also run the nightly-toolchain `cargo-udeps` analysis unless the repository variable `CI_LIGHT_PR_ENABLED` is `true`. To qualify a feature branch before merging, dispatch **Heavy qualification** for that branch. A manual **Rust CI** dispatch runs only the shared checks. Qualification adds the `cargo-udeps` analysis whatever that variable says, bounded fuzzing, optimized tests, five release archives and two container architectures. It lists ignored tests without running credentialed tests. Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
+Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-default-feature checks, copies stress, docs, the scenario catalogs, the dependency policy and a fast `cargo-machete` unused-dependency check. A single **Static checks** job runs the commands of the PR Quality job: the serializer round-trip check, rustfmt, the lockfile check, script and workflow lint, typos, the live selection guard, contract traceability, workflow hardening and the CI Python tests. Each commit on `main` gets its own run: a later push does not cancel or replace it. To qualify a feature branch before merging, dispatch **Heavy qualification** for that branch. A manual **Rust CI** dispatch runs only the shared checks. Qualification replaces `cargo-machete` with the nightly-toolchain `cargo-udeps` analysis, which nightly also runs every day, and adds a fuzz corpus replay, optimized tests, five release archives and two container architectures. It lists ignored tests without running credentialed tests. Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
 
-Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release and the newest prerelease, a beta or a release candidate, each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable and beta pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable and beta pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
+Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release and the newest prerelease, a beta or a release candidate, each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable and beta pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable and beta pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). None of the candidate's commands may leave `-wal` or `-shm` files beside the previous release's state file; `sync --dry-run` reads that file the same way. Nightly runs the same check. A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
 
-Seeded fuzzing runs in parallel with source-package and optimized library tests. Each job has a 90-minute limit. Both must pass before release artifacts can be published.
+Release qualification does not search for new fuzz inputs; nightly does. Its **Fuzz corpus replay** job first requires a nightly on `main` whose **Seeded fuzzing** job passed in the last 7 days. If none did, run **Nightly qualification** on `main`, wait for fuzzing to pass, and rerun the job. It then restores nightly's `fuzz/corpus` cache and runs every saved input and checked-in seed once on the release commit (`FUZZ_REPLAY=1`). It never saves the cache. The replay runs in parallel with source-package and optimized library tests, and must pass before release artifacts can be published.
 
 ## Local release prerequisites
 
@@ -57,10 +57,14 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    binary creates, `config_version` to the value its config needs (`null`
    before v0.30), and `verified_label` and `changed_label` to the labels its
    `verify --checksums` prints for a verified count and a changed file. Keep
-   one `schema` pin per `tests/data/released-*-schema.sql` file. Then run `python3 scripts/qualify-released-upgrade.py
-   --download --scratch DIR` with `DIR` outside `/tmp`.
-2. Check out the final release commit with a clean worktree. Do not change it
-   after qualification starts.
+   one `schema` pin per `tests/data/released-*-schema.sql` file. When you
+   change a pin, run `python3 scripts/qualify-released-upgrade.py --download
+   --scratch DIR` with `DIR` outside `/tmp`. Otherwise nightly has already run
+   it on `main`.
+2. Check out the release PR head with a clean worktree. Do not change it
+   after qualification starts. You can run the next step while the PR's CI
+   runs: evidence for a commit counts for any commit with exactly the same
+   source tree, such as the squash merge of an up-to-date PR.
 3. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
    The variable is the explicit authorization for credential-bearing checks;
    without it the recipe stops with exit status 64 before any phase runs.
@@ -71,16 +75,29 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    include an edited photo while the stable pin is v0.26.0. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized
    report and private logs.
-4. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
+4. Check out the release commit and run
+   `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
    The validator rejects missing, skipped, rate-limited, failed, or dirty-head
-   evidence. All discovered shell suites must pass. Cross-zone testing remains an explicit fixture-dependent extension.
+   evidence, and evidence from a commit whose source tree differs from
+   `COMMIT`. If main moved and the trees differ, run release-local again. All discovered shell suites must pass. Cross-zone testing remains an explicit fixture-dependent extension.
 5. Post only the redacted summary and report digest to the release PR. Do not
    upload private logs, credentials, provider identifiers, or local account paths.
 6. As part of the authorized release, repeat the record command with
    `--publish --evidence-url COMMENT_URL`. The release gate accepts only the latest
    repository-owner status for that exact commit, no older than seven days.
 7. Start the release only after those prerequisites pass. A tag starts heavy
-   qualification; manual dispatch of Release rehearses it without publication.
+   qualification. Do not dispatch Heavy qualification on the release branch
+   first: every PR runs the offline suite and the release build check, and
+   nightly runs the released upgrade, the source package and fuzzing. Manual
+   dispatch of Release still rehearses publication without publishing, for
+   changes to the release workflow itself.
+
+If a release must go ahead without passing local evidence, the repository owner
+can waive it for one commit: explain why in a release PR comment, then run
+`python3 scripts/ci/local_release.py waive --repo rhoopr/kei --sha COMMIT --reason "REASON" --publish --evidence-url COMMENT_URL`.
+The reason is one line of at most 112 characters. It becomes the status
+description, and the release log prints it. A waiver follows the same rules as
+evidence: the latest status wins, and it expires after seven days.
 
 The attestation is a maintainer trust boundary, not independent proof that local
 commands ran. Keep the underlying evidence. A new commit requires a new run.
@@ -118,52 +135,42 @@ This is a post-publication check, not a release gate.
 
 ## Nightly operation
 
-`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same five independent jobs, pinned to the event SHA:
+`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same seven independent jobs, pinned to the event SHA:
 
-- **Main push CI evidence:** require the latest `Rust CI` push run for that SHA and its shared checks result to have succeeded. A missing, running, cancelled or failed run is a gap; nightly reports it instead of replaying the platform matrix. If the push run was still running, rerun nightly after it finishes.
-- **Seeded fuzzing:** build every registered target and run each with its available seeds for 120 seconds per target, including on an unchanged commit. The job restores the `fuzz/corpus` cache from earlier nights and saves it after the run. Heavy qualification runs its own fixed-budget fuzz pass from checked-in seeds without the nightly cache.
+- **Seeded fuzzing:** build every registered target and run each with its available seeds for 120 seconds per target, including on an unchanged commit. The job restores the `fuzz/corpus` cache from earlier nights and saves it after the run. Heavy qualification replays that cache and requires this job to have passed in the last 7 days.
 - **Dependency policy:** enforce `deny.toml` every day, covering advisories from the current RustSec database, license allow lists, duplicate-version warnings, and source restrictions.
+- **Unused dependencies:** run `cargo-udeps` on the pinned nightly toolchain. Main pushes run only the faster `cargo-machete` check, which misses some unused dependencies.
 - **Optimized library tests:** run the all-feature release-mode library suite unless a prior successful nightly on the same SHA actually ran and passed it. A skipped test step is not evidence. If no qualifying result is found in the bounded history, run the tests.
+- **Source package** and **Released upgrade:** the `just test packaging` route and `scripts/qualify-released-upgrade.py`, as release qualification runs them, so a break shows up days before a release instead of at the tag.
 - **Storage matrix:** [`scripts/ci/storage-matrix.sh`](../../scripts/ci/storage-matrix.sh) runs the publication, replacement-recovery, `fs_util` and `sync_core` library suites on loop-mounted 2 GiB ext4, xfs, btrfs and case-folded ext4 (`mkfs.ext4 -O casefold`, with `chattr +F` on the test directory) volumes, with `TMPDIR` inside each volume. Case-folded ext4 treats names that differ only by case or Unicode form as one name, so the two `sync_core` tests that need both names do nothing there. Every volume leaves more than the 1 GiB of free space below which kei stops a cycle, so the suites test the filesystem and not that check. Then it injects faults through ignored tests in `src/sync_core/tests/storage_faults.rs`: a full 1280 MiB volume, where the free-space check stops the cycle before any copy, a download folder the user may not write to, and a lazy unmount (`umount -l`) between two cycles. Each fault must fail the copy or stop the cycle, leave no file behind, keep the state consistent, and, where the fault clears, download the copy on the next cycle and change nothing on the one after. Every selection must run at least one test. APFS and NTFS are covered by the macOS and Windows platform tests on every push to `main`, not here.
 
-A sixth job, **Storage matrix (exFAT, NFS and SMB, unverified)**, runs the same suites on a loop-mounted exFAT volume and on NFS and SMB shares served from localhost (`nfs-kernel-server`, `samba`). It reports its results in its job summary, may fail without failing nightly, and does not open an incident. The suites are known not to pass on exFAT: under FUSE exFAT, most failures were test assumptions exFAT cannot meet (file modes, symlinks, the replacement tests), and the rest were kei safely refusing to replace a copy with a new version.
+The unverified tier has its own workflow, **Storage matrix (unverified)**, which runs only when dispatched by hand (Actions > Storage matrix (unverified) > Run workflow, on any branch). Run it after changing how kei publishes, replaces or flushes files. It runs the same suites on a loop-mounted exFAT volume and on NFS and SMB shares served from localhost (`nfs-kernel-server`, `samba`), and does not open an incident. The suites are known not to pass on exFAT: under FUSE exFAT, most failures were test assumptions exFAT cannot meet (file modes, symlinks, the replacement tests), and the rest were kei safely refusing to replace a copy with a new version.
 
-The five jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates.
+The seven jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates.
 
-`Nightly freshness` checks at 2:05 a.m. New York time. It inspects the newest scheduled or manually dispatched nightly on `main`. That run must have been created since the most recent 12:05 a.m. slot and finished successfully. A missing run, a still-running job, a failure, or yesterday's success cannot pass. Both schedules follow the local clock; when the spring transition skips the 2 a.m. hour, GitHub advances the check to 3 a.m.
+A failed nightly opens one incident issue. Its first line names the jobs that
+did not pass, for example `Nightly qualification failed: Seeded fuzzing.`
+Incidents carry the `Bug` type and the `@infra`, `@test` and `nightly fail`
+labels. Missing labels are added to an existing incident without replacing its
+other labels; the reporter creates `nightly fail` if needed.
 
-An unhealthy check opens one incident issue. Incidents carry `bug`, `@infra`, `@test`,
-and `nightly fail` labels. Missing labels are added to an existing incident
-without replacing its other labels; the reporter creates `nightly fail` if needed.
+A failure identity is the workflow run and its attempt, and message text does
+not identify a failure. An incident body records each finding with the jobs
+that failed. The reporter reads open and closed bot incidents that start with
+the trusted marker. Closing an incident acknowledges its recorded findings, so
+the reporter does not refile them. Only one incident stays open. Later failures
+are recorded on it without a comment, and closing it acknowledges those too. An
+issue body changes only when a finding is missing, and repeated reports do not
+add comments. Suppression changes notifications only; the nightly run still
+fails.
 
-A failure identity is the workflow run and its attempt. The reporter and the
-freshness check use the same identity, and message text does not identify a
-failure. An incident body records each observed finding. Both checks read open
-and closed bot incidents that start with the trusted marker. Closing an
-incident acknowledges its recorded findings, so the check does not refile them.
-Only one incident stays open. Later findings are recorded on it without a
-comment, and closing it acknowledges those findings too. An issue body changes
-only when a finding is missing, and repeated checks do not add comments.
-
-Missing and stale qualification have their own identities, separate from failed
-runs. Acknowledging an old failure does not clear a later freshness alert.
-After a qualification run has completed, the missing identity includes that run,
-so closing a missing incident before a later recovery does not hide a new
-missing episode.
-Suppression changes notifications only; the checks still report failure.
-Recovery adds a comment and closes the incident. Both notification jobs share the `nightly-incident`
-concurrency group, so incident updates stay serialized. Scheduled Actions can be
-delayed or disabled; this second schedule detects missing qualification runs but
-is not an external availability monitor for GitHub itself.
+The next passing nightly adds a comment and closes the incident. Incident
+updates share the `nightly-incident` concurrency group, so they stay
+serialized. Nothing checks that nightly ran at all: if GitHub disables or skips
+the schedule, no incident opens.
 
 Heavy qualification reports and candidate artifacts are retained for 14 days. PR, nightly, and
 release concurrency groups are separate. Nightly work cannot cancel a release.
-
-## Advisory OpenCode review
-
-[OpenCode advisory review](opencode-review.md) documents the optional bot review,
-secret setup, provider data transmission, limits, and security boundary. It is
-advisory and does not contribute to the required CI gate.
 
 ## Resume a partially published release
 

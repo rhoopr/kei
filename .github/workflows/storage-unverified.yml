@@ -1,0 +1,29 @@
+name: Storage matrix (unverified)
+
+# exFAT, and NFS and SMB shares served from localhost: the unverified tier.
+# Run by hand, for example after changing how kei publishes files. The suites
+# are known not to pass on exFAT; see Nightly operation in docs/dev/ci.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  storage-unverified:
+    name: Storage matrix (exFAT, NFS and SMB, unverified)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: "1.94.1"
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev exfatprogs nfs-kernel-server samba cifs-utils
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: exFAT, and NFS and SMB on localhost
+        run: bash scripts/ci/storage-matrix.sh unverified

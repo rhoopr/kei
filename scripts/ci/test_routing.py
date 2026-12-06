@@ -122,9 +122,8 @@ def run_gate(needs):
 
 def needs(build, platform, **results):
     jobs = {"route": {"result": "success", "outputs": {"build": build, "platform": platform}}}
-    selected = ["quality"] + (["clippy", "smoke"] if build == "true" else []) + (
-        ["platform"] if platform == "true" else [])
-    for job in ("quality", "clippy", "smoke", "platform"):
+    selected = ["quality"] + (["clippy", "no_default", "tests"] if build == "true" else [])
+    for job in ("quality", "clippy", "no_default", "tests"):
         jobs[job] = {"result": "success" if job in selected else "skipped", "outputs": {}}
     for job, result in results.items():
         jobs[job]["result"] = result
