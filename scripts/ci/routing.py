@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Choose the PR baseline's work from the files a pull request changes.
 
-Every PR runs Quality. A docs-only PR stops there. Any other PR also runs
-Clippy and Sync safety, including a PR that edits a doc a Rust test reads, and a PR that changes platform-sensitive code runs
-the macOS and Windows test jobs too. This file is the only place the rule
-lives; pr.yml reads its outputs and the CI gate below requires the jobs it
-selected.
+Every PR runs Quality. A docs-only PR stops there. Any other PR, including
+one that edits a doc a Rust test reads, also runs Clippy, the
+no-default-features job and the complete offline suite on Linux; a PR that
+changes platform-sensitive code runs that suite on macOS and Windows too.
+This file is the only place the rule lives; pr.yml reads its outputs and the
+CI gate below requires the jobs it selected.
 
   routing.py route   write build=/platform= to $GITHUB_OUTPUT (PR merge commit)
   routing.py gate    check the PR baseline results in $NEEDS
@@ -55,8 +56,8 @@ PLATFORM_TOKEN = re.compile(r"\b(?:windows|unix|target_os|target_family)\b")
 # checks that read docs (the contract catalog in docs/dev/architecture.md and
 # the Python tests).
 #
-# Except the docs that the Rust tests in DOC_TESTS read. Sync safety runs
-# those tests, so an edit to one of these docs runs the build jobs.
+# Except the docs that the Rust tests in DOC_TESTS read. The offline suite
+# runs those tests, so an edit to one of these docs runs the build jobs.
 # test_routing.py fails when those tests read a doc missing here.
 DOCS_TREES = ("docs/", "assets/")
 DOCS_SUFFIXES = (".md",)
@@ -169,7 +170,7 @@ def route_main() -> None:
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             work = "docs-only: Quality only" if not route.build else (
-                "build jobs and macOS/Windows tests" if route.platform else "build jobs, Linux only")
+                "build jobs; tests on Linux, macOS and Windows" if route.platform else "build jobs; tests on Linux")
             summary.write(f"## PR routing\n\n{work}\n\n" + "".join(f"- {r}\n" for r in route.reasons[:50]))
 
 
@@ -179,13 +180,12 @@ def required(needs: dict) -> list[str]:
     flags = {name: outputs.get(name) for name in ("build", "platform")}
     if needs.get("route", {}).get("result") != "success" or any(v not in {"true", "false"} for v in flags.values()):
         raise ValueError(f"route did not decide the PR's work: {flags}")
+    if flags["platform"] == "true" and flags["build"] != "true":
+        raise ValueError("platform tests were selected without the build jobs")
     jobs = ["route", "quality"]
     if flags["build"] == "true":
-        jobs += ["clippy", "smoke"]
-    if flags["platform"] == "true":
-        if flags["build"] != "true":
-            raise ValueError("platform tests were selected without the build jobs")
-        jobs.append("platform")
+        # The tests job runs macOS and Windows as well when platform is true.
+        jobs += ["clippy", "no_default", "tests"]
     return jobs
 
 

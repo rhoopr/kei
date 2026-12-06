@@ -1,9 +1,9 @@
 """The same required baseline must be reachable on draft and ready PRs."""
 
-import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,64 +27,59 @@ class PullRequestTests(unittest.TestCase):
         self.assertNotRegex(workflow, r"(?m)^\s+(?:paths(?:-ignore)?|branches(?:-ignore)?|ref):")
         self.assertNotRegex(workflow, r"pull_request\.(?:draft|labels)|CI_LIGHT_PR_ENABLED|ci:full")
         self.assertEqual(set(re.findall(r"(?m)^  ([\w-]+):$", jobs)),
-                         {"route", "quality", "clippy", "smoke", "platform", "ci"})
+                         {"route", "quality", "clippy", "no_default", "tests", "ci"})
         body = {job: re.split(r"(?m)^  [\w-]+:\n", jobs.split(f"  {job}:\n")[1], maxsplit=1)[0]
-                for job in ("route", "quality", "clippy", "smoke", "platform")}
+                for job in ("route", "quality", "clippy", "no_default", "tests")}
         # Changed paths select work only through scripts/ci/routing.py, never
         # trigger filters (the required CI check must always report) or
         # path lists in the workflow.
         for job in ("route", "quality"):
             self.assertNotRegex(body[job], r"(?m)^    (?:needs|if):", f"{job} must start on every PR")
-        for job, output in (("clippy", "build"), ("smoke", "build"), ("platform", "platform")):
+        for job in ("clippy", "no_default", "tests"):
             self.assertRegex(body[job], r"(?m)^    needs: route$")
-            self.assertRegex(body[job], rf"(?m)^    if: needs\.route\.outputs\.{output} == 'true'$")
+            self.assertRegex(body[job], r"(?m)^    if: needs\.route\.outputs\.build == 'true'$")
+        # Linux always; macOS and Windows only when the route says so.
+        self.assertIn("uses: ./.github/workflows/platform-tests.yml", body["tests"])
+        self.assertIn("needs.route.outputs.platform == 'true' && '[\"ubuntu-latest\", \"macos-latest\", "
+                      "\"windows-latest\"]' || '[\"ubuntu-latest\"]'", body["tests"])
+        self.assertIn("cargo test --locked --no-default-features", body["no_default"])
+        for step in ("crate-ci/typos@", "scripts/fixtures/check_live_selection.py"):
+            self.assertIn(step, body["quality"])
         self.assertIn("run: python3 scripts/ci/routing.py route", body["route"])
         self.assertNotRegex(workflow, r"src/|\.rs\b|Cargo\.(?:toml|lock)|\*\*|\.md\b|hashFiles")
         self.assertNotIn("  pull_request:", (WORKFLOWS / "platform-tests.yml").read_text())
         for name in ("ci.yml", "checks.yml", "qualification.yml", "artifacts.yml"):
             self.assertNotIn("  pull_request:", (WORKFLOWS / name).read_text())
 
-    def test_smoke_rejects_incomplete_libtest_success(self):
-        # Stale filters, #[ignore], and a loopback fixture's early return can all exit 0.
-        with tempfile.TemporaryDirectory() as directory:
-            cargo = Path(directory) / "cargo"
-            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$LIBTEST_OUTPUT"\nexit "$CARGO_STATUS"\n')
-            cargo.chmod(0o755)
-            just = Path(directory) / "just"
-            just.write_text("#!/bin/sh\nexit 0\n")
-            just.chmod(0o755)
-            names = [
-                "download::file::publication::tests::contract_file_publish_no_overwrite_destination_already_exists",
-                "sync_core::tests::an_interrupted_listing_resumes_from_its_last_saved_page",
-                "download::file::transfer::tests::attempt_download_happy_path_writes_and_renames",
-                "sync_core::state::tests::example", "sync_core::plan::tests::example",
-                "download::metadata_pass::tests::example", "icloud::photos::asset::example",
-                "download::paths::example", "commands::import::example", "selection::tests::example",
-                "fs_util::tests::example",
-                "contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy",
-                "contract_restart_resumes_owed_work_killed_after_publication_keeps_and_records_the_file",
-                "contract_metadata_completes_after_restart_killed_after_a_metadata_receipt",
-                "contract_metadata_completes_after_restart_killed_after_an_embedded_publish",
-                "contract_restart_resumes_owed_work_killed_between_listing_pages",
-                "validation::maintenance_refresh_example_accepts_complete_sweep",
-            ]
-            success = "\n".join(f"test {name} ... ok" for name in names)
-            success += "\ntest result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
-            skipped = "test fixture ... skipping sync_loop::tests: loopback bind is not permitted on this host: denied\n"
-            for output, code, expected in [
-                (success, 0, True), (success, 1, False), (success.replace("commands::import::", "other::"), 0, False),
-                (success.replace("its_last_saved_page", "other"), 0, False),
-                (success.replace("between_listing_pages", "other"), 0, False),
-                (success.replace("accepts_complete_sweep", "other"), 0, False),
-                (success.replace("0 ignored", "1 ignored"), 0, False),
-                (skipped + success, 0, False),
-            ]:
-                with self.subTest(output=output, code=code):
-                    result = subprocess.run(["bash", str(ROOT / "scripts/ci/pr-smoke.sh")], env={
-                        **os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "LIBTEST_OUTPUT": output,
-                        "CARGO_STATUS": str(code),
-                    }, capture_output=True, check=False)
-                    self.assertEqual(result.returncode == 0, expected, result.stderr)
+    def test_named_tests_reject_incomplete_libtest_success(self):
+        # A rename, #[ignore], or a loopback fixture's early return can all exit 0.
+        sys.path.insert(0, str(ROOT / "scripts/ci"))
+        import named_tests
+
+        success = "\n".join(f"test {name} ... ok" for name in named_tests.REQUIRED)
+        success += "\ntest result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out;"
+        skipped = "test fixture ... skipping sync_loop::tests: loopback bind is not permitted on this host: denied\n"
+        coloured = success.replace(" ... ok", " ... \x1b[32mok\x1b[0m")
+        for output, expected in [
+            (success, True), (coloured, True), (success.replace("\n", "\r\n"), True),
+            (success.replace("its_last_saved_page ... ok", "its_last_saved_page ... FAILED"), False),
+            (success.replace("its_last_saved_page", "other"), False),
+            (success.replace("between_listing_pages", "other"), False),
+            (success.replace("accepts_complete_sweep", "other"), False),
+            (skipped + success, False),
+        ]:
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "log"
+                log.write_text(output, encoding="utf-8")
+                result = subprocess.run(["python3", str(ROOT / "scripts/ci/named_tests.py"), str(log)],
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                self.assertEqual(named_tests.problems(output) == [], expected)
+
+    def test_platform_suite_checks_the_named_tests_on_linux(self):
+        workflow = (WORKFLOWS / "platform-tests.yml").read_text()
+        self.assertIn('cargo test --locked --all-features 2>&1 | tee "$RUNNER_TEMP/offline-suite.log"', workflow)
+        self.assertIn('run: python3 scripts/ci/named_tests.py "$RUNNER_TEMP/offline-suite.log"', workflow)
 
     def test_contract_catalog_rejects_missing_production_owner(self):
         with tempfile.TemporaryDirectory() as directory:

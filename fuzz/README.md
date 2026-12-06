@@ -11,8 +11,9 @@ config and corruptible on-disk state-DB enum strings.
 Run by hand for longer sessions, and in CI for a bounded pass. Nightly
 qualification runs every target for 120 seconds with the checked-in seeds,
 restoring and saving the `fuzz/corpus` cache across runs. Heavy qualification
-runs the same seeds for 180 seconds from a clean corpus without the nightly
-cache. Neither pass is part of `just gate`. Use the targets below when poking
+runs every input in that cache and every seed once on the release commit
+(`FUZZ_REPLAY=1 bash scripts/ci/seeded-fuzz.sh`), and requires a nightly fuzz
+pass from the last 7 days. Neither pass is part of `just gate`. Use the targets below when poking
 at a parser for minutes to hours, or to repro a specific input.
 
 ## Prereqs

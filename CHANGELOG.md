@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Building kei from source now needs Rust 1.94 or newer, the version kei is tested with. Run `rustup update` if Cargo reports that kei requires a newer rustc.
+
 ### Fixed
 
 - A file you changed stayed "locally modified" even after you put back the bytes kei saved, and `kei reconcile --confirm-damage` refused it. Each sync now checks these files again and updates any that match what kei saved ([#1308](https://github.com/rhoopr/kei/issues/1308)).

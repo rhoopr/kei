@@ -7,7 +7,7 @@
 #   storage-matrix.sh unverified   exFAT, and NFS and SMB shares from localhost
 #   storage-matrix.sh list         print the filesystems of each tier
 #
-# The unverified tier is reported, not blocking. exFAT is there because the
+# The unverified tier runs only by hand (storage-unverified.yml). exFAT is there because the
 # suites do not pass on it: run under FUSE exFAT (exfat-fuse), 26 of 162
 # failed. Most failures are test assumptions that exFAT cannot meet: file
 # modes (chmod), symlinked parents, and the replacement tests. The

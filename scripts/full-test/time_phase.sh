@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a phase, capture wall time + exit code + parsed metrics, and append
-# a JSON line to the full-test run state dir. Per-phase output is
+# a JSON line to the local release run state dir. Per-phase output is
 # captured to $KEI_FULLTEST_LOG_DIR/full-test-<phase>.log for failure
 # inspection; the terminal gets a compact progress line instead of every
 # individual test line. Set KEI_FULLTEST_VERBOSE=1 to tee full phase output.
@@ -230,8 +230,7 @@ print(json.dumps(out))
 PY
 )
 
-# Final record. Always include log_path so diff_runs.sh can surface it on
-# failure. Test count + parsed metrics are merged from the python output.
+# Final record. Always include log_path so a failure points at its log. Test count + parsed metrics are merged from the python output.
 final_json=$(
     python3 - "$phase" "$wall" "$rc" "$status" "$phase_log" "$metrics_json" <<'PY'
 import json, sys
