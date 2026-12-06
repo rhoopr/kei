@@ -6,7 +6,7 @@
 |---------|----------|------|--------------|
 | PR | **PR baseline** | The required merge gate. | Replaying the full matrix or heavy qualification. |
 | Push to `main` | **Rust CI** | Deterministic platform suites, no-default-feature checks, copies stress, docs, and dependency policy. | Timed advisory or fuzz checks; release artifacts. |
-| Daily | **Nightly qualification** | The current advisory database, fuzz samples, release-mode canary, storage matrix, and incidents. | Replaying the full suite; building candidates. |
+| Daily | **Nightly qualification** | The current advisory database, fuzz samples, unused dependencies, release-mode canary, storage matrix, and incidents. | Replaying the full suite; building candidates. |
 | Tag or manual | **Heavy qualification** | Self-contained release evidence, archives, containers, and the receipt. | Scheduled regression. |
 
 ## PR baseline
@@ -30,7 +30,7 @@ Branch protection requires `CI`. It passes only when Route and every job Route s
 
 ## Broader checks
 
-Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-default-feature checks, copies stress, docs, the dependency policy and a fast `cargo-machete` unused-dependency check. They also run the nightly-toolchain `cargo-udeps` analysis unless the repository variable `CI_LIGHT_PR_ENABLED` is `true`. To qualify a feature branch before merging, dispatch **Heavy qualification** for that branch. A manual **Rust CI** dispatch runs only the shared checks. Qualification adds the `cargo-udeps` analysis whatever that variable says, bounded fuzzing, optimized tests, five release archives and two container architectures. It lists ignored tests without running credentialed tests. Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
+Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-default-feature checks, copies stress, docs, the scenario catalogs, the dependency policy and a fast `cargo-machete` unused-dependency check. A single **Static checks** job runs the commands of the PR Quality job: the serializer round-trip check, rustfmt, the lockfile check, script and workflow lint, typos, the live selection guard, contract traceability, workflow hardening and the CI Python tests. Each commit on `main` gets its own run: a later push does not cancel or replace it. To qualify a feature branch before merging, dispatch **Heavy qualification** for that branch. A manual **Rust CI** dispatch runs only the shared checks. Qualification replaces `cargo-machete` with the nightly-toolchain `cargo-udeps` analysis, which nightly also runs every day, and adds bounded fuzzing, optimized tests, five release archives and two container architectures. It lists ignored tests without running credentialed tests. Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
 
@@ -118,16 +118,17 @@ This is a post-publication check, not a release gate.
 
 ## Nightly operation
 
-`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same four independent jobs, pinned to the event SHA:
+`Nightly qualification` runs on `main` at 12:05 a.m. New York time every day. A manual dispatch on `main` uses the same five independent jobs, pinned to the event SHA:
 
 - **Seeded fuzzing:** build every registered target and run each with its available seeds for 120 seconds per target, including on an unchanged commit. The job restores the `fuzz/corpus` cache from earlier nights and saves it after the run. Heavy qualification runs its own fixed-budget fuzz pass from checked-in seeds without the nightly cache.
 - **Dependency policy:** enforce `deny.toml` every day, covering advisories from the current RustSec database, license allow lists, duplicate-version warnings, and source restrictions.
+- **Unused dependencies:** run `cargo-udeps` on the pinned nightly toolchain. Main pushes run only the faster `cargo-machete` check, which misses some unused dependencies.
 - **Optimized library tests:** run the all-feature release-mode library suite unless a prior successful nightly on the same SHA actually ran and passed it. A skipped test step is not evidence. If no qualifying result is found in the bounded history, run the tests.
 - **Storage matrix:** [`scripts/ci/storage-matrix.sh`](../../scripts/ci/storage-matrix.sh) runs the publication, replacement-recovery, `fs_util` and `sync_core` library suites on loop-mounted 2 GiB ext4, xfs, btrfs and case-folded ext4 (`mkfs.ext4 -O casefold`, with `chattr +F` on the test directory) volumes, with `TMPDIR` inside each volume. Case-folded ext4 treats names that differ only by case or Unicode form as one name, so the two `sync_core` tests that need both names do nothing there. Every volume leaves more than the 1 GiB of free space below which kei stops a cycle, so the suites test the filesystem and not that check. Then it injects faults through ignored tests in `src/sync_core/tests/storage_faults.rs`: a full 1280 MiB volume, where the free-space check stops the cycle before any copy, a download folder the user may not write to, and a lazy unmount (`umount -l`) between two cycles. Each fault must fail the copy or stop the cycle, leave no file behind, keep the state consistent, and, where the fault clears, download the copy on the next cycle and change nothing on the one after. Every selection must run at least one test. APFS and NTFS are covered by the macOS and Windows platform tests on every push to `main`, not here.
 
 The unverified tier has its own workflow, **Storage matrix (unverified)**, which runs only when dispatched by hand (Actions > Storage matrix (unverified) > Run workflow, on any branch). Run it after changing how kei publishes, replaces or flushes files. It runs the same suites on a loop-mounted exFAT volume and on NFS and SMB shares served from localhost (`nfs-kernel-server`, `samba`), and does not open an incident. The suites are known not to pass on exFAT: under FUSE exFAT, most failures were test assumptions exFAT cannot meet (file modes, symlinks, the replacement tests), and the rest were kei safely refusing to replace a copy with a new version.
 
-The four jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates.
+The five jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates.
 
 A failed nightly opens one incident issue. Its first line names the jobs that
 did not pass, for example `Nightly qualification failed: Seeded fuzzing.`

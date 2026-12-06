@@ -63,6 +63,25 @@ jobs:
           tool: cargo-deny
       - run: cargo deny check
 
+  # Dependencies declared in Cargo.toml but never used. cargo-udeps needs the
+  # nightly toolchain; main pushes run the faster cargo-machete check.
+  udeps:
+    if: github.ref == 'refs/heads/main'
+    name: Unused dependencies
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # nightly
+        with:
+          toolchain: "nightly-2026-05-15"
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
+      - uses: taiki-e/install-action@7170fe35ac006b4d8f0bcdfba8168cf5c431a122 # cargo-udeps
+      - run: cargo +nightly-2026-05-15 udeps --all-targets
+
   optimized:
     name: Optimized library tests
     if: github.ref == 'refs/heads/main'
@@ -129,7 +148,7 @@ jobs:
 
   result:
     if: always() && github.ref == 'refs/heads/main'
-    needs: [fuzz, audit, optimized, storage]
+    needs: [fuzz, audit, udeps, optimized, storage]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -137,14 +156,14 @@ jobs:
           persist-credentials: false
       - env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/gate.py fuzz audit optimized storage
+        run: python3 scripts/ci/gate.py fuzz audit udeps optimized storage
 
   notify:
     concurrency:
       group: nightly-incident
       cancel-in-progress: false
     if: always() && github.ref == 'refs/heads/main'
-    needs: [fuzz, audit, optimized, storage, result]
+    needs: [fuzz, audit, udeps, optimized, storage, result]
     runs-on: ubuntu-latest
     permissions:
       contents: read

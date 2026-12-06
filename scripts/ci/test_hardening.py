@@ -46,12 +46,17 @@ class HardeningTests(unittest.TestCase):
                 ("release.yml", "push-to-registry: true", "push-to-registry: false", "missing release provenance guard"),
                 ("checks.yml", "run: python3 scripts/check-contracts", "run: echo skipped contracts", "missing required routing/gate guard"),
                 ("checks.yml", "tool: cargo-machete", "tool: cargo-audit", "missing required routing/gate guard"),
+                ("checks.yml", "      - static\n", "", "missing required routing/gate guard"),
+                ("checks.yml", "run: bash scripts/ci/lint.sh", "run: echo skipped", "missing required routing/gate guard"),
+                ("ci.yml", "-${{ github.sha }}", "", "one concurrency group per commit"),
+                ("ci.yml", "cancel-in-progress: false", "cancel-in-progress: true", "one concurrency group per commit"),
                 ("ci.yml", "uses: ./.github/workflows/checks.yml", "uses: ./.github/workflows/qualification.yml", "must call checks.yml, not qualification.yml"),
                 ("qualification.yml", "on:\n  workflow_call:\n", "on:\n  schedule:\n    - cron: \"23 3 * * 0\"\n  workflow_call:\n", "must not run on a schedule"),
                 ("nightly.yml", "contents: read", "contents: write", "publication credentials"),
+                ("nightly.yml", "udeps --all-targets", "udeps --version", "missing qualification guard"),
                 ("storage-unverified.yml", "contents: read", "contents: write", "publication credentials"),
                 ("storage-unverified.yml", "  workflow_dispatch:\n", "  schedule:\n    - cron: \"5 1 * * *\"\n", "missing qualification guard"),
-                ("nightly.yml", "gate.py fuzz audit optimized", "gate.py audit optimized", "missing qualification guard"),
+                ("nightly.yml", "gate.py fuzz audit udeps optimized", "gate.py audit udeps optimized", "missing qualification guard"),
                 ("pr.yml", "KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}", "KEI_ROUNDTRIP_BASE: origin/main", "missing qualification guard"),
             ]:
                 path = work / ".github/workflows" / name

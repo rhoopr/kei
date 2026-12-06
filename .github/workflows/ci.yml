@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# One group per commit: a newer push neither cancels nor replaces an older
+# commit's run, so every commit on main gets a result.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   checks:

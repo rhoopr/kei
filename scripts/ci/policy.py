@@ -7,19 +7,12 @@ import os
 from gate import check
 
 
-def required(heavy: bool, light_enabled: bool) -> list[str]:
-    jobs = [
-        "workflow-hardening", "script-lint", "typos", "fmt", "roundtrip", "clippy",
-        "test_no_default", "test", "docs", "catalogs", "lockfile", "security", "copies-stress",
-    ]
-    if not heavy:
-        jobs.append("machete")
-    if heavy or not light_enabled:
-        jobs.append("unused-deps")
+def required(heavy: bool) -> list[str]:
+    jobs = ["static", "clippy", "test_no_default", "test", "docs", "catalogs", "security", "copies-stress"]
+    # Heavy runs the nightly-toolchain udeps check; main pushes run machete.
+    jobs.append("unused-deps" if heavy else "machete")
     return jobs
 
 
 if __name__ == "__main__":
-    check(json.loads(os.environ["NEEDS"]), required(
-        os.environ["HEAVY"] == "true", os.environ["LIGHT_ENABLED"].lower() == "true",
-    ))
+    check(json.loads(os.environ["NEEDS"]), required(os.environ["HEAVY"] == "true"))

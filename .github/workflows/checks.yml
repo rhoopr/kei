@@ -17,29 +17,49 @@ env:
   RUSTFLAGS: "-Dwarnings"
 
 jobs:
-  # Enforces consistent code style across the project
-  # Fails if any code isn't formatted with rustfmt
-  fmt:
-    name: Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
-          components: rustfmt
-      - run: cargo fmt --all --check
-
-  # Fails when a serializer changes in src/ without a corresponding
-  # round-trip test. Mirrors `just gate`'s check-roundtrip-gate.sh.
-  roundtrip:
-    name: Roundtrip gate
+  # Every check that needs no build, in one job. The PR baseline's Quality job
+  # runs the same commands.
+  static:
+    name: Static checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
-      - run: bash scripts/check-roundtrip-gate.sh
+      # Fails when a serializer changes in src/ without a corresponding
+      # round-trip test. Mirrors `just gate`'s check-roundtrip-gate.sh.
+      - name: Check serializer changes
+        run: bash scripts/check-roundtrip-gate.sh
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
+          components: rustfmt
+      - run: cargo fmt --all --check
+      # Cargo.lock is committed and in sync with Cargo.toml.
+      - name: Lockfile
+        run: cargo fetch --locked
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        with:
+          version: 2026.8.10
+          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
+          mise_toml: |
+            [tools]
+            actionlint = "1.7.12"
+            ruff = "0.16.3"
+            shellcheck = "0.11.0"
+            shfmt = "3.13.1"
+      - name: Workflow and script lint
+        run: bash scripts/ci/lint.sh
+      - uses: crate-ci/typos@5374cbf686e897b15713110e233094e2874de7ef # master
+      - name: Live test selection guard
+        run: python3 scripts/fixtures/check_live_selection.py
+      - name: Contract traceability
+        run: python3 scripts/check-contracts
+      # Guards against mutable action refs and privileged manual publishes.
+      - name: Workflow hardening
+        run: python3 .github/scripts/check_workflow_hardening.py
+      - name: CI Python tests
+        run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
 
   # Catches common mistakes, unidiomatic code, and potential bugs
   # Acts as an additional layer of static analysis beyond the compiler
@@ -124,8 +144,9 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - run: cargo doc --no-deps --all-features
 
+  # Builds the test lists the focused scenario commands select from.
   catalogs:
-    name: Safety contracts and scenario catalogs
+    name: Scenario catalogs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -134,17 +155,14 @@ jobs:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
       - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - run: |
-          python3 scripts/fixtures/check_live_selection.py
-          bash scripts/test-scenarios/check.sh
-          python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+      - run: bash scripts/test-scenarios/check.sh
 
-  # Detects dependencies declared in Cargo.toml but not actually used
-  # Keeps the dependency tree lean and reduces compile times
-  # Requires nightly because cargo-udeps uses unstable features
+  # Detects dependencies declared in Cargo.toml but not actually used. Needs
+  # the nightly toolchain, so main pushes run the faster machete check below
+  # and nightly qualification runs this one every day.
   unused-deps:
     name: Unused Dependencies
-    if: inputs.heavy || vars.CI_LIGHT_PR_ENABLED != 'true'
+    if: inputs.heavy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -155,9 +173,7 @@ jobs:
       - uses: taiki-e/install-action@7170fe35ac006b4d8f0bcdfba8168cf5c431a122 # cargo-udeps
       - run: cargo +"${RUST_NIGHTLY_TOOLCHAIN}" udeps --all-targets
 
-  # Fast unused-dependency check on the stable toolchain. Main pushes run this;
-  # the deeper cargo-udeps job above also runs on main unless
-  # CI_LIGHT_PR_ENABLED is true, and always in heavy qualification.
+  # Fast unused-dependency check on the stable toolchain, for main pushes.
   machete:
     name: Unused dependencies (machete)
     if: inputs.heavy == false
@@ -172,18 +188,6 @@ jobs:
           tool: cargo-machete
       - run: cargo machete
 
-  # Verifies Cargo.lock is committed and in sync with Cargo.toml
-  # Ensures reproducible builds and prevents "works on my machine" issues
-  lockfile:
-    name: Lockfile
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
-      - run: cargo fetch --locked
-
   # Enforces the dependency policy in deny.toml: advisories, licenses, bans,
   # and sources.
   security:
@@ -197,55 +201,12 @@ jobs:
       # Ignore list + rationale: deny.toml.
       - run: cargo deny check
 
-  # Check the contract catalog and guard against mutable action refs and privileged manual publishes.
-  workflow-hardening:
-    name: Workflow hardening
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - run: python3 scripts/check-contracts
-      - run: python3 .github/scripts/check_workflow_hardening.py
-      - run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
-      - run: |
-          mkdir -p "$RUNNER_TEMP/pycache"
-          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/pycache" python3 -m py_compile .github/scripts/*.py
-
-  # Keep local script and workflow lint authoritative in protected CI.
-  script-lint:
-    name: Script and workflow lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
-        with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            actionlint = "1.7.12"
-            ruff = "0.16.3"
-            shellcheck = "0.11.0"
-            shfmt = "3.13.1"
-      - name: Check shell and Python helper syntax
-        run: bash scripts/ci/lint.sh
-
-  # Catches spelling mistakes in code, comments, and documentation
-  # Small thing but helps maintain a professional codebase. Always runs
-  # since typos can land in any kind of file.
-  typos:
-    name: Typos
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: crate-ci/typos@5374cbf686e897b15713110e233094e2874de7ef # master
-
   # Main and qualification callers require every job selected for that profile.
   ci:
     name: Shared checks result
     if: always()
     needs:
-      - fmt
-      - roundtrip
+      - static
       - clippy
       - test_no_default
       - copies-stress
@@ -254,11 +215,7 @@ jobs:
       - catalogs
       - unused-deps
       - machete
-      - lockfile
       - security
-      - workflow-hardening
-      - script-lint
-      - typos
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -268,5 +225,4 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           HEAVY: ${{ inputs.heavy }}
-          LIGHT_ENABLED: ${{ vars.CI_LIGHT_PR_ENABLED }}
         run: python3 scripts/ci/policy.py

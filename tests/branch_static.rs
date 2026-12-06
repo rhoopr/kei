@@ -1637,10 +1637,10 @@ fn local_gate_includes_script_and_workflow_lint_recipes() {
     let scripts = shell_block(&justfile, "\nlint-scripts:\n", "    ");
     let workflows = shell_block(&justfile, "\nlint-workflows:\n", "    ");
     let ci_lint = ci
-        .split_once("  script-lint:\n")
+        .split_once("  static:\n")
         .unwrap()
         .1
-        .split_once("\n  typos:")
+        .split_once("\n  clippy:")
         .unwrap()
         .0;
     assert!(ci_lint.contains("run: bash scripts/ci/lint.sh"));
@@ -1731,7 +1731,7 @@ fn local_gate_includes_script_and_workflow_lint_recipes() {
         );
     }
     let aggregate = ci.split_once("  ci:\n").unwrap().1;
-    assert!(aggregate.contains("      - script-lint\n"));
+    assert!(aggregate.contains("      - static\n"));
 }
 
 #[test]
@@ -1757,7 +1757,7 @@ fn rust_ci_runs_on_main_push_without_ci_coverage() {
     let ci = repo_file(".github/workflows/checks.yml");
     assert!(repo_file(".github/workflows/ci.yml").contains("  push:\n    branches: [main]"));
     assert!(ci.contains("  workflow_call:"));
-    assert!(ci.contains("LIGHT_ENABLED: ${{ vars.CI_LIGHT_PR_ENABLED }}"));
+    assert!(!ci.contains("CI_LIGHT_PR_ENABLED"));
     for stale in ["coverage-head", "coverage-base", "coverage-comment"] {
         assert!(
             !ci.contains(stale),

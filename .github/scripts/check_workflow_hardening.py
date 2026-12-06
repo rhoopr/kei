@@ -183,7 +183,6 @@ def check_rust_ci(errors: list[str]) -> None:
     for needle in (
         "run: python3 scripts/ci/policy.py",
         "run: python3 scripts/check-contracts",
-        "LIGHT_ENABLED: ${{ vars.CI_LIGHT_PR_ENABLED }}",
         "if: inputs.heavy",
         "HEAVY: ${{ inputs.heavy }}",
         "\n  machete:\n",
@@ -191,9 +190,14 @@ def check_rust_ci(errors: list[str]) -> None:
         "tool: cargo-machete",
         "run: cargo machete",
         "\n      - machete\n",
+        "\n      - static\n",
+        "run: bash scripts/ci/lint.sh",
     ):
         if needle not in text:
             errors.append(f"checks.yml: missing required routing/gate guard: {needle}")
+    # Every main commit gets its own run; a later push must not cancel it.
+    if "group: ci-${{ github.ref }}-${{ github.sha }}\n  cancel-in-progress: false" not in workflow_text("ci.yml"):
+        errors.append("ci.yml: missing required routing/gate guard: one concurrency group per commit")
 
 
 def check_qualification(errors: list[str]) -> None:
@@ -220,8 +224,9 @@ def check_qualification(errors: list[str]) -> None:
                               "cargo fetch --locked\n          just test packaging",
                               "bash scripts/ci/seeded-fuzz.sh",
                               "python3 scripts/ci/artifact.py verify"],
-        "nightly.yml": ["needs: [fuzz, audit, optimized, storage]",
-                        "scripts/ci/gate.py fuzz audit optimized storage",
+        "nightly.yml": ["needs: [fuzz, audit, udeps, optimized, storage]",
+                        "scripts/ci/gate.py fuzz audit udeps optimized storage",
+                        "udeps --all-targets",
                         "run: bash scripts/ci/storage-matrix.sh verified",
                         "run: bash scripts/ci/storage-matrix.sh faults",
                         "RESULT: ${{ needs.result.result }}", "bash scripts/ci/seeded-fuzz.sh"],

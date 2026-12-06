@@ -18,6 +18,7 @@ INCIDENT_AUTHOR = "github-actions[bot]"
 JOBS = {
     "fuzz": "Seeded fuzzing",
     "audit": "Dependency policy",
+    "udeps": "Unused dependencies",
     "optimized": "Optimized library tests",
     "storage": "Storage matrix",
 }
