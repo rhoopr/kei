@@ -26,7 +26,7 @@ tests/
   cli.rs                       argument parsing and help output
   behavioral.rs                offline end-to-end behavior (pre-seeded DB, real binary)
   kill_recovery.rs             real `kei sync` killed at named points, then run again (__test_kill_points feature)
-  branch_static.rs             offline packaging, migration, and tooling checks
+  branch_static.rs             offline packaging, migration, and tooling checks (Linux only)
   sync.rs                      live sync flow against iCloud (#[ignore] live tests)
   state_auth.rs                live status / reset / verify / import commands
   import_existing_live.rs      live import-existing scenarios (#[ignore] live tests)

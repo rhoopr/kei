@@ -3,7 +3,11 @@
 //! Static contracts and real tooling dispatch with controlled child executables.
 //! These checks do not contact iCloud or run Docker. Live and platform suites
 //! still own their runtime behavior.
+//!
+//! These checks read repository text and run shell tooling, so they run on
+//! Linux only. The macOS and Windows suites would repeat them.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::panic,
     clippy::unwrap_used,
@@ -13,11 +17,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(unix)]
 use std::process::Command;
-#[cfg(target_os = "linux")]
 use std::process::Output;
 
 fn repo_file(path: &str) -> String {
@@ -29,7 +30,6 @@ fn repo_file(path: &str) -> String {
         .replace('\r', "\n")
 }
 
-#[cfg(unix)]
 #[test]
 fn state_machine_quiet_greps_do_not_sigpipe() {
     use std::io::Write as _;
@@ -137,7 +137,6 @@ fn policy_link_resolves(source: &str, href: &str, target: &str) -> bool {
         })
 }
 
-#[cfg(target_os = "linux")]
 fn write_executable(path: &Path, contents: &str) {
     std::fs::write(path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     let mut permissions = std::fs::metadata(path)
@@ -148,12 +147,10 @@ fn write_executable(path: &Path, contents: &str) {
         .unwrap_or_else(|e| panic!("chmod {}: {e}", path.display()));
 }
 
-#[cfg(target_os = "linux")]
 fn command_text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-#[cfg(target_os = "linux")]
 fn run_git(repo: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
@@ -468,7 +465,6 @@ fn notification_script_docs_pin_legacy_env_plus_report_json() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn local_runner_release_artifacts_follow_cargo_target_dir() {
     let repo = repo_path("");
@@ -520,7 +516,6 @@ fn local_runner_release_artifacts_follow_cargo_target_dir() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn local_runner_source_package_uses_fresh_archive_and_preserves_shared_cache() {
     let temp = tempfile::tempdir().unwrap();
@@ -781,7 +776,6 @@ fn state_transition_policy_links_resolve() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn safety_contract_checker_rejects_missing_links() {
     let temp = tempfile::tempdir().expect("contract checker fixture");
@@ -830,7 +824,6 @@ fn scripted_test_filters_go_through_the_zero_match_guard() {
     assert!(scenarios.contains("require-tests.sh\" \"$cargo_bin\" test"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn scenario_runner_rejects_filters_that_match_no_tests() {
     let temp = tempfile::tempdir().expect("scenario runner tempdir");
@@ -1007,7 +1000,6 @@ fn local_runner_docker_smokes_quote_configured_image() {
     );
 }
 
-#[cfg(target_os = "linux")]
 fn shell_block(contents: &str, marker: &str, indentation: &str) -> String {
     contents
         .split_once(marker)
@@ -1022,7 +1014,6 @@ fn shell_block(contents: &str, marker: &str, indentation: &str) -> String {
 
 // Execute the checked-in shell bodies without requiring just on every CI host.
 // Stubs record argv; they do not claim to run lint or Rust behavior coverage.
-#[cfg(target_os = "linux")]
 fn run_tooling_shell(body: &str, fail_call: &str) -> (Output, Vec<String>) {
     let temp = tempfile::tempdir().unwrap_or_else(|e| panic!("tooling shell fixture: {e}"));
     let pycache = tempfile::tempdir().unwrap_or_else(|e| panic!("tooling pycache: {e}"));
@@ -1104,7 +1095,6 @@ fi
     (output, calls)
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn local_gate_includes_script_and_workflow_lint_recipes() {
     let justfile = repo_file("justfile");
@@ -1186,7 +1176,6 @@ fn local_gate_includes_script_and_workflow_lint_recipes() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn copies_stress_runner_rejects_missing_ignored_tests_and_zero_execution() {
     let temp = tempfile::tempdir().unwrap();
@@ -1268,7 +1257,6 @@ fn contributor_docs_match_current_gate() {
     ));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn review_scope_reports_exact_diff_and_workspace() {
     let temp = tempfile::tempdir().expect("review scope tempdir");
@@ -1602,7 +1590,6 @@ fn live_import_rehearsal_uses_shared_bounded_selection() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn live_import_rehearsal_validates_known_receipts_and_repeat_counts() {
     let script = repo_file("scripts/full-test/run_live_import_rehearsal.sh");
@@ -1815,7 +1802,6 @@ fn local_runner_cross_zone_album_phase_is_opt_in_and_checks_source_zone() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn local_runner_cross_zone_album_requires_fixed_date_before_auth_and_preserves_selection() {
     let temp = tempfile::tempdir().unwrap();
@@ -1930,7 +1916,6 @@ kei_copy_session_without_state() { printf 'session\n' >> "$CALLS"; }
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn live_state_machine_download_oracle_reads_each_library_summary() {
     let script = repo_file("tests/shell/state-machine.sh");
@@ -1980,7 +1965,6 @@ fn live_state_machine_download_oracle_reads_each_library_summary() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn local_runner_offline_dispatch_preserves_features_and_checks_scenario_filters() {
     let temp = tempfile::tempdir().unwrap();
@@ -2149,7 +2133,6 @@ fi
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn local_runner_live_dispatch_runs_every_live_suite_and_propagates_failure() {
     let temp = tempfile::tempdir().unwrap();
@@ -2247,7 +2230,6 @@ printf '%s\n' "$call" >> "$CALL_LOG"
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn live_selection_guard_rejects_retired_album_consumers() {
     let guard = repo_path("scripts/fixtures/check_live_selection.py");
@@ -2294,7 +2276,6 @@ fn live_selection_guard_rejects_retired_album_consumers() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn live_shell_preflight_rejects_empty_selection() {
     for (output, success) in [("", false), ("controlled.JPG", true)] {
@@ -2368,7 +2349,6 @@ fn live_shell_preflight_rejects_empty_selection() {
 /// database, and falls back to a listing from the start whenever it cannot be
 /// used: another schema, an unreadable file, or a catch-up that fails. A 503
 /// stops the listing instead, and no failure loses the kept listing.
-#[cfg(target_os = "linux")]
 #[test]
 fn live_listing_is_kept_between_runs_and_caught_up() {
     let dir = tempfile::tempdir().unwrap();
@@ -2573,7 +2553,6 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn live_shell_preflight_requires_fixed_date_before_provider_or_session_work() {
     let dir = tempfile::tempdir().unwrap();
@@ -2593,7 +2572,6 @@ fn live_shell_preflight_requires_fixed_date_before_provider_or_session_work() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn live_shell_sql_quotes_arbitrary_media_paths() {
     for path in [
@@ -2621,7 +2599,6 @@ fn live_shell_sql_quotes_arbitrary_media_paths() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn docker_album_listing_drains_output_under_pipefail() {
     let script = repo_file("tests/shell/docker.sh");
@@ -2649,7 +2626,6 @@ fn docker_album_listing_drains_output_under_pipefail() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn shell_state_helpers_target_exact_account_namespace_and_never_create_missing_state() {
     use sha2::{Digest, Sha256};
@@ -2748,7 +2724,6 @@ fn dockerfile_copies_real_build_inputs() {
     assert!(!dockerfile.contains("ARG CARGO_LINKER_ENV\n"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn docker_entrypoint_routes_visible_commands_before_conflicting_executables() {
     let temp = tempfile::tempdir().unwrap();
@@ -2775,7 +2750,6 @@ fn docker_entrypoint_routes_visible_commands_before_conflicting_executables() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn docker_support_export_skips_repairs_and_keeps_numeric_privilege_drop() {
     let temp = tempfile::tempdir().unwrap();
