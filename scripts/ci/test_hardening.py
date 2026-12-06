@@ -24,6 +24,8 @@ class HardeningTests(unittest.TestCase):
                 ("pr.yml", "run: python3 scripts/ci/routing.py gate", "run: python3 scripts/ci/gate.py quality", "missing qualification guard"),
                 ("pr.yml", "needs.route.outputs.platform == 'true'", "false", "missing qualification guard"),
                 ("pr.yml", "run: cargo test --locked --no-default-features", "run: echo skipped", "missing qualification guard"),
+                ("pr.yml", "run: cargo check --locked --release", "run: echo skipped", "missing qualification guard"),
+                ("checks.yml", "run: cargo check --locked --release", "run: echo skipped", "missing qualification guard"),
                 ("platform-tests.yml", "run: python3 scripts/ci/named_tests.py", "run: echo skipped", "missing qualification guard"),
                 ("checks.yml", "uses: ./.github/workflows/platform-tests.yml", "uses: ./.github/workflows/missing.yml", "missing reusable workflow"),
                 ("qualification.yml", "artifacts, fuzz, optimized, upgrade]", "artifacts, fuzz, optimized]", "missing qualification guard"),

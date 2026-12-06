@@ -85,7 +85,9 @@ jobs:
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
 
   # Full static analysis with the same locked feature surface as the release
-  # gate, but without building or running the wider test matrix.
+  # gate, but without building or running the wider test matrix. The release
+  # check catches code only debug and test builds use, which release archives
+  # reject under -Dwarnings.
   clippy:
     name: Clippy
     needs: route
@@ -103,6 +105,8 @@ jobs:
           shared-key: clippy
           save-if: false
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Release build check
+        run: cargo check --locked --release
 
   # The no-default-features build, as main runs it: clippy, then the tests.
   # The cache key matches main's job, which saves it.

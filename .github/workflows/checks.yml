@@ -56,6 +56,10 @@ jobs:
       # Caches compiled dependencies to speed up subsequent runs
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - run: cargo clippy --all-targets --all-features
+      # Code only debug and test builds use fails a release build under
+      # -Dwarnings. The PR baseline runs the same check from this cache.
+      - name: Release build check
+        run: cargo check --locked --release
 
   # Keeps the `--no-default-features` build honest so FreeBSD and any other
   # platform without a working C++ toolchain for xmp_toolkit (see #256) can
