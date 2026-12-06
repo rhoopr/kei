@@ -57,8 +57,10 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    binary creates, `config_version` to the value its config needs (`null`
    before v0.30), and `verified_label` and `changed_label` to the labels its
    `verify --checksums` prints for a verified count and a changed file. Keep
-   one `schema` pin per `tests/data/released-*-schema.sql` file. Then run `python3 scripts/qualify-released-upgrade.py
-   --download --scratch DIR` with `DIR` outside `/tmp`.
+   one `schema` pin per `tests/data/released-*-schema.sql` file. When you
+   change a pin, run `python3 scripts/qualify-released-upgrade.py --download
+   --scratch DIR` with `DIR` outside `/tmp`. Otherwise nightly has already run
+   it on `main`.
 2. Check out the final release commit with a clean worktree. Do not change it
    after qualification starts.
 3. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
@@ -80,7 +82,11 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    `--publish --evidence-url COMMENT_URL`. The release gate accepts only the latest
    repository-owner status for that exact commit, no older than seven days.
 7. Start the release only after those prerequisites pass. A tag starts heavy
-   qualification; manual dispatch of Release rehearses it without publication.
+   qualification. Do not dispatch Heavy qualification on the release branch
+   first: every PR runs the offline suite and the release build check, and
+   nightly runs the released upgrade, the source package and fuzzing. Manual
+   dispatch of Release still rehearses publication without publishing, for
+   changes to the release workflow itself.
 
 The attestation is a maintainer trust boundary, not independent proof that local
 commands ran. Keep the underlying evidence. A new commit requires a new run.
