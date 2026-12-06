@@ -16,10 +16,10 @@
     },
     {
       "role": "beta",
-      "tag": "v0.30.0-rc.1",
+      "tag": "v0.30.0-rc.2",
       "archive": "kei-linux-x86_64.tar.gz",
-      "sha256": "fdfb70a31a86fda0efe7b152d84a2f468e4f1b933939ae24d2f418306daa9f91",
-      "version": "kei 0.30.0-rc.1",
+      "sha256": "7130560d4b72a8c0a193e0aac277cb4226c8e0ebe173dde55f1e15be6e946b3f",
+      "version": "kei 0.30.0-rc.2",
       "state": "sync",
       "schema": 7,
       "schema_file": null,
