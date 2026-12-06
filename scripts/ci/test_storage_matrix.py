@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/ci/storage-matrix.sh"
 NIGHTLY = ROOT / ".github/workflows/nightly.yml"
+UNVERIFIED = ROOT / ".github/workflows/storage-unverified.yml"
 
 
 def job(workflow: str, name: str) -> str:
@@ -129,7 +130,7 @@ class StorageMatrixTests(unittest.TestCase):
                                    env=env, check=True, capture_output=True)
                     self.assertEqual(log.read_text().splitlines() if log.exists() else [], expected)
 
-    def test_nightly_gates_the_verified_tier_and_reports_the_unverified_one(self):
+    def test_nightly_gates_the_verified_tier_and_only_a_manual_run_tests_the_unverified_one(self):
         workflow = NIGHTLY.read_text()
         storage = job(workflow, "storage")
         self.assertIn("run: bash scripts/ci/storage-matrix.sh verified", storage)
@@ -137,9 +138,12 @@ class StorageMatrixTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", storage)
         for tool in ("xfsprogs", "btrfs-progs"):
             self.assertIn(tool, storage)
-        unverified = job(workflow, "storage-unverified")
+        self.assertNotIn("storage-matrix.sh unverified", workflow)
+        manual = UNVERIFIED.read_text()
+        self.assertIn("on:\n  workflow_dispatch:\n\n", manual)
+        self.assertNotRegex(manual, r"(?m)^\s*(schedule|push|pull_request\w*)\s*:")
+        unverified = job(manual, "storage-unverified")
         self.assertIn("run: bash scripts/ci/storage-matrix.sh unverified", unverified)
-        self.assertRegex(unverified, r"(?m)^    continue-on-error: true$")
         for tool in ("exfatprogs", "nfs-kernel-server", "samba", "cifs-utils"):
             self.assertIn(tool, unverified)
         result = job(workflow, "result")

@@ -224,8 +224,9 @@ def check_qualification(errors: list[str]) -> None:
                         "scripts/ci/gate.py fuzz audit optimized storage",
                         "run: bash scripts/ci/storage-matrix.sh verified",
                         "run: bash scripts/ci/storage-matrix.sh faults",
-                        "run: bash scripts/ci/storage-matrix.sh unverified",
                         "RESULT: ${{ needs.result.result }}", "bash scripts/ci/seeded-fuzz.sh"],
+        "storage-unverified.yml": ["on:\n  workflow_dispatch:\n\npermissions:",
+                                   "run: bash scripts/ci/storage-matrix.sh unverified"],
         "artifacts.yml": ["push: false", "labels: ${{ steps.meta.outputs.labels }}", "run_docker_packaging_smoke.sh", "run_docker_puid_smoke.sh"],
     }
     for name, markers in guards.items():
@@ -238,7 +239,7 @@ def check_qualification(errors: list[str]) -> None:
     if re.search(r"(?m)^\s*schedule\s*:", workflow_text("qualification.yml")):
         errors.append("qualification.yml: heavy qualification must not run on a schedule")
     for name in ("pr.yml", "ci.yml", "checks.yml", "platform-tests.yml", "qualification.yml",
-                 "artifacts.yml", "nightly.yml"):
+                 "artifacts.yml", "nightly.yml", "storage-unverified.yml"):
         text = workflow_text(name)
         if re.search(r"(?:contents|packages): write|push: true|secrets: inherit", text):
             errors.append(f"{name}: qualification must not receive publication credentials")
