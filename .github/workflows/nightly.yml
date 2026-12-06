@@ -166,7 +166,7 @@ jobs:
       group: nightly-incident
       cancel-in-progress: false
     if: always() && github.ref == 'refs/heads/main'
-    needs: result
+    needs: [fuzz, audit, optimized, storage, result]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -178,5 +178,6 @@ jobs:
       - name: Notify only on failure or recovery transitions
         env:
           GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
           RESULT: ${{ needs.result.result }}
         run: python3 scripts/ci/nightly.py report

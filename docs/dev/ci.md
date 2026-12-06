@@ -8,7 +8,6 @@
 | Push to `main` | **Rust CI** | Deterministic platform suites, no-default-feature checks, copies stress, docs, and dependency policy. | Timed advisory or fuzz checks; release artifacts. |
 | Daily | **Nightly qualification** | The current advisory database, fuzz samples, release-mode canary, storage matrix, and incidents. | Replaying the full suite; building candidates. |
 | Tag or manual | **Heavy qualification** | Self-contained release evidence, archives, containers, and the receipt. | Scheduled regression. |
-| Daily | **Nightly freshness** | Nightly freshness detection. | Qualifying releases. |
 
 ## PR baseline
 
@@ -130,31 +129,26 @@ A fifth job, **Storage matrix (exFAT, NFS and SMB, unverified)**, runs the same 
 
 The four jobs must all succeed for the nightly incident reporter to signal recovery. Nightly does not build release candidates.
 
-`Nightly freshness` checks at 2:05 a.m. New York time. It inspects the newest scheduled or manually dispatched nightly on `main`. That run must have been created since the most recent 12:05 a.m. slot and finished successfully. A missing run, a still-running job, a failure, or yesterday's success cannot pass. Both schedules follow the local clock; when the spring transition skips the 2 a.m. hour, GitHub advances the check to 3 a.m.
+A failed nightly opens one incident issue. Its first line names the jobs that
+did not pass, for example `Nightly qualification failed: Seeded fuzzing.`
+Incidents carry the `Bug` type and the `@infra`, `@test` and `nightly fail`
+labels. Missing labels are added to an existing incident without replacing its
+other labels; the reporter creates `nightly fail` if needed.
 
-An unhealthy check opens one incident issue. Incidents carry `bug`, `@infra`, `@test`,
-and `nightly fail` labels. Missing labels are added to an existing incident
-without replacing its other labels; the reporter creates `nightly fail` if needed.
+A failure identity is the workflow run and its attempt, and message text does
+not identify a failure. An incident body records each finding with the jobs
+that failed. The reporter reads open and closed bot incidents that start with
+the trusted marker. Closing an incident acknowledges its recorded findings, so
+the reporter does not refile them. Only one incident stays open. Later failures
+are recorded on it without a comment, and closing it acknowledges those too. An
+issue body changes only when a finding is missing, and repeated reports do not
+add comments. Suppression changes notifications only; the nightly run still
+fails.
 
-A failure identity is the workflow run and its attempt. The reporter and the
-freshness check use the same identity, and message text does not identify a
-failure. An incident body records each observed finding. Both checks read open
-and closed bot incidents that start with the trusted marker. Closing an
-incident acknowledges its recorded findings, so the check does not refile them.
-Only one incident stays open. Later findings are recorded on it without a
-comment, and closing it acknowledges those findings too. An issue body changes
-only when a finding is missing, and repeated checks do not add comments.
-
-Missing and stale qualification have their own identities, separate from failed
-runs. Acknowledging an old failure does not clear a later freshness alert.
-After a qualification run has completed, the missing identity includes that run,
-so closing a missing incident before a later recovery does not hide a new
-missing episode.
-Suppression changes notifications only; the checks still report failure.
-Recovery adds a comment and closes the incident. Both notification jobs share the `nightly-incident`
-concurrency group, so incident updates stay serialized. Scheduled Actions can be
-delayed or disabled; this second schedule detects missing qualification runs but
-is not an external availability monitor for GitHub itself.
+The next passing nightly adds a comment and closes the incident. Incident
+updates share the `nightly-incident` concurrency group, so they stay
+serialized. Nothing checks that nightly ran at all: if GitHub disables or skips
+the schedule, no incident opens.
 
 Heavy qualification reports and candidate artifacts are retained for 14 days. PR, nightly, and
 release concurrency groups are separate. Nightly work cannot cancel a release.
