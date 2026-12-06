@@ -376,34 +376,6 @@ impl Harness {
         }
     }
 
-    /// How many media downloads have reached the file server so far.
-    async fn media_requests(&self) -> usize {
-        self.server
-            .received_requests()
-            .await
-            .unwrap_or_default()
-            .iter()
-            .filter(|request| request.url.path().starts_with("/media/"))
-            .count()
-    }
-
-    /// Wait until the file server has received `count` media downloads, so a
-    /// test can act while they are in flight instead of after a guessed sleep.
-    async fn media_requests_reach(&self, count: usize) {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            let seen = self.media_requests().await;
-            if seen >= count {
-                return;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "only {seen} of {count} media downloads reached the server"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    }
-
     /// Serve `bytes` for a master and return its record.
     async fn master(&self, name: &str, filename: &str, bytes: &[u8]) -> Value {
         self.master_delayed(name, filename, bytes, std::time::Duration::ZERO)
@@ -576,6 +548,24 @@ async fn media_requests(h: &Harness) -> usize {
         .iter()
         .filter(|request| request.url.path().starts_with("/media/"))
         .count()
+}
+
+/// Wait until the file server has received `count` media downloads, so a
+/// test can act while they are in flight instead of after a guessed sleep.
+#[cfg(unix)]
+async fn media_requests_reach(h: &Harness, count: usize) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let seen = media_requests(h).await;
+        if seen >= count {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "only {seen} of {count} media downloads reached the server"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
 }
 
 /// With no album selected, a photo in an album is saved with the photos
@@ -9014,10 +9004,10 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_
         h.push(asset(&format!("A{index:02}"), &format!("M{index:02}")));
     }
     let away = h.root.path().join("unmounted");
-    let before = h.media_requests().await;
+    let before = media_requests(&h).await;
     let unmount = async {
         // Each download takes 800 ms, so the first is still writing.
-        h.media_requests_reach(before + 1).await;
+        media_requests_reach(&h, before + 1).await;
         std::fs::rename(h.photos(), &away).unwrap();
     };
     let (report, ()) = tokio::join!(h.run(), unmount);
@@ -9238,10 +9228,10 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_gone_after_eve
     assert!(h.run().await.complete());
     delayed_photos(&h, 3, 4, 800).await;
     let away = h.root.path().join("unmounted");
-    let before = h.media_requests().await;
+    let before = media_requests(&h).await;
     let unmount = async {
         // Both downloads have started and each takes 800 ms.
-        h.media_requests_reach(before + 2).await;
+        media_requests_reach(&h, before + 2).await;
         std::fs::rename(h.photos(), &away).unwrap();
     };
     let (report, ()) = tokio::join!(h.run(), unmount);
@@ -9273,10 +9263,10 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_on_another_fil
     assert!(h.run().await.complete());
     delayed_photos(&h, 3, 12, 800).await;
     let device = crate::fs_util::device_id(&h.photos()).unwrap_or(0);
-    let before = h.media_requests().await;
+    let before = media_requests(&h).await;
     let unmount = async {
         // Each download takes 800 ms, so the first is still writing.
-        h.media_requests_reach(before + 1).await;
+        media_requests_reach(&h, before + 1).await;
         crate::fs_util::set_test_device(&h.photos(), Some(device + 1));
     };
     let (report, ()) = tokio::join!(h.run(), unmount);
