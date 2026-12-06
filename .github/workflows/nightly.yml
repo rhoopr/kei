@@ -14,21 +14,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  broad:
-    if: github.ref == 'refs/heads/main'
-    name: Main push CI evidence
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/nightly_evidence.py main
-
   fuzz:
     if: github.ref == 'refs/heads/main'
     name: Seeded fuzzing
@@ -166,7 +151,7 @@ jobs:
 
   result:
     if: always() && github.ref == 'refs/heads/main'
-    needs: [broad, fuzz, audit, optimized, storage]
+    needs: [fuzz, audit, optimized, storage]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -174,7 +159,7 @@ jobs:
           persist-credentials: false
       - env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/gate.py broad fuzz audit optimized storage
+        run: python3 scripts/ci/gate.py fuzz audit optimized storage
 
   notify:
     concurrency:

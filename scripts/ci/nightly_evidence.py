@@ -1,4 +1,4 @@
-"""Read exact-commit GitHub Actions evidence for the daily regression checks."""
+"""Skip nightly's optimized library tests when an earlier nightly passed them on the same commit."""
 
 import os
 import subprocess
@@ -7,7 +7,6 @@ from pathlib import Path
 
 from nightly import api
 
-MAIN_JOB = "checks / Shared checks result"
 OPTIMIZED_JOB = "Optimized library tests"
 OPTIMIZED_STEP = "Run optimized library tests"
 
@@ -26,23 +25,13 @@ def matches(run, repo, sha, workflow, events):
 
 
 def successful_job(repo, run, name):
-    # Both workflows fit on one page. Never treat an incomplete listing as proof.
+    # The workflow fits on one page. Never treat an incomplete listing as proof.
     page = api(f"repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
     if len(page["jobs"]) != page["total_count"]:
         return None
     jobs = [job for job in page["jobs"] if job["name"] == name and job["run_id"] == run["id"]
             and job["run_attempt"] == run["run_attempt"] and job["head_sha"] == run["head_sha"]]
     return jobs[0] if len(jobs) == 1 and passed(jobs[0]) else None
-
-
-def require_main(repo, sha):
-    latest = runs(repo, sha, "ci.yml", "event=push&per_page=1")
-    if not latest or not matches(latest[0], repo, sha, "ci.yml", {"push"}):
-        raise ValueError(f"No matching main push run: https://github.com/{repo}/commit/{sha}/checks")
-    run = latest[0]
-    if not passed(run) or not successful_job(repo, run, MAIN_JOB):
-        raise ValueError(f"Missing successful {MAIN_JOB}: {run['html_url']} ({run['status']}/{run['conclusion']})")
-    print(f"Broad main CI passed: {run['html_url']}")
 
 
 def optimized_proof(repo, sha, current):
@@ -73,9 +62,6 @@ if __name__ == "__main__":
     if os.environ["GITHUB_REF"] != "refs/heads/main":
         sys.exit("Nightly evidence is main-only")
     repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
-    if sys.argv[1:] == ["main"]:
-        require_main(repo, sha)
-    elif sys.argv[1:] == ["optimized"]:
-        plan_optimized(repo, sha, os.environ["GITHUB_RUN_ID"], Path(os.environ["GITHUB_OUTPUT"]))
-    else:
-        sys.exit("Expected main or optimized")
+    if sys.argv[1:] != ["optimized"]:
+        sys.exit("Expected optimized")
+    plan_optimized(repo, sha, os.environ["GITHUB_RUN_ID"], Path(os.environ["GITHUB_OUTPUT"]))

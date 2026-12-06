@@ -143,8 +143,8 @@ class StorageMatrixTests(unittest.TestCase):
         for tool in ("exfatprogs", "nfs-kernel-server", "samba", "cifs-utils"):
             self.assertIn(tool, unverified)
         result = job(workflow, "result")
-        self.assertRegex(result, r"(?m)^    needs: \[broad, fuzz, audit, optimized, storage\]$")
-        self.assertIn("gate.py broad fuzz audit optimized storage", result)
+        self.assertRegex(result, r"(?m)^    needs: \[fuzz, audit, optimized, storage\]$")
+        self.assertIn("gate.py fuzz audit optimized storage", result)
         self.assertNotIn("pull_request", workflow)
 
 

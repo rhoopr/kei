@@ -49,7 +49,7 @@ class HardeningTests(unittest.TestCase):
                 ("ci.yml", "uses: ./.github/workflows/checks.yml", "uses: ./.github/workflows/qualification.yml", "must call checks.yml, not qualification.yml"),
                 ("qualification.yml", "on:\n  workflow_call:\n", "on:\n  schedule:\n    - cron: \"23 3 * * 0\"\n  workflow_call:\n", "must not run on a schedule"),
                 ("nightly.yml", "contents: read", "contents: write", "publication credentials"),
-                ("nightly.yml", "gate.py broad fuzz audit optimized", "gate.py broad audit optimized", "missing qualification guard"),
+                ("nightly.yml", "gate.py fuzz audit optimized", "gate.py audit optimized", "missing qualification guard"),
                 ("pr.yml", "KEI_ROUNDTRIP_BASE: ${{ github.event.pull_request.base.sha }}", "KEI_ROUNDTRIP_BASE: origin/main", "missing qualification guard"),
             ]:
                 path = work / ".github/workflows" / name
