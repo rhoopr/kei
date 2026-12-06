@@ -169,33 +169,6 @@ fn run_git(repo: &Path, args: &[&str]) -> String {
     command_text(&output).trim().to_owned()
 }
 
-#[cfg(target_os = "linux")]
-fn assert_text_order(output: &str, names: &[&str]) {
-    let mut previous = None;
-    for name in names {
-        let position = output
-            .find(name)
-            .unwrap_or_else(|| panic!("output missing {name}:\n{output}"));
-        if let Some((previous_name, previous_position)) = previous {
-            assert!(
-                previous_position < position,
-                "expected {previous_name} before {name}:\n{output}"
-            );
-        }
-        previous = Some((name, position));
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn write_json(path: &Path, value: &serde_json::Value) {
-    std::fs::write(
-        path,
-        serde_json::to_vec_pretty(value)
-            .unwrap_or_else(|e| panic!("serialize fixture for {}: {e}", path.display())),
-    )
-    .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
-}
-
 fn rust_files_under(path: &Path, out: &mut Vec<PathBuf>) {
     for entry in
         std::fs::read_dir(path).unwrap_or_else(|e| panic!("read dir {}: {e}", path.display()))
@@ -497,7 +470,7 @@ fn notification_script_docs_pin_legacy_env_plus_report_json() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_test_release_artifacts_follow_cargo_target_dir() {
+fn local_runner_release_artifacts_follow_cargo_target_dir() {
     let repo = repo_path("");
     let helper = repo_path("scripts/full-test/cargo_target_dir.sh");
 
@@ -549,7 +522,7 @@ fn full_test_release_artifacts_follow_cargo_target_dir() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_test_source_package_uses_fresh_archive_and_preserves_shared_cache() {
+fn local_runner_source_package_uses_fresh_archive_and_preserves_shared_cache() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     let bin = root.join("bin");
@@ -661,9 +634,8 @@ fi
 }
 
 #[test]
-fn full_test_run_start_metadata_is_stable_until_finalize() {
+fn local_runner_run_start_metadata_is_read_at_finalize() {
     let begin = repo_file("scripts/full-test/begin_run.sh");
-    let finalize = repo_file("scripts/full-test/finalize_run.sh");
 
     for expected in [
         "start_file=\"$runs_dir/.run-started-at\"",
@@ -683,64 +655,15 @@ fn full_test_run_start_metadata_is_stable_until_finalize() {
         );
     }
 
+    // The local release run's finalize step reads the recorded start.
+    let finalize = repo_file("scripts/ci/local_release.py");
     for expected in [
-        "start_file=\"$runs_dir/.run-started-at\"",
-        "start_head_file=\"$runs_dir/.run-start-head\"",
-        "start_worktree_file=\"$runs_dir/.run-start-worktree-clean\"",
-        "if [[ -s \"$start_file\" ]]; then",
-        "started_at=$(head -n 1 \"$start_file\")",
-        "head=$(head -n 1 \"$start_head_file\")",
-        "end_head=$(git rev-parse HEAD",
-        "start_worktree_clean=$(head -n 1 \"$start_worktree_file\")",
-        "end_worktree_clean=true",
-        "\"end_head\": end_head",
-        "\"start_worktree_clean\": start_clean == \"true\"",
-        "\"end_worktree_clean\": end_clean == \"true\"",
-        "rm -f \"$current\" \"$runs_dir/.run-marker\" \"$start_file\" \"$start_head_file\" \"$start_worktree_file\"",
+        "(directory / \".run-start-head\")",
+        "(directory / \".run-start-worktree-clean\")",
     ] {
         assert!(
             finalize.contains(expected),
-            "finalize_run must use and clean the stable run-start metadata: {expected}"
-        );
-    }
-}
-
-#[test]
-fn full_test_reports_include_newer_phase_metadata() {
-    let render = repo_file("scripts/full-test/render_summary.py");
-    let diff = repo_file("scripts/full-test/diff_runs.sh");
-
-    // The service phases left with `kei install` in v0.30.0.
-    for removed in [
-        "\"service\"",
-        "\"host_service\"",
-        "\"service_smoke\"",
-        "\"real_service_lifecycle\"",
-    ] {
-        assert!(
-            !render.contains(removed),
-            "render_summary.py maps {removed}"
-        );
-        assert!(!diff.contains(removed), "diff_runs.sh maps {removed}");
-    }
-
-    for phase in [
-        "static_checks",
-        "offline_core",
-        "scenarios",
-        "nightly_tools",
-        "package",
-        "docker_full",
-        "live_provider",
-        "live_import_rehearsal",
-    ] {
-        assert!(
-            render.contains(phase),
-            "render_summary.py must sort and display newer full-test phase {phase}"
-        );
-        assert!(
-            diff.contains(phase),
-            "diff_runs.sh must assign phase number/test metadata for {phase}"
+            "local_release.py finalize must read the run-start metadata: {expected}"
         );
     }
 }
@@ -975,406 +898,14 @@ fi
     assert!(!listed.lines().any(|line| line == "lib"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn full_test_reporting_executes_grouped_and_legacy_fixtures() {
-    let temp = tempfile::tempdir().expect("report fixture tempdir");
-    let grouped_phases = serde_json::json!({
-        "live_import_rehearsal": {"status": "pass", "wall_s": 1.0},
-        "scenarios": {"status": "pass", "wall_s": 2.0, "tests": 3},
-        "offline_core": {"status": "pass", "wall_s": 3.0, "tests": 4},
-        "static_checks": {"status": "pass", "wall_s": 4.0}
-    });
-    let legacy_phases = serde_json::json!({
-        "docker_build": {"status": "pass", "wall_s": 1.0},
-        "offline_all": {"status": "pass", "wall_s": 2.0, "tests": 5},
-        "nodefault": {"status": "pass", "wall_s": 3.0},
-        "gate": {"status": "pass", "wall_s": 4.0}
-    });
-
-    let grouped_record = temp.path().join("grouped.json");
-    let legacy_record = temp.path().join("legacy.json");
-    write_json(
-        &grouped_record,
-        &serde_json::json!({"phases": grouped_phases.clone(), "metrics": {}}),
-    );
-    write_json(
-        &legacy_record,
-        &serde_json::json!({"phases": legacy_phases.clone(), "metrics": {}}),
-    );
-
-    let render = repo_path("scripts/full-test/render_summary.py");
-    let grouped_render = Command::new("python3")
-        .arg(&render)
-        .arg(&grouped_record)
-        .args(["--result", "pass"])
-        .output()
-        .expect("render grouped fixture");
-    assert!(grouped_render.status.success());
-    assert_text_order(
-        &command_text(&grouped_render),
-        &[
-            "static_checks",
-            "offline_core",
-            "scenarios",
-            "live_import_rehearsal",
-        ],
-    );
-
-    let legacy_render = Command::new("python3")
-        .arg(&render)
-        .arg(&legacy_record)
-        .args(["--result", "pass"])
-        .output()
-        .expect("render legacy fixture");
-    assert!(legacy_render.status.success());
-    assert_text_order(
-        &command_text(&legacy_render),
-        &["gate", "nodefault", "offline_all", "docker_build"],
-    );
-
-    let diff = repo_path("scripts/full-test/diff_runs.sh");
-    for (name, phases, order) in [
-        (
-            "grouped",
-            grouped_phases,
-            vec![
-                "static_checks",
-                "offline_core",
-                "scenarios",
-                "live_import_rehearsal",
-            ],
-        ),
-        (
-            "legacy",
-            legacy_phases,
-            vec!["gate", "nodefault", "offline_all", "docker_build"],
-        ),
-    ] {
-        let runs = temp.path().join(name);
-        std::fs::create_dir(&runs).expect("create report runs dir");
-        for (timestamp, head) in [("20260716T000000", "old"), ("20260717T000000", "new")] {
-            write_json(
-                &runs.join(format!("{timestamp}.json")),
-                &serde_json::json!({
-                    "started_at": timestamp,
-                    "branch": "fixture",
-                    "head": head,
-                    "phases": phases.clone(),
-                    "metrics": {}
-                }),
-            );
-        }
-        let output = Command::new("bash")
-            .arg(&diff)
-            .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-            .output()
-            .expect("diff run fixtures");
-        assert!(
-            output.status.success(),
-            "diff fixture failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_text_order(&command_text(&output), &order);
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn full_test_finalize_emits_metrics_and_cleans_staging() {
-    let temp = tempfile::tempdir().expect("finalize fixture tempdir");
-    let repo = temp.path().join("repo");
-    let runs = temp.path().join("runs");
-    let bin = temp.path().join("bin");
-    std::fs::create_dir(&repo).expect("create fixture repo");
-    std::fs::create_dir(&runs).expect("create finalize runs dir");
-    std::fs::create_dir(&bin).expect("create stub bin dir");
-
-    run_git(&repo, &["init", "-b", "fixture"]);
-    run_git(&repo, &["config", "user.name", "Kei Test"]);
-    run_git(&repo, &["config", "user.email", "kei-test@example.invalid"]);
-    std::fs::write(repo.join("tracked.txt"), "fixture\n").expect("write fixture file");
-    std::fs::write(repo.join("Cargo.lock"), "name = \"fixture\"\n")
-        .expect("write fixture lockfile");
-    run_git(&repo, &["add", "tracked.txt", "Cargo.lock"]);
-    run_git(&repo, &["commit", "-m", "fixture"]);
-
-    std::fs::write(runs.join(".current.jsonl"), full_test_phase_fixture())
-        .expect("write phase fixture");
-    std::fs::write(runs.join(".run-started-at"), "2026-07-17T12:34:56\n")
-        .expect("write start fixture");
-    let head = run_git(&repo, &["rev-parse", "HEAD"]);
-    std::fs::write(runs.join(".run-start-head"), format!("{head}\n"))
-        .expect("write start head fixture");
-    std::fs::write(runs.join(".run-start-worktree-clean"), "true\n")
-        .expect("write start worktree fixture");
-    std::fs::write(runs.join(".run-marker"), "fixture\n").expect("write marker fixture");
-
-    write_executable(&bin.join("cargo"), "#!/usr/bin/env bash\nexit 0\n");
-    write_executable(&bin.join("docker"), "#!/usr/bin/env bash\nexit 1\n");
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").expect("PATH must be set")
-    );
-
-    let valid = full_test_phase_fixture();
-    for phase in [
-        "static_checks",
-        "offline_core",
-        "nightly_tools",
-        "package",
-        "docker_full",
-    ] {
-        for status in ["missing", "skipped", "fail"] {
-            let invalid: String = valid
-                .lines()
-                .filter_map(|line| {
-                    if line.contains(&format!("\"phase\":\"{phase}\"")) {
-                        (status != "missing")
-                            .then(|| line.replace("\"pass\"", &format!("\"{status}\"")))
-                    } else {
-                        Some(line.to_owned())
-                    }
-                })
-                .map(|line| format!("{line}\n"))
-                .collect();
-            std::fs::write(runs.join(".current.jsonl"), invalid).unwrap();
-            let output = Command::new("bash")
-                .arg(repo_path("scripts/full-test/finalize_run.sh"))
-                .current_dir(&repo)
-                .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-                .env("PATH", &path)
-                .output()
-                .unwrap();
-            assert!(!output.status.success(), "must reject {phase}={status}");
-            assert!(String::from_utf8_lossy(&output.stderr).contains(phase));
-            assert!(runs.join(".current.jsonl").exists());
-            assert!(runs.join(".run-marker").exists());
-        }
-    }
-    // Explicit live skips are recorded, never converted to passing coverage.
-    let valid = valid.replace(
-        "\"phase\":\"live_provider\",\"status\":\"pass\"",
-        "\"phase\":\"live_provider\",\"status\":\"skipped\"",
-    );
-    std::fs::write(runs.join(".current.jsonl"), valid).unwrap();
-
-    let output = Command::new("bash")
-        .arg(repo_path("scripts/full-test/finalize_run.sh"))
-        .current_dir(&repo)
-        .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-        .env("PATH", path)
-        .output()
-        .expect("finalize fixture run");
-    assert!(
-        output.status.success(),
-        "finalize fixture failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let record_path = PathBuf::from(command_text(&output).trim());
-    let record: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&record_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", record_path.display())),
-    )
-    .expect("parse finalized record");
-    assert_eq!(record["started_at"], "2026-07-17T12:34:56");
-    assert_eq!(record["head"], head);
-    assert_eq!(record["end_head"], head);
-    assert_eq!(record["start_worktree_clean"], true);
-    assert_eq!(record["end_worktree_clean"], true);
-    assert_eq!(record["phases"]["static_checks"]["status"], "pass");
-    assert_eq!(record["phases"]["static_checks"]["tests"], 3);
-    assert_eq!(record["phases"]["live_provider"]["status"], "skipped");
-    assert!(record["metrics"].is_object());
-    assert!(record["metrics"]["deps_count"].is_number());
-    for staging in [
-        ".current.jsonl",
-        ".run-started-at",
-        ".run-start-head",
-        ".run-start-worktree-clean",
-        ".run-marker",
-    ] {
-        assert!(
-            !runs.join(staging).exists(),
-            "finalize must remove {staging}"
-        );
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn full_test_head_change_is_not_current_validation() {
-    let temp = tempfile::tempdir().expect("head change fixture tempdir");
-    let repo = temp.path().join("repo");
-    let runs = temp.path().join("runs");
-    let bin = temp.path().join("bin");
-    std::fs::create_dir_all(&repo).expect("create fixture repo");
-    std::fs::create_dir_all(&runs).expect("create fixture runs directory");
-    std::fs::create_dir_all(&bin).expect("create stub bin directory");
-
-    run_git(&repo, &["init", "-b", "feature"]);
-    run_git(&repo, &["config", "user.name", "Kei Test"]);
-    run_git(&repo, &["config", "user.email", "kei-test@example.invalid"]);
-    std::fs::write(repo.join("tracked.txt"), "start\n").expect("write starting file");
-    run_git(&repo, &["add", "tracked.txt"]);
-    run_git(&repo, &["commit", "-m", "start"]);
-    let start_head = run_git(&repo, &["rev-parse", "HEAD"]);
-
-    let begin = Command::new(repo_path("scripts/full-test/begin_run.sh"))
-        .current_dir(&repo)
-        .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-        .output()
-        .expect("begin full-test fixture run");
-    assert!(
-        begin.status.success(),
-        "begin fixture failed: {}",
-        String::from_utf8_lossy(&begin.stderr)
-    );
-    std::fs::write(runs.join(".current.jsonl"), full_test_phase_fixture())
-        .expect("write phase fixture");
-
-    std::fs::write(repo.join("tracked.txt"), "end\n").expect("write ending file");
-    run_git(&repo, &["add", "tracked.txt"]);
-    run_git(&repo, &["commit", "-m", "end"]);
-    let end_head = run_git(&repo, &["rev-parse", "HEAD"]);
-
-    write_executable(&bin.join("cargo"), "#!/usr/bin/env bash\nexit 0\n");
-    write_executable(&bin.join("docker"), "#!/usr/bin/env bash\nexit 1\n");
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").expect("PATH must be set")
-    );
-    let finalize = Command::new(repo_path("scripts/full-test/finalize_run.sh"))
-        .current_dir(&repo)
-        .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-        .env("PATH", path)
-        .output()
-        .expect("finalize full-test fixture run");
-    assert!(
-        finalize.status.success(),
-        "finalize fixture failed: {}",
-        String::from_utf8_lossy(&finalize.stderr)
-    );
-
-    let record_path = PathBuf::from(command_text(&finalize).trim());
-    let record: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&record_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", record_path.display())),
-    )
-    .expect("parse head change record");
-    assert_eq!(record["head"], start_head);
-    assert_eq!(record["end_head"], end_head);
-    assert_eq!(record["start_worktree_clean"], true);
-    assert_eq!(record["end_worktree_clean"], true);
-
-    let scope = Command::new(repo_path("scripts/just/review-scope.sh"))
-        .arg("--validation-only")
-        .current_dir(&repo)
-        .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-        .output()
-        .expect("check changed-head validation provenance");
-    assert!(scope.status.success());
-    let scope = command_text(&scope);
-    assert!(scope.contains(&format!("validation_head: {start_head}")));
-    assert!(scope.contains(&format!("validation_end_head: {end_head}")));
-    assert!(
-        scope.contains("validation_status: STALE"),
-        "a run that changed heads must not be current:\n{scope}"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn full_test_dirty_start_is_not_current_validation() {
-    let temp = tempfile::tempdir().expect("dirty start fixture tempdir");
-    let repo = temp.path().join("repo");
-    let runs = temp.path().join("runs");
-    let bin = temp.path().join("bin");
-    std::fs::create_dir_all(&repo).expect("create fixture repo");
-    std::fs::create_dir_all(&runs).expect("create fixture runs directory");
-    std::fs::create_dir_all(&bin).expect("create stub bin directory");
-
-    run_git(&repo, &["init", "-b", "feature"]);
-    run_git(&repo, &["config", "user.name", "Kei Test"]);
-    run_git(&repo, &["config", "user.email", "kei-test@example.invalid"]);
-    std::fs::write(repo.join("tracked.txt"), "committed\n").expect("write committed file");
-    run_git(&repo, &["add", "tracked.txt"]);
-    run_git(&repo, &["commit", "-m", "base"]);
-    let head = run_git(&repo, &["rev-parse", "HEAD"]);
-    std::fs::write(repo.join("tracked.txt"), "validated dirty bytes\n")
-        .expect("write dirty fixture");
-
-    let begin = Command::new(repo_path("scripts/full-test/begin_run.sh"))
-        .current_dir(&repo)
-        .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-        .output()
-        .expect("begin dirty fixture run");
-    assert!(
-        begin.status.success(),
-        "begin fixture failed: {}",
-        String::from_utf8_lossy(&begin.stderr)
-    );
-    std::fs::write(runs.join(".current.jsonl"), full_test_phase_fixture())
-        .expect("write phase fixture");
-    std::fs::write(repo.join("tracked.txt"), "committed\n").expect("restore committed file");
-
-    write_executable(&bin.join("cargo"), "#!/usr/bin/env bash\nexit 0\n");
-    write_executable(&bin.join("docker"), "#!/usr/bin/env bash\nexit 1\n");
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").expect("PATH must be set")
-    );
-    let finalize = Command::new(repo_path("scripts/full-test/finalize_run.sh"))
-        .current_dir(&repo)
-        .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-        .env("PATH", path)
-        .output()
-        .expect("finalize dirty fixture run");
-    assert!(
-        finalize.status.success(),
-        "finalize fixture failed: {}",
-        String::from_utf8_lossy(&finalize.stderr)
-    );
-
-    let record_path = PathBuf::from(command_text(&finalize).trim());
-    let record: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&record_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", record_path.display())),
-    )
-    .expect("parse dirty-start record");
-    assert_eq!(record["head"], head);
-    assert_eq!(record["end_head"], head);
-    assert_eq!(record["start_worktree_clean"], false);
-    assert_eq!(record["end_worktree_clean"], true);
-
-    let scope = Command::new(repo_path("scripts/just/review-scope.sh"))
-        .arg("--validation-only")
-        .current_dir(&repo)
-        .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-        .output()
-        .expect("check dirty-start validation provenance");
-    assert!(scope.status.success());
-    let scope = command_text(&scope);
-    assert!(scope.contains("validation_start_worktree_clean: false"));
-    assert!(scope.contains("validation_end_worktree_clean: true"));
-    assert!(
-        scope.contains("validation_status: STALE"),
-        "a run that started dirty must not be current:\n{scope}"
-    );
-}
-
-#[test]
-fn scenario_fulltest_harness_rejects_unreferenced_helpers() {
+fn local_runner_rejects_unreferenced_helpers() {
     let full_test_dir = repo_path("scripts/full-test");
     let mut corpus = String::new();
     for path in [
         "justfile",
         "tests/README.md",
-        "scripts/full-test/run_all.sh",
+        "scripts/full-test/run_local_release.sh",
     ] {
         corpus.push_str(&repo_file(path));
         corpus.push('\n');
@@ -1392,7 +923,7 @@ fn scenario_fulltest_harness_rejects_unreferenced_helpers() {
             .file_name()
             .and_then(|name| name.to_str())
             .expect("script file name must be utf8");
-        if matches!(name, "run_all.sh") {
+        if matches!(name, "run_local_release.sh") {
             continue;
         }
         let mut references = corpus.clone();
@@ -1416,30 +947,10 @@ fn scenario_fulltest_harness_rejects_unreferenced_helpers() {
             "scripts/full-test/{name} is not referenced by the live harness, just recipes, tests, or docs"
         );
     }
-
-    let justfile = repo_file("justfile");
-    let run_all = repo_file("scripts/full-test/run_all.sh");
-    let finalize = repo_file("scripts/full-test/finalize_run.sh");
-    assert!(
-        !justfile.contains("backfill_metrics")
-            && !run_all.contains("backfill_metrics")
-            && !finalize.contains("backfill_metrics"),
-        "historical metrics backfill helper must not be part of the current full-test path"
-    );
-    for expected in [
-        r#"metrics_json=$("$script_dir/collect_metrics.py" 2>/dev/null || echo "{}")"#,
-        "\"metrics\": json.loads(metrics_json or \"{}\")",
-        "phases[phase] = rec",
-    ] {
-        assert!(
-            finalize.contains(expected),
-            "finalize_run must keep current metrics generation without a backfill step: {expected}"
-        );
-    }
 }
 
 #[test]
-fn full_test_prereqs_report_script_tooling_gaps() {
+fn local_runner_prereqs_report_script_tooling_gaps() {
     let prereqs = repo_file("scripts/full-test/check_prereqs.sh");
 
     for expected in [
@@ -1458,41 +969,7 @@ fn full_test_prereqs_report_script_tooling_gaps() {
 }
 
 #[test]
-fn full_test_checks_gnu_linux_userland_before_begin_run() {
-    let run_all = repo_file("scripts/full-test/run_all.sh");
-    let check = repo_file("scripts/full-test/check_userland.sh");
-
-    assert!(
-        run_all.contains(r#""$script_dir/check_userland.sh""#),
-        "full-test must check local userland before mutating run state"
-    );
-    let check_pos = run_all
-        .find(r#""$script_dir/check_userland.sh""#)
-        .expect("userland check must be present");
-    let begin_pos = run_all
-        .find(r#"run_id=$("$script_dir/begin_run.sh")"#)
-        .expect("begin_run call must still exist");
-    assert!(
-        check_pos < begin_pos,
-        "userland check must run before begin_run writes markers"
-    );
-
-    for expected in [
-        "find does not support GNU -printf",
-        "stat does not support GNU -c",
-        "timeout command is present but failed a basic smoke test",
-        "full-test: unsupported local userland",
-        "GNU/Linux userland tools",
-    ] {
-        assert!(
-            check.contains(expected),
-            "userland check must explain unsupported local tooling: {expected}"
-        );
-    }
-}
-
-#[test]
-fn full_test_docker_smokes_quote_configured_image() {
+fn local_runner_docker_smokes_quote_configured_image() {
     let justfile = repo_file("justfile");
     let shell_suites = repo_file("scripts/full-test/run_shell_suites.sh");
     let docker_puid = repo_file("scripts/full-test/run_docker_puid_smoke.sh");
@@ -2011,12 +1488,10 @@ fn contributor_docs_match_current_gate() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn review_scope_reports_exact_diff_workspace_and_validation_provenance() {
+fn review_scope_reports_exact_diff_and_workspace() {
     let temp = tempfile::tempdir().expect("review scope tempdir");
     let repo = temp.path().join("repo");
-    let runs = temp.path().join("runs");
     std::fs::create_dir_all(&repo).expect("create fixture repo");
-    std::fs::create_dir_all(&runs).expect("create fixture runs directory");
 
     run_git(&repo, &["init", "-b", "main"]);
     run_git(&repo, &["config", "user.name", "Kei Test"]);
@@ -2035,25 +1510,10 @@ fn review_scope_reports_exact_diff_workspace_and_validation_provenance() {
     std::fs::write(repo.join("tracked.txt"), "workspace\n").expect("write workspace file");
     std::fs::write(repo.join("untracked.txt"), "untracked\n").expect("write untracked file");
 
-    let record = runs.join("latest.json");
-    let abbreviated_head = head
-        .get(..7)
-        .expect("git SHA has at least seven ASCII bytes");
-    write_json(
-        &record,
-        &serde_json::json!({
-            "branch": "feature",
-            "head": abbreviated_head,
-            "end_head": head,
-            "start_worktree_clean": true,
-            "end_worktree_clean": true
-        }),
-    );
     let run_scope = || {
         Command::new(repo_path("scripts/just/review-scope.sh"))
             .arg("BASE=main")
             .current_dir(&repo)
-            .env("KEI_FULL_TEST_RUNS_DIR", &runs)
             .output()
             .expect("run review scope helper")
     };
@@ -2075,54 +1535,13 @@ fn review_scope_reports_exact_diff_workspace_and_validation_provenance() {
         "M\ttracked.txt",
         " M tracked.txt",
         "?? untracked.txt",
-        "validation_start_worktree_clean: true",
-        "validation_end_worktree_clean: true",
-        "validation_status: CURRENT",
     ] {
         assert!(
             current.contains(expected),
             "review scope output missing {expected}:\n{current}"
         );
     }
-
-    write_json(
-        &record,
-        &serde_json::json!({"branch": "feature", "head": head, "end_head": head}),
-    );
-    assert!(
-        command_text(&run_scope()).contains("validation_status: STALE"),
-        "legacy records without worktree evidence must not be current"
-    );
-
-    write_json(
-        &record,
-        &serde_json::json!({
-            "branch": "feature",
-            "head": base,
-            "end_head": base,
-            "start_worktree_clean": true,
-            "end_worktree_clean": true
-        }),
-    );
-    assert!(
-        command_text(&run_scope()).contains("validation_status: STALE"),
-        "same-branch result at another head must be stale"
-    );
-
-    write_json(
-        &record,
-        &serde_json::json!({
-            "branch": "other",
-            "head": base,
-            "end_head": base,
-            "start_worktree_clean": true,
-            "end_worktree_clean": true
-        }),
-    );
-    assert!(
-        command_text(&run_scope()).contains("validation_status: OTHER BRANCH"),
-        "result from another branch must not prove the current head"
-    );
+    assert!(!current.contains("validation"), "{current}");
 }
 
 #[test]
@@ -2580,18 +1999,18 @@ fn live_import_rehearsal_validates_known_receipts_and_repeat_counts() {
 }
 
 #[test]
-fn full_test_cross_zone_album_phase_is_opt_in_and_checks_source_zone() {
-    let run_all = repo_file("scripts/full-test/run_all.sh");
+fn local_runner_cross_zone_album_phase_is_opt_in_and_checks_source_zone() {
+    let runner = repo_file("scripts/full-test/run_local_release.sh");
     let script = repo_file("scripts/full-test/run_cross_zone_album_hydration.sh");
     let readme = repo_file("tests/README.md");
 
     assert!(
-        run_all.contains(r#"if [[ -n "${KEI_FULL_TEST_CROSS_ZONE_ALBUM:-}" ]]; then"#),
-        "cross-zone live full-test phase must stay opt-in"
+        runner.contains(r#"if [[ -n "${KEI_FULL_TEST_CROSS_ZONE_ALBUM:-}" ]]; then"#),
+        "cross-zone live phase must stay opt-in"
     );
     assert!(
-        run_all.contains(
-            r#"run_live_phase live_cross_zone_album -- "$script_dir/run_cross_zone_album_hydration.sh""#
+        runner.contains(
+            "phase --live live_cross_zone_album -- scripts/full-test/run_cross_zone_album_hydration.sh"
         ),
         "cross-zone album phase must use live phase wrapping for prereq and rate-limit handling"
     );
@@ -2616,7 +2035,7 @@ fn full_test_cross_zone_album_phase_is_opt_in_and_checks_source_zone() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_test_cross_zone_album_requires_fixed_date_before_auth_and_preserves_selection() {
+fn local_runner_cross_zone_album_requires_fixed_date_before_auth_and_preserves_selection() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let bin = root.join("bin");
@@ -2781,7 +2200,7 @@ fn live_state_machine_download_oracle_reads_each_library_summary() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_test_offline_dispatch_preserves_features_and_checks_scenario_filters() {
+fn local_runner_offline_dispatch_preserves_features_and_checks_scenario_filters() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let scripts = root.join("scripts/test-scenarios");
@@ -2950,7 +2369,7 @@ fi
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_test_live_dispatch_runs_every_live_suite_and_propagates_failure() {
+fn local_runner_live_dispatch_runs_every_live_suite_and_propagates_failure() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let scripts = root.join("scripts/just");
@@ -3044,165 +2463,6 @@ printf '%s\n' "$call" >> "$CALL_LOG"
             "invalid upper bound reached Cargo"
         );
     }
-}
-
-#[cfg(target_os = "linux")]
-fn full_test_phase_fixture() -> String {
-    [
-        "static_checks",
-        "offline_core",
-        "nightly_tools",
-        "package",
-        "docker_full",
-        "live_provider",
-        "live_import_rehearsal",
-    ]
-    .iter()
-    .map(|phase| {
-        format!(
-            "{{\"phase\":\"{phase}\",\"status\":\"pass\",\"exit\":0,\"wall_s\":1.25,\"tests\":3}}\n"
-        )
-    })
-    .collect()
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn full_test_dispatch_reaches_required_phases_and_stops_on_failure() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("repo");
-    let scripts = root.join("scripts/full-test");
-    let bin = root.join("bin");
-    let runs = temp.path().join("runs");
-    std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::create_dir(&bin).unwrap();
-    std::fs::create_dir(&runs).unwrap();
-    for name in [
-        "run_all.sh",
-        "begin_run.sh",
-        "time_phase.sh",
-        "finalize_run.sh",
-        "render_summary.py",
-    ] {
-        write_executable(
-            &scripts.join(name),
-            &repo_file(&format!("scripts/full-test/{name}")),
-        );
-    }
-    let recorder = r#"#!/bin/bash
-set -euo pipefail
-call=$(printf '%s' "${0##*/}"; if [[ $# -gt 0 ]]; then printf '\t%s' "$@"; fi)
-printf '%s\n' "$call" >> "$CALL_LOG"
-if [[ "$call" == "${FAIL_CALL:-}" ]]; then
-    if [[ "${CANCEL_CHILD:-0}" == 1 ]]; then kill -TERM $$; fi
-    exit 23
-fi
-if [[ "${0##*/}" == just || "${0##*/}" == run_* || "${0##*/}" == build_live_listing.sh ]]; then
-    [[ "$TMPDIR" == "$KEI_FULL_TEST_TMPDIR" && "$TMP" == "$TMPDIR" && "$TEMP" == "$TMPDIR" ]]
-    [[ "$KEI_TEST_SCRATCH_DIR" == "$TMPDIR/shell" ]]
-    [[ "$KEI_DOCKER_IMAGE" == 'fixture image:dev' ]]
-    [[ "$KEI_LIVE_LISTED_STATE_DIR" == "$KEI_TEST_SCRATCH_DIR/listed-state-run" ]]
-    [[ "$KEI_LIVE_LISTING_CACHE_DIR" == "${KEI_TEST_ROOT:-$HOME/kei-testing}/live-listing-cache" ]]
-fi
-"#;
-    write_executable(&bin.join("just"), recorder);
-    for name in [
-        "check_userland.sh",
-        "check_prereqs.sh",
-        "build_live_listing.sh",
-        "run_shell_suites.sh",
-        "run_live_smokes.sh",
-        "run_live_import_rehearsal.sh",
-        "run_cross_zone_album_hydration.sh",
-        "diff_runs.sh",
-    ] {
-        write_executable(&scripts.join(name), recorder);
-    }
-    write_executable(
-        &scripts.join("collect_metrics.py"),
-        "#!/bin/bash\necho '{}'\n",
-    );
-    run_git(&root, &["init", "-b", "fixture"]);
-    run_git(&root, &["config", "user.name", "Kei Test"]);
-    run_git(&root, &["config", "user.email", "kei-test@example.invalid"]);
-    std::fs::write(root.join("tracked"), "fixture").unwrap();
-    run_git(&root, &["add", "tracked"]);
-    run_git(&root, &["commit", "-m", "fixture"]);
-    let log = temp.path().join("calls");
-    let run = |fail: &str, cancel: bool| {
-        std::fs::write(&log, "").unwrap();
-        let output = Command::new("bash")
-            .arg(scripts.join("run_all.sh"))
-            .current_dir(&root)
-            .env(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            )
-            .env("CALL_LOG", &log)
-            .env("FAIL_CALL", fail)
-            .env("CANCEL_CHILD", if cancel { "1" } else { "0" })
-            .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-            .env("KEI_FULLTEST_LOG_DIR", temp.path().join("logs"))
-            .env("KEI_FULL_TEST_TMPDIR", temp.path().join("tmp"))
-            .env_remove("KEI_TEST_SCRATCH_DIR")
-            .env("KEI_DOCKER_IMAGE", "fixture image:dev")
-            .env("KEI_FULL_TEST_CROSS_ZONE_ALBUM", "fixture")
-            .env("KEI_FULLTEST_VERBOSE", if cancel { "0" } else { "1" })
-            .output()
-            .unwrap();
-        let calls: Vec<String> = std::fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        (output, calls)
-    };
-    let expected = [
-        "check_userland.sh",
-        "check_prereqs.sh",
-        "just\tstatic-checks",
-        "just\ttest\toffline",
-        "just\ttest\tnightly-tools",
-        "just\ttest\tpackaging",
-        "just\ttest\tdocker-full",
-        "build_live_listing.sh",
-        "just\ttest\tlive",
-        "run_shell_suites.sh",
-        "run_live_smokes.sh",
-        "run_live_import_rehearsal.sh",
-        "run_cross_zone_album_hydration.sh",
-        "diff_runs.sh",
-    ];
-    let (output, calls) = run("", false);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(calls, expected);
-    for call in expected {
-        let (output, calls) = run(call, false);
-        assert!(!output.status.success(), "must propagate {call}");
-        assert_eq!(calls.last().unwrap(), call, "must stop after child failure");
-        assert!(!command_text(&output).contains("Result: PASS"));
-        assert!(!runs.join(".run-marker").exists());
-    }
-    let (output, calls) = run("just\ttest\toffline", true);
-    assert!(
-        !output.status.success(),
-        "cancelled child must fail the run"
-    );
-    assert_eq!(calls.last().unwrap(), "just\ttest\toffline");
-    assert!(!command_text(&output).contains("Result: PASS"));
-    // Removing a required phase must not finalize an incomplete run as passing.
-    let original = repo_file("scripts/full-test/run_all.sh");
-    let omitted = original.replace("run_phase offline_core -- just test offline", ":");
-    assert_ne!(omitted, original);
-    std::fs::write(scripts.join("run_all.sh"), omitted).unwrap();
-    let (output, _) = run("", false);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("offline_core"));
-    assert!(!command_text(&output).contains("Result: PASS"));
 }
 
 #[cfg(target_os = "linux")]
@@ -3966,19 +3226,20 @@ fn sync_core_tables_match_the_documented_state() {
 }
 
 #[test]
-fn offline_tests_drop_full_test_live_listing_paths() {
-    // full-test exports its live listing paths before the offline phase.
-    // Offline fixtures that drive the live shell helpers would otherwise build
-    // into the run's shared listing and the real listing cache.
-    let run_all = repo_file("scripts/full-test/run_all.sh");
-    let exported: Vec<&str> = run_all
+fn offline_tests_drop_local_runner_live_listing_paths() {
+    // The local release run exports its live listing paths, and a shell that
+    // ran it may still have them. Offline fixtures that drive the live shell
+    // helpers would otherwise build into a shared listing and the real
+    // listing cache.
+    let runner = repo_file("scripts/full-test/run_local_release.sh");
+    let exported: Vec<&str> = runner
         .lines()
         .filter_map(|line| line.trim().strip_prefix("export KEI_LIVE_"))
         .filter_map(|rest| rest.split('=').next())
         .collect();
     assert!(
         exported.contains(&"LISTED_STATE_DIR") && exported.contains(&"LISTING_CACHE_DIR"),
-        "run_all.sh live listing exports changed: {exported:?}"
+        "run_local_release.sh live listing exports changed: {exported:?}"
     );
 
     let justfile = repo_file("justfile");
