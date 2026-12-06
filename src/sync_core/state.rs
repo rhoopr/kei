@@ -1558,8 +1558,9 @@ impl State {
         .await
     }
 
-    /// Wanted copies of `zone` marked locally modified for no other reason,
-    /// as `(id, relative path, recorded SHA-256)`.
+    /// Wanted copies of `zone` that kei may replace, marked locally modified
+    /// for no other reason, as `(id, relative path, recorded SHA-256)`. A
+    /// copy kei did not write is handed over only by the user (#1048).
     pub(crate) async fn locally_modified(
         &self,
         zone: &str,
@@ -1569,7 +1570,7 @@ impl State {
             let mut stmt = conn.prepare(
                 "SELECT id, path, sha256 FROM files
                  WHERE zone = ?1 AND state = 'modified' AND held IS NULL
-                     AND sha256 IS NOT NULL AND wanted = 1
+                     AND sha256 IS NOT NULL AND wanted = 1 AND may_replace = 1
                  ORDER BY id",
             )?;
             let rows = stmt
@@ -1590,7 +1591,8 @@ impl State {
         self.with(move |conn| {
             let changed = conn.execute(
                 "UPDATE files SET state = 'pending', meta_dirty = 1
-                 WHERE id = ?1 AND state = 'modified' AND held IS NULL AND sha256 = ?2",
+                 WHERE id = ?1 AND state = 'modified' AND held IS NULL AND sha256 = ?2
+                     AND may_replace = 1",
                 params![id, sha256],
             )?;
             Ok(changed == 1)

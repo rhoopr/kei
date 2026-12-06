@@ -122,10 +122,14 @@ pub(crate) async fn inspect(
         "The file does not match that fingerprint, so the damage was not confirmed. The file may have changed, or the fingerprint was mistyped. Run `kei reconcile --inspect-path PATH` again and use the fingerprint it prints."
     );
     // A locally modified copy that holds its recorded bytes again needs no
-    // confirmation: the next sync takes it back (#1308).
+    // confirmation: the next sync takes it back (#1308). A copy kei did not
+    // write, or one no longer selected, is not taken back that way, so it
+    // goes on to the checks below.
     anyhow::ensure!(
         row.state != crate::sync_core::state::FileState::Modified
             || row.held
+            || !row.may_replace
+            || !row.wanted
             || row.sha256.as_deref() != Some(sha256.as_str()),
         "The file holds what kei saved again, so it is not damaged. The next sync keeps it up to date. Nothing was changed."
     );
@@ -225,5 +229,39 @@ mod tests {
         );
         let row = state.file_at("a.jpg").await.unwrap().unwrap();
         assert_eq!(row.state, crate::sync_core::state::FileState::Modified);
+
+        // A copy kei did not write is not taken back by the next sync, so
+        // confirming it still hands it to kei (#1048).
+        let other = photos.join("b.jpg");
+        std::fs::write(&other, b"found").unwrap();
+        state
+            .apply_plan(
+                "Z",
+                "B",
+                vec![WantedFile {
+                    rendition: "original".into(),
+                    album: String::new(),
+                    slot: String::new(),
+                    row: None,
+                    path: "b.jpg".into(),
+                    size: 5,
+                    checksum: "c".into(),
+                    adopt: true,
+                    missing: false,
+                    imported: None,
+                    kept: false,
+                }],
+            )
+            .await
+            .unwrap();
+        let row = state.file_at("b.jpg").await.unwrap().unwrap();
+        state.mark_adopted(row.id, &sha256, false).await.unwrap();
+        state.mark_modified(row.id).await.unwrap();
+        inspect(&state, &photos, &other, Some(&token))
+            .await
+            .unwrap();
+        let row = state.file_at("b.jpg").await.unwrap().unwrap();
+        assert_eq!(row.state, crate::sync_core::state::FileState::Pending);
+        assert!(row.may_replace);
     }
 }

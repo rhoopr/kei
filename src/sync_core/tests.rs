@@ -2121,6 +2121,38 @@ async fn a_locally_modified_copy_restored_to_its_recorded_bytes_is_updated_again
     assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two v2"));
 }
 
+/// #1308: a locally modified copy kei did not write stays locally modified
+/// when its file holds the recorded bytes again; only the user hands it to
+/// kei (#1048).
+#[tokio::test]
+async fn a_restored_copy_kei_did_not_write_is_not_taken_back() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    let path = h.photos().join("Trip/IMG_0002.JPG");
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, jpeg("edited locally")).unwrap();
+    let m2 = h.master("M2", "IMG_0002.JPG", &jpeg("two v2")).await;
+    h.push(m2);
+    h.run().await;
+    edit_state(
+        &h,
+        "UPDATE files SET may_replace = 0 WHERE path = ?1",
+        ["Trip/IMG_0002.JPG"],
+    );
+    std::fs::write(&path, &saved).unwrap();
+
+    let report = h.run().await;
+    assert_eq!(report.completeness.modified, 1, "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    assert_eq!(report.zones[0].drain.held, 0);
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), saved);
+    assert_eq!(
+        row_at(&h, "Trip/IMG_0002.JPG").await.state,
+        state::FileState::Modified
+    );
+}
+
 /// #1308: a locally modified copy whose file is gone stays locally
 /// modified; only a file holding the recorded bytes is taken back.
 #[tokio::test]
