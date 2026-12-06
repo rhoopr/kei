@@ -7926,6 +7926,15 @@ async fn a_deleted_photo_stops_being_wanted_while_its_album_name_is_unknown() {
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// The account lock `kei reset state` takes beside `location`'s files.
+fn reset_lock(location: &access::Location) -> access::AccountLock<'_> {
+    access::AccountLock {
+        cookie_dir: location.current.parent().expect("state folder"),
+        username: "me@example.invalid",
+        realm: "com",
+    }
+}
+
 /// The harness's state files, as `kei reset state` finds them.
 fn harness_location(h: &Harness) -> access::Location {
     access::Location {
@@ -7970,9 +7979,14 @@ async fn a_reset_takes_over_a_copy_saved_under_a_collision_suffix() {
     // The photo under the plain name goes away, in iCloud and on disk.
     h.push(json!({"recordName": "A1", "deleted": true}));
     std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
-    let reset = upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    let reset = upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         reset.carried, 1,
         "the removed plain-name copy is not carried"
@@ -8058,9 +8072,14 @@ async fn a_reset_splits_a_shared_album_folder_and_lists_what_moved_as_leftovers(
         ]
     );
 
-    let reset = upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    let reset = upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     assert_eq!(reset.carried, 3);
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -8138,7 +8157,9 @@ async fn a_reset_keeps_the_account_the_folder_and_the_leftover_list() {
     state.close().await.unwrap();
 
     let location = harness_location(&h);
-    let reset = upgrade::reset(&location, &owner, None).await.unwrap();
+    let reset = upgrade::reset(&location, &owner, None, reset_lock(&location))
+        .await
+        .unwrap();
     assert_eq!(reset.carried, u64::try_from(saved).unwrap());
     assert_eq!(reset.leftovers, 1);
     assert!(!h.root.path().join("state.sync.db.resetting").exists());
@@ -8172,7 +8193,8 @@ async fn a_reset_refuses_another_accounts_state() {
         upgrade::reset(
             &harness_location(&h),
             &account("other@example.invalid"),
-            None
+            None,
+            reset_lock(&harness_location(&h))
         )
         .await
         .is_err()
@@ -8210,7 +8232,7 @@ async fn a_reset_of_a_previous_releases_state_keeps_its_copies_when_it_can_read_
         )],
     );
 
-    let reset = upgrade::reset(&location, &owner, Some(&photos))
+    let reset = upgrade::reset(&location, &owner, Some(&photos), reset_lock(&location))
         .await
         .unwrap();
     assert_eq!(reset.carried, 1);
@@ -8235,7 +8257,9 @@ async fn a_reset_of_a_previous_releases_state_keeps_its_copies_when_it_can_read_
         )],
     );
     let legacy_before = std::fs::read(&location.legacy).unwrap();
-    let error = upgrade::reset(&location, &owner, None).await.unwrap_err();
+    let error = upgrade::reset(&location, &owner, None, reset_lock(&location))
+        .await
+        .unwrap_err();
     assert!(
         format!("{error:#}").contains("[download].directory"),
         "{error:#}"
@@ -8282,9 +8306,14 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_th
     let owner = account("reset@example.invalid");
     let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
 
-    let reset = upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    let reset = upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     assert_eq!(reset.carried, 1);
     assert!(!temp.exists(), "the recorded temporary file is removed");
     assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
@@ -8330,9 +8359,14 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_canno
     let owner = account("reset@example.invalid");
     let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
     std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
-    upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     assert!(temp.exists(), "left behind");
 
     // A file an interrupted replacement moved aside that kei cannot
@@ -8354,9 +8388,14 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_canno
         std::fs::write(&aside, b"not kei's").unwrap();
         std::fs::create_dir(&journal).unwrap();
         std::fs::write(journal.join("original"), b"earlier").unwrap();
-        upgrade::reset(&harness_location(&h), &owner, None)
-            .await
-            .unwrap();
+        upgrade::reset(
+            &harness_location(&h),
+            &owner,
+            None,
+            reset_lock(&harness_location(&h)),
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(&aside).unwrap(), b"not kei's");
         assert_eq!(std::fs::read(journal.join("original")).unwrap(), b"earlier");
     }
@@ -8378,9 +8417,14 @@ async fn a_reset_takes_over_a_copy_kei_wrote_metadata_into() {
         rusqlite::params![sha256_hex(&written), r#"{"title":"Trip"}"#],
     );
 
-    let reset = upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    let reset = upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     assert_eq!(reset.carried, 1);
     let before = snapshot(&h.photos());
     let report = h.run().await;
@@ -8432,9 +8476,14 @@ async fn a_reset_records_a_write_kei_published_but_did_not_record() {
         rusqlite::params![sha256_hex(&written), r#"{"title":"Trip"}"#],
     );
 
-    upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     let before = snapshot(&h.photos());
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -8482,9 +8531,14 @@ async fn a_reset_keeps_a_copy_owed_a_new_version_owed() {
     assert_eq!(row.state, state::FileState::Pending);
     assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one"))));
 
-    let reset = upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    let reset = upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     assert_eq!(reset.carried, 1);
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -8516,9 +8570,14 @@ async fn a_reset_keeps_a_locally_modified_copy_and_its_edits() {
     std::fs::write(h.photos().join("2023/IMG_0001.JPG"), &edited).unwrap();
     edit_state(&h, "UPDATE files SET state = 'modified'", []);
 
-    upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     let report = h.run().await;
     assert_eq!(report.completeness.modified, 1, "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
@@ -8559,9 +8618,14 @@ async fn a_reset_during_an_upgrade_leaves_the_backups_for_the_first_full_listing
     )
     .unwrap();
 
-    upgrade::reset(&location, &account("upgrade@example.invalid"), None)
-        .await
-        .unwrap();
+    upgrade::reset(
+        &location,
+        &account("upgrade@example.invalid"),
+        None,
+        reset_lock(&location),
+    )
+    .await
+    .unwrap();
     assert!(!location.legacy.exists());
     assert!(bundle.exists(), "backups wait for a full listing");
     assert!(h.run().await.complete());
@@ -9670,9 +9734,14 @@ async fn a_reset_keeps_a_file_sync_found_in_place_the_users() {
     let owner = account("reset@example.invalid");
     bind_harness(&h, &owner).await;
     found_in_place(&h).await;
-    let reset = upgrade::reset(&harness_location(&h), &owner, None)
-        .await
-        .unwrap();
+    let reset = upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
     assert_eq!(reset.carried, 2);
     let taken = h.run().await;
     assert_eq!(downloads(&taken), 0);
