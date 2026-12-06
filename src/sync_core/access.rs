@@ -117,6 +117,9 @@ pub(crate) async fn open(
         let directory = directory.context(
             "Set [download].directory in the config file so kei can upgrade the previous state.",
         )?;
+        // A file a stopped first sync left holds nothing, and the upgrade
+        // builds the state only where none is, so it goes first.
+        discard_unfinished(location).await?;
         if let Some(import) =
             super::upgrade::prepare(&location.legacy, &location.current, owner, directory).await?
         {
@@ -195,6 +198,17 @@ pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow:
         })?;
     crate::fs_util::fsync_parent_dir_async(&location.current).await?;
     State::open(&location.current).await
+}
+
+/// Remove the state file, and its log, when a first sync left it before it
+/// recorded the account (see [`unfinished`]). Anything else is kept.
+async fn discard_unfinished(location: &Location) -> anyhow::Result<()> {
+    let current = location.current.clone();
+    if tokio::task::spawn_blocking(move || unfinished(&current)).await? {
+        super::upgrade::remove_sqlite_files(&location.current).await?;
+        crate::fs_util::fsync_parent_dir_async(&location.current).await?;
+    }
+    Ok(())
 }
 
 /// Refuse when the account has state.
@@ -398,6 +412,60 @@ mod tests {
             );
             drop(state);
             assert!(create(&mine, &owner).await.is_err(), "bound state is kept");
+        }
+    }
+
+    /// Beside a previous release's state, a file a stopped first sync left
+    /// gives way to the upgrade instead of being refused as another Apple
+    /// ID's. The old state is kept, and the next run opens the upgraded
+    /// state without upgrading again.
+    #[tokio::test]
+    async fn state_a_first_sync_left_beside_previous_state_is_upgraded_over() {
+        for with_tables in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = signed_in("me@example.invalid", "1");
+            let mine = location(root.path(), "me@example.invalid").await;
+            crate::test_helpers::legacy_state_db(&mine.legacy, &owner);
+            if with_tables {
+                drop(State::open(&mine.current).await.unwrap());
+            } else {
+                std::fs::write(&mine.current, b"").unwrap();
+            }
+            assert!(!mine.current_exists() && mine.exists(), "{with_tables}");
+
+            let state = open(&mine, &owner, Some(root.path()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                bound_provider(&state).await.unwrap().as_deref(),
+                owner.provider_key()
+            );
+            let legacy = mine.legacy.to_string_lossy().into_owned();
+            let upgraded_from = state.get_kv(super::super::upgrade::LEGACY_KEY).await;
+            assert_eq!(upgraded_from.unwrap(), Some(legacy.clone()));
+            drop(state);
+            assert!(mine.current_exists() && mine.legacy.exists());
+            let after_upgrade = names(root.path());
+            assert!(
+                !after_upgrade
+                    .iter()
+                    .any(|name| name.ends_with(".importing")),
+                "{after_upgrade:?}"
+            );
+
+            let state = open(&mine, &owner, Some(root.path()))
+                .await
+                .unwrap()
+                .unwrap();
+            let upgraded_from = state.get_kv(super::super::upgrade::LEGACY_KEY).await;
+            assert_eq!(upgraded_from.unwrap(), Some(legacy));
+            drop(state);
+            assert_eq!(
+                names(root.path()),
+                after_upgrade,
+                "the next run changes nothing"
+            );
         }
     }
 

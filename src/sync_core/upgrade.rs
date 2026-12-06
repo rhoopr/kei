@@ -17,7 +17,7 @@ use crate::state::db::account::{AccountOwner, open_verified_read_only};
 use super::state::{ImportedCopy, State};
 
 /// `kv` key naming the old state file while its cleanup is pending.
-const LEGACY_KEY: &str = "legacy_state";
+pub(super) const LEGACY_KEY: &str = "legacy_state";
 /// `kv` key set while copies `kei reset state` carried over wait to be
 /// taken over.
 const RESET_KEY: &str = "reset_carried";

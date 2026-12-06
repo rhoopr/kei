@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- If a v0.30 first sync was stopped early and you then ran v0.26 or earlier on the same data folder, v0.30 refused every later run with `This state database belongs to a different Apple ID`. kei now removes the empty file the stopped sync left and upgrades the older state.
+
 ## [0.30.0] - 2026-12-05
 
 kei v0.30.0 is the first stable release since v0.26.0, with a new sync engine. Read the [upgrade checklist](docs/upgrade.md) before you update a backup: your config needs `config_version = 2`, some settings and commands are removed, and the first sync may download one more file for each edited photo. A config and state file from v0.30.0-beta.5, rc.1 or rc.2 opens unchanged; for an earlier beta, see [Coming from a v0.30 beta](docs/upgrade.md#coming-from-a-v030-beta).
