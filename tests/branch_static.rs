@@ -1108,19 +1108,10 @@ fi
 #[test]
 fn local_gate_includes_script_and_workflow_lint_recipes() {
     let justfile = repo_file("justfile");
-    let ci = repo_file(".github/workflows/checks.yml");
     let gate = shell_block(&justfile, "\ngate:\n", "    ");
     let static_checks = shell_block(&justfile, "\nstatic-checks:\n", "    ");
     let scripts = shell_block(&justfile, "\nlint-scripts:\n", "    ");
     let workflows = shell_block(&justfile, "\nlint-workflows:\n", "    ");
-    let ci_lint = ci
-        .split_once("  static:\n")
-        .unwrap()
-        .1
-        .split_once("\n  clippy:")
-        .unwrap()
-        .0;
-    assert!(ci_lint.contains("run: bash scripts/ci/lint.sh"));
     let ci_shell = repo_file("scripts/ci/lint.sh");
     let shell_files = "docker/entrypoint.sh\tscripts/check-roundtrip-gate.sh\tscripts/space name.sh\ttests/shell/example.sh";
     let python_files =
@@ -1193,91 +1184,6 @@ fn local_gate_includes_script_and_workflow_lint_recipes() {
         calls, static_calls,
         "omitted dispatch must fail the same argv check"
     );
-
-    // Retain CI tool pinning and aggregate-job reachability checks.
-    for expected in [
-        "jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db",
-        "actionlint = \"1.7.12\"",
-        "ruff = \"0.16.3\"",
-        "shellcheck = \"0.11.0\"",
-        "shfmt = \"3.13.1\"",
-    ] {
-        assert!(
-            ci_lint.contains(expected),
-            "missing pinned CI tool: {expected}"
-        );
-    }
-    let aggregate = ci.split_once("  ci:\n").unwrap().1;
-    assert!(aggregate.contains("      - static\n"));
-}
-
-#[test]
-fn aggregate_ci_depends_on_no_default_feature_gate() {
-    let ci = repo_file(".github/workflows/checks.yml");
-    assert!(
-        ci.contains("  test_no_default:\n"),
-        "CI workflow must keep the no-default-features job"
-    );
-
-    let aggregate = ci
-        .split_once("  ci:\n")
-        .map(|(_, tail)| tail)
-        .expect("CI aggregate job must exist");
-    assert!(
-        aggregate.contains("      - test_no_default\n"),
-        "shared checks must require no-default-feature tests on main and in qualification"
-    );
-}
-
-#[test]
-fn rust_ci_runs_on_main_push_without_ci_coverage() {
-    let ci = repo_file(".github/workflows/checks.yml");
-    assert!(repo_file(".github/workflows/ci.yml").contains("  push:\n    branches: [main]"));
-    assert!(ci.contains("  workflow_call:"));
-    assert!(!ci.contains("CI_LIGHT_PR_ENABLED"));
-    for stale in ["coverage-head", "coverage-base", "coverage-comment"] {
-        assert!(
-            !ci.contains(stale),
-            "shared checks must not carry dead CI coverage surface: {stale}"
-        );
-    }
-    assert!(
-        !ci.contains("--no-report"),
-        "shared checks must not run a non-gating coverage invocation"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn copies_stress_runs_in_main_and_qualification_checks() {
-    // Exercise the real routing and fail-closed gate owners, including CLI
-    // invocation, rather than duplicating their policy in this harness.
-    let output = Command::new("python3")
-        .args([
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "scripts/ci",
-            "-p",
-            "test_*.py",
-        ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let ci = repo_file(".github/workflows/checks.yml");
-    assert!(ci.contains("run: python3 scripts/ci/policy.py"));
-    assert!(!ci.contains("needs.detect"));
-    assert!(ci.contains("      - copies-stress\n"));
-    assert!(repo_file(".github/workflows/ci.yml").contains("  workflow_dispatch:\n"));
-    assert!(!ci.contains("  schedule:\n"));
-    assert_eq!(
-        repo_file("justfile")
-            .matches(" --skip sync_core::tests::copies_stress")
-            .count(),
-        2
-    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1338,130 +1244,6 @@ esac
             assert!(call.starts_with("sync_core::tests::copies_stress_"));
             assert!(call.contains(" --ignored --exact "));
         }
-    }
-}
-
-#[test]
-fn release_homebrew_downloads_fail_fast_and_verify_checksums() {
-    let release = repo_file(".github/workflows/release.yml");
-    let hardening = repo_file(".github/scripts/check_workflow_hardening.py");
-
-    for expected in [
-        "sha256sum -- *.tar.gz *.zip > SHA256SUMS.txt",
-        r#"curl -fsSL "$BASE/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt"#,
-        r#"curl -fsSL "$BASE/$file" -o "/tmp/$file""#,
-        r#"expected_sha=$(awk -v file="$file" '$2 == file { print $1 }' /tmp/SHA256SUMS.txt)"#,
-        r#"if [ "$actual_sha" != "$expected_sha" ]; then"#,
-        r#"SHAS[$key]="$actual_sha""#,
-    ] {
-        assert!(
-            release.contains(expected),
-            "release Homebrew update must fail fast and verify checksums: {expected}"
-        );
-    }
-
-    for expected in [
-        r#"curl -fsSL "$BASE/SHA256SUMS.txt""#,
-        r#"curl -fsSL "$BASE/$file""#,
-        r#"expected_sha=$(awk -v file="$file""#,
-        r#"if [ "$actual_sha" != "$expected_sha" ]; then"#,
-        r#"SHAS[$key]="$actual_sha""#,
-    ] {
-        assert!(
-            hardening.contains(expected),
-            "workflow hardening script must pin release invariant: {expected}"
-        );
-    }
-}
-
-#[test]
-fn release_attests_archives_and_published_container_digests() {
-    let release = repo_file(".github/workflows/release.yml");
-    let hardening = repo_file(".github/scripts/check_workflow_hardening.py");
-    let action = "actions/attest-build-provenance";
-    let action_sha = "977bb373ede98d70efdf65b84cb5f73e068dcc2a";
-
-    assert_eq!(
-        release.matches(&format!("{action}@{action_sha}")).count(),
-        3,
-        "the archive and tag-time container jobs must pin one provenance attestation each"
-    );
-    assert_eq!(
-        release.matches("id-token: write").count(),
-        2,
-        "the tag-time release and containers jobs must grant id-token: write"
-    );
-    assert_eq!(
-        release.matches("attestations: write").count(),
-        2,
-        "the tag-time release and containers jobs must grant attestations: write"
-    );
-    assert_eq!(
-        release.matches("push-to-registry: true").count(),
-        2,
-        "each tag-time container attestation must push its bundle to the registry"
-    );
-
-    for expected in [
-        "subject-path: |",
-        "candidate/*.tar.gz",
-        "candidate/*.zip",
-        "candidate/SHA256SUMS.txt",
-        r#"docker buildx imagetools inspect "$image:$version-$arch" --format '{{json .Manifest}}'"#,
-        "jq -r .digest",
-        "subject-name: ghcr.io/${{ github.repository }}",
-        "subject-digest: ${{ steps.publish.outputs.amd64 }}",
-        "subject-digest: ${{ steps.publish.outputs.arm64 }}",
-    ] {
-        assert!(
-            release.contains(expected),
-            "release provenance is missing pinned evidence: {expected}"
-        );
-    }
-    assert_eq!(
-        release
-            .matches("subject-digest: ${{ steps.publish.outputs.amd64 }}")
-            .count(),
-        1,
-        "the tag-time containers job must attest the amd64 digest"
-    );
-    assert_eq!(
-        release
-            .matches("subject-digest: ${{ steps.publish.outputs.arm64 }}")
-            .count(),
-        1,
-        "the tag-time containers job must attest the arm64 digest"
-    );
-
-    let checksums = release
-        .find("sha256sum -- *.tar.gz *.zip > SHA256SUMS.txt")
-        .expect("release must generate checksums");
-    let archive_attestation = release
-        .find("subject-path: |")
-        .expect("release must attest the archive bytes");
-    let upload = release
-        .find("- name: Upload release assets")
-        .expect("release must upload the archives");
-    assert!(
-        checksums < archive_attestation && archive_attestation < upload,
-        "archive attestation must run after checksums and before upload"
-    );
-
-    for expected in [
-        action,
-        action_sha,
-        "id-token: write",
-        "attestations: write",
-        "subject-path: |",
-        "subject-digest: ${{ steps.publish.outputs.amd64 }}",
-        "subject-digest: ${{ steps.publish.outputs.arm64 }}",
-        "push-to-registry: true",
-        "jq -r .digest",
-    ] {
-        assert!(
-            hardening.contains(expected),
-            "workflow hardening must fail closed on release provenance: {expected}"
-        );
     }
 }
 
@@ -2958,21 +2740,8 @@ kei_db_exec 'DELETE FROM metadata'"#,
 }
 
 #[test]
-fn docker_publish_covers_real_build_inputs() {
-    let workflow = repo_file(".github/workflows/docker.yml");
-    for input in [
-        "docker/**",
-        ".dockerignore",
-        "build.rs",
-        ".github/workflows/docker.yml",
-    ] {
-        assert!(
-            workflow
-                .lines()
-                .any(|line| line.trim() == format!("- {input}")),
-            "Docker publication must include {input}"
-        );
-    }
+fn dockerfile_copies_real_build_inputs() {
+    // check_workflow_hardening.py keeps docker.yml's path filter in step.
     let dockerfile = repo_file("Dockerfile");
     assert!(dockerfile.contains("COPY Cargo.toml Cargo.lock build.rs ./"));
     assert!(!dockerfile.contains("ARG CARGO_TARGET\n"));

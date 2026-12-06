@@ -74,6 +74,11 @@ def check_docker_publish(errors: list[str]) -> None:
         errors.append("docker.yml: release publication must go through release qualification")
     if "push: true" not in text:
         errors.append("docker.yml: publishing workflow must still publish images")
+    # Rebuild the published image whenever an input to its build changes.
+    paths = {line.strip() for line in text.splitlines()}
+    for build_input in ("docker/**", ".dockerignore", "build.rs", ".github/workflows/docker.yml"):
+        if f"- {build_input}" not in paths:
+            errors.append(f"docker.yml: publishing workflow must rebuild when {build_input} changes")
 
 
 def check_docker_test(errors: list[str]) -> None:
@@ -191,6 +196,8 @@ def check_rust_ci(errors: list[str]) -> None:
         "run: cargo machete",
         "\n      - machete\n",
         "\n      - static\n",
+        "\n      - test_no_default\n",
+        "\n      - copies-stress\n",
         "run: bash scripts/ci/lint.sh",
     ):
         if needle not in text:
