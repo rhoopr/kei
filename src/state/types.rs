@@ -122,7 +122,8 @@ pub struct AssetMetadata {
     pub modified_at: Option<DateTime<Utc>>,
     /// Soft-deleted at source.
     pub is_deleted: bool,
-    /// When the asset was deleted/expunged at source.
+    /// When the source removes the deleted asset for good. For iCloud this
+    /// is `dateExpunged`, usually 30 days after the deletion.
     pub deleted_at: Option<DateTime<Utc>>,
     /// JSON object of facts kei derives from the provider record that do not
     /// fit the fields above (explicit field absence, original orientation

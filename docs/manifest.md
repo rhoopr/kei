@@ -65,8 +65,10 @@ rendition of one photo in one album folder, or its unfiled copy.
   deletes files, so the copy stays on disk and its row stays in the export,
   usually with `selected` false. This includes copies the previous release
   saved of photos deleted before the upgrade.
-- `deleted_at` is when iCloud says the photo was deleted, in RFC 3339, or
-  `null` when iCloud did not say.
+- `deleted_at` is when iCloud will remove the deleted photo for good, in
+  RFC 3339, or `null` when iCloud did not say. This is usually 30 days after
+  the photo was deleted, when it leaves Recently Deleted, not the time it was
+  deleted.
 - `imported_by_name` and `imported_by_bundle_id` name the app that added the
   photo to the library, as iCloud reports it, for example `WhatsApp` and
   `net.whatsapp.WhatsApp`. Scripts can use them to sort photos into albums by

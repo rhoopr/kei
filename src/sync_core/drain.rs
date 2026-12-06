@@ -56,6 +56,7 @@ pub(crate) async fn drain_zone(
 ) -> anyhow::Result<()> {
     let zone = library.zone_name().to_owned();
     release_holds(state, &zone, &config.directory).await?;
+    release_restored(state, &zone, &config.directory, cancel).await?;
     let mut stats = Tally::start(&zone, state.owed(&zone).await?);
     let ctx = Ctx {
         state,
@@ -216,6 +217,37 @@ async fn release_holds(state: &State, zone: &str, directory: &Path) -> anyhow::R
         };
         if release {
             state.release_hold(id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Owe again the locally modified copies whose files hold the bytes kei
+/// recorded again, such as a file the user restored from a backup. Only
+/// these copies are hashed each cycle; a file that still differs, is gone or
+/// cannot be read stays locally modified. Each is still replaced only while
+/// it holds the bytes kei recorded.
+async fn release_restored(
+    state: &State,
+    zone: &str,
+    directory: &Path,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    for (id, path, recorded) in state.locally_modified(zone).await? {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let found = match core_io::hash_file(&directory.join(&path)).await {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::debug!(path = %path, error = %format!("{error:#}"), "Could not check a locally modified copy");
+                continue;
+            }
+        };
+        if found.is_some_and(|(_size, sha256)| sha256 == recorded)
+            && state.release_restored(id, &recorded).await?
+        {
+            tracing::info!(path = %path, "A file you changed holds what kei saved again; kei keeps it up to date from now on");
         }
     }
     Ok(())
@@ -788,6 +820,7 @@ mod tests {
             wanted: true,
             may_replace: true,
             meta_temp: None,
+            held: false,
         }
     }
 

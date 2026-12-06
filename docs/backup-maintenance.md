@@ -60,11 +60,11 @@ kei reconcile --inspect-path /photos/Album/photo.jpg --confirm-damage SHA256:SIZ
 kei sync
 ```
 
-Replace `SHA256:SIZE` with the fingerprint the first command printed. Confirm only after establishing that this copy is damaged: a changed checksum or a shorter file may be an intentional edit. Confirmation covers that one copy and those bytes. If the file changes again before the next sync, the replacement is refused; inspect it again and confirm the new fingerprint. A copy reported as locally modified can be handed back to kei the same way.
+Replace `SHA256:SIZE` with the fingerprint the first command printed. Confirm only after establishing that this copy is damaged: a changed checksum or a shorter file may be an intentional edit. Confirmation covers that one copy and those bytes. If the file changes again before the next sync, the replacement is refused; inspect it again and confirm the new fingerprint. A copy reported as locally modified can be handed back to kei the same way. If you put back the bytes kei saved instead, for example from a backup, no confirmation is needed: the next sync sees that the file matches and updates it again.
 
 The next sync downloads the current version from iCloud and publishes it over the confirmed bytes. If the download fails, the damaged file stays and the copy stays owed.
 
-`kei verify --checksums` hashes every copy and reports differences without treating them as damage. Ordinary sync hashes a copy only when it needs the copy's bytes, for a new version or a metadata write; a copy that changed is then kept and reported as locally modified. `--repair-truncated` is retired because file size cannot tell damage from a local edit.
+`kei verify --checksums` hashes every copy and reports differences without treating them as damage. Ordinary sync hashes a copy only when it needs the copy's bytes, for a new version or a metadata write; a copy that changed is then kept and reported as locally modified. Each sync also hashes the locally modified copies again, and takes back any that hold the bytes kei saved. `--repair-truncated` is retired because file size cannot tell damage from a local edit.
 
 ## Copies that need you
 
