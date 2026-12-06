@@ -223,6 +223,8 @@ def check_qualification(errors: list[str]) -> None:
                               "cargo test --locked --release --all-features --lib",
                               "cargo fetch --locked\n          just test packaging",
                               "bash scripts/ci/seeded-fuzz.sh",
+                              "run: python3 scripts/ci/nightly_evidence.py fuzz",
+                              'FUZZ_REPLAY: "1"',
                               "python3 scripts/ci/artifact.py verify"],
         "nightly.yml": ["needs: [fuzz, audit, udeps, optimized, storage]",
                         "scripts/ci/gate.py fuzz audit udeps optimized storage",

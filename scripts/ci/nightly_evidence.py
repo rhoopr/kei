@@ -1,14 +1,24 @@
-"""Skip nightly's optimized library tests when an earlier nightly passed them on the same commit."""
+"""Read nightly qualification results from GitHub Actions.
+
+  optimized  skip nightly's optimized library tests when an earlier nightly
+             passed them on the same commit
+  fuzz       fail unless a nightly on main passed its fuzz job in the last
+             7 days; release qualification replays the corpus instead
+"""
 
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from nightly import api
 
 OPTIMIZED_JOB = "Optimized library tests"
 OPTIMIZED_STEP = "Run optimized library tests"
+FUZZ_JOB = "Seeded fuzzing"
+FUZZ_STEP = "Fuzz every registered target"
+FUZZ_MAX_AGE = timedelta(days=7)
 
 
 def passed(item):
@@ -58,10 +68,42 @@ def plan_optimized(repo, sha, current, output):
         stream.write(f"run={'false' if proof else 'true'}\n")
 
 
+def recent_fuzz(repo, now):
+    """The URL of a nightly on main whose fuzz step passed in the last 7 days."""
+    listing = api(f"repos/{repo}/actions/workflows/nightly.yml/runs?branch=main&per_page=50")["workflow_runs"]
+    for run in listing:
+        created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+        if (not timedelta() <= now - created <= FUZZ_MAX_AGE
+                or not matches(run, repo, run["head_sha"], "nightly.yml", {"schedule", "workflow_dispatch"})):
+            continue
+        job = successful_job(repo, run, FUZZ_JOB)
+        if job and any(step["name"] == FUZZ_STEP and passed(step) for step in job["steps"]):
+            return run["html_url"]
+    return None
+
+
+def require_recent_fuzz(repo, now):
+    try:
+        proof = recent_fuzz(repo, now)
+    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"Could not read nightly fuzz results: {error}") from error
+    if not proof:
+        raise ValueError("No nightly fuzz run on main passed in the last 7 days. Run Nightly qualification "
+                         "on main, wait for its Seeded fuzzing job to pass, then rerun this job.")
+    print(f"Nightly fuzzing passed: {proof}")
+
+
 if __name__ == "__main__":
+    repo = os.environ["GITHUB_REPOSITORY"]
+    if sys.argv[1:] == ["fuzz"]:
+        # Release qualification runs on tags and branches; the nightlies it reads run on main.
+        try:
+            require_recent_fuzz(repo, datetime.now(timezone.utc))
+        except ValueError as error:
+            sys.exit(str(error))
+        sys.exit(0)
+    if sys.argv[1:] != ["optimized"]:
+        sys.exit("Expected optimized or fuzz")
     if os.environ["GITHUB_REF"] != "refs/heads/main":
         sys.exit("Nightly evidence is main-only")
-    repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
-    if sys.argv[1:] != ["optimized"]:
-        sys.exit("Expected optimized")
-    plan_optimized(repo, sha, os.environ["GITHUB_RUN_ID"], Path(os.environ["GITHUB_OUTPUT"]))
+    plan_optimized(repo, os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"], Path(os.environ["GITHUB_OUTPUT"]))

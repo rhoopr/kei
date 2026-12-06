@@ -43,7 +43,8 @@ jobs:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-corpus-
-      - run: bash scripts/ci/seeded-fuzz.sh
+      - name: Fuzz every registered target
+        run: bash scripts/ci/seeded-fuzz.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: always()
         with:

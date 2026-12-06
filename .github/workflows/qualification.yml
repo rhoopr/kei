@@ -16,18 +16,29 @@ jobs:
   artifacts:
     uses: ./.github/workflows/artifacts.yml
 
+  # Replays nightly's fuzz corpus and the checked-in seeds once on this
+  # commit, and requires a nightly fuzz run on main to have passed in the last
+  # 7 days. Nightly does the open-ended fuzzing.
   fuzz:
+    name: Fuzz corpus replay
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     env:
       CARGO_TERM_COLOR: always
       RUSTFLAGS: -Dwarnings
-      FUZZ_MAX_TOTAL_TIME: "180"
+      FUZZ_REPLAY: "1"
       FUZZ_TIMEOUT: "10"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - name: Require a recent nightly fuzz run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/nightly_evidence.py fuzz
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: "1.94.1"
@@ -40,7 +51,15 @@ jobs:
           key: qualification-fuzz
       - name: Install bounded fuzz runner
         run: cargo +1.94.1 install --locked cargo-fuzz --version 0.13.1
-      - name: Fuzz every registered target with checked-in seeds
+      - name: Prepare the fuzz corpus directory
+        run: mkdir -p fuzz/corpus
+      # Read-only: only nightly on main saves the corpus.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-replay-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Replay the corpus and checked-in seeds on every registered target
         run: bash scripts/ci/seeded-fuzz.sh
 
   optimized:

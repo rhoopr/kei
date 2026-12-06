@@ -32,6 +32,8 @@ class HardeningTests(unittest.TestCase):
                 ("qualification.yml", "python3 scripts/qualify-released-upgrade.py --download", "echo skipped upgrade", "missing qualification guard"),
                 ("qualification.yml", "gate.py quality artifacts fuzz optimized", "gate.py quality artifacts fuzz", "missing qualification guard"),
                 ("qualification.yml", "cargo fetch --locked", "echo missing bootstrap", "missing qualification guard"),
+                ("qualification.yml", "run: python3 scripts/ci/nightly_evidence.py fuzz", "run: echo skipped", "missing qualification guard"),
+                ("qualification.yml", 'FUZZ_REPLAY: "1"', 'FUZZ_REPLAY: "0"', "missing qualification guard"),
                 ("release.yml", "github.ref == 'refs/heads/main'", "true", "missing publication-resume guard"),
                 ("release.yml", "scripts/ci/publication.py --repo", "scripts/ci/skip.py --repo", "missing publication-resume guard"),
                 ("release.yml", "run-id: ${{ steps.validate.outputs.run_id }}", "run-id: 1", "missing publication-resume guard"),
