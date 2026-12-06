@@ -61,8 +61,10 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    change a pin, run `python3 scripts/qualify-released-upgrade.py --download
    --scratch DIR` with `DIR` outside `/tmp`. Otherwise nightly has already run
    it on `main`.
-2. Check out the final release commit with a clean worktree. Do not change it
-   after qualification starts.
+2. Check out the release PR head with a clean worktree. Do not change it
+   after qualification starts. You can run the next step while the PR's CI
+   runs: evidence for a commit counts for any commit with exactly the same
+   source tree, such as the squash merge of an up-to-date PR.
 3. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
    The variable is the explicit authorization for credential-bearing checks;
    without it the recipe stops with exit status 64 before any phase runs.
@@ -73,9 +75,11 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    include an edited photo while the stable pin is v0.26.0. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized
    report and private logs.
-4. Run `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
+4. Check out the release commit and run
+   `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
    The validator rejects missing, skipped, rate-limited, failed, or dirty-head
-   evidence. All discovered shell suites must pass. Cross-zone testing remains an explicit fixture-dependent extension.
+   evidence, and evidence from a commit whose source tree differs from
+   `COMMIT`. If main moved and the trees differ, run release-local again. All discovered shell suites must pass. Cross-zone testing remains an explicit fixture-dependent extension.
 5. Post only the redacted summary and report digest to the release PR. Do not
    upload private logs, credentials, provider identifiers, or local account paths.
 6. As part of the authorized release, repeat the record command with
@@ -87,6 +91,13 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    nightly runs the released upgrade, the source package and fuzzing. Manual
    dispatch of Release still rehearses publication without publishing, for
    changes to the release workflow itself.
+
+If a release must go ahead without passing local evidence, the repository owner
+can waive it for one commit: explain why in a release PR comment, then run
+`python3 scripts/ci/local_release.py waive --repo rhoopr/kei --sha COMMIT --reason "REASON" --publish --evidence-url COMMENT_URL`.
+The reason is one line of at most 112 characters. It becomes the status
+description, and the release log prints it. A waiver follows the same rules as
+evidence: the latest status wins, and it expires after seven days.
 
 The attestation is a maintainer trust boundary, not independent proof that local
 commands ran. Keep the underlying evidence. A new commit requires a new run.
