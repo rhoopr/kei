@@ -430,14 +430,17 @@ fn each_file(
     conn: &Connection,
     mut visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    // The importer fields come from the photo record, then its master.
+    // The importer fields come from the photo record, then its master. The
+    // capture and added dates are the photo record's alone.
     let mut stmt = conn.prepare(
         "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
              f.wanted, f.last_error, f.held IS NOT NULL,
              CAST(COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
                       json_extract(m.body, '$.fields.importedByDisplayNameEnc')) AS TEXT),
              CAST(COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
-                      json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT)
+                      json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT),
+             json_extract(a.body, '$.fields.assetDate.value'),
+             json_extract(a.body, '$.fields.addedDate.value')
          FROM files f
          LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
          LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
@@ -459,9 +462,20 @@ fn each_file(
             held: row.get(10)?,
             imported_by_name: decode_stored_entry(row.get(11)?),
             imported_by_bundle_id: decode_stored_entry(row.get(12)?),
+            created_at: stored_date(row, 13),
+            added_at: stored_date(row, 14),
         })?;
     }
     Ok(())
+}
+
+/// A date iCloud stores in milliseconds, read from column `idx` of a query.
+/// A missing value, or a value of another type, is no date.
+fn stored_date(row: &rusqlite::Row<'_>, idx: usize) -> Option<chrono::DateTime<chrono::Utc>> {
+    row.get::<_, Option<f64>>(idx)
+        .ok()
+        .flatten()
+        .and_then(crate::icloud::photos::asset::f64_to_millis_datetime)
 }
 
 fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
@@ -484,12 +498,7 @@ fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
                 zone: row.get(0)?,
                 name: row.get(1)?,
                 master: row.get(2)?,
-                // A value of another type is no date.
-                deleted_at: row
-                    .get::<_, Option<f64>>(3)
-                    .ok()
-                    .flatten()
-                    .and_then(crate::icloud::photos::asset::f64_to_millis_datetime),
+                deleted_at: stored_date(row, 3),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -2380,6 +2389,10 @@ pub(crate) struct ListedFile {
     pub(crate) imported_by_name: Option<String>,
     /// That app's bundle identifier, from `importedByBundleIdentifierEnc`.
     pub(crate) imported_by_bundle_id: Option<String>,
+    /// When the photo was taken, from `assetDate`.
+    pub(crate) created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the photo was added to the iCloud library, from `addedDate`.
+    pub(crate) added_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The most recent cycle.

@@ -34,6 +34,10 @@ struct ManifestRow {
     imported_by_name: Option<String>,
     /// That app's bundle identifier.
     imported_by_bundle_id: Option<String>,
+    /// When the photo was taken, as iCloud records it.
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the photo was added to the iCloud library.
+    added_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl ManifestRow {
@@ -53,6 +57,8 @@ impl ManifestRow {
             deleted_at: deleted.flatten(),
             imported_by_name: file.imported_by_name,
             imported_by_bundle_id: file.imported_by_bundle_id,
+            created_at: file.created_at,
+            added_at: file.added_at,
         }
     }
 
@@ -75,6 +81,8 @@ impl ManifestRow {
             // Known once a sync takes the copy over.
             imported_by_name: None,
             imported_by_bundle_id: None,
+            created_at: None,
+            added_at: None,
         }
     }
 }
@@ -270,6 +278,8 @@ impl<W: Write> CsvTable<W> {
         "deleted_at",
         "imported_by_name",
         "imported_by_bundle_id",
+        "created_at",
+        "added_at",
     ];
 
     fn new(mut out: W) -> std::io::Result<Self> {
@@ -283,10 +293,12 @@ impl<W: Write> RowWriter for CsvTable<W> {
         let size = row.size_bytes.to_string();
         let selected = row.selected.to_string();
         let is_deleted = row.is_deleted.to_string();
-        let deleted_at = row
-            .deleted_at
-            .map(|date| date.to_rfc3339())
-            .unwrap_or_default();
+        let date = |date: Option<chrono::DateTime<chrono::Utc>>| {
+            date.map(|date| date.to_rfc3339()).unwrap_or_default()
+        };
+        let deleted_at = date(row.deleted_at);
+        let created_at = date(row.created_at);
+        let added_at = date(row.added_at);
         write_csv_record(
             &mut self.out,
             &[
@@ -303,6 +315,8 @@ impl<W: Write> RowWriter for CsvTable<W> {
                 &deleted_at,
                 row.imported_by_name.as_deref().unwrap_or(""),
                 row.imported_by_bundle_id.as_deref().unwrap_or(""),
+                &created_at,
+                &added_at,
             ],
         )
     }
@@ -372,6 +386,8 @@ mod tests {
             deleted_at: None,
             imported_by_name: None,
             imported_by_bundle_id: None,
+            created_at: None,
+            added_at: None,
         }
     }
 
@@ -481,24 +497,122 @@ mod tests {
         let csv = export(&state, cli::ManifestFormat::Csv).await;
         let mut lines = csv.lines();
         assert!(
-            lines
-                .next()
-                .unwrap()
-                .ends_with(",deleted_at,imported_by_name,imported_by_bundle_id")
+            lines.next().unwrap().ends_with(
+                ",deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at"
+            )
         );
         assert!(
             lines
                 .next()
                 .unwrap()
-                .ends_with(",,WhatsApp,net.whatsapp.WhatsApp")
+                .ends_with(",,WhatsApp,net.whatsapp.WhatsApp,,")
         );
         assert!(
             lines
                 .next()
                 .unwrap()
-                .ends_with(",,\"Camera, \"\"Pro\"\"\",com.apple.camera")
+                .ends_with(",,\"Camera, \"\"Pro\"\"\",com.apple.camera,,")
         );
-        assert!(lines.next().unwrap().ends_with(",false,,,"));
+        assert!(lines.next().unwrap().ends_with(",false,,,,,"));
+    }
+
+    /// A copy row carries when its photo was taken and when it was added to
+    /// iCloud, from the photo record only. A photo without them, a value of
+    /// another type, dates on the master alone and a carried-over copy give
+    /// empty values.
+    #[tokio::test]
+    async fn rows_carry_the_capture_and_added_dates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sync.db");
+        let state = crate::sync_core::State::open(&path).await.unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let dated = serde_json::json!({"fields": {
+            "assetDate": {"value": 1_700_000_000_000.0_f64, "type": "TIMESTAMP"},
+            "addedDate": {"value": 1_700_086_400_500_i64, "type": "TIMESTAMP"},
+        }});
+        let malformed = serde_json::json!({"fields": {
+            "assetDate": {"value": "2023-11-14", "type": "TIMESTAMP"},
+            "addedDate": 7,
+        }});
+        for (name, master, body) in [
+            ("A1", "M1", dated.to_string()),
+            ("A2", "M2", "{}".to_owned()),
+            ("A3", "M3", malformed.to_string()),
+        ] {
+            db.execute(
+                "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
+                 VALUES ('PrimarySync', ?1, ?2, ?3, 0, 0, 0, 0)",
+                rusqlite::params![name, master, body],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO masters (zone, name, body) VALUES ('PrimarySync', 'M2', ?1)",
+            [dated.to_string()],
+        )
+        .unwrap();
+        for (asset, path) in [
+            ("A1", "2023/a1.jpg"),
+            ("A2", "2023/a2.jpg"),
+            ("A3", "2023/a3.jpg"),
+        ] {
+            db.execute(
+                "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
+                 VALUES ('PrimarySync', ?1, 'original', '', ?2, 3, 'c', 'done')",
+                [asset, path],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO imported (path, zone, master, rendition, size, checksum)
+             VALUES ('2023/old.jpg', 'PrimarySync', 'M1', 'original', 3, 'c')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&export(&state, cli::ManifestFormat::Json).await).unwrap();
+        let dates: Vec<(&str, Option<&str>, Option<&str>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["local_path"].as_str().unwrap(),
+                    row["created_at"].as_str(),
+                    row["added_at"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            dates,
+            [
+                (
+                    "2023/a1.jpg",
+                    Some("2023-11-14T22:13:20Z"),
+                    Some("2023-11-15T22:13:20.500Z")
+                ),
+                ("2023/a2.jpg", None, None),
+                ("2023/a3.jpg", None, None),
+                ("2023/old.jpg", None, None),
+            ]
+        );
+        let csv = export(&state, cli::ManifestFormat::Csv).await;
+        let mut lines = csv.lines();
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .ends_with(",imported_by_bundle_id,created_at,added_at")
+        );
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .ends_with(",2023-11-14T22:13:20+00:00,2023-11-15T22:13:20.500+00:00")
+        );
+        for line in lines {
+            assert!(line.ends_with(",,"), "{line}");
+        }
     }
 
     /// A state with `files` copy rows, a tenth as many carried-over copies,
@@ -645,7 +759,7 @@ mod tests {
         let csv = export(&state, cli::ManifestFormat::Csv).await;
         assert_eq!(
             csv.lines().nth(1).unwrap(),
-            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20+00:00,,"
+            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20+00:00,,,,"
         );
     }
 
@@ -675,9 +789,9 @@ mod tests {
         csv.finish().unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id\n\
-             PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,,,\n\
-             PrimarySync,A1,original,\"line\r\nbreak/\"\"\"\"\",,3,,saved,true,false,,,\n"
+            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at\n\
+             PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,,,,,\n\
+             PrimarySync,A1,original,\"line\r\nbreak/\"\"\"\"\",,3,,saved,true,false,,,,,\n"
         );
     }
 
