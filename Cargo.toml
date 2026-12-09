@@ -1,6 +1,6 @@
 [package]
 name = "kei"
-version = "0.30.1-dev"
+version = "0.31.0-dev"
 license = "MIT"
 edition = "2024"
 # The oldest toolchain CI builds and tests with (RUST_STABLE_TOOLCHAIN in the
