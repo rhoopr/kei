@@ -34,7 +34,7 @@ fn non_empty_string(s: &str) -> Result<String, String> {
 
 /// Strip non-digit characters and validate that the result is exactly 6 digits.
 /// Accepts "123456", "123 456", "123-456", etc.
-fn parse_2fa_code(s: &str) -> Result<String, String> {
+pub(crate) fn parse_2fa_code(s: &str) -> Result<String, String> {
     let digits: String = s.chars().filter(char::is_ascii_digit).collect();
     if digits.len() == 6 {
         Ok(digits)
@@ -351,11 +351,31 @@ pub enum LoginCommand {
     /// Ask Apple to send a two-factor code to your devices
     GetCode,
     /// Enter a two-factor code without a prompt, for Docker or headless use
+    #[command(
+        after_help = "To keep the code out of the process list, send it on standard input or in KEI_TWO_FACTOR_CODE:\n  echo 123456 | kei login submit-code\n  KEI_TWO_FACTOR_CODE=123456 kei login submit-code"
+    )]
     SubmitCode {
-        /// The 6-digit two-factor code from your Apple device
-        #[arg(value_parser = parse_2fa_code)]
-        code: String,
+        /// The 6-digit two-factor code from your Apple device. Leave it out, or use `-`, to read it from standard input
+        #[arg(value_parser = parse_code_input, env = "KEI_TWO_FACTOR_CODE", hide_env_values = true)]
+        code: Option<CodeInput>,
     },
+}
+
+/// Where `login submit-code` gets its two-factor code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeInput {
+    /// A validated, normalized 6-digit code from the argument or `KEI_TWO_FACTOR_CODE`.
+    Given(String),
+    /// Read the code from standard input (`-`).
+    Stdin,
+}
+
+fn parse_code_input(s: &str) -> Result<CodeInput, String> {
+    if s.trim() == "-" {
+        Ok(CodeInput::Stdin)
+    } else {
+        parse_2fa_code(s).map(CodeInput::Given)
+    }
 }
 
 /// List subcommands.
@@ -1269,8 +1289,45 @@ mod tests {
             Command::Login {
                 subcommand: Some(LoginCommand::SubmitCode { code }),
                 ..
-            } => assert_eq!(code, "123456"),
+            } => assert_eq!(code, Some(CodeInput::Given("123456".to_string()))),
             _ => panic!("Expected Login SubmitCode"),
+        }
+    }
+
+    fn submit_code_input(args: &[&str]) -> Option<CodeInput> {
+        let cli = Cli::try_parse_from(args).unwrap();
+        match cli.command {
+            Command::Login {
+                subcommand: Some(LoginCommand::SubmitCode { code }),
+                ..
+            } => code,
+            _ => panic!("Expected Login SubmitCode"),
+        }
+    }
+
+    #[test]
+    fn test_login_submit_code_normalizes_separators() {
+        assert_eq!(
+            submit_code_input(&["kei", "login", "submit-code", "123-456"]),
+            Some(CodeInput::Given("123456".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_login_submit_code_dash_reads_stdin() {
+        assert_eq!(
+            submit_code_input(&["kei", "login", "submit-code", "-"]),
+            Some(CodeInput::Stdin)
+        );
+    }
+
+    #[test]
+    fn test_login_submit_code_rejects_malformed_code() {
+        for bad in ["12345", "1234567", "abcdef", ""] {
+            assert!(
+                Cli::try_parse_from(["kei", "login", "submit-code", bad]).is_err(),
+                "{bad:?} should be rejected"
+            );
         }
     }
 
