@@ -893,6 +893,33 @@ fn submit_code_rejects_malformed_env_code() {
 }
 
 #[test]
+fn submit_code_empty_env_code_reads_stdin() {
+    // An empty KEI_TWO_FACTOR_CODE, as a Compose file leaves for an unset
+    // variable, must not block the piped code. The malformed piped code then
+    // gets the standard-input error, not the argument error.
+    let dir = tempfile::tempdir().unwrap();
+    for empty in ["", "  "] {
+        submit_code_cmd(&dir)
+            .env("KEI_TWO_FACTOR_CODE", empty)
+            .args(["login", "submit-code"])
+            .write_stdin("98765\n")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "The two-factor code must have exactly 6 digits",
+            ))
+            .stderr(predicate::str::contains("invalid value").not());
+        submit_code_cmd(&dir)
+            .env("KEI_TWO_FACTOR_CODE", empty)
+            .args(["login", "submit-code"])
+            .write_stdin("")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("No two-factor code was given"));
+    }
+}
+
+#[test]
 fn submit_code_accepts_env_code_without_reading_stdin() {
     // A valid KEI_TWO_FACTOR_CODE gets past argument parsing and stdin; the missing
     // Apple ID then stops the command before any network call.

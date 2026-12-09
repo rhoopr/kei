@@ -366,12 +366,14 @@ pub enum LoginCommand {
 pub enum CodeInput {
     /// A validated, normalized 6-digit code from the argument or `KEI_TWO_FACTOR_CODE`.
     Given(String),
-    /// Read the code from standard input (`-`).
+    /// Read the code from standard input: `-`, or a blank value such as an
+    /// empty `KEI_TWO_FACTOR_CODE` left by a Compose file.
     Stdin,
 }
 
 fn parse_code_input(s: &str) -> Result<CodeInput, String> {
-    if s.trim() == "-" {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed == "-" {
         Ok(CodeInput::Stdin)
     } else {
         parse_2fa_code(s).map(CodeInput::Given)
@@ -1322,8 +1324,19 @@ mod tests {
     }
 
     #[test]
+    fn test_login_submit_code_blank_reads_stdin() {
+        for blank in ["", "  "] {
+            assert_eq!(
+                submit_code_input(&["kei", "login", "submit-code", blank]),
+                Some(CodeInput::Stdin),
+                "{blank:?} should read standard input"
+            );
+        }
+    }
+
+    #[test]
     fn test_login_submit_code_rejects_malformed_code() {
-        for bad in ["12345", "1234567", "abcdef", ""] {
+        for bad in ["12345", "1234567", "abcdef", "12-34"] {
             assert!(
                 Cli::try_parse_from(["kei", "login", "submit-code", bad]).is_err(),
                 "{bad:?} should be rejected"
