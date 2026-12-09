@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- `kei manifest` has `created_at` and `added_at` again: when each photo was taken and when it was added to iCloud. v0.26 exported both; v0.30 left them out ([#1314](https://github.com/rhoopr/kei/issues/1314)).
+
 ## [0.30.1] - 2026-12-12
 
 kei v0.30.1 fixes bugs found since v0.30.0. From v0.30.0, update with no other step. From v0.26 or earlier, read the [upgrade checklist](docs/upgrade.md) first.

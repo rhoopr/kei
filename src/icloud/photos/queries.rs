@@ -9,10 +9,11 @@ use super::types::{AssetItemType, AssetVersionSize};
 /// filename resolution, rendition resources and types, sync and deletion
 /// state, grouping (merged duplicates, bursts, albums), or a metadata field
 /// kei writes. A field with no reader is not requested; the catalog stores
-/// only these fields (`feed::stored_body`). `addedDate` is kept for a
-/// planned date-added option. `importedByDisplayNameEnc` and
-/// `importedByBundleIdentifierEnc` name the app that imported the photo, for
-/// the `kei manifest` columns users sort photos into albums by (#941).
+/// only these fields (`feed::stored_body`). `addedDate` is the
+/// `kei manifest` `added_at` column, and kept for a planned date-added
+/// option. `importedByDisplayNameEnc` and `importedByBundleIdentifierEnc`
+/// name the app that imported the photo, for the `kei manifest` columns
+/// users sort photos into albums by (#941).
 pub(crate) const DESIRED_KEYS: &[&str] = &[
     "resJPEGFullFileType",
     "resJPEGFullRes",

@@ -221,8 +221,8 @@ TYPE kei_db_summary_read_failures counter
   kei_db_summary_read_failures_total
 
 == kei manifest: CSV, then JSON ==
-library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id
-PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,0000000000000000000000000000000000000000000000000000000000000000,saved,true,true,2026-04-15T12:00:00+00:00,Camera,com.apple.camera
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at
+PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,0000000000000000000000000000000000000000000000000000000000000000,saved,true,true,2026-04-15T12:00:00+00:00,Camera,com.apple.camera,2024-03-15T09:30:00+00:00,2024-03-16T08:00:00+00:00
 [
   {
     "library": "PrimarySync",
@@ -237,7 +237,9 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
     "is_deleted": true,
     "deleted_at": "2026-04-15T12:00:00Z",
     "imported_by_name": "Camera",
-    "imported_by_bundle_id": "com.apple.camera"
+    "imported_by_bundle_id": "com.apple.camera",
+    "created_at": "2024-03-15T09:30:00Z",
+    "added_at": "2024-03-16T08:00:00Z"
   }
 ]
 
