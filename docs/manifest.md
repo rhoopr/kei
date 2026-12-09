@@ -40,7 +40,9 @@ rendition of one photo in one album folder, or its unfiled copy.
     "is_deleted": false,
     "deleted_at": null,
     "imported_by_name": "WhatsApp",
-    "imported_by_bundle_id": "net.whatsapp.WhatsApp"
+    "imported_by_bundle_id": "net.whatsapp.WhatsApp",
+    "created_at": "2024-01-02T09:30:00Z",
+    "added_at": "2024-01-02T09:31:12.500Z"
   }
 ]
 ```
@@ -79,6 +81,10 @@ rendition of one photo in one album folder, or its unfiled copy.
   every photo at once, run `kei reset sync-token` and then a sync. That sync
   lists each library from the start; it downloads and rewrites nothing, but
   with metadata output on it reads every saved file once to check it.
+- `created_at` is when the photo was taken and `added_at` when it was added
+  to the iCloud library, as iCloud records them, in RFC 3339 UTC. Each is
+  `null` when iCloud did not send it, and for a carried-over copy until a
+  sync takes it over.
 
 Manifest output describes what kei recorded. It is not proof of backup
 completeness; run `kei verify --checksums` to check the files. See
@@ -102,7 +108,7 @@ is an empty cell.
 Columns:
 
 ```text
-library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at
 ```
 
-An unknown `deleted_at`, `imported_by_name` or `imported_by_bundle_id` is an empty cell.
+An unknown `deleted_at`, `imported_by_name`, `imported_by_bundle_id`, `created_at` or `added_at` is an empty cell.
