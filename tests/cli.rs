@@ -838,13 +838,19 @@ fn removed_service_run_flag_error_includes_v020_migration_hint() {
 
 // ── submit-code reads the code from the argument, KEI_TWO_FACTOR_CODE or stdin ──
 
-/// `login submit-code` with an Apple ID set, an isolated data folder, and no
-/// inherited code. Every caller fails before any network call.
+/// `login submit-code` with an Apple ID set, an isolated config and data
+/// folder, and no inherited code. Every caller fails before any network call,
+/// even on a machine whose own kei config names an Apple ID.
 fn submit_code_cmd(dir: &tempfile::TempDir) -> assert_cmd::Command {
     let mut cmd = common::cmd();
     cmd.env("ICLOUD_USERNAME", "x@x.com")
         .env_remove("ICLOUD_PASSWORD")
         .env_remove("KEI_TWO_FACTOR_CODE")
+        .env_remove("KEI_CONFIG")
+        .env_remove("KEI_PASSWORD_FILE")
+        .env_remove("KEI_PASSWORD_COMMAND")
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
         .env("KEI_DATA_DIR", dir.path())
         .timeout(std::time::Duration::from_secs(30));
     cmd
