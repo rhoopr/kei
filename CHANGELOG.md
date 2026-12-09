@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kei manifest` has `created_at` and `added_at` again: when each photo was taken and when it was added to iCloud. v0.26 exported both; v0.30 left them out ([#1314](https://github.com/rhoopr/kei/issues/1314)).
+
 ### Changed
 
 - Building kei from source now needs Rust 1.94 or newer, the version kei is tested with. Run `rustup update` if Cargo reports that kei requires a newer rustc.
