@@ -43,6 +43,7 @@ pub(crate) fn now_unix_seconds() -> i64 {
 }
 
 /// The current Unix time in whole milliseconds.
+#[cfg(debug_assertions)]
 pub(crate) fn now_unix_millis() -> i64 {
     now().as_millisecond()
 }
