@@ -3395,7 +3395,7 @@ async fn an_undated_photo_gets_an_unknown_date_folder_its_download_time_and_pass
     h.push(nodate);
     h.push(undated("A2", "M2"));
 
-    let started = chrono::Utc::now().timestamp();
+    let started = crate::dates::now_unix_seconds();
     let first = h.run().await;
     assert!(first.complete(), "{first:?}");
     assert_eq!(first.zones[0].plan.undated, 1, "{first:?}");

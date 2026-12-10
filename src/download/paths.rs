@@ -1,11 +1,7 @@
-use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use base64::Engine;
-#[cfg(test)]
-use chrono::Local;
-use chrono::{DateTime, TimeZone};
 use rustc_hash::FxHashMap;
 
 /// Sentinel folder-structure value that disables the date-based directory
@@ -44,7 +40,7 @@ pub(crate) fn strip_python_wrapper(folder_structure: &str) -> &str {
 /// structure format string.
 ///
 /// Strips the Python-style wrapper, sanitizes `name` as a path component,
-/// escapes `%` for chrono strftime, and replaces every occurrence of `token`.
+/// escapes `%` for the date codes, and replaces every occurrence of `token`.
 /// Returns the original `folder_structure` (wrapper-stripped) unchanged if
 /// `token` is absent.
 pub(crate) fn expand_named_token(
@@ -113,23 +109,26 @@ pub(crate) fn truncate_library_zone(zone_name: &str) -> &str {
 /// legacy Python-style `"{:%Y/%m/%d}"` wrapper is also accepted. The custom
 /// `{album}` token is expanded to the album name before strftime processing.
 /// The special value `"none"` (case-insensitive) disables date-based folders.
-pub(crate) fn local_download_dir<Tz: TimeZone>(
+pub(crate) fn local_download_dir(
     directory: &Path,
     folder_structure: &str,
-    created_date: &DateTime<Tz>,
+    created_date: &crate::dates::LocalTime,
     album_name: Option<&str>,
-) -> PathBuf
-where
-    Tz::Offset: Display,
-{
+) -> PathBuf {
     if folder_structure.eq_ignore_ascii_case(NO_DATE_STRUCTURE) {
         return directory.to_path_buf();
     }
 
     let expanded = expand_named_token(folder_structure, TOKEN_ALBUM, album_name);
 
-    // Use chrono's strftime for full format token support (%Y, %m, %d, %B, etc.)
-    let date_path = created_date.format(&expanded).to_string();
+    // Date codes render as chrono's strftime did (%Y, %m, %d, %B, etc.).
+    let date_path = created_date.render(&expanded).unwrap_or_else(|invalid| {
+        // Config resolution rejects templates with a date code kei cannot
+        // render, so only a bug in kei reaches this. Keep the template text.
+        debug_assert!(false, "unvalidated folder template code {}", invalid.code);
+        tracing::error!(code = %invalid.code, "Folder template has a date code kei cannot read; using the text as written");
+        expanded.clone()
+    });
 
     // Split on "/" and join as path components to handle cross-platform paths.
     // Each component is sanitized to prevent path traversal (e.g. "../../etc").
@@ -198,16 +197,13 @@ pub(crate) fn undated_download_dir(
 /// legacy Python-style `"{:%Y/%m/%d}"` wrapper is also accepted. The custom
 /// `{album}` token is expanded to the album name before strftime processing.
 /// The special value `"none"` (case-insensitive) disables date-based folders.
-pub(crate) fn local_download_path<Tz: TimeZone>(
+pub(crate) fn local_download_path(
     directory: &Path,
     folder_structure: &str,
-    created_date: &DateTime<Tz>,
+    created_date: &crate::dates::LocalTime,
     filename: &str,
     album_name: Option<&str>,
-) -> PathBuf
-where
-    Tz::Offset: Display,
-{
+) -> PathBuf {
     local_download_dir(directory, folder_structure, created_date, album_name)
         .join(clean_filename(filename).as_ref())
 }
@@ -630,7 +626,19 @@ pub(crate) fn live_photo_mov_path_original(filename: &str) -> String {
 )]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+
+    /// A wall clock in this computer's time zone.
+    fn local_at(
+        year: i16,
+        month: i8,
+        day: i8,
+        hour: i8,
+        minute: i8,
+        second: i8,
+    ) -> crate::dates::LocalTime {
+        let civil = jiff::civil::date(year, month, day).at(hour, minute, second, 0);
+        crate::dates::LocalTime::in_host_zone(crate::dates::host_local_instant(civil).unwrap())
+    }
 
     #[test]
     fn path_keys_ignore_case_and_unicode_form() {
@@ -706,9 +714,9 @@ mod tests {
     /// Pin the positive case of `expand_named_token` for the `{album}`
     /// token: a typical `[download].folder_structure_albums = "{album}/%Y/%m/%d"`
     /// template plus a real album name must place the sanitized name in
-    /// the leading segment with the chrono format string preserved
-    /// verbatim. The renderer composes `expand_named_token` with chrono's
-    /// `strftime` afterwards; if the token gets dropped here the chrono
+    /// the leading segment with the date codes preserved
+    /// verbatim. The renderer composes `expand_named_token` with the date
+    /// codes afterwards; if the token gets dropped here the date
     /// pass would emit dated paths under the *download root* (not under
     /// the album folder), silently flattening every album.
     #[test]
@@ -793,17 +801,14 @@ mod tests {
     }
 
     /// End-to-end pin for the legacy `local_download_dir`: combining the
-    /// `{album}` token with a chrono strftime template against a fixed
+    /// `{album}` token with a strftime template against a fixed
     /// date must produce the exact `<download-dir>/<album>/<date>` path
     /// the docs promise. The function has unit tests for the empty-album
     /// branch via `expand_named_token` callers, but no fixed-output
     /// assertion against a real (album, date) pair.
     #[test]
     fn local_download_dir_renders_album_with_date_hierarchy() {
-        let dt = Local
-            .with_ymd_and_hms(2025, 1, 2, 12, 0, 0)
-            .single()
-            .unwrap();
+        let dt = local_at(2025, 1, 2, 12, 0, 0);
         let path = local_download_dir(
             Path::new("/photos"),
             "{album}/%Y/%m/%d",
@@ -850,10 +855,7 @@ mod tests {
 
     #[test]
     fn undated_download_dir_matches_dated_rendering_without_date_components() {
-        let dt = Local
-            .with_ymd_and_hms(2025, 1, 2, 12, 0, 0)
-            .single()
-            .unwrap();
+        let dt = local_at(2025, 1, 2, 12, 0, 0);
         for (template, album) in [
             ("{album}", Some("A%B")),
             ("Library/Photos", None),
@@ -1155,9 +1157,7 @@ mod tests {
     #[test]
     fn test_local_download_path_none_folder_structure() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_path(dir, "none", &date, "IMG_0001.JPG", None);
         assert_eq!(result, PathBuf::from("/photos/IMG_0001.JPG"));
     }
@@ -1165,9 +1165,7 @@ mod tests {
     #[test]
     fn test_local_download_path_none_case_insensitive() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         assert_eq!(
             local_download_path(dir, "NONE", &date, "photo.jpg", None),
             PathBuf::from("/photos/photo.jpg")
@@ -1181,9 +1179,7 @@ mod tests {
     #[test]
     fn test_local_download_path_date_based_folder() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_path(dir, "{:%Y/%m/%d}", &date, "IMG_0001.JPG", None);
         assert_eq!(result, PathBuf::from("/photos/2025/06/15/IMG_0001.JPG"));
     }
@@ -1192,7 +1188,7 @@ mod tests {
     fn test_local_download_path_without_python_wrapper() {
         // Format string without {: ... } wrapper
         let dir = Path::new("/photos");
-        let date = chrono::Local.with_ymd_and_hms(2025, 1, 5, 9, 5, 3).unwrap();
+        let date = local_at(2025, 1, 5, 9, 5, 3);
         let result = local_download_path(dir, "%Y-%m-%d", &date, "photo.jpg", None);
         assert_eq!(result, PathBuf::from("/photos/2025-01-05/photo.jpg"));
     }
@@ -1200,9 +1196,7 @@ mod tests {
     #[test]
     fn test_local_download_path_with_time_components() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 12, 31, 23, 59, 59)
-            .unwrap();
+        let date = local_at(2025, 12, 31, 23, 59, 59);
         let result = local_download_path(dir, "{:%Y/%m/%d/%H-%M-%S}", &date, "photo.jpg", None);
         assert_eq!(
             result,
@@ -1219,9 +1213,7 @@ mod tests {
     #[test]
     fn test_local_download_path_cleans_invalid_chars_in_filename() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_path(dir, "none", &date, "photo:1.jpg", None);
         assert_eq!(result, PathBuf::from("/photos/photo_1.jpg"));
     }
@@ -1229,9 +1221,7 @@ mod tests {
     #[test]
     fn test_local_download_path_traversal_in_folder_structure() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
 
         // ".." components are neutralised — path stays inside directory
         assert_eq!(
@@ -1357,9 +1347,7 @@ mod tests {
     #[test]
     fn test_strftime_month_name_token() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 1, 15, 10, 0, 0)
-            .unwrap();
+        let date = local_at(2025, 1, 15, 10, 0, 0);
         let result = local_download_path(dir, "%Y/%B/%d", &date, "photo.jpg", None);
         assert_eq!(result, PathBuf::from("/photos/2025/January/15/photo.jpg"));
     }
@@ -1367,9 +1355,7 @@ mod tests {
     #[test]
     fn test_album_token_expansion() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_path(
             dir,
             "{album}/%Y/%m/%d",
@@ -1386,9 +1372,7 @@ mod tests {
     #[test]
     fn test_album_token_none_becomes_empty() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_path(dir, "{album}/%Y/%m/%d", &date, "photo.jpg", None);
         // Empty album name means the {album} component is empty, so it's skipped
         assert_eq!(result, PathBuf::from("/photos/2025/06/15/photo.jpg"));
@@ -1397,9 +1381,7 @@ mod tests {
     #[test]
     fn test_album_token_empty_string_skipped() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         // The "All Photos" album has name "" -- should behave like None
         let result = local_download_path(dir, "{album}/%Y/%m/%d", &date, "photo.jpg", Some(""));
         assert_eq!(result, PathBuf::from("/photos/2025/06/15/photo.jpg"));
@@ -1408,9 +1390,7 @@ mod tests {
     #[test]
     fn test_album_token_sanitized() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some("../etc"));
         // Path traversal in album name is neutralized
         assert!(!result.to_str().unwrap().contains("../"));
@@ -1419,9 +1399,7 @@ mod tests {
     #[test]
     fn test_album_token_percent_escaped() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         // Album name containing % should not be interpreted as strftime
         let result =
             local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some("My %d Album"));
@@ -1440,9 +1418,7 @@ mod tests {
     #[test]
     fn test_album_token_trailing_percent_no_panic() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         // Trailing % in album name must not panic
         let result = local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some("50% Off"));
         assert!(result.to_str().unwrap().contains("50% Off"));
@@ -1480,9 +1456,7 @@ mod tests {
     #[test]
     fn test_no_album_token_ignores_album_name() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         // Without {album} in format, album_name is ignored
         let result = local_download_path(dir, "%Y/%m/%d", &date, "photo.jpg", Some("Vacation"));
         assert_eq!(result, PathBuf::from("/photos/2025/06/15/photo.jpg"));
@@ -1491,9 +1465,7 @@ mod tests {
     #[test]
     fn album_with_slash_does_not_create_subdirectory() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some("Trip/2024"));
         assert!(
             result.starts_with(dir),
@@ -1513,9 +1485,7 @@ mod tests {
     #[test]
     fn album_with_traversal_stays_inside_sync_root() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
 
         for album in ["../etc", "../../passwd", "..", "a/../b"] {
             let result = local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some(album));
@@ -1534,9 +1504,7 @@ mod tests {
     #[test]
     fn album_with_traversal_composed_with_date_tokens() {
         let dir = Path::new("/photos");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let result = local_download_dir(dir, "{album}/%Y/%m", &date, Some("../etc"));
         assert!(
             result.starts_with(dir),
@@ -1552,9 +1520,7 @@ mod tests {
     #[test]
     fn generated_path_derivation_inputs_stay_inside_destination() {
         let root = Path::new("/photos-root");
-        let date = chrono::Local
-            .with_ymd_and_hms(2025, 6, 15, 14, 30, 0)
-            .unwrap();
+        let date = local_at(2025, 6, 15, 14, 30, 0);
         let folder_structures = [
             "none",
             "%Y/%m/%d",

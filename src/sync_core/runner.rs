@@ -393,7 +393,7 @@ async fn write_report(
     let document = crate::report::SyncReport {
         version: crate::report::REPORT_VERSION,
         kei_version: env!("CARGO_PKG_VERSION"),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::dates::rfc3339_utc(crate::dates::now()),
         status: outcome.status.to_owned(),
         backup: outcome.backup.as_str(),
         backup_reasons: outcome.backup.reasons.clone(),

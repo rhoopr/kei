@@ -171,7 +171,7 @@ fn utc(value: &str) -> Option<String> {
 }
 
 fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
+    crate::dates::rfc3339_utc(crate::dates::now())
 }
 
 fn trim(history: &mut History) {

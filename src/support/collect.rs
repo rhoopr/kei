@@ -94,7 +94,7 @@ pub(super) fn export(
     let cycles = history.cycles.len();
     let bundle = json!({
         "schema_version": SCHEMA_VERSION,
-        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "generated_at": crate::dates::rfc3339_utc(crate::dates::now()),
         "privacy_contract": "allowlist_v2",
         "summary": {"retained_records": cycles, "partial": partial,
             "collection": "offline_read_only", "automatic_upload": false},

@@ -815,7 +815,7 @@ mod tests {
             std::sync::Arc::new(|| panic!("fresh cache must avoid network/password lookup"));
         let cache = auth::validation_cache_file_path(directory.path(), username, "com");
         for dsid in ["synthetic-principal-a", "synthetic-principal-b", ""] {
-            std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":chrono::Utc::now().timestamp(),"account_data":{"dsInfo":{"dsid":dsid}}})).unwrap()).unwrap();
+            std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":crate::dates::now_unix_seconds(),"account_data":{"dsInfo":{"dsid":dsid}}})).unwrap()).unwrap();
             let result = super::reacquire_session(
                 &shared,
                 &config,
@@ -861,7 +861,7 @@ mod tests {
         restarted
             .session_data
             .insert("session_token".into(), "synthetic-session".into());
-        std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":chrono::Utc::now().timestamp(),"account_data":data})).unwrap()).unwrap();
+        std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":crate::dates::now_unix_seconds(),"account_data":data})).unwrap()).unwrap();
         let restarted = std::sync::Arc::new(tokio::sync::RwLock::new(restarted));
         super::reacquire_session(
             &restarted,
@@ -1434,7 +1434,7 @@ mod tests {
         // A fresh cache would let persisted authentication skip accountLogin.
         // Recovery must clear it, then replace it with the validated account.
         let stale_cache = auth::responses::ValidationCache {
-            validated_at: chrono::Utc::now().timestamp(),
+            validated_at: crate::dates::now_unix_seconds(),
             account_data: synthetic_cloudkit_auth_account(&mock_base, "stale-cache-principal"),
         };
         let cache_path = auth::validation_cache_file_path(directory.path(), username, "com");
@@ -1634,7 +1634,7 @@ mod tests {
         .await
         .expect("persisted session");
         let stale_cache = auth::responses::ValidationCache {
-            validated_at: chrono::Utc::now().timestamp(),
+            validated_at: crate::dates::now_unix_seconds(),
             account_data: synthetic_cloudkit_auth_account(&mock_base, "stale-cache-principal"),
         };
         let cache_path = auth::validation_cache_file_path(directory.path(), username, "com");

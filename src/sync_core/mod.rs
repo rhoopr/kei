@@ -1071,7 +1071,7 @@ async fn observe(
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    crate::dates::now_unix_seconds()
 }
 
 #[cfg(test)]

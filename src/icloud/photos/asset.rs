@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeZone, Utc};
+use crate::dates::{LocalTime, Timestamp};
 use serde_json::Value;
 
 use super::cloudkit::Record;
@@ -167,21 +167,10 @@ fn decode_filename(fields: &Value) -> Option<String> {
     Some(name)
 }
 
-/// Convert an `f64` millisecond timestamp to a `DateTime<Utc>`, returning
-/// `None` if the value is out of `i64` range.
-pub(crate) fn f64_to_millis_datetime(ms: f64) -> Option<DateTime<Utc>> {
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "range check is conservative; exact i64 precision loss at the extremes is fine since we only need a membership test"
-    )]
-    let in_range = (i64::MIN as f64..=i64::MAX as f64).contains(&ms);
-    if in_range {
-        #[allow(clippy::cast_possible_truncation, reason = "bounds checked above")]
-        let ms_i64 = ms as i64;
-        Utc.timestamp_millis_opt(ms_i64).single()
-    } else {
-        None
-    }
+/// Convert an `f64` millisecond timestamp to an instant, returning `None`
+/// if the value is out of range.
+pub(crate) fn f64_to_millis_datetime(ms: f64) -> Option<Timestamp> {
+    crate::dates::from_unix_millis_f64(ms)
 }
 
 /// Determine asset type from the `itemType` `CloudKit` field, falling back to
@@ -552,7 +541,7 @@ impl PhotoAsset {
     /// The capture date iCloud sent, or `None` when it sent none or an
     /// unusable one. kei never substitutes a date: an undated photo goes to
     /// an `unknown-date` folder and gets no capture date written.
-    pub fn created(&self) -> Option<DateTime<Utc>> {
+    pub fn created(&self) -> Option<Timestamp> {
         self.asset_date_ms.and_then(f64_to_millis_datetime)
     }
 
@@ -560,7 +549,7 @@ impl PhotoAsset {
     /// `None` for an undated photo.
     ///
     /// Missing or invalid offsets retain host-local rendering.
-    pub(crate) fn created_local(&self) -> Option<DateTime<chrono::FixedOffset>> {
+    pub(crate) fn created_local(&self) -> Option<LocalTime> {
         self.created()
             .map(|created| self.metadata().capture_local(created))
     }
@@ -748,7 +737,7 @@ mod tests {
             json!({"fields": {"assetDate": {"value": 1736899200000.0}}}),
         );
         let dt = asset.created().unwrap();
-        assert_eq!(dt.format("%Y-%m-%d").to_string(), "2025-01-15");
+        assert_eq!(dt.to_string(), "2025-01-15T00:00:00Z");
     }
 
     #[test]
@@ -861,8 +850,8 @@ mod tests {
         assert_eq!(asset.filename(), Some("vacation.jpg"));
         assert_eq!(asset.item_type(), Some(AssetItemType::Image));
         assert_eq!(
-            asset.created().unwrap().format("%Y-%m-%d").to_string(),
-            "2025-01-15"
+            jiff::tz::Offset::UTC.to_datetime(asset.created().unwrap()).date(),
+            jiff::civil::date(2025, 1, 15)
         );
         assert!(asset.contains_version(AssetVersionSize::Original));
     }

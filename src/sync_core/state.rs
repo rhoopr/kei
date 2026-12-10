@@ -1403,7 +1403,7 @@ impl State {
         limit: usize,
     ) -> anyhow::Result<Vec<FileRow>> {
         let zone = zone.to_owned();
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::dates::now_unix_seconds();
         self.with(move |conn| {
             // A failed copy waits until its retry time.
             let mut stmt = conn.prepare(&format!(
@@ -1689,7 +1689,7 @@ impl State {
     /// first, then less often; see [`retry_delay`].
     pub(crate) async fn mark_failed(&self, id: i64, error: &str) -> anyhow::Result<()> {
         let error = error.to_owned();
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::dates::now_unix_seconds();
         self.with(move |conn| {
             let attempts: i64 = conn.query_row(
                 "SELECT attempts + 1 FROM files WHERE id = ?1",

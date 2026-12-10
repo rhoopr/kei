@@ -18,7 +18,7 @@ use serde_json::Value;
 /// When the photo was last edited, from its `adjustmentTimestampEnc` plist
 /// date. This is Photos' adjustment time, not the record's modification
 /// time. Unknown encodings and dates outside the plausible range stay unknown.
-pub(crate) fn decode_adjustment_timestamp(fields: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn decode_adjustment_timestamp(fields: &Value) -> Option<crate::dates::Timestamp> {
     let entry = fields.get("adjustmentTimestampEnc")?;
     if entry.get("value")?.as_str()?.len() > 1024 {
         return None;
@@ -30,8 +30,8 @@ pub(crate) fn decode_adjustment_timestamp(fields: &Value) -> Option<chrono::Date
     if time < std::time::UNIX_EPOCH || time > std::time::SystemTime::now() {
         return None;
     }
-    let date = chrono::DateTime::<chrono::Utc>::from(time);
-    (date >= chrono::DateTime::UNIX_EPOCH && date <= chrono::Utc::now()).then_some(date)
+    let date = crate::dates::from_system_time(time)?;
+    (date >= crate::dates::Timestamp::UNIX_EPOCH && date <= crate::dates::now()).then_some(date)
 }
 
 /// Read the `value` string from a `fieldEnc` JSON entry.
