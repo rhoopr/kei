@@ -398,10 +398,13 @@ pub(crate) async fn surface_sample() -> String {
     let mut health = HealthStatus::new();
     health.last_sync_at = "2026-04-15T12:00:00Z".parse().ok();
     health.last_success_at = health.last_sync_at;
-    for reason in [
-        crate::sync_stats::FullEnumerationReason::NoStoredToken,
-        crate::sync_stats::FullEnumerationReason::PositionRejected,
-    ] {
+    use crate::sync_stats::FullEnumerationReason as Reason;
+    const REASONS: [Reason; 2] = [Reason::NoStoredToken, Reason::PositionRejected];
+    // A new reason has to be added to REASONS above.
+    match REASONS[0] {
+        Reason::NoStoredToken | Reason::PositionRejected => {}
+    }
+    for reason in REASONS {
         let stats = SyncStats {
             full_enumeration_reason: Some(reason),
             interrupted: true,

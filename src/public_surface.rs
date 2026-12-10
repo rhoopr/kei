@@ -110,23 +110,18 @@ fn command(out: &mut String, path: &str, command: &clap::Command, root: bool) {
         out.push_str(" [hidden]");
     }
     out.push('\n');
-    let mut arguments: Vec<String> = command
+    // Positional arguments keep their order, which callers depend on. Flags
+    // are sorted, so moving a field in the code is not a change.
+    let (positionals, mut flags): (Vec<&clap::Arg>, Vec<&clap::Arg>) = command
         .get_arguments()
         // A global flag is listed once, under `kei`. clap adds --help and
         // --version itself.
         .filter(|arg| root || !arg.is_global_set())
         .filter(|arg| !matches!(arg.get_id().as_str(), "help" | "version"))
-        .map(argument)
-        .collect();
-    // Positional arguments keep their order; flags are sorted so moving a
-    // field in the code is not a change.
-    let flags = arguments
-        .iter()
-        .position(|line| line.starts_with('-'))
-        .unwrap_or(arguments.len());
-    arguments[flags..].sort();
-    for line in arguments {
-        writeln!(out, "  {line}").unwrap();
+        .partition(|arg| arg.is_positional());
+    flags.sort_by_cached_key(|arg| argument(arg));
+    for arg in positionals.into_iter().chain(flags) {
+        writeln!(out, "  {}", argument(arg)).unwrap();
     }
     let mut subcommands: Vec<&clap::Command> = command
         .get_subcommands()
