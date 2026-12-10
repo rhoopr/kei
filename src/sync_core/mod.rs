@@ -309,8 +309,9 @@ pub(crate) async fn run_cycle(
     let mut tested = false;
     // A changed folder setting is checked first, so a mistyped folder is
     // neither probed nor created.
-    let change = match directory_change(state, &config.directory).await? {
+    let change = match directory_change(state, &config.directory, cancel).await? {
         FolderChange::Stop(problem) => return stop_cycle(state, run, libraries, problem).await,
+        FolderChange::Interrupted => return interrupted_cycle(state, run, libraries).await,
         change => change,
     };
     let problem = match unmounted_folder(state, &config.directory).await? {
@@ -717,6 +718,37 @@ async fn stop_cycle(
     })
 }
 
+/// Finish `run` as interrupted by shutdown before any library is listed.
+async fn interrupted_cycle(
+    state: &State,
+    run: i64,
+    libraries: &[PhotoLibrary],
+) -> anyhow::Result<CycleReport> {
+    let completeness = state.completeness().await?;
+    state
+        .finish_run(
+            run,
+            now(),
+            "interrupted",
+            0,
+            completeness.failed,
+            completeness.pending,
+        )
+        .await?;
+    Ok(CycleReport {
+        zones: libraries
+            .iter()
+            .map(|library| ZoneReport {
+                zone: library.zone_name().to_owned(),
+                ..ZoneReport::default()
+            })
+            .collect(),
+        completeness,
+        interrupted: true,
+        ..CycleReport::default()
+    })
+}
+
 /// Saved, wanted copies whose file is missing from `directory`, as relative
 /// paths. Copies kept as they were for a hold count as saved.
 pub(crate) async fn missing_saved_copies(
@@ -928,8 +960,12 @@ enum FolderChange {
     Same,
     /// Record the folder, and owe again the saved copies missing from it.
     Follow { missing: Vec<String> },
-    /// The setting changed to a folder that holds none of the saved copies.
+    /// The setting changed to a folder that holds none of the saved copies,
+    /// or kei could not look for one of them there.
     Stop(String),
+    /// Shutdown was asked for while kei looked for the copies. Nothing is
+    /// recorded, so the next run looks again.
+    Interrupted,
 }
 
 /// Saved copies are recorded relative to the download folder. When the
@@ -942,7 +978,11 @@ enum FolderChange {
 /// recording the folder. Owing every copy again, as `kei reconcile` does
 /// against the configured folder, leaves no saved copy to look for, so
 /// the next cycle follows the change.
-async fn directory_change(state: &State, directory: &Path) -> anyhow::Result<FolderChange> {
+async fn directory_change(
+    state: &State,
+    directory: &Path,
+    cancel: &CancellationToken,
+) -> anyhow::Result<FolderChange> {
     let Some(previous) = state.get_kv(DIRECTORY_KEY).await? else {
         return Ok(FolderChange::Follow {
             missing: Vec::new(),
@@ -970,7 +1010,9 @@ async fn directory_change(state: &State, directory: &Path) -> anyhow::Result<Fol
         "The download folder changed; checking which saved copies are in the new folder"
     );
     let directory = directory.to_path_buf();
-    tokio::task::spawn_blocking(move || look_in_new_folder(&directory, &previous, paths)).await?
+    let cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || look_in_new_folder(&directory, &previous, paths, &cancel))
+        .await?
 }
 
 /// Look for the saved copies at `paths` in `directory`, the folder the
@@ -979,6 +1021,7 @@ fn look_in_new_folder(
     directory: &Path,
     previous: &str,
     paths: Vec<String>,
+    cancel: &CancellationToken,
 ) -> anyhow::Result<FolderChange> {
     let saved = u64::try_from(paths.len()).unwrap_or(u64::MAX);
     if let Some(problem) = new_folder_problem(directory, previous, saved) {
@@ -987,9 +1030,29 @@ fn look_in_new_folder(
     let mut missing = Vec::new();
     let mut progress = progress::Progress::start();
     for (checked, path) in paths.into_iter().enumerate() {
+        // A slow share can take minutes to look through: stop as soon as
+        // shutdown is asked for.
+        if cancel.is_cancelled() {
+            return Ok(FolderChange::Interrupted);
+        }
         match std::fs::symlink_metadata(directory.join(&path)) {
             Err(error) if is_missing(&error) => missing.push(path),
-            Err(error) => anyhow::bail!("Could not check {path}: {error}"),
+            // Nothing is owed again or recorded on a guess: stop the cycle
+            // as for a folder that cannot be read, and look again next time.
+            Err(error) => {
+                let advice = (error.kind() == std::io::ErrorKind::PermissionDenied)
+                    .then(|| unreadable_folder(&error).1);
+                return Ok(FolderChange::Stop(new_folder_stop(
+                    directory,
+                    previous,
+                    saved,
+                    &format!(
+                        "has a file kei cannot check ({}: {error})",
+                        directory.join(&path).display()
+                    ),
+                    advice.as_deref(),
+                )));
+            }
             Ok(_) => {}
         }
         if progress.due() {

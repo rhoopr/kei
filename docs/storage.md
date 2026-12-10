@@ -150,7 +150,9 @@ The message names the folder. Check that the drive or share is mounted. If you m
 When `[download].directory` changes while kei has saved copies recorded in the old folder, the next cycle logs that it is checking the new folder and looks for every saved copy there before it reads iCloud. Copies are looked for at the same path relative to the folder.
 
 - When the new folder holds some of the copies, kei treats it as a moved backup. It records the new folder and marks only the missing copies to be downloaded again, in one step.
-- When the new folder is missing, empty, cannot be read, or holds none of the copies, kei stops the cycle the same way as for an unmounted folder. This catches a mistyped path, a drive that is not mounted, or a new empty folder. Nothing is downloaded, nothing is marked to be downloaded again, and kei keeps the old folder recorded. A missing, empty or unreadable folder already stops a one-time sync at startup, before signing in; a folder with other files in it stops in the cycle.
+- When the new folder is missing, empty, cannot be read, holds none of the copies, or has a file kei cannot check, kei stops the cycle the same way as for an unmounted folder. This catches a mistyped path, a drive that is not mounted, or a new empty folder. Nothing is downloaded, nothing is marked to be downloaded again, and kei keeps the old folder recorded. A missing, empty or unreadable folder already stops a one-time sync at startup, before signing in; a folder with other files in it stops in the cycle.
+
+Stopping kei while it looks through the new folder ends the look at once. Nothing is recorded, so the next sync looks again.
 
 The message names both folders and says how many saved copies are recorded. Fix the path or mount the drive if you moved the backup, or set `[download].directory` back to the old folder. To start over in the new folder and download everything again, run `kei reconcile` and then sync. Stop a background service before running `kei reconcile`. kei never moves or deletes the files in the old folder.
 

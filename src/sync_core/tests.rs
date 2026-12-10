@@ -9265,6 +9265,82 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_withou
     assert_eq!(report.zones[0].drain.downloaded, 0);
 }
 
+/// A path kei cannot look at in the new folder stops the cycle like any
+/// other folder problem instead of failing it, so watch mode keeps running.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let moved = use_new_folder(&h);
+    std::fs::create_dir_all(&moved).unwrap();
+    // A folder that links to itself: looking up a photo below it fails
+    // with an error that is not "not found". Root can read anything, so a
+    // permission error cannot stand in for it here.
+    std::os::unix::fs::symlink("2023", moved.join("2023")).unwrap();
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+
+    let report = h.run().await;
+    let error = report.stopped.clone().expect("the cycle stops");
+    assert!(error.contains("has a file kei cannot check"), "{error}");
+    assert!(error.contains("2023/IMG_0001.JPG"), "{error}");
+    assert_change_refused(&h, &report, pages, media).await;
+    let again = h.run().await;
+    assert_eq!(
+        again.stopped, report.stopped,
+        "the next cycle stops the same way"
+    );
+    assert_change_refused(&h, &again, pages, media).await;
+}
+
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_shutdown_ends_the_look_in_a_changed_folder()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let moved = use_new_folder(&h);
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("notes.txt"), b"notes").unwrap();
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let report = h.run_with(&cancel).await;
+    assert!(report.interrupted, "{report:?}");
+    assert_eq!(report.stopped, None);
+    assert_eq!(h.pages_served(), pages, "iCloud is not read");
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    let state = h.state().await;
+    assert_eq!(
+        state.last_run().await.unwrap().unwrap().outcome.as_deref(),
+        Some("interrupted")
+    );
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(h.photos()),
+        "nothing is recorded"
+    );
+    let completeness = state.completeness().await.unwrap();
+    assert_eq!((completeness.done, completeness.pending), (2, 0));
+    state.close().await.unwrap();
+
+    // The next run looks again, and stops for the folder.
+    let report = h.run().await;
+    assert!(
+        report
+            .stopped
+            .as_deref()
+            .unwrap()
+            .contains("holds none of them"),
+        "{report:?}"
+    );
+    assert_change_refused(&h, &report, pages, media).await;
+}
+
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_lets_a_moved_backup_sync_on() {
     let h = Harness::new().await;
