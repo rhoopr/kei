@@ -1,0 +1,350 @@
+# What people script against. Generated from the code; do not edit by hand.
+# The test in src/public_surface.rs fails when this file and the code differ.
+# To change it on purpose:
+#   KEI_UPDATE_PUBLIC_SURFACE=1 cargo test --lib public_surface
+# then add a CHANGELOG.md entry. See docs/dev/ci.md, "The public surface file".
+
+== commands and flags ==
+kei
+  --config <CONFIG> [env: KEI_CONFIG] [global]
+  --log-level <LOG_LEVEL> [values: debug, info, warn, error] [env: KEI_LOG_LEVEL] [global]
+  --verbose, -v [global]
+kei config
+kei config setup
+  --output, -o <OUTPUT>
+kei config show
+kei doctor
+  --json
+  --live
+  --missing-reference-inventory [hidden]
+kei import-existing
+  --dry-run
+  --force-empty [env: KEI_FORCE_EMPTY]
+  --library <LIBRARIES> [repeatable]
+  --no-progress-bar
+  --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
+  --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
+  --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
+  --recent <RECENT> [hidden]
+kei list
+  --library <LIBRARIES> [repeatable] [env: KEI_LIBRARY]
+  --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
+  --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
+  --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
+kei list albums
+kei list libraries
+kei login
+  --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
+  --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
+  --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
+kei login get-code
+kei login submit-code
+  <CODE> [required]
+kei manifest
+  --format <FORMAT> [values: json, csv] [default: json]
+kei migrate-state
+  --code <CODE>
+  --confirm-ownership [required]
+  --legacy-db <LEGACY_DB> [required]
+  --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
+  --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
+  --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
+kei password
+  --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
+  --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
+  --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
+kei password backend
+kei password clear
+kei password set
+kei reconcile
+  --confirm-damage <FINGERPRINT>
+  --dry-run
+  --inspect-path <INSPECT_PATH>
+kei reconcile trust-legacy-files
+kei reconcile trust-legacy-files apply
+  --plan <PLAN> [required]
+kei reconcile trust-legacy-files plan
+  --library <LIBRARY> [required]
+  --output <OUTPUT> [required]
+kei reset
+kei reset leftovers
+kei reset session
+  --yes, -y
+kei reset state
+  --yes, -y
+kei reset sync-token
+  --yes, -y
+kei service
+kei service run
+  --dry-run
+  --no-progress-bar
+  --only-print-filenames
+  --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
+  --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
+  --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
+  --refresh-metadata
+  --repair-capture-timestamps
+  --repair-truncated
+  --save-password
+  --skip-created-after <SKIP_CREATED_AFTER>
+  --skip-created-before <SKIP_CREATED_BEFORE>
+kei status
+  --downloaded
+  --failed
+  --leftovers
+  --pending
+kei support-export
+  --output <OUTPUT> [default: kei-support.json]
+kei sync
+  --dry-run
+  --friendly
+  --no-friendly
+  --no-progress-bar
+  --only-print-filenames
+  --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
+  --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
+  --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
+  --refresh-metadata
+  --repair-capture-timestamps
+  --repair-truncated
+  --save-password
+  --skip-created-after <SKIP_CREATED_AFTER>
+  --skip-created-before <SKIP_CREATED_BEFORE>
+kei verify
+  --checksums
+
+== config keys ==
+config_version = 2
+auth.domain
+auth.password_command
+auth.password_file
+auth.username
+data_dir
+download.bandwidth_limit
+download.directory
+download.folder_structure
+download.folder_structure_albums
+download.folder_structure_smart_folders
+download.threads
+filters.albums
+filters.exclude
+filters.libraries
+filters.skip_created_after
+filters.skip_created_before
+filters.smart_folders
+filters.unfiled
+log_level
+metadata.embed
+metadata.sidecar
+notifications.script
+photos.edited_as_primary
+photos.file_match_policy
+photos.keep_unicode_in_filenames
+photos.live_photo_mov_filename_policy
+report.json
+server.bind
+server.port
+ui.friendly
+ui.progress_bar
+watch.interval
+watch.notify_systemd
+
+== exit codes ==
+0 the sync ran
+1 kei could not run the sync
+2 the command line was not valid
+3 sign-in failed
+3 sign-in needs a two-factor code
+4 Apple refused the account
+5 some copies failed or a library could not be read
+129 stopped by SIGHUP
+130 stopped by SIGINT
+143 stopped by SIGTERM
+
+== notification script ==
+KEI_EVENT=2fa_required
+KEI_EVENT=sync_started
+KEI_EVENT=sync_complete
+KEI_EVENT=sync_failed
+KEI_EVENT=session_expired
+KEI_ASSETS_SEEN
+KEI_BACKUP
+KEI_BACKUP_REASONS
+KEI_BYTES_DOWNLOADED
+KEI_DOWNLOADED
+KEI_ELAPSED_SECS
+KEI_EVENT
+KEI_EXIF_FAILURES
+KEI_FAILED
+KEI_ICLOUD_USERNAME
+KEI_INTERRUPTED
+KEI_MESSAGE
+KEI_REPORT_JSON
+
+== metrics ==
+TYPE kei_sync_downloaded counter
+  kei_sync_downloaded_total
+TYPE kei_sync_failed counter
+  kei_sync_failed_total
+TYPE kei_sync_bytes_downloaded counter
+  kei_sync_bytes_downloaded_total
+TYPE kei_sync_exif_failures counter
+  kei_sync_exif_failures_total
+TYPE kei_sync_full_enumeration_reason counter
+  kei_sync_full_enumeration_reason_total{reason="no_stored_token"}
+  kei_sync_full_enumeration_reason_total{reason="position_rejected"}
+TYPE kei_sync_session_expirations counter
+  kei_sync_session_expirations_total
+TYPE kei_sync_cycle_duration_seconds gauge
+  kei_sync_cycle_duration_seconds
+TYPE kei_health_consecutive_failures gauge
+  kei_health_consecutive_failures
+TYPE kei_health_last_success_timestamp_seconds gauge
+  kei_health_last_success_timestamp_seconds
+TYPE kei_sync_interrupted_cycles counter
+  kei_sync_interrupted_cycles_total
+TYPE kei_db_assets_total gauge
+  kei_db_assets_total{status="failed"}
+  kei_db_assets_total{status="locally_modified"}
+  kei_db_assets_total{status="needs_you"}
+  kei_db_assets_total{status="owed"}
+  kei_db_assets_total{status="saved"}
+TYPE kei_db_assets_size_bytes gauge
+  kei_db_assets_size_bytes{status="failed"}
+  kei_db_assets_size_bytes{status="locally_modified"}
+  kei_db_assets_size_bytes{status="needs_you"}
+  kei_db_assets_size_bytes{status="owed"}
+  kei_db_assets_size_bytes{status="saved"}
+TYPE kei_db_last_sync_assets_seen gauge
+  kei_db_last_sync_assets_seen
+TYPE kei_db_summary_read_failures counter
+  kei_db_summary_read_failures_total
+
+== kei manifest: CSV, then JSON ==
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id
+PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,0000000000000000000000000000000000000000000000000000000000000000,saved,true,true,2026-04-15T12:00:00+00:00,Camera,com.apple.camera
+[
+  {
+    "library": "PrimarySync",
+    "asset_id": "PHOTO-ID",
+    "version": "original",
+    "local_path": "2024/03/15/IMG_0001.JPG",
+    "album": "ALBUM-ID",
+    "size_bytes": 3,
+    "local_checksum": "0000000000000000000000000000000000000000000000000000000000000000",
+    "status": "saved",
+    "selected": true,
+    "is_deleted": true,
+    "deleted_at": "2026-04-15T12:00:00Z",
+    "imported_by_name": "Camera",
+    "imported_by_bundle_id": "com.apple.camera"
+  }
+]
+
+== health.json ==
+{
+  "last_sync_at": "2026-04-15T12:00:00Z",
+  "last_success_at": "2026-04-14T12:00:00Z",
+  "consecutive_failures": 1,
+  "last_error": "HTTP 503"
+}
+
+== report.json ==
+{
+  "version": "8",
+  "kei_version": "<version>",
+  "timestamp": "2026-04-15T12:00:00Z",
+  "status": "partial_failure",
+  "backup": "incomplete",
+  "backup_reasons": [
+    {
+      "reason": "failed",
+      "count": 2
+    }
+  ],
+  "scope": "partial",
+  "scope_reasons": [
+    {
+      "reason": "date_range"
+    },
+    {
+      "reason": "unselected_shared_library",
+      "photos": 7
+    }
+  ],
+  "metadata": {
+    "owed": 3,
+    "refused": 1
+  },
+  "options": {
+    "download_dir": "/photos",
+    "folder_structure": "{:%Y/%m/%d}",
+    "resolution": "original",
+    "live_photo_mode": "both",
+    "live_resolution": "original",
+    "edited": false,
+    "edited_naming": "primary",
+    "alternative": false,
+    "raw_policy": "as-is",
+    "file_match_policy": "name-size-dedup-with-suffix",
+    "force_resolution": false,
+    "albums": [
+      "Favorites"
+    ],
+    "library": "personal",
+    "media": [
+      "photos",
+      "videos",
+      "live-photos"
+    ],
+    "skip_videos": false,
+    "skip_photos": false,
+    "set_exif_datetime": true,
+    "set_exif_orientation": false,
+    "set_exif_rating": false,
+    "set_exif_gps": false,
+    "set_exif_description": false,
+    "embed_xmp": false,
+    "xmp_sidecar": false,
+    "include_albums": false,
+    "include_people": false,
+    "metadata_embed": [
+      "capture-date",
+      "orientation",
+      "rating",
+      "location",
+      "description",
+      "title",
+      "keywords",
+      "albums",
+      "people"
+    ],
+    "metadata_sidecar": [
+      "rating"
+    ],
+    "threads": 4,
+    "dry_run": false
+  },
+  "stats": {
+    "assets_seen": 400,
+    "downloaded": 50,
+    "failed": 2,
+    "bytes_downloaded": 1200000000,
+    "exif_failures": 1,
+    "elapsed_secs": 263.5,
+    "interrupted": false,
+    "full_enumeration_reason": "position_rejected"
+  },
+  "failed_assets": [
+    {
+      "id": "PHOTO-ID",
+      "version_size": "original",
+      "error_message": "HTTP 503"
+    }
+  ],
+  "failed_assets_truncated": 1,
+  "needs_you": {
+    "not_written_by_kei": 1,
+    "read_only": 2
+  }
+}

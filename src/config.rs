@@ -41,6 +41,8 @@ pub(crate) use paths::{
     GlobalArgs, PasswordSources, bootstrap_config, check_data_dir, expand_tilde, password_sources,
     resolve_data_dir, resolve_password_sources, validate_download_dir,
 };
+#[cfg(test)]
+pub(crate) use persistence::annotated_keys;
 pub(crate) use persistence::{CONFIG_VERSION, ConfigStyle, render_config, write_config_file};
 #[expect(
     unused_imports,

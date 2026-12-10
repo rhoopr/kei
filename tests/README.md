@@ -100,6 +100,14 @@ full set with `just test scenarios`.
 
 The user guarantees in the [contract catalog](../docs/dev/architecture.md#user-guarantees) each have a `contract_…` test. `contract_failed_copy_never_blocks_others_due_failures_and_new_work_share_a_cycle` keeps more failing copies than one page of the work queue and checks that every due failure is tried in the same cycle as new photos and new versions, and that a failure waiting out its backoff holds nothing up.
 
+## Pins for what users rely on
+
+Three checks make a change users would notice show up in review. Each can be changed on purpose; [CI: the public surface file](../docs/dev/ci.md#the-public-surface-file) and [the v0.30.0 baseline](../docs/dev/ci.md#the-v0300-baseline) say how.
+
+- `cargo test --lib public_surface` compares `tests/data/public-surface.txt` with the commands, flags, config keys, exit codes, metrics and output fields in the code. A PR that changes the file needs a `CHANGELOG.md` entry.
+- `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for two fixed configs. A changed fingerprint makes every user's next sync plan the whole library again.
+- The `baseline` pin in `scripts/ci/upgrade-pins.json` runs the released v0.30.0 binary and then the candidate with `tests/data/baseline-v0300-config.toml`, unchanged (`scripts/qualify-released-upgrade.py`).
+
 ## Process-kill recovery
 
 `cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud. A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted. The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. At the chosen point kei writes a marker file and stops; the test then kills it with SIGKILL on Unix or TerminateProcess on Windows, runs `kei sync` again normally and checks the files, the state rows, temporary files and an unchanged repeat run. Without the feature the target is not built and the points compile to nothing. The complete offline suite (`cargo test --all-features`) runs it on Linux for every code PR, on macOS and Windows as well for PRs with platform-sensitive changes, and on all three for pushes to main. On Linux, `scripts/ci/named_tests.py` requires five kill cases by name.

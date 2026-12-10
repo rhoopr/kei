@@ -116,6 +116,8 @@ Reviews prioritize:
 
 Use direct language and avoid em dashes.
 
+A change to a command, flag, config key, exit code, metric or output field changes [`tests/data/public-surface.txt`](tests/data/public-surface.txt). Update the file as [CI qualification](docs/dev/ci.md#the-public-surface-file) describes and add a `CHANGELOG.md` entry.
+
 ## Logs and config snippets
 
 Code must not log Apple IDs, passwords, session cookies, bearer tokens, or

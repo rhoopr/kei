@@ -83,6 +83,12 @@ jobs:
         run: python3 .github/scripts/check_workflow_hardening.py
       - name: CI Python tests
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+      # A change to the public surface file is a change to what people script
+      # against, and needs a changelog entry.
+      - name: Public surface changes need a changelog entry
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/surface_changelog.py
 
   # Full static analysis with the same locked feature surface as the release
   # gate, but without building or running the wider test matrix. The release

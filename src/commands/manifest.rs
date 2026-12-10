@@ -340,6 +340,35 @@ fn write_csv_field(out: &mut impl Write, field: &str) -> std::io::Result<()> {
     out.write_all(b"\"")
 }
 
+/// What `kei manifest` prints for one copy with every column filled, as CSV
+/// and as JSON, for `tests/data/public-surface.txt`.
+#[cfg(test)]
+pub(crate) fn surface_sample() -> String {
+    let row = ManifestRow {
+        library: "PrimarySync".into(),
+        asset_id: "PHOTO-ID".into(),
+        version: "original".into(),
+        local_path: "2024/03/15/IMG_0001.JPG".into(),
+        album: "ALBUM-ID".into(),
+        size_bytes: 3,
+        local_checksum: Some("00".repeat(32)),
+        status: status_word("done", false),
+        selected: true,
+        is_deleted: true,
+        deleted_at: Some("2026-04-15T12:00:00Z".parse().unwrap()),
+        imported_by_name: Some("Camera".into()),
+        imported_by_bundle_id: Some("com.apple.camera".into()),
+    };
+    let (mut csv, mut json) = (Vec::new(), Vec::new());
+    let mut table = CsvTable::new(&mut csv).unwrap();
+    table.row(&row).unwrap();
+    table.finish().unwrap();
+    let mut array = JsonArray::new(&mut json).unwrap();
+    array.row(&row).unwrap();
+    array.finish().unwrap();
+    String::from_utf8([csv, json].concat()).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

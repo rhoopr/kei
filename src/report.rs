@@ -269,9 +269,66 @@ fn edited_naming_is_default(value: &crate::types::EditedNaming) -> bool {
     *value == crate::types::EditedNaming::Suffix
 }
 
+/// A report with every field present, as `[report].json` gets it, for
+/// `tests/data/public-surface.txt`.
+#[cfg(test)]
+pub(crate) fn surface_sample() -> String {
+    serde_json::to_string_pretty(&tests::every_field()).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A report in which no optional field is left out.
+    pub(super) fn every_field() -> SyncReport {
+        let mut report = report(
+            "partial_failure",
+            SyncStats {
+                assets_seen: 400,
+                downloaded: 50,
+                failed: 2,
+                bytes_downloaded: 1_200_000_000,
+                exif_failures: 1,
+                elapsed_secs: 263.5,
+                interrupted: false,
+                full_enumeration_reason: Some(
+                    crate::sync_stats::FullEnumerationReason::PositionRejected,
+                ),
+                ..SyncStats::default()
+            },
+        );
+        report.backup = "incomplete";
+        report.backup_reasons = vec![crate::sync_core::BackupReason {
+            reason: "failed",
+            count: 2,
+        }];
+        report.scope = "partial";
+        report.scope_reasons = ScopeReasonEntry::list(&crate::config::Scope {
+            reasons: vec![
+                crate::config::ScopeReason::DateRange,
+                crate::config::ScopeReason::UnselectedSharedLibrary { photos: 7 },
+            ],
+        });
+        report.metadata = Some(crate::sync_core::state::MetadataBacklog {
+            owed: 3,
+            refused: 1,
+        });
+        report.options.edited_naming = crate::types::EditedNaming::Primary;
+        report.options.metadata_embed = crate::config::MetadataField::ALL.to_vec();
+        report.options.metadata_sidecar = vec![crate::config::MetadataField::Rating];
+        report.failed_assets = vec![FailedAssetEntry {
+            id: "PHOTO-ID".to_string(),
+            version_size: "original".to_string(),
+            error_message: Some("HTTP 503".to_string()),
+        }];
+        report.failed_assets_truncated = 1;
+        report.needs_you = Some(crate::sync_core::state::HeldCopies {
+            not_written_by_kei: 1,
+            read_only: 2,
+        });
+        report
+    }
 
     fn options() -> RunOptions {
         RunOptions {

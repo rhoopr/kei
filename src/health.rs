@@ -136,6 +136,19 @@ fn install(temp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// A `health.json` with every field set, for `tests/data/public-surface.txt`.
+#[cfg(test)]
+pub(crate) fn surface_sample() -> String {
+    let at = |text: &str| Some(text.parse::<DateTime<Utc>>().unwrap());
+    serde_json::to_string_pretty(&HealthStatus {
+        last_sync_at: at("2026-04-15T12:00:00Z"),
+        last_success_at: at("2026-04-14T12:00:00Z"),
+        consecutive_failures: 1,
+        last_error: Some("HTTP 503".to_string()),
+    })
+    .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

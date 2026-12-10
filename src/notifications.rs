@@ -232,6 +232,30 @@ async fn run_script(
     data: Option<&SyncNotificationData>,
     report_path: Option<&Path>,
 ) -> anyhow::Result<std::process::ExitStatus> {
+    let mut cmd = script_command(script, event, message, username, data, report_path);
+    let mut child = cmd.spawn()?;
+
+    if let Ok(result) = tokio::time::timeout(SCRIPT_TIMEOUT, child.wait()).await {
+        Ok(result?)
+    } else {
+        let _ = child.kill().await;
+        anyhow::bail!(
+            "it ran longer than {} seconds, so kei stopped it",
+            SCRIPT_TIMEOUT.as_secs()
+        )
+    }
+}
+
+/// The command that runs `script` for an event, with the event's details in
+/// `KEI_*` environment variables.
+fn script_command(
+    script: &Path,
+    event: &str,
+    message: &str,
+    username: &str,
+    data: Option<&SyncNotificationData>,
+    report_path: Option<&Path>,
+) -> tokio::process::Command {
     // Execute via /bin/sh to avoid ETXTBSY ("Text file busy") races when
     // the script file was recently written or replaced (e.g. config reload,
     // `kei setup`, parallel tests). Scripts with shebangs work fine via sh.
@@ -259,18 +283,44 @@ async fn run_script(
     if let Some(path) = report_path {
         cmd.env("KEI_REPORT_JSON", path);
     }
+    cmd
+}
 
-    let mut child = cmd.spawn()?;
-
-    if let Ok(result) = tokio::time::timeout(SCRIPT_TIMEOUT, child.wait()).await {
-        Ok(result?)
-    } else {
-        let _ = child.kill().await;
-        anyhow::bail!(
-            "it ran longer than {} seconds, so kei stopped it",
-            SCRIPT_TIMEOUT.as_secs()
-        )
+/// The events a notification script is run for and the variables it gets,
+/// for `tests/data/public-surface.txt`.
+#[cfg(test)]
+pub(crate) fn surface_sample() -> String {
+    const EVENTS: [Event; 5] = [
+        Event::TwoFaRequired,
+        Event::SyncStarted,
+        Event::SyncComplete,
+        Event::SyncFailed,
+        Event::SessionExpired,
+    ];
+    // A new event has to be added to EVENTS above.
+    match EVENTS[0] {
+        Event::TwoFaRequired
+        | Event::SyncStarted
+        | Event::SyncComplete
+        | Event::SyncFailed
+        | Event::SessionExpired => {}
     }
+    let mut out = String::new();
+    for event in EVENTS {
+        out.push_str(&format!("KEI_EVENT={}\n", event.as_str()));
+    }
+    let command = script_command(
+        Path::new("notify.sh"),
+        "",
+        "",
+        "",
+        Some(&SyncNotificationData::default()),
+        Some(Path::new("report.json")),
+    );
+    for (name, _) in command.as_std().get_envs() {
+        out.push_str(&format!("{}\n", name.to_string_lossy()));
+    }
+    out
 }
 
 #[cfg(test)]

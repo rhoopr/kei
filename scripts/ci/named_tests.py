@@ -17,6 +17,9 @@ LIBRARY = (
     "download::file::publication::tests::contract_file_publish_no_overwrite_destination_already_exists",
     "sync_core::tests::an_interrupted_listing_resumes_from_its_last_saved_page",
     "download::file::transfer::tests::attempt_download_happy_path_writes_and_renames",
+    # Pins that make a change users would notice show up in review.
+    "public_surface::the_public_surface_changes_only_on_purpose",
+    "sync_core::tests::the_planning_fingerprint_changes_only_on_purpose",
 )
 # The real kei binary killed at named points, then run again (tests/kill_recovery.rs).
 KILL_RECOVERY = (

@@ -21,12 +21,25 @@ No trigger filter selects work, so `CI` reports on every PR. Labels and reposito
 
 | Job | What it checks |
 |-----|----------------|
-| Quality | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, shell/Python/workflow lint, typos, the live test selection guard, the safety contract catalog, workflow hardening and CI policy tests. |
+| Quality | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, shell/Python/workflow lint, typos, the live test selection guard, the safety contract catalog, workflow hardening, CI policy tests, and a changelog entry for any change to the [public surface file](#the-public-surface-file). |
 | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`, then `cargo check --locked --release`. The release check catches code that only debug and test builds use, which a release build under `-Dwarnings` rejects. Main runs the same check. |
 | No default features | `cargo clippy --locked --all-targets --no-default-features -- -D warnings`, then `cargo test --locked --no-default-features`, as on `main`. This is the build for platforms without the C++ toolchain the XMP library needs. |
-| Tests | The complete offline suite, `cargo test --locked --all-features`, from [platform-tests.yml](../../.github/workflows/platform-tests.yml): on Linux for every code change, and on macOS and Windows too for platform-sensitive changes. It includes the process-kill recovery target, `tests/kill_recovery.rs`, and the tests that read docs. On Linux, [`scripts/ci/named_tests.py`](../../scripts/ci/named_tests.py) then reads the suite's output. It fails unless nine named tests passed: no-overwrite publication, resuming an interrupted listing, a plain download, five kill-recovery cases and `validation::maintenance_refresh_example_accepts_complete_sweep`. It also fails if a test skipped because the host refused a loopback bind. The same checks run on `main`. To run them locally: `cargo test --all-features 2>&1 \| tee suite.log`, then `python3 scripts/ci/named_tests.py suite.log`. Some tests run `just`, so the job installs it. |
+| Tests | The complete offline suite, `cargo test --locked --all-features`, from [platform-tests.yml](../../.github/workflows/platform-tests.yml): on Linux for every code change, and on macOS and Windows too for platform-sensitive changes. It includes the process-kill recovery target, `tests/kill_recovery.rs`, and the tests that read docs. On Linux, [`scripts/ci/named_tests.py`](../../scripts/ci/named_tests.py) then reads the suite's output. It fails unless eleven named tests passed: no-overwrite publication, resuming an interrupted listing, a plain download, the [public surface file](#the-public-surface-file) and planning fingerprint pins, five kill-recovery cases and `validation::maintenance_refresh_example_accepts_complete_sweep`. It also fails if a test skipped because the host refused a loopback bind. The same checks run on `main`. To run them locally: `cargo test --all-features 2>&1 \| tee suite.log`, then `python3 scripts/ci/named_tests.py suite.log`. Some tests run `just`, so the job installs it. |
 
 Branch protection requires `CI`. It passes only when Route and every job Route selected succeed for the PR merge commit; a failed or missing Route fails it. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates without platform-sensitive changes. PRs with them also wait for the macOS and Windows suites. Track cold and warm builds, code-changing PRs and platform-routed PRs separately.
+
+### The public surface file
+
+[`tests/data/public-surface.txt`](../../tests/data/public-surface.txt) lists what people script against: every command and flag with its values, default and environment variable, every config key, the exit codes, the notification script's events and variables, the `/metrics` series, and a `kei manifest` row, a `health.json` and a sync report with every field present. The test in `src/public_surface.rs` renders the same text from the code and fails when the two differ. A rename, a removed flag or a dropped report field then shows up as a diff of that file in review.
+
+kei is pre-1.0 and may change any of these on purpose. To do that:
+
+1. Run `KEI_UPDATE_PUBLIC_SURFACE=1 cargo test --lib public_surface` and commit the file.
+2. Add a `CHANGELOG.md` entry that says what changes for users. Quality runs [`scripts/ci/surface_changelog.py`](../../scripts/ci/surface_changelog.py), which fails a PR that changes the file and not `CHANGELOG.md`.
+
+The file does not cover help text, log lines, the meaning of a setting, or environment variables kei reads outside the command line, such as `ICLOUD_USERNAME` and `KEI_DATA_DIR`.
+
+Two pins cover what the file cannot. `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for two fixed configs: a change to it makes every user's next sync plan the whole library again, so change the stored values only when that is intended. [The v0.30.0 baseline](#the-v0300-baseline) proves a v0.30.0 config and state still work.
 
 ## Broader checks
 
