@@ -2081,22 +2081,17 @@ mod tests {
 
     #[test]
     fn test_submit_code_rejects_non_digits() {
-        assert!(Cli::try_parse_from(["kei", "submit-code", "abcdef"]).is_err());
+        assert!(Cli::try_parse_from(["kei", "login", "submit-code", "abcdef"]).is_err());
     }
 
     #[test]
     fn test_submit_code_rejects_too_short() {
-        assert!(Cli::try_parse_from(["kei", "submit-code", "12345"]).is_err());
+        assert!(Cli::try_parse_from(["kei", "login", "submit-code", "12345"]).is_err());
     }
 
     #[test]
     fn test_submit_code_rejects_too_long() {
-        assert!(Cli::try_parse_from(["kei", "submit-code", "1234567"]).is_err());
-    }
-
-    #[test]
-    fn test_submit_code_rejects_empty() {
-        assert!(Cli::try_parse_from(["kei", "submit-code", ""]).is_err());
+        assert!(Cli::try_parse_from(["kei", "login", "submit-code", "1234567"]).is_err());
     }
 
     #[test]

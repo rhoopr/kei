@@ -87,6 +87,8 @@ echo 123456 | kei login submit-code
 KEI_TWO_FACTOR_CODE=123456 kei login submit-code
 ```
 
+If `KEI_TWO_FACTOR_CODE` is set, kei uses it and does not read standard input. Pass `-` to read standard input anyway.
+
 Run both as the same user, with the same `--config` and `KEI_DATA_DIR`, as the kei process that needs the code. A waiting service notices the new session and continues. A command that already stopped, such as `kei sync`, needs to be run again.
 
 Each `get-code` asks for a new code, so send the newest one. If kei already has a working session, `get-code` stops with `kei is already signed in to iCloud; no two-factor code is needed.` and `submit-code` prints `Already signed in to iCloud. No two-factor code was needed.`
