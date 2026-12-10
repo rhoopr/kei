@@ -28,10 +28,10 @@ def tarball(members):
 
 
 class UpgradePinTests(unittest.TestCase):
-    def test_checked_in_pins_name_one_stable_one_beta_and_the_baseline(self):
+    def test_checked_in_pins_name_one_stable_one_beta_the_baseline_and_the_legacy_release(self):
         pins = qualify.load_pins()
         self.assertEqual(sorted(pin["role"] for pin in pins if pin["role"] != "schema"),
-                         ["baseline", "beta", "stable"])
+                         ["baseline", "beta", "legacy", "stable"])
         for pin in pins:
             self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$", pin["tag"])
 
@@ -44,6 +44,13 @@ class UpgradePinTests(unittest.TestCase):
         config = (ROOT / baseline["config_file"]).read_text()
         self.assertIn(f"config_version = {baseline['config_version']}\n", config)
         self.assertIn('directory = "@ROOT@/media"', config)
+
+    def test_the_legacy_pin_stays_on_v0260(self):
+        # v0.26.0 is the last release that kept its state in `<account>.db`.
+        # Moving or removing this pin drops the upgrade from that file, run
+        # with the released binary: docs/dev/ci.md, "The v0.26.0 legacy pin".
+        legacy = next(pin for pin in qualify.load_pins() if pin["role"] == "legacy")
+        self.assertEqual((legacy["tag"], legacy["state"]), ("v0.26.0", "legacy"))
 
     def test_the_stable_pin_may_be_the_baseline_release(self):
         good = json.loads(qualify.PINS.read_text())
@@ -71,21 +78,23 @@ class UpgradePinTests(unittest.TestCase):
             lambda pins: pins["releases"][0].update(version="kei 0.0.1"),
             lambda pins: pins["releases"][1].update(role="stable"),
             lambda pins: pins["releases"][0].update(state="other"),
+            lambda pins: pins["releases"][3].update(state="sync"),
+            lambda pins: pins["releases"].pop(3),
             lambda pins: pins["releases"][0].update(archive="kei-macos-aarch64.tar.gz"),
             lambda pins: pins["releases"][0].pop("schema"),
             lambda pins: pins["releases"][0].update(verified_label=None),
             lambda pins: pins["releases"][0].update(state="legacy-unowned"),
-            lambda pins: pins["releases"][3].update(schema_file=None),
-            lambda pins: pins["releases"][3].update(schema_file="tests/data/missing.sql"),
-            lambda pins: pins["releases"][3].update(changed_label="CORRUPTED:"),
-            lambda pins: pins["releases"][3].update(role="other"),
+            lambda pins: pins["releases"][4].update(schema_file=None),
+            lambda pins: pins["releases"][4].update(schema_file="tests/data/missing.sql"),
+            lambda pins: pins["releases"][4].update(changed_label="CORRUPTED:"),
+            lambda pins: pins["releases"][4].update(role="other"),
             lambda pins: pins["releases"].pop(2),
             lambda pins: pins["releases"][2].update(config_file=None),
             lambda pins: pins["releases"][2].update(config_file="tests/data/missing.toml"),
             lambda pins: pins["releases"][2].update(config_version=None),
             lambda pins: pins["releases"][2].update(tag="v0.30.0-rc.2", version="kei 0.30.0-rc.2"),
             lambda pins: pins["releases"][0].update(config_file="tests/data/baseline-v0300-config.toml"),
-            lambda pins: pins["releases"].append(dict(pins["releases"][3])),
+            lambda pins: pins["releases"].append(dict(pins["releases"][4])),
             lambda pins: pins["releases"][0].update(tag="v0.30.0-rc.1", version="kei 0.30.0-rc.1"),
             lambda pins: pins["releases"][1].update(tag="v0.30.0", version="kei 0.30.0"),
             lambda pins: pins["releases"][1].update(tag="v0.30.0-alpha.1", version="kei 0.30.0-alpha.1"),

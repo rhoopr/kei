@@ -6,7 +6,7 @@ check the archive against both the pin and the published checksums, extract
 only the kei binary, and check its --version. Then, inside a network-disabled
 Linux namespace (tests/behavioral/released_upgrade.rs), the released binary
 creates its own state, which must match the pin's checked-in schema file if
-it has one. For the stable, beta and baseline pins the released binary then
+it has one. For the stable, beta, baseline and legacy pins the released binary then
 checks that state, and the candidate upgrades it and runs a first cycle and
 two quiet repeats. The baseline pin also runs both binaries with its
 checked-in config, unchanged: the candidate must read the same settings from
@@ -31,7 +31,7 @@ PINS = ROOT / "scripts/ci/upgrade-pins.json"
 TEST = "released_upgrade::released_binary_history_upgrades_and_repeats_quietly"
 FIELDS = {"role", "tag", "archive", "sha256", "version", "state", "schema", "schema_file", "config_version",
           "config_file", "verified_label", "changed_label"}
-UPGRADED = ["baseline", "beta", "stable"]
+UPGRADED = ["baseline", "beta", "legacy", "stable"]
 
 
 class QualificationError(Exception):
@@ -39,14 +39,17 @@ class QualificationError(Exception):
 
 
 def load_pins(path: Path = PINS) -> list[dict]:
-    """`stable`, `beta` and `baseline` pins are upgraded from; `schema` pins
-    only prove a checked-in schema file matches what that release creates.
-    `stable` and `beta` follow each release. `baseline` stays on one release,
-    whose config and state every later candidate must keep using as they are."""
+    """`stable`, `beta`, `baseline` and `legacy` pins are upgraded from;
+    `schema` pins only prove a checked-in schema file matches what that
+    release creates. `stable` and `beta` follow each release. `baseline` stays
+    on one release, whose config and state every later candidate must keep
+    using as they are. `legacy` stays on the last release that kept its state
+    in `<account>.db`, so the upgrade from that file is still run once
+    `stable` has moved past it."""
     releases = json.loads(path.read_text())["releases"]
     roles = [pin.get("role") for pin in releases]
     if sorted(role for role in roles if role != "schema") != UPGRADED:
-        raise QualificationError(f"pins need one stable, one beta and one baseline release, not {roles}")
+        raise QualificationError(f"pins need one stable, one beta, one baseline and one legacy release, not {roles}")
     named = [(pin.get("role"), pin.get("tag")) for pin in releases]
     if len(set(named)) != len(named):
         raise QualificationError(f"each pin needs its own role and tag, not {named}")
@@ -57,7 +60,7 @@ def load_pins(path: Path = PINS) -> list[dict]:
         if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?", tag):
             raise QualificationError(f"{tag}: not a release tag")
         if pin["role"] not in {*UPGRADED, "schema"}:
-            raise QualificationError(f"{tag}: role must be stable, beta, baseline or schema")
+            raise QualificationError(f"{tag}: role must be stable, beta, baseline, legacy or schema")
         # The `beta` pin is the newest prerelease, a beta or a release candidate.
         prerelease = re.search(r"-(?:beta|rc)\.", tag) is not None
         if pin["role"] != "schema" and prerelease != (pin["role"] == "beta"):
@@ -86,6 +89,8 @@ def load_pins(path: Path = PINS) -> list[dict]:
             raise QualificationError(f"{tag}: config_file {config_file} is not a file under tests/data/")
         if pin["role"] == "baseline" and (pin["state"] != "sync" or pin["config_version"] is None):
             raise QualificationError(f"{tag}: the baseline needs sync state and a config_version")
+        if pin["role"] == "legacy" and pin["state"] != "legacy":
+            raise QualificationError(f"{tag}: the legacy pin needs legacy state")
         labels = [pin["verified_label"], pin["changed_label"]]
         if pin["role"] == "schema" and labels != [None, None]:
             raise QualificationError(f"{tag}: a schema pin does not run verify; leave its labels null")

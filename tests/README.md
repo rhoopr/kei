@@ -106,7 +106,7 @@ Three checks make a change users would notice show up in review. Each can be cha
 
 - `cargo test --lib public_surface` compares `tests/data/public-surface.txt` with the commands, flags, config keys, exit codes, metrics and output fields in the code. A PR that changes the file needs a `CHANGELOG.md` entry.
 - `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for two fixed configs. A changed fingerprint makes every user's next sync plan the whole library again.
-- The `baseline` pin in `scripts/ci/upgrade-pins.json` runs the released v0.30.0 binary and then the candidate with `tests/data/baseline-v0300-config.toml`, unchanged (`scripts/qualify-released-upgrade.py`).
+- The `baseline` pin in `scripts/ci/upgrade-pins.json` runs the released v0.30.0 binary and then the candidate with `tests/data/baseline-v0300-config.toml`, unchanged (`scripts/qualify-released-upgrade.py`). The `legacy` pin does the same upgrade from v0.26.0, the last release that kept its state in `<account>.db`.
 
 ## Process-kill recovery
 

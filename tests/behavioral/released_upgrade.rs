@@ -4,7 +4,7 @@
 //! qualification runs `released_binary_history_upgrades_and_repeats_quietly`
 //! once per release in `scripts/ci/upgrade-pins.json`: that release's own
 //! binary creates the state and, for a checked-in schema, proves the file
-//! still matches it; for the stable, beta and baseline pins the candidate
+//! still matches it; for the stable, beta, baseline and legacy pins the candidate
 //! then upgrades that state. Both run inside a
 //! Linux network namespace, and neither contacts iCloud, so a cycle here is
 //! the offline `reconcile` and `verify --checksums` pair.
@@ -12,7 +12,8 @@
 //! The stable and beta pins follow each release. The baseline pin stays on
 //! one release and uses a checked-in config with every setting of that
 //! release: the candidate must read the same settings from that file as the
-//! release did, and must not need it changed.
+//! release did, and must not need it changed. The legacy pin stays on the
+//! last release that kept its state in `<account>.db`.
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -354,7 +355,7 @@ fn released_v0240_history_upgrades_without_changing_the_released_file() {
 
 /// A release from `scripts/ci/upgrade-pins.json` creates its own state,
 /// which must match the pin's checked-in schema file, if it has one. A
-/// `schema` pin stops there. A `stable`, `beta` or `baseline` pin then checks
+/// `schema` pin stops there. A `stable`, `beta`, `baseline` or `legacy` pin then checks
 /// the state with the released binary, and the candidate upgrades it. The
 /// `baseline` pin does all of it with its checked-in config, which the
 /// candidate must read as the release did and leave as it is.

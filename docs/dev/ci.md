@@ -47,7 +47,7 @@ Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
 
-Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release, the newest prerelease, a beta or a release candidate, and the [v0.30.0 baseline](#the-v0300-baseline), each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable, beta and baseline pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable, beta and baseline pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). None of the candidate's commands may leave `-wal` or `-shm` files beside the previous release's state file; `sync --dry-run` reads that file the same way. Nightly runs the same check. A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
+Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release, the newest prerelease, a beta or a release candidate, the [v0.30.0 baseline](#the-v0300-baseline) and the [v0.26.0 legacy release](#the-v0260-legacy-pin), each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable, beta, baseline and legacy pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable, beta, baseline and legacy pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). None of the candidate's commands may leave `-wal` or `-shm` files beside the previous release's state file; `sync --dry-run` reads that file the same way. Nightly runs the same check. A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
 
 ### The v0.30.0 baseline
 
@@ -61,6 +61,12 @@ When the baseline fails, the candidate breaks v0.30.0 users. Fix the candidate u
 2. Change the expectation in `tests/behavioral/released_upgrade.rs` to match what the candidate now does with the v0.30.0 config or state. Do not edit the config file to make the candidate pass.
 
 Move the baseline to a later release only when kei stops supporting a direct upgrade from v0.30.0, and say so in the changelog. `scripts/ci/test_upgrade_pins.py` names the baseline's tag, so moving it is a visible change.
+
+### The v0.26.0 legacy pin
+
+v0.26.0 is the last release that kept its state in `<account>.db`. Every later release keeps it in `<account>.sync.db`, so once the `stable` pin moved to v0.30.0 no moving pin upgraded from the old file. The `legacy` pin stays on v0.26.0 and keeps that upgrade in qualification: v0.26.0 creates and checks its state, and the candidate builds the new state from it and repeats quietly.
+
+Remove the pin only when kei stops supporting a direct upgrade from v0.26, and say so in the changelog. `scripts/ci/test_upgrade_pins.py` names its tag.
 
 Release qualification does not search for new fuzz inputs; nightly does. Its **Fuzz corpus replay** job first requires a nightly on `main` whose **Seeded fuzzing** job passed in the last 7 days. If none did, run **Nightly qualification** on `main`, wait for fuzzing to pass, and rerun the job. It then restores nightly's `fuzz/corpus` cache and runs every saved input and checked-in seed once on the release commit (`FUZZ_REPLAY=1`). It never saves the cache. The replay runs in parallel with source-package and optimized library tests, and must pass before release artifacts can be published.
 
@@ -76,7 +82,8 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    release (`stable`) and the newest published beta or release candidate
    (`beta`), and change it in
    the release PR when a release since the last update replaced either. Leave
-   the `baseline` pin alone; see [The v0.30.0 baseline](#the-v0300-baseline).
+   the `baseline` and `legacy` pins alone; see [The v0.30.0 baseline](#the-v0300-baseline)
+   and [The v0.26.0 legacy pin](#the-v0260-legacy-pin).
    `stable` may name the same release as `baseline`. For a
    new pin, take `sha256` for `kei-linux-x86_64.tar.gz` from that release's
    `SHA256SUMS.txt` and check it against the downloaded archive, set `version`
@@ -106,7 +113,8 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    release-binary and import checks, and upgrades a bounded live selection
    that the `stable` pin's released binary saved
    (`scripts/full-test/run_live_released_upgrade.sh`). The live dates must
-   include an edited photo while the stable pin is v0.26.0. It does not repeat the hosted offline
+   include an edited photo when the stable pin's config has no version, as
+   v0.26.0's did. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized
    report and private logs.
 5. Check out the release commit and run
