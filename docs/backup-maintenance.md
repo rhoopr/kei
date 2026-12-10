@@ -15,7 +15,8 @@ Keep an independent backup before local repairs. Do not delete conflicting files
 | Let kei update files sync found in place | `kei import-existing`, then `kei sync` | Those files, while they hold the bytes kei recorded |
 | Rewrite metadata for every saved copy | `kei sync --refresh-metadata` | Configured metadata outputs |
 | Replace embedded capture timestamps | `kei sync --refresh-metadata --repair-capture-timestamps` | Embedded timestamps, including camera values |
-| Move the backup | Change `[download].directory`, then `kei sync` | Missing copies are downloaded into the new folder |
+| Move the backup | Move the files, change `[download].directory`, then `kei sync` | Missing copies are downloaded into the new folder |
+| Start over in a new, empty folder | Change `[download].directory`, run `kei reconcile`, then `kei sync` | State only; the next sync downloads everything into the new folder |
 
 Opening state with a newer binary can upgrade it, even for `kei status`. Follow the [upgrade checklist](upgrade.md) first.
 
@@ -83,7 +84,9 @@ A hardlinked copy is replaced like any other copy. The new version is a new file
 
 ## Move the backup or change its layout
 
-When `[download].directory` changes, the next sync looks for each saved copy in the new folder and downloads again the ones it cannot find. Move the files first if you want to keep them; kei does not move or delete anything in the old folder.
+When `[download].directory` changes, the next sync looks for each saved copy in the new folder and downloads again the ones it cannot find. Move the files first; kei does not move or delete anything in the old folder.
+
+If the new folder is missing, empty or holds none of the saved copies, the sync stops instead, so a mistyped path or an unmounted drive does not start a download of the whole library. Nothing changes until you fix the path or set the old folder back. To start over in an empty folder on purpose, run `kei reconcile` after changing the setting, then `kei sync`. See [A changed download folder](storage.md#a-changed-download-folder).
 
 Changing `folder_structure`, naming or `edited_as_primary` does not rename existing files. A copy keeps the path it was given, and new copies use the new settings. Copies that stop being selected keep their files.
 

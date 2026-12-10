@@ -126,7 +126,7 @@ kei never deletes files. It replaces a copy only while it still has the bytes ke
 
 ### An unmounted or emptied download folder
 
-Before each cycle reads iCloud or touches the download folder, kei checks it when the state records saved copies there and the folder setting has not changed. kei stops the cycle without creating or writing anything when the folder:
+Before each cycle reads iCloud or touches the download folder, kei checks it when the state records saved copies there and the folder setting has not changed. (A changed setting is checked as described [below](#a-changed-download-folder).) kei stops the cycle without creating or writing anything when the folder:
 
 - is missing;
 - exists with nothing in it at all, as an unmounted mount point or an empty Docker bind mount does;
@@ -144,6 +144,15 @@ At startup kei does not create such a folder, probe it or check its free space. 
 kei records the folder in a backup's first cycle and checks it from the next cycle on, so the first sync after upgrading from an earlier release is not checked.
 
 The message names the folder. Check that the drive or share is mounted. If you moved the backup on purpose, set `[download].directory` to its new location: copies not found in the new folder are downloaded again. If you deleted it, run `kei reconcile`, which marks the missing copies to be downloaded again by the next sync.
+
+### A changed download folder
+
+When `[download].directory` changes while kei has saved copies recorded in the old folder, the next cycle logs that it is checking the new folder and looks for every saved copy there before it reads iCloud. Copies are looked for at the same path relative to the folder.
+
+- When the new folder holds some of the copies, kei treats it as a moved backup. It records the new folder and marks only the missing copies to be downloaded again, in one step.
+- When the new folder is missing, empty, cannot be read, or holds none of the copies, kei stops the cycle the same way as for an unmounted folder. This catches a mistyped path, a drive that is not mounted, or a new empty folder. Nothing is downloaded, nothing is marked to be downloaded again, and kei keeps the old folder recorded. A missing, empty or unreadable folder already stops a one-time sync at startup, before signing in; a folder with other files in it stops in the cycle.
+
+The message names both folders and says how many saved copies are recorded. Fix the path or mount the drive if you moved the backup, or set `[download].directory` back to the old folder. To start over in the new folder and download everything again, run `kei reconcile` and then sync. Stop a background service before running `kei reconcile`. kei never moves or deletes the files in the old folder.
 
 | Tier | What holds |
 |------|------------|

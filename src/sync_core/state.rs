@@ -2765,6 +2765,7 @@ impl State {
     }
 
     /// Owe a done copy again, replacing it only while it still has `sha256`.
+    #[cfg(test)]
     pub(crate) async fn owe_again(&self, id: i64, sha256: Option<&str>) -> anyhow::Result<()> {
         let sha256 = sha256.map(ToOwned::to_owned);
         self.with(move |conn| {
@@ -2774,6 +2775,40 @@ impl State {
                 params![id, sha256],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Owe again the copies at `paths`, as a missing copy is owed, and set
+    /// each `kv` pair, all in one transaction: a crash leaves none of it or
+    /// all of it. Returns how many copies are owed again.
+    pub(crate) async fn owe_again_at(
+        &self,
+        paths: Vec<String>,
+        kv: Vec<(&'static str, String)>,
+    ) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut owed = 0;
+            {
+                let mut owe = tx.prepare(
+                    "UPDATE files SET state = 'pending', sha256 = NULL, last_error = NULL,
+                         held = NULL
+                     WHERE path = ?1",
+                )?;
+                for path in &paths {
+                    owed += u64::try_from(owe.execute([path])?)?;
+                }
+                let mut set = tx.prepare(
+                    "INSERT INTO kv (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                )?;
+                for (key, value) in &kv {
+                    set.execute(params![key, value])?;
+                }
+            }
+            tx.commit()?;
+            Ok(owed)
         })
         .await
     }
@@ -3010,6 +3045,19 @@ fn owner_only(path: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn owner_only(_path: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// How many wanted copies kei expects a file for, as
+/// [`State::saved_or_held`] lists them. Reads only, so a read-only
+/// connection can use it.
+pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM files WHERE wanted = 1
+             AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(count)?)
 }
 
 /// See [`State::saved_copy_sample`]. Reads only, so a read-only connection
