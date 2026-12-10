@@ -1,19 +1,19 @@
 {
-  "comment": "Released binaries the candidate must upgrade from (stable, beta, baseline) and releases whose checked-in schema must match what they create (schema). stable and beta follow each release; baseline stays where it is. See docs/dev/ci.md: Local release prerequisites, and The v0.30.0 baseline.",
+  "comment": "Released binaries the candidate must upgrade from (stable, beta, baseline, legacy) and releases whose checked-in schema must match what they create (schema). stable and beta follow each release; baseline and legacy stay where they are. See docs/dev/ci.md: Local release prerequisites, and The v0.30.0 baseline and the v0.26.0 legacy pin.",
   "releases": [
     {
       "role": "stable",
-      "tag": "v0.26.0",
+      "tag": "v0.30.0",
       "archive": "kei-linux-x86_64.tar.gz",
-      "sha256": "64375e0a8f924b9b20aee0dcafc5bc941df1cb8ead4b814a1d514065ad221cb4",
-      "version": "kei 0.26.0",
-      "state": "legacy",
-      "schema": 36,
+      "sha256": "8c80fbb75044b19f1503c732c342431728a9b95183b7dc386503f8d9701a0f07",
+      "version": "kei 0.30.0",
+      "state": "sync",
+      "schema": 7,
       "schema_file": null,
-      "config_version": null,
+      "config_version": 2,
       "config_file": null,
-      "verified_label": "Verified:",
-      "changed_label": "CORRUPTED:"
+      "verified_label": "Checksum verified:",
+      "changed_label": "DIFFERENT:"
     },
     {
       "role": "beta",
@@ -42,6 +42,20 @@
       "config_file": "tests/data/baseline-v0300-config.toml",
       "verified_label": "Checksum verified:",
       "changed_label": "DIFFERENT:"
+    },
+    {
+      "role": "legacy",
+      "tag": "v0.26.0",
+      "archive": "kei-linux-x86_64.tar.gz",
+      "sha256": "64375e0a8f924b9b20aee0dcafc5bc941df1cb8ead4b814a1d514065ad221cb4",
+      "version": "kei 0.26.0",
+      "state": "legacy",
+      "schema": 36,
+      "schema_file": null,
+      "config_version": null,
+      "config_file": null,
+      "verified_label": "Verified:",
+      "changed_label": "CORRUPTED:"
     },
     {
       "role": "schema",

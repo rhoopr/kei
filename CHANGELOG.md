@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+kei v0.30.1 fixes bugs found since v0.30.0. From v0.30.0, update with no other step. From v0.26 or earlier, read the [upgrade checklist](docs/upgrade.md) first.
+
 ### Changed
 
 - Building kei from source now needs Rust 1.94 or newer, the version kei is tested with. Run `rustup update` if Cargo reports that kei requires a newer rustc.
