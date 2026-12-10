@@ -12,7 +12,7 @@ from pathlib import Path
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-QUICK_STARTS = ("README.md", "docs/docker-first-backup.md", "docs/install.md")
+QUICK_STARTS = ("README.md", "docs/docker-first-backup.md", "docs/docker.md", "docs/install.md")
 IMAGE = re.compile(r"ghcr\.io/rhoopr/kei:([A-Za-z0-9._-]+)")
 
 

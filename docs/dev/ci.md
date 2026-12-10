@@ -91,8 +91,8 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    --scratch DIR` with `DIR` outside `/tmp`. Otherwise nightly has already run
    it on `main`.
 2. For the first release of a new minor version, such as v0.31.0, change the
-   Docker image tag in `README.md`, `docs/docker-first-backup.md` and
-   `docs/install.md` to the new `X.Y` in the release PR.
+   Docker image tag in `README.md`, `docs/docker-first-backup.md`,
+   `docs/docker.md` and `docs/install.md` to the new `X.Y` in the release PR.
    `scripts/ci/test_quickstart_tags.py` fails while they name another minor
    version than a release's `Cargo.toml`.
 3. Check out the release PR head with a clean worktree. Do not change it

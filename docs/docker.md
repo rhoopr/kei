@@ -111,7 +111,7 @@ docker compose exec --user 1000:1000 kei kei status --config /config/config.toml
 For `docker run`, pass the command after the image name:
 
 ```sh
-docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.30.0 status
+docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.30 status
 ```
 
 ## Passwords
@@ -239,7 +239,7 @@ Put `compose.yaml` in `/volume1/docker/kei`, next to the `config` folder:
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:0.30.0
+    image: ghcr.io/rhoopr/kei:0.30
     container_name: kei
     restart: unless-stopped
     stop_grace_period: 30s
