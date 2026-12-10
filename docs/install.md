@@ -61,7 +61,7 @@ The Linux programs are built for glibc-based distributions such as Debian, Ubunt
 ## Docker image
 
 ```sh
-docker pull ghcr.io/rhoopr/kei:latest
+docker pull ghcr.io/rhoopr/kei:0.30
 ```
 
 The image is published for `linux/amd64` and `linux/arm64`. There is no 32-bit ARM image. [Docker](docker.md) explains tags, folders, permissions and settings, and [First backup with Docker](docker-first-backup.md) walks through a first backup.
@@ -120,7 +120,7 @@ kei --version
 kei --help
 ```
 
-`kei --version` prints the version, such as `kei 0.30.0`. For Docker, run `docker run --rm ghcr.io/rhoopr/kei:latest --version`, using the tag you pulled.
+`kei --version` prints the version, such as `kei 0.30.0`. For Docker, run `docker run --rm ghcr.io/rhoopr/kei:0.30 --version`, using the tag you pulled.
 
 ## Next steps
 
