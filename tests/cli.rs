@@ -836,16 +836,103 @@ fn removed_service_run_flag_error_includes_v020_migration_hint() {
     assert_removed_sync_flag_hint(&["service", "run", "--download-dir", "/photos"]);
 }
 
-// ── submit-code requires positional CODE ────────────────────────────────
+// ── submit-code reads the code from the argument, KEI_TWO_FACTOR_CODE or stdin ──
+
+/// `login submit-code` with an Apple ID set, an isolated config and data
+/// folder, and no inherited code. Every caller fails before any network call,
+/// even on a machine whose own kei config names an Apple ID.
+fn submit_code_cmd(dir: &tempfile::TempDir) -> assert_cmd::Command {
+    let mut cmd = common::cmd();
+    cmd.env("ICLOUD_USERNAME", "x@x.com")
+        .env_remove("ICLOUD_PASSWORD")
+        .env_remove("KEI_TWO_FACTOR_CODE")
+        .env_remove("KEI_CONFIG")
+        .env_remove("KEI_PASSWORD_FILE")
+        .env_remove("KEI_PASSWORD_COMMAND")
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
+        .env("KEI_DATA_DIR", dir.path())
+        .timeout(std::time::Duration::from_secs(30));
+    cmd
+}
 
 #[test]
-fn submit_code_requires_code_argument() {
-    common::cmd()
-        .env("ICLOUD_USERNAME", "x@x.com")
+fn submit_code_without_code_reads_empty_stdin_and_explains() {
+    let dir = tempfile::tempdir().unwrap();
+    submit_code_cmd(&dir)
         .args(["login", "submit-code"])
+        .write_stdin("")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("error"));
+        .stderr(predicate::str::contains("No two-factor code was given"))
+        .stderr(predicate::str::contains("KEI_TWO_FACTOR_CODE"));
+}
+
+#[test]
+fn submit_code_dash_rejects_malformed_stdin_code_without_echoing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    submit_code_cmd(&dir)
+        .args(["login", "submit-code", "-"])
+        .write_stdin("98765\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("exactly 6 digits"))
+        .stderr(predicate::str::contains("98765").not());
+}
+
+#[test]
+fn submit_code_rejects_malformed_env_code() {
+    let dir = tempfile::tempdir().unwrap();
+    submit_code_cmd(&dir)
+        .env("KEI_TWO_FACTOR_CODE", "12345")
+        .args(["login", "submit-code"])
+        .write_stdin("")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("6 digits"));
+}
+
+#[test]
+fn submit_code_empty_env_code_reads_stdin() {
+    // An empty KEI_TWO_FACTOR_CODE, as a Compose file leaves for an unset
+    // variable, must not block the piped code. The malformed piped code then
+    // gets the standard-input error, not the argument error.
+    let dir = tempfile::tempdir().unwrap();
+    for empty in ["", "  "] {
+        submit_code_cmd(&dir)
+            .env("KEI_TWO_FACTOR_CODE", empty)
+            .args(["login", "submit-code"])
+            .write_stdin("98765\n")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "The two-factor code must have exactly 6 digits",
+            ))
+            .stderr(predicate::str::contains("invalid value").not());
+        submit_code_cmd(&dir)
+            .env("KEI_TWO_FACTOR_CODE", empty)
+            .args(["login", "submit-code"])
+            .write_stdin("")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("No two-factor code was given"));
+    }
+}
+
+#[test]
+fn submit_code_accepts_env_code_without_reading_stdin() {
+    // A valid KEI_TWO_FACTOR_CODE gets past argument parsing and stdin; the missing
+    // Apple ID then stops the command before any network call.
+    let dir = tempfile::tempdir().unwrap();
+    submit_code_cmd(&dir)
+        .env_remove("ICLOUD_USERNAME")
+        .env("KEI_TWO_FACTOR_CODE", "123-456")
+        .args(["login", "submit-code"])
+        .write_stdin("not a code\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No Apple ID is set"))
+        .stderr(predicate::str::contains("two-factor code").not());
 }
 
 // ── import-existing requires TOML directory ─────────────────────────────
@@ -1464,12 +1551,24 @@ fn login_submit_code_help_succeeds() {
 }
 
 #[test]
-fn login_submit_code_requires_code() {
+fn login_submit_code_help_mentions_stdin_and_env() {
     common::cmd()
-        .args(["login", "submit-code"])
+        .env_remove("KEI_TWO_FACTOR_CODE")
+        .args(["login", "submit-code", "--help"])
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("error"));
+        .success()
+        .stdout(predicate::str::contains("KEI_TWO_FACTOR_CODE"))
+        .stdout(predicate::str::contains("standard input"));
+}
+
+#[test]
+fn login_submit_code_help_hides_env_code_value() {
+    common::cmd()
+        .env("KEI_TWO_FACTOR_CODE", "246810")
+        .args(["login", "submit-code", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("246810").not());
 }
 
 #[test]

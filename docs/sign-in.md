@@ -80,6 +80,13 @@ kei login submit-code 123456
 1. `kei login get-code` asks Apple to send a code to your trusted devices. It signs in with your password first if it has to, so kei needs a [password source](#passwords) that works without a prompt, such as a saved password.
 2. `kei login submit-code` sends the code you received. Replace `123456` with it.
 
+A code on the command line is visible to other programs on the computer while `submit-code` runs, for example in `ps`. To keep it out of the process list, send it on standard input or in `KEI_TWO_FACTOR_CODE`:
+
+```sh
+echo 123456 | kei login submit-code
+KEI_TWO_FACTOR_CODE=123456 kei login submit-code
+```
+
 Run both as the same user, with the same `--config` and `KEI_DATA_DIR`, as the kei process that needs the code. A waiting service notices the new session and continues. A command that already stopped, such as `kei sync`, needs to be run again.
 
 Each `get-code` asks for a new code, so send the newest one. If kei already has a working session, `get-code` stops with `kei is already signed in to iCloud; no two-factor code is needed.` and `submit-code` prints `Already signed in to iCloud. No two-factor code was needed.`

@@ -39,7 +39,7 @@ kei login
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
 kei login get-code
 kei login submit-code
-  <CODE> [required]
+  <CODE> [env: KEI_TWO_FACTOR_CODE]
 kei manifest
   --format <FORMAT> [values: json, csv] [default: json]
 kei migrate-state

@@ -69,6 +69,7 @@ kei reads these environment variables:
 | `ICLOUD_USERNAME` | Apple ID. Overrides `[auth].username`. |
 | `KEI_PASSWORD_FILE`, `KEI_PASSWORD_COMMAND` | Password source, like `--password-file` and `--password-command`. |
 | `ICLOUD_PASSWORD` | Password for this run. Other programs can read it; prefer `kei password set`. |
+| `KEI_TWO_FACTOR_CODE` | Two-factor code for `kei login submit-code`, like its `<CODE>`. |
 | `KEI_LOG_LEVEL` | Log level, like `--log-level`. |
 | `KEI_LIBRARY` | Libraries for `kei list albums`, like its `--library`. |
 | `KEI_FORCE_EMPTY` | Same as `kei import-existing --force-empty`. |
