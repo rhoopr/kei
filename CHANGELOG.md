@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When two photos had the same name and size, `kei sync` and `kei import-existing` could take a file already in the download folder for the wrong one. The other photo was then never downloaded, and after `kei import-existing` a later sync could overwrite the file. kei now leaves such a file as it is and downloads both photos under other names ([#1321](https://github.com/rhoopr/kei/issues/1321)).
 - If a first sync with a v0.30 beta or release candidate was stopped early and you then ran v0.26 or earlier on the same data folder, v0.30 refused every later run with `This state database belongs to a different Apple ID`. kei now removes the empty file the stopped sync left and upgrades the older state.
 - A file you changed stayed "locally modified" even after you put back the bytes kei saved, and `kei reconcile --confirm-damage` refused it. Each sync now checks these files again and updates any that match what kei saved ([#1308](https://github.com/rhoopr/kei/issues/1308)).
 - The docs said `deleted_at` in `kei manifest` is when the photo was deleted. It is when iCloud removes it for good, usually 30 days later ([#1308](https://github.com/rhoopr/kei/issues/1308)).

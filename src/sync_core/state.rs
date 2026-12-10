@@ -166,6 +166,23 @@ CREATE TABLE IF NOT EXISTS runs (
 ) STRICT;
 ";
 
+/// `files` rows that hold their path only because sync or an unfinished
+/// `kei import-existing` found a file with the copy's name and size there:
+/// kei may not replace the file, and has not downloaded the copy's bytes.
+/// A copy kei downloaded, carried over from an earlier release or was
+/// handed by the user is not one.
+const FOUND_FILE_CLAIM: &str = "files.may_replace = 0 AND files.source_sha IS NULL
+    AND (files.state = 'adopt' OR files.sha256 IS NOT NULL)";
+
+/// A copy whose claim to a file found in place is given up: its row moves
+/// from the file's path to a name of its own and is owed there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GivenUpClaim {
+    pub(crate) id: i64,
+    pub(crate) from: String,
+    pub(crate) to: String,
+}
+
 /// Where a file row stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileState {
@@ -1304,6 +1321,40 @@ impl State {
         .await
     }
 
+    /// Another photo's copy that holds `path` only because a file with its
+    /// name and size was found there (see [`FOUND_FILE_CLAIM`]), when that
+    /// photo has this `size` and a different iCloud `checksum`: the file
+    /// could be either photo's. Returns the row and its photo's master
+    /// record name, or its asset record name while the master is unknown.
+    pub(crate) async fn found_file_claim(
+        &self,
+        path: &str,
+        size: u64,
+        checksum: &str,
+        zone: &str,
+        asset: &str,
+    ) -> anyhow::Result<Option<(i64, String)>> {
+        let (path, checksum) = (path.to_owned(), checksum.to_owned());
+        let (zone, asset) = (zone.to_owned(), asset.to_owned());
+        self.with(move |conn| {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT files.id, COALESCE(assets.master, files.asset) FROM files
+                         LEFT JOIN assets
+                             ON assets.zone = files.zone AND assets.name = files.asset
+                         WHERE files.path = ?1 AND files.size = ?2 AND files.checksum != ?3
+                             AND NOT (files.zone = ?4 AND files.asset = ?5)
+                             AND {FOUND_FILE_CLAIM}"
+                    ),
+                    params![path, i64::try_from(size)?, checksum, zone, asset],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
     pub(crate) async fn files_for_asset(
         &self,
         zone: &str,
@@ -1332,8 +1383,13 @@ impl State {
         asset: &str,
         wanted: Vec<WantedFile>,
     ) -> anyhow::Result<()> {
-        self.apply_plans(zone, vec![(asset.to_owned(), wanted, false)], true)
-            .await
+        self.apply_plans(
+            zone,
+            vec![(asset.to_owned(), wanted, false)],
+            true,
+            Vec::new(),
+        )
+        .await
     }
 
     /// [`Self::apply_plan`] for several assets in one transaction. An asset
@@ -1346,18 +1402,39 @@ impl State {
     /// cannot stand in, marks the records left out because of it; a record
     /// that starts being saved and can stand in marks the saved records it
     /// may now stand in for. Either way they are planned again.
+    ///
+    /// `given_up` moves, in the same transaction, the copies whose claim to
+    /// a file found in place another photo in `plans` contested; see
+    /// [`GivenUpClaim`].
     pub(crate) async fn apply_plans(
         &self,
         zone: &str,
         plans: Vec<(String, Vec<WantedFile>, bool)>,
         stand_in: bool,
+        given_up: Vec<GivenUpClaim>,
     ) -> anyhow::Result<()> {
-        if plans.is_empty() {
+        if plans.is_empty() && given_up.is_empty() {
             return Ok(());
         }
         let zone = zone.to_owned();
         self.with(move |conn| {
             let tx = conn.transaction()?;
+            for claim in given_up {
+                // The file at `from` is not touched. The row forgets the
+                // bytes it recorded there and is owed at its own name, like
+                // a copy planned for a download.
+                tx.execute(
+                    &format!(
+                        "UPDATE files SET path = ?2, path_key = ?3, state = 'pending',
+                             sha256 = NULL, pending_sha = NULL, pending_fields = NULL,
+                             last_error = NULL, attempts = 0, retry_at = NULL,
+                             meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
+                             may_replace = 1, held = NULL
+                         WHERE id = ?1 AND path = ?4 AND {FOUND_FILE_CLAIM}"
+                    ),
+                    params![claim.id, claim.to, paths::path_key(&claim.to), claim.from],
+                )?;
+            }
             for (asset, wanted, again) in plans {
                 apply_one(&tx, &zone, &asset, wanted, again, stand_in)?;
             }
@@ -3929,6 +4006,7 @@ mod tests {
                     plan("ELSEWHERE", Vec::new()),
                 ],
                 true,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -3939,7 +4017,7 @@ mod tests {
         // longer stand in: the records left out because of it are marked.
         let again = key_again(&state).await;
         state
-            .apply_plans("Z", vec![plan("KEY", vec![again])], false)
+            .apply_plans("Z", vec![plan("KEY", vec![again])], false, Vec::new())
             .await
             .unwrap();
         let (state, names) = dirty(state).await;
@@ -3949,6 +4027,7 @@ mod tests {
                 "Z",
                 vec![plan("COPY", Vec::new()), plan("FRAME", Vec::new())],
                 false,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -3962,7 +4041,7 @@ mod tests {
         kept.album = "AL".into();
         kept.kept = true;
         state
-            .apply_plans("Z", vec![plan("KEY", vec![kept])], true)
+            .apply_plans("Z", vec![plan("KEY", vec![kept])], true, Vec::new())
             .await
             .unwrap();
         let (state, names) = dirty(state).await;
@@ -3972,6 +4051,7 @@ mod tests {
                 "Z",
                 vec![plan("COPY", Vec::new()), plan("FRAME", Vec::new())],
                 false,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -3980,7 +4060,7 @@ mod tests {
         // is marked, as it may now be left out. The kept frame is not.
         let again = key_again(&state).await;
         state
-            .apply_plans("Z", vec![plan("KEY", vec![again])], true)
+            .apply_plans("Z", vec![plan("KEY", vec![again])], true, Vec::new())
             .await
             .unwrap();
         let (_state, names) = dirty(state).await;
