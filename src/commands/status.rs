@@ -119,9 +119,9 @@ pub(crate) async fn run_status(
     let last = state.last_run().await?;
     if let Some(run) = &last {
         let time = |seconds: i64| {
-            chrono::DateTime::from_timestamp(seconds, 0).map_or_else(
-                || "unknown".to_owned(),
-                |time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+            crate::dates::Timestamp::from_second(seconds).map_or_else(
+                |_| "unknown".to_owned(),
+                |time| time.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
             )
         };
         match run.finished_at {

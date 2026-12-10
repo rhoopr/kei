@@ -589,7 +589,7 @@ fn tiff_rational_triplet(endian: TiffEndian, bytes: &[u8; 24]) -> Option<[XmpRat
     reason = "validated GPS hour, minute, and second ranges make these conversions bounded and non-negative"
 )]
 fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3], path: &Path) -> Option<String> {
-    let date = chrono::NaiveDate::parse_from_str(date, "%Y:%m:%d")
+    let date = jiff::civil::Date::strptime("%Y:%m:%d", date)
         .ok()
         .or_else(|| {
             tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS date in this photo's EXIF metadata: it is malformed");
@@ -621,11 +621,7 @@ fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3], path: &Path) 
     };
     Some(format!(
         "{}T{:02}:{:02}:{:02}{}Z",
-        date.format("%Y-%m-%d"),
-        hour as u32,
-        minute as u32,
-        whole_seconds,
-        fraction
+        date, hour as u32, minute as u32, whole_seconds, fraction
     ))
 }
 

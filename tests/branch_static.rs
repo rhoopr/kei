@@ -1401,7 +1401,6 @@ fn deny_ignores_carry_removal_triggers() {
     let deny = repo_file("deny.toml");
 
     for expected in [
-        "https://github.com/rhoopr/kei/issues/1066 removes chrono from the tree",
         "Remove this ignore once little_exif drops paste",
         "Remove these ignores once plist and little_exif can both resolve",
     ] {

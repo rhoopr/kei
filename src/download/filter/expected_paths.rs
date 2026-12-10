@@ -3,8 +3,6 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use chrono::{DateTime, FixedOffset};
-
 use crate::download::paths;
 use crate::icloud::photos::types::AssetVersion;
 use crate::types::{AssetVersionSize, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
@@ -153,7 +151,7 @@ fn live_photo_motion_filename_for_primary(
 pub(in crate::download) struct DerivationContext<'a> {
     pub(in crate::download) base_filename: String,
     /// `None` for a photo iCloud sent without a capture date.
-    pub(in crate::download) created_local: Option<DateTime<FixedOffset>>,
+    pub(in crate::download) created_local: Option<crate::dates::LocalTime>,
     pub(in crate::download) versions: VersionsView<'a>,
 }
 
@@ -209,7 +207,7 @@ pub(crate) fn other_day_dirs(
     let (Some(created), Some(local)) = (asset.created(), asset.created_local()) else {
         return Vec::new();
     };
-    let dir = |at: &DateTime<FixedOffset>| {
+    let dir = |at: &crate::dates::LocalTime| {
         paths::local_download_dir(
             &config.directory,
             config.folder_structure.as_str(),
@@ -222,10 +220,10 @@ pub(crate) fn other_day_dirs(
     // A date only moves forward as the offset grows, so whole hours reach
     // every date any offset in the range gives.
     for hours in -12..=14 {
-        let Some(offset) = FixedOffset::east_opt(hours * 3600) else {
+        let Some(offset) = crate::dates::capture_offset(hours * 3600) else {
             continue;
         };
-        let other = dir(&created.with_timezone(&offset));
+        let other = dir(&crate::dates::LocalTime::new(created, offset));
         if other != current && !dirs.contains(&other) {
             dirs.push(other);
         }

@@ -12,8 +12,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
-use chrono::Utc;
-
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -60,7 +58,7 @@ struct Inner {
     /// success is final). Set at construction time from `watch_interval * 2`
     /// so a single missed cycle is tolerable but two consecutive misses flip
     /// the endpoint to failing.
-    staleness_threshold: Option<chrono::Duration>,
+    staleness_threshold: Option<jiff::SignedDuration>,
 }
 
 /// Cheap-to-clone handle passed to the sync loop and into axum state.
@@ -90,7 +88,7 @@ pub(crate) struct MetricsHandle {
 
 impl MetricsHandle {
     /// Build the registry and register all metrics.
-    pub(crate) fn new(staleness_threshold: Option<chrono::Duration>) -> Self {
+    pub(crate) fn new(staleness_threshold: Option<jiff::SignedDuration>) -> Self {
         let mut registry = Registry::default();
 
         let downloaded = Counter::default();
@@ -293,7 +291,7 @@ impl MetricsHandle {
             .last_success_at
             .map(|t| {
                 #[allow(clippy::cast_precision_loss, reason = "OpenMetrics timestamp format is f64 seconds; precision loss at the second level is below the metric's granularity")]
-                let ts = t.timestamp() as f64;
+                let ts = t.as_second() as f64;
                 ts
             })
             .unwrap_or(0.0);
@@ -334,7 +332,9 @@ async fn handle_healthz(State(handle): State<MetricsHandle>) -> impl IntoRespons
         Some(h) => {
             let consecutive_failures = h.consecutive_failures;
             let stale = match (staleness_threshold, h.last_success_at) {
-                (Some(max_age), Some(last_success)) => (Utc::now() - last_success) > max_age,
+                (Some(max_age), Some(last_success)) => {
+                    crate::dates::now().duration_since(last_success) > max_age
+                }
                 _ => false,
             };
             match serde_json::to_string_pretty(h) {
@@ -403,7 +403,7 @@ pub(crate) fn spawn_server(
     bind: std::net::IpAddr,
     port: u16,
     shutdown_token: CancellationToken,
-    staleness_threshold: Option<chrono::Duration>,
+    staleness_threshold: Option<jiff::SignedDuration>,
 ) -> anyhow::Result<(MetricsHandle, tokio::task::JoinHandle<()>, SocketAddr)> {
     let handle = MetricsHandle::new(staleness_threshold);
     let app = Router::new()
@@ -764,14 +764,14 @@ mod tests {
 
     // ── /healthz staleness threshold ───────────────────────────────────────
 
-    async fn set_threshold(handle: &MetricsHandle, max_age: Option<chrono::Duration>) {
+    async fn set_threshold(handle: &MetricsHandle, max_age: Option<jiff::SignedDuration>) {
         handle.inner.lock().await.staleness_threshold = max_age;
     }
 
     async fn backdate_last_success(handle: &MetricsHandle, secs_ago: i64) {
         let mut inner = handle.inner.lock().await;
         if let Some(snap) = inner.health_snapshot.as_mut() {
-            let past = Utc::now() - chrono::Duration::seconds(secs_ago);
+            let past = crate::dates::now() - jiff::SignedDuration::from_secs(secs_ago);
             snap.last_sync_at = Some(past);
             snap.last_success_at = Some(past);
         }
@@ -784,7 +784,7 @@ mod tests {
             .update(&SyncStats::default(), &healthy_status(0))
             .await;
         // 600s threshold; backdate last_success to 1200s ago
-        set_threshold(&handle, Some(chrono::Duration::seconds(600))).await;
+        set_threshold(&handle, Some(jiff::SignedDuration::from_secs(600))).await;
         backdate_last_success(&handle, 1200).await;
 
         let (status, _body) = render_healthz(&handle).await;
@@ -797,7 +797,7 @@ mod tests {
         handle
             .update(&SyncStats::default(), &healthy_status(0))
             .await;
-        set_threshold(&handle, Some(chrono::Duration::seconds(600))).await;
+        set_threshold(&handle, Some(jiff::SignedDuration::from_secs(600))).await;
         backdate_last_success(&handle, 100).await;
 
         let (status, _body) = render_healthz(&handle).await;
@@ -827,7 +827,7 @@ mod tests {
                 &healthy_status(UNHEALTHY_CONSECUTIVE_FAILURES),
             )
             .await;
-        set_threshold(&handle, Some(chrono::Duration::seconds(60))).await;
+        set_threshold(&handle, Some(jiff::SignedDuration::from_secs(60))).await;
         backdate_last_success(&handle, 120).await;
 
         let (status, _body) = render_healthz(&handle).await;
@@ -841,7 +841,7 @@ mod tests {
         let handle = MetricsHandle::new(None);
         let mut h = HealthStatus::new();
         handle.update(&SyncStats::default(), &h).await;
-        set_threshold(&handle, Some(chrono::Duration::seconds(1))).await;
+        set_threshold(&handle, Some(jiff::SignedDuration::from_secs(1))).await;
 
         let (status, _body) = render_healthz(&handle).await;
         assert_eq!(status, axum::http::StatusCode::OK);
@@ -929,7 +929,7 @@ mod tests {
             std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             0,
             token.clone(),
-            Some(chrono::Duration::seconds(3600)),
+            Some(jiff::SignedDuration::from_secs(3600)),
         );
         assert!(
             result.is_ok(),
@@ -955,7 +955,7 @@ mod tests {
             std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             0,
             token.clone(),
-            Some(chrono::Duration::seconds(3600)),
+            Some(jiff::SignedDuration::from_secs(3600)),
         )
         .expect("spawn_server should bind and spawn");
 

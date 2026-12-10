@@ -17,7 +17,7 @@ fn fixed_date(value: Option<&str>) -> Result<&str, &'static str> {
     )?;
     if value.len() != 10
         || value.starts_with("0000")
-        || !chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        || !jiff::civil::Date::strptime("%Y-%m-%d", value)
             .is_ok_and(|date| date.to_string() == value)
     {
         return Err(

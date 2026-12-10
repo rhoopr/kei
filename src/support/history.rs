@@ -165,13 +165,14 @@ fn valid_version(value: &str) -> bool {
 }
 
 fn utc(value: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(value)
+    value
+        .parse::<crate::dates::Timestamp>()
         .ok()
-        .map(|v| v.with_timezone(&chrono::Utc).to_rfc3339())
+        .map(|instant| instant.to_string())
 }
 
 fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
+    crate::dates::now().to_string()
 }
 
 fn trim(history: &mut History) {
