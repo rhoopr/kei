@@ -307,6 +307,13 @@ pub(crate) async fn run_cycle(
     // it as a cycle kei could not run. No library is listed, so none is
     // caught up. The next cycle checks again.
     let mut tested = false;
+    // A changed folder setting is checked first, so a mistyped folder is
+    // neither probed nor created.
+    let change = match directory_change(state, &config.directory, cancel).await? {
+        FolderChange::Stop(problem) => return stop_cycle(state, run, libraries, problem).await,
+        FolderChange::Interrupted => return interrupted_cycle(state, run, libraries).await,
+        change => change,
+    };
     let problem = match unmounted_folder(state, &config.directory).await? {
         // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
         // Every download would fail on a folder kei cannot publish into
@@ -328,7 +335,7 @@ pub(crate) async fn run_cycle(
     if let Some(problem) = problem {
         return stop_cycle(state, run, libraries, problem).await;
     }
-    follow_directory_change(state, &config.directory).await?;
+    follow_directory_change(state, &config.directory, change).await?;
     // The check passed, so a missing folder belongs to a new backup, or to
     // one whose copies are all owed again: create it, as startup does when
     // it could not read the state.
@@ -711,6 +718,37 @@ async fn stop_cycle(
     })
 }
 
+/// Finish `run` as interrupted by shutdown before any library is listed.
+async fn interrupted_cycle(
+    state: &State,
+    run: i64,
+    libraries: &[PhotoLibrary],
+) -> anyhow::Result<CycleReport> {
+    let completeness = state.completeness().await?;
+    state
+        .finish_run(
+            run,
+            now(),
+            "interrupted",
+            0,
+            completeness.failed,
+            completeness.pending,
+        )
+        .await?;
+    Ok(CycleReport {
+        zones: libraries
+            .iter()
+            .map(|library| ZoneReport {
+                zone: library.zone_name().to_owned(),
+                ..ZoneReport::default()
+            })
+            .collect(),
+        completeness,
+        interrupted: true,
+        ..CycleReport::default()
+    })
+}
+
 /// Saved, wanted copies whose file is missing from `directory`, as relative
 /// paths. Copies kept as they were for a hold count as saved.
 pub(crate) async fn missing_saved_copies(
@@ -723,12 +761,21 @@ pub(crate) async fn missing_saved_copies(
             continue;
         }
         match tokio::fs::symlink_metadata(directory.join(&file.path)).await {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(file.path),
+            Err(error) if is_missing(&error) => missing.push(file.path),
             Err(error) => anyhow::bail!("Could not check {}: {error}", file.path),
             Ok(_) => {}
         }
     }
     Ok(missing)
+}
+
+/// A copy whose path cannot be reached, including through a file where a
+/// folder should be, is missing.
+fn is_missing(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 /// Saved copies looked for when the download folder is on another
@@ -738,7 +785,7 @@ const FOLDER_SAMPLE: u64 = 8;
 /// Why the download folder looks unmounted or emptied, if it does. It
 /// applies while the state records saved copies in the configured folder,
 /// and is skipped when the folder setting changed, which
-/// [`follow_directory_change`] handles. The folder looks unmounted when it
+/// [`directory_change`] checks. The folder looks unmounted when it
 /// is missing, cannot be read, or has no entries at all, as an unmounted
 /// mount point or an empty bind mount has; or when it is on another
 /// filesystem than the last cycle saw and holds none of a sample of the
@@ -769,8 +816,11 @@ pub(crate) enum FolderAtStart {
     /// No state of the account's own records copies in the folder, or the
     /// folder holds them: create and probe it as for a new backup.
     Ready,
-    /// [`unmounted_folder`] reports this problem.
-    Unmounted(String),
+    /// [`unmounted_folder`] reports this problem, or the folder setting
+    /// changed to a folder that is missing, empty or unreadable while
+    /// copies are saved in the recorded one. A changed folder with entries
+    /// is left to [`directory_change`], which looks for every copy.
+    Stop(String),
     /// The state exists but could not be read. The folder is left alone;
     /// each cycle checks it once the state is open.
     Unknown,
@@ -796,13 +846,19 @@ pub(crate) async fn unmounted_folder_before_start(
                 })
                 .optional()?)
         };
-        if !same_directory(kv(DIRECTORY_KEY)?.as_deref(), &directory) {
-            return Ok(FolderAtStart::Ready);
+        let recorded = kv(DIRECTORY_KEY)?;
+        if !same_directory(recorded.as_deref(), &directory) {
+            let Some(previous) = recorded else {
+                return Ok(FolderAtStart::Ready);
+            };
+            let saved = state::saved_or_held_count(&conn)?;
+            return Ok(new_folder_problem(&directory, &previous, saved)
+                .map_or(FolderAtStart::Ready, FolderAtStart::Stop));
         }
         let device = parse_device(kv(DEVICE_KEY)?.as_deref());
         let (saved, sample) = state::saved_copy_sample(&conn, FOLDER_SAMPLE)?;
         Ok(folder_problem(&directory, saved, device, &sample)
-            .map_or(FolderAtStart::Ready, FolderAtStart::Unmounted))
+            .map_or(FolderAtStart::Ready, FolderAtStart::Stop))
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
@@ -897,30 +953,222 @@ fn folder_problem(
     ))
 }
 
+/// What a cycle does about the download folder setting.
+#[derive(Debug)]
+enum FolderChange {
+    /// The folder is the one recorded.
+    Same,
+    /// Record the folder, and owe again the saved copies missing from it.
+    Follow { missing: Vec<String> },
+    /// The setting changed to a folder that holds none of the saved copies,
+    /// or kei could not look for one of them there.
+    Stop(String),
+    /// Shutdown was asked for while kei looked for the copies. Nothing is
+    /// recorded, so the next run looks again.
+    Interrupted,
+}
+
 /// Saved copies are recorded relative to the download folder. When the
-/// folder changes, copies that were not moved along are owed again, so the
-/// new folder ends up complete instead of only receiving new photos.
-async fn follow_directory_change(state: &State, directory: &std::path::Path) -> anyhow::Result<()> {
-    let current = directory.to_string_lossy().into_owned();
-    let previous = state.get_kv(DIRECTORY_KEY).await?;
-    if previous.as_deref() == Some(current.as_str()) {
-        return Ok(());
+/// folder setting changes, the copies are looked for in the new folder.
+/// When it holds some of them, the backup was moved: copies that were not
+/// moved along are owed again, so the new folder ends up complete instead
+/// of only receiving new photos. When it holds none of them, the setting
+/// more likely names the wrong folder, such as a mistyped path or a drive
+/// that is not mounted, and the cycle stops without owing anything or
+/// recording the folder. Owing every copy again, as `kei reconcile` does
+/// against the configured folder, leaves no saved copy to look for, so
+/// the next cycle follows the change.
+async fn directory_change(
+    state: &State,
+    directory: &Path,
+    cancel: &CancellationToken,
+) -> anyhow::Result<FolderChange> {
+    let Some(previous) = state.get_kv(DIRECTORY_KEY).await? else {
+        return Ok(FolderChange::Follow {
+            missing: Vec::new(),
+        });
+    };
+    if same_directory(Some(previous.as_str()), directory) {
+        return Ok(FolderChange::Same);
     }
-    if previous.is_some() {
-        let missing = missing_saved_copies(state, directory).await?;
-        for path in &missing {
-            if let Some(row) = state.file_at(path).await? {
-                state.owe_again(row.id, None).await?;
-            }
+    let paths: Vec<String> = state
+        .saved_or_held()
+        .await?
+        .into_iter()
+        .filter(|file| file.wanted)
+        .map(|file| file.path)
+        .collect();
+    if paths.is_empty() {
+        return Ok(FolderChange::Follow {
+            missing: Vec::new(),
+        });
+    }
+    tracing::info!(
+        previous = %previous,
+        directory = %directory.display(),
+        saved = paths.len(),
+        "The download folder changed; checking which saved copies are in the new folder"
+    );
+    let directory = directory.to_path_buf();
+    let cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || look_in_new_folder(&directory, &previous, paths, &cancel))
+        .await?
+}
+
+/// Look for the saved copies at `paths` in `directory`, the folder the
+/// setting changed to from `previous`.
+fn look_in_new_folder(
+    directory: &Path,
+    previous: &str,
+    paths: Vec<String>,
+    cancel: &CancellationToken,
+) -> anyhow::Result<FolderChange> {
+    let saved = u64::try_from(paths.len()).unwrap_or(u64::MAX);
+    if let Some(problem) = new_folder_problem(directory, previous, saved) {
+        return Ok(FolderChange::Stop(problem));
+    }
+    let mut missing = Vec::new();
+    let mut progress = progress::Progress::start();
+    for (checked, path) in paths.into_iter().enumerate() {
+        // A slow share can take minutes to look through: stop as soon as
+        // shutdown is asked for.
+        if cancel.is_cancelled() {
+            return Ok(FolderChange::Interrupted);
         }
-        tracing::warn!(
-            missing = missing.len(),
-            "The download folder changed; saved copies not found in the new folder are downloaded again"
+        match std::fs::symlink_metadata(directory.join(&path)) {
+            Err(error) if is_missing(&error) => missing.push(path),
+            // Nothing is owed again or recorded on a guess: stop the cycle
+            // as for a folder that cannot be read, and look again next time.
+            Err(error) => {
+                let advice = (error.kind() == std::io::ErrorKind::PermissionDenied)
+                    .then(|| unreadable_folder(&error).1);
+                return Ok(FolderChange::Stop(new_folder_stop(
+                    directory,
+                    previous,
+                    saved,
+                    &format!(
+                        "has a file kei cannot check ({}: {error})",
+                        directory.join(&path).display()
+                    ),
+                    advice.as_deref(),
+                )));
+            }
+            Ok(_) => {}
+        }
+        if progress.due() {
+            tracing::info!(
+                checked = checked + 1,
+                saved,
+                "Checking saved copies in the new download folder"
+            );
+        }
+    }
+    if u64::try_from(missing.len()).unwrap_or(u64::MAX) == saved {
+        return Ok(FolderChange::Stop(new_folder_stop(
+            directory,
+            previous,
+            saved,
+            "holds none of them",
+            None,
+        )));
+    }
+    Ok(FolderChange::Follow { missing })
+}
+
+/// Why the folder the setting changed to from `previous` cannot hold any
+/// of the `saved` copies without looking for each: it is missing, empty
+/// or cannot be read.
+fn new_folder_problem(directory: &Path, previous: &str, saved: u64) -> Option<String> {
+    if saved == 0 {
+        return None;
+    }
+    let (problem, advice) = match std::fs::read_dir(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            ("does not exist".to_owned(), None)
+        }
+        Err(error) => {
+            // A permission problem gets its own advice. Any other error may
+            // be a mistyped path or a drive that is not mounted, so it keeps
+            // the advice to fix the path or set the old folder back.
+            let (problem, advice) = unreadable_folder(&error);
+            let advice = (error.kind() == std::io::ErrorKind::PermissionDenied).then_some(advice);
+            (problem, advice)
+        }
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return None;
+            }
+            ("is empty".to_owned(), None)
+        }
+    };
+    Some(new_folder_stop(
+        directory,
+        previous,
+        saved,
+        &problem,
+        advice.as_deref(),
+    ))
+}
+
+/// The stop for a folder setting that changed to a folder without the
+/// saved copies. `advice` replaces the advice for a wrong or unmounted
+/// folder.
+fn new_folder_stop(
+    directory: &Path,
+    previous: &str,
+    saved: u64,
+    problem: &str,
+    advice: Option<&str>,
+) -> String {
+    let folder = directory.display();
+    let advice = advice.map_or_else(
+        || {
+            format!(
+                "If you moved the backup, check that [download].directory points to it and \
+                 that the drive or share is mounted. To keep using the old folder, set \
+                 [download].directory back to {previous}. To start over in {folder} and \
+                 download everything again, run `kei reconcile`, then sync. Stop kei's \
+                 background service first if you use one."
+            )
+        },
+        ToOwned::to_owned,
+    );
+    format!(
+        "The download folder changed from {previous} to {folder}, but {folder} {problem}. \
+         kei has {saved} saved copies recorded in {previous}. Nothing was downloaded. {advice}"
+    )
+}
+
+/// Record the folder a cycle checked, and owe again the copies a moved
+/// backup is missing, in one transaction.
+async fn follow_directory_change(
+    state: &State,
+    directory: &Path,
+    change: FolderChange,
+) -> anyhow::Result<()> {
+    let FolderChange::Follow { missing } = change else {
+        return Ok(());
+    };
+    let moved = state.get_kv(DIRECTORY_KEY).await?.is_some();
+    let count = missing.len();
+    state
+        .owe_again_at(
+            missing,
+            vec![
+                // The filesystem the old folder was on says nothing about
+                // the new one.
+                (DEVICE_KEY, String::new()),
+                (DIRECTORY_KEY, directory.to_string_lossy().into_owned()),
+            ],
+        )
+        .await?;
+    if moved {
+        tracing::info!(
+            missing = count,
+            "The download folder changed; saved copies not found in the new folder will be downloaded again"
         );
     }
-    // The filesystem the old folder was on says nothing about the new one.
-    state.set_kv(DEVICE_KEY, "").await?;
-    state.set_kv(DIRECTORY_KEY, &current).await
+    Ok(())
 }
 
 /// Earlier builds did not ask the feed for album fields, so their catalogs
