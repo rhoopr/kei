@@ -6,9 +6,11 @@ check the archive against both the pin and the published checksums, extract
 only the kei binary, and check its --version. Then, inside a network-disabled
 Linux namespace (tests/behavioral/released_upgrade.rs), the released binary
 creates its own state, which must match the pin's checked-in schema file if
-it has one. For the stable and beta pins the released binary then checks that
-state, and the candidate upgrades it and runs a first cycle and two quiet
-repeats.
+it has one. For the stable, beta and baseline pins the released binary then
+checks that state, and the candidate upgrades it and runs a first cycle and
+two quiet repeats. The baseline pin also runs both binaries with its
+checked-in config, unchanged: the candidate must read the same settings from
+it as the release did.
 
 Use a disk-backed scratch directory outside /tmp. `--download` fetches the
 assets with `gh release download`; `--assets DIR` reads DIR/<tag>/ instead.
@@ -28,7 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PINS = ROOT / "scripts/ci/upgrade-pins.json"
 TEST = "released_upgrade::released_binary_history_upgrades_and_repeats_quietly"
 FIELDS = {"role", "tag", "archive", "sha256", "version", "state", "schema", "schema_file", "config_version",
-          "verified_label", "changed_label"}
+          "config_file", "verified_label", "changed_label"}
+UPGRADED = ["baseline", "beta", "stable"]
 
 
 class QualificationError(Exception):
@@ -36,20 +39,25 @@ class QualificationError(Exception):
 
 
 def load_pins(path: Path = PINS) -> list[dict]:
-    """`stable` and `beta` pins are upgraded from; `schema` pins only prove a
-    checked-in schema file matches what that release creates."""
+    """`stable`, `beta` and `baseline` pins are upgraded from; `schema` pins
+    only prove a checked-in schema file matches what that release creates.
+    `stable` and `beta` follow each release. `baseline` stays on one release,
+    whose config and state every later candidate must keep using as they are."""
     releases = json.loads(path.read_text())["releases"]
     roles = [pin.get("role") for pin in releases]
-    if sorted(role for role in roles if role != "schema") != ["beta", "stable"]:
-        raise QualificationError(f"pins need one stable and one beta release, not {roles}")
+    if sorted(role for role in roles if role != "schema") != UPGRADED:
+        raise QualificationError(f"pins need one stable, one beta and one baseline release, not {roles}")
+    named = [(pin.get("role"), pin.get("tag")) for pin in releases]
+    if len(set(named)) != len(named):
+        raise QualificationError(f"each pin needs its own role and tag, not {named}")
     for pin in releases:
         if set(pin) != FIELDS:
             raise QualificationError(f"{pin.get('tag')}: pin fields must be {sorted(FIELDS)}")
         tag = pin["tag"]
         if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?", tag):
             raise QualificationError(f"{tag}: not a release tag")
-        if pin["role"] not in {"stable", "beta", "schema"}:
-            raise QualificationError(f"{tag}: role must be stable, beta or schema")
+        if pin["role"] not in {*UPGRADED, "schema"}:
+            raise QualificationError(f"{tag}: role must be stable, beta, baseline or schema")
         # The `beta` pin is the newest prerelease, a beta or a release candidate.
         prerelease = re.search(r"-(?:beta|rc)\.", tag) is not None
         if pin["role"] != "schema" and prerelease != (pin["role"] == "beta"):
@@ -70,6 +78,14 @@ def load_pins(path: Path = PINS) -> list[dict]:
             raise QualificationError(f"{tag}: a schema pin needs a schema_file")
         if schema_file is not None and not (schema_file.startswith("tests/data/") and (ROOT / schema_file).is_file()):
             raise QualificationError(f"{tag}: schema_file {schema_file} is not a file under tests/data/")
+        # The baseline's config is checked in so that no test rewrites it for a candidate.
+        config_file = pin["config_file"]
+        if (pin["role"] == "baseline") != (config_file is not None):
+            raise QualificationError(f"{tag}: the baseline pin, and only it, names a config_file")
+        if config_file is not None and not (config_file.startswith("tests/data/") and (ROOT / config_file).is_file()):
+            raise QualificationError(f"{tag}: config_file {config_file} is not a file under tests/data/")
+        if pin["role"] == "baseline" and (pin["state"] != "sync" or pin["config_version"] is None):
+            raise QualificationError(f"{tag}: the baseline needs sync state and a config_version")
         labels = [pin["verified_label"], pin["changed_label"]]
         if pin["role"] == "schema" and labels != [None, None]:
             raise QualificationError(f"{tag}: a schema pin does not run verify; leave its labels null")
@@ -171,9 +187,10 @@ def main() -> None:
         command = ["unshare", "-Urn", "sh", "-ec", 'ip link set lo up; exec "$@"', "kei-upgrade",
                    "cargo", "test", "--offline", "--locked", "--all-features", "--test", "behavioral",
                    "--", "--ignored", "--exact", TEST, "--nocapture"]
-        print(f"Network-disabled upgrade from {pin['tag']}:", " ".join(command), flush=True)
+        print(f"Network-disabled upgrade from {pin['tag']} ({pin['role']}):", " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, check=False, env={
-            **env, "KEI_TEST_RELEASED_TAG": pin["tag"], "KEI_TEST_RELEASED_BINARY": str(binary)})
+            **env, "KEI_TEST_RELEASED_TAG": pin["tag"], "KEI_TEST_RELEASED_ROLE": pin["role"],
+            "KEI_TEST_RELEASED_BINARY": str(binary)})
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)
         results.append((pin, result.returncode == 0 and passed_exactly_one(result.stdout)))
@@ -182,7 +199,7 @@ def main() -> None:
             report.write("## Released upgrade\n\n| Pin | Release | Result |\n|---|---|---|\n")
             for pin, ok in results:
                 report.write(f"| {pin['role']} | `{pin['tag']}` | {'passed' if ok else 'failed'} |\n")
-    failed = [pin["tag"] for pin, ok in results if not ok]
+    failed = [f"{pin['tag']} ({pin['role']})" for pin, ok in results if not ok]
     if failed:
         sys.exit(f"released upgrade qualification failed for {', '.join(failed)}")
 

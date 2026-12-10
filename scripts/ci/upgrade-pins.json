@@ -1,5 +1,5 @@
 {
-  "comment": "Released binaries the candidate must upgrade from (stable, beta) and releases whose checked-in schema must match what they create (schema). Update at each release: see docs/dev/ci.md, Local release prerequisites.",
+  "comment": "Released binaries the candidate must upgrade from (stable, beta, baseline) and releases whose checked-in schema must match what they create (schema). stable and beta follow each release; baseline stays where it is. See docs/dev/ci.md: Local release prerequisites, and The v0.30.0 baseline.",
   "releases": [
     {
       "role": "stable",
@@ -11,6 +11,7 @@
       "schema": 36,
       "schema_file": null,
       "config_version": null,
+      "config_file": null,
       "verified_label": "Verified:",
       "changed_label": "CORRUPTED:"
     },
@@ -24,6 +25,21 @@
       "schema": 7,
       "schema_file": null,
       "config_version": 2,
+      "config_file": null,
+      "verified_label": "Checksum verified:",
+      "changed_label": "DIFFERENT:"
+    },
+    {
+      "role": "baseline",
+      "tag": "v0.30.0",
+      "archive": "kei-linux-x86_64.tar.gz",
+      "sha256": "8c80fbb75044b19f1503c732c342431728a9b95183b7dc386503f8d9701a0f07",
+      "version": "kei 0.30.0",
+      "state": "sync",
+      "schema": 7,
+      "schema_file": null,
+      "config_version": 2,
+      "config_file": "tests/data/baseline-v0300-config.toml",
       "verified_label": "Checksum verified:",
       "changed_label": "DIFFERENT:"
     },
@@ -37,6 +53,7 @@
       "schema": 25,
       "schema_file": "tests/data/released-v0240-schema.sql",
       "config_version": null,
+      "config_file": null,
       "verified_label": null,
       "changed_label": null
     },
@@ -50,6 +67,7 @@
       "schema": 49,
       "schema_file": "tests/data/released-v0300-beta3-schema.sql",
       "config_version": 1,
+      "config_file": null,
       "verified_label": null,
       "changed_label": null
     },
@@ -63,6 +81,7 @@
       "schema": 4,
       "schema_file": "tests/data/released-v0300-beta4-sync-schema.sql",
       "config_version": 1,
+      "config_file": null,
       "verified_label": null,
       "changed_label": null
     }
