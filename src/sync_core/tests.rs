@@ -3327,7 +3327,7 @@ async fn the_date_range_limits_which_photos_are_saved() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {
         config.paths.skip_created_before = Some(crate::config::CreatedDateFilter::CaptureDate(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+            jiff::civil::date(2024, 1, 1),
         ));
     });
     let old = h.master("M1", "OLD.JPG", &jpeg("old")).await;
@@ -3380,10 +3380,10 @@ async fn an_undated_photo_gets_an_unknown_date_folder_its_download_time_and_pass
     *h.tweak.lock().unwrap() = Some(|config| {
         config.paths.folder_structure = "%Y/%m".into();
         config.paths.skip_created_before = Some(crate::config::CreatedDateFilter::CaptureDate(
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+            jiff::civil::date(2024, 1, 1),
         ));
         config.paths.skip_created_after = Some(crate::config::CreatedDateFilter::CaptureDate(
-            chrono::NaiveDate::from_ymd_opt(2024, 12, 31).unwrap(),
+            jiff::civil::date(2024, 12, 31),
         ));
     });
     // Dated 2023: left out by the date limits.
@@ -4432,17 +4432,16 @@ async fn confirmed_damage_is_replaced_by_the_next_sync_only_while_unchanged() {
 mod icloudpd_layout {
     use super::*;
     use crate::download::paths;
-    use chrono::TimeZone;
 
     /// Capture time that renders as `folder` (`Y/M/D`) in local time; 18:00
     /// keeps daylight-saving changes from crossing midnight.
     fn local_day_ms(folder: &str) -> f64 {
         let parts: Vec<u32> = folder.split('/').map(|s| s.parse().unwrap()).collect();
-        chrono::Local
-            .with_ymd_and_hms(parts[0] as i32, parts[1], parts[2], 18, 0, 0)
-            .single()
+        let civil =
+            jiff::civil::date(parts[0] as i16, parts[1] as i8, parts[2] as i8).at(18, 0, 0, 0);
+        crate::dates::host_local_instant(civil)
             .unwrap()
-            .timestamp_millis() as f64
+            .as_millisecond() as f64
     }
 
     fn item_type(filename: &str) -> &'static str {
@@ -7811,7 +7810,7 @@ async fn a_photo_deleted_after_its_copy_was_saved_is_recorded_as_deleted() {
     let deletions = h.state().await.deletions().await.unwrap();
     assert_eq!(deletions.len(), 1, "{deletions:?}");
     assert_eq!(
-        deletions[0].deleted_at.map(|date| date.timestamp()),
+        deletions[0].deleted_at.map(|date| date.as_second()),
         Some(1_700_000_000)
     );
     assert_eq!(snapshot(&h.photos()), before);

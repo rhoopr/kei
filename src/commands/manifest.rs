@@ -29,15 +29,15 @@ struct ManifestRow {
     /// The photo was deleted in iCloud. Its copy stays on disk.
     is_deleted: bool,
     /// When iCloud says the photo was deleted, or `None` when it does not.
-    deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    deleted_at: Option<crate::dates::Timestamp>,
     /// The app that imported the photo, as iCloud names it.
     imported_by_name: Option<String>,
     /// That app's bundle identifier.
     imported_by_bundle_id: Option<String>,
     /// When the photo was taken, as iCloud records it.
-    created_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: Option<crate::dates::Timestamp>,
     /// When the photo was added to the iCloud library.
-    added_at: Option<chrono::DateTime<chrono::Utc>>,
+    added_at: Option<crate::dates::Timestamp>,
 }
 
 impl ManifestRow {
@@ -91,10 +91,10 @@ impl ManifestRow {
 #[derive(Default)]
 struct Deletions {
     /// By `(zone, asset record name)`, as copy rows name their photo.
-    by_asset: HashMap<(String, String), Option<chrono::DateTime<chrono::Utc>>>,
+    by_asset: HashMap<(String, String), Option<crate::dates::Timestamp>>,
     /// By asset or master record name, as the previous release recorded a
     /// carried-over copy's photo, possibly under another zone.
-    by_identity: HashMap<String, Option<chrono::DateTime<chrono::Utc>>>,
+    by_identity: HashMap<String, Option<crate::dates::Timestamp>>,
 }
 
 impl Deletions {
@@ -113,13 +113,13 @@ impl Deletions {
     }
 
     /// `Some` when the row's photo was deleted, with its date if known.
-    fn of_row(&self, zone: &str, asset: &str) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
+    fn of_row(&self, zone: &str, asset: &str) -> Option<Option<crate::dates::Timestamp>> {
         self.by_asset
             .get(&(zone.to_owned(), asset.to_owned()))
             .copied()
     }
 
-    fn of_identity(&self, identity: &str) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
+    fn of_identity(&self, identity: &str) -> Option<Option<crate::dates::Timestamp>> {
         self.by_identity.get(identity).copied()
     }
 }
@@ -293,8 +293,8 @@ impl<W: Write> RowWriter for CsvTable<W> {
         let size = row.size_bytes.to_string();
         let selected = row.selected.to_string();
         let is_deleted = row.is_deleted.to_string();
-        let date = |date: Option<chrono::DateTime<chrono::Utc>>| {
-            date.map(|date| date.to_rfc3339()).unwrap_or_default()
+        let date = |date: Option<crate::dates::Timestamp>| {
+            date.map(|date| date.to_string()).unwrap_or_default()
         };
         let deleted_at = date(row.deleted_at);
         let created_at = date(row.created_at);
@@ -589,7 +589,7 @@ mod tests {
                 (
                     "2023/a1.jpg",
                     Some("2023-11-14T22:13:20Z"),
-                    Some("2023-11-15T22:13:20.500Z")
+                    Some("2023-11-15T22:13:20.5Z")
                 ),
                 ("2023/a2.jpg", None, None),
                 ("2023/a3.jpg", None, None),
@@ -608,7 +608,7 @@ mod tests {
             lines
                 .next()
                 .unwrap()
-                .ends_with(",2023-11-14T22:13:20+00:00,2023-11-15T22:13:20.500+00:00")
+                .ends_with(",2023-11-14T22:13:20Z,2023-11-15T22:13:20.5Z")
         );
         for line in lines {
             assert!(line.ends_with(",,"), "{line}");
@@ -759,7 +759,7 @@ mod tests {
         let csv = export(&state, cli::ManifestFormat::Csv).await;
         assert_eq!(
             csv.lines().nth(1).unwrap(),
-            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20+00:00,,,,"
+            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20Z,,,,"
         );
     }
 
@@ -806,7 +806,7 @@ mod tests {
         ];
         rows[1].local_checksum = Some("ab".repeat(32));
         rows[2].is_deleted = true;
-        rows[2].deleted_at = chrono::DateTime::from_timestamp(1_700_000_000, 0);
+        rows[2].deleted_at = crate::dates::Timestamp::from_second(1_700_000_000).ok();
         for count in 0..=rows.len() {
             let mut out = Vec::new();
             let mut json = JsonArray::new(&mut out).unwrap();

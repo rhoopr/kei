@@ -62,13 +62,10 @@ pub(super) fn export(
             if let Some(timestamp) = v
                 .get(key)
                 .and_then(Value::as_str)
-                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .and_then(|v| v.parse::<crate::dates::Timestamp>().ok())
                 && let Some(map) = safe.as_object_mut()
             {
-                map.insert(
-                    key.into(),
-                    json!(timestamp.with_timezone(&chrono::Utc).to_rfc3339()),
-                );
+                map.insert(key.into(), json!(timestamp.to_string()));
             }
         }
         safe
@@ -94,7 +91,7 @@ pub(super) fn export(
     let cycles = history.cycles.len();
     let bundle = json!({
         "schema_version": SCHEMA_VERSION,
-        "generated_at": crate::dates::rfc3339_utc(crate::dates::now()),
+        "generated_at": crate::dates::now().to_string(),
         "privacy_contract": "allowlist_v2",
         "summary": {"retained_records": cycles, "partial": partial,
             "collection": "offline_read_only", "automatic_upload": false},

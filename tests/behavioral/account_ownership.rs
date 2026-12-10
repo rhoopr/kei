@@ -94,7 +94,7 @@ fn seed(root: &Path, username: &'static str, label: &'static str, server: &str) 
     std::fs::write(
         root.join(format!("{namespace}.cache")),
         serde_json::to_vec(&json!({
-        "validated_at":chrono::Utc::now().timestamp(),"account_data":{
+        "validated_at":jiff::Timestamp::now().as_second(),"account_data":{
             "dsInfo":{"dsid":format!("synthetic-provider-{label}")},
             "webservices":{"ckdatabasews":{"url":format!("{server}/{label}")}}
         }}))

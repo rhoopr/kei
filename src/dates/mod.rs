@@ -1,27 +1,17 @@
-//! Dates and times, read and written the way kei always has.
+//! Dates and times.
 //!
-//! kei used chrono 0.4 until RUSTSEC-2026-0543 marked it unmaintained, and
-//! moved to jiff. Folder names, file times, metadata kei wrote into photos,
-//! date filters and the JSON and CSV files other tools read all depend on
-//! exact chrono behavior, so this module is the one place that turns jiff
-//! values into those forms. It keeps these rules:
+//! kei moved from chrono to jiff when RUSTSEC-2026-0543 marked chrono
+//! unmaintained. Most code uses jiff directly. This module holds the few rules
+//! that keep existing libraries where they are:
 //!
-//! - Capture offsets: Apple's offset is used only within ±86 399 seconds,
-//!   chrono's `FixedOffset` range. jiff allows ±93 599.
-//! - Unix seconds round down, so a time before 1970 with a fraction gets the
-//!   earlier second. jiff's `as_second` rounds toward zero.
-//! - Fractions print with 3, 6 or 9 digits, or none for a whole second. jiff
-//!   drops trailing zeros.
-//! - Folder templates keep chrono's date codes ([`strftime`]).
-//! - Text parsing keeps chrono's rules ([`strptime`], [`rfc3339`]).
-//! - A date or time outside the years jiff supports (-9999 to 9999) is
-//!   treated as missing. chrono went further, but no photo carries such a
-//!   date.
+//! - Apple's capture offset is used only within ±86 399 seconds, the range
+//!   kei has always used. jiff itself allows ±93 599.
+//! - Unix seconds round down, so a photo from before 1970 keeps the file time
+//!   it always got. jiff's `as_second` rounds toward zero.
+//! - Folder templates may use only the date codes jiff renders the same way
+//!   chrono did ([`template`]), so existing date folders keep their names.
 
-pub(crate) mod rfc3339;
-pub(crate) mod strftime;
-pub(crate) mod strptime;
-pub(crate) mod zone;
+pub(crate) mod template;
 
 use std::time::SystemTime;
 
@@ -38,7 +28,7 @@ pub(crate) fn now() -> Timestamp {
 }
 
 /// Unix seconds of `instant`, rounded down.
-pub(crate) const fn unix_seconds(instant: Timestamp) -> i64 {
+pub(crate) fn unix_seconds(instant: Timestamp) -> i64 {
     let seconds = instant.as_second();
     if instant.subsec_nanosecond() < 0 {
         seconds - 1
@@ -52,21 +42,15 @@ pub(crate) fn now_unix_seconds() -> i64 {
     unix_seconds(now())
 }
 
-/// The current Unix time in whole milliseconds, rounded down.
+/// The current Unix time in whole milliseconds.
 pub(crate) fn now_unix_millis() -> i64 {
     now().as_millisecond()
 }
 
-/// The instant `seconds` after the Unix epoch, or `None` outside jiff's
-/// range.
-pub(crate) fn from_unix_seconds(seconds: i64) -> Option<Timestamp> {
-    Timestamp::from_second(seconds).ok()
-}
-
 /// The instant `millis` milliseconds after the Unix epoch, as iCloud sends
 /// capture and deletion dates. A fraction of a millisecond is dropped toward
-/// zero. `None` for NaN, values outside `i64`, and instants outside jiff's
-/// range.
+/// zero. `None` for NaN, values outside `i64`, and instants outside the years
+/// -9999 to 9999.
 pub(crate) fn from_unix_millis_f64(millis: f64) -> Option<Timestamp> {
     #[allow(
         clippy::cast_precision_loss,
@@ -81,7 +65,7 @@ pub(crate) fn from_unix_millis_f64(millis: f64) -> Option<Timestamp> {
     Timestamp::from_millisecond(millis).ok()
 }
 
-/// `time` as an instant, or `None` outside jiff's range.
+/// `time` as an instant, or `None` outside the years -9999 to 9999.
 pub(crate) fn from_system_time(time: SystemTime) -> Option<Timestamp> {
     Timestamp::try_from(time).ok()
 }
@@ -95,23 +79,26 @@ pub(crate) fn capture_offset(seconds: i32) -> Option<Offset> {
 }
 
 /// The offset of this computer's time zone at `instant`. Reads `TZ` and the
-/// system zone the same way chrono's `Local` did, and uses UTC when neither
-/// names a zone kei can load.
+/// system zone, and uses UTC when neither names a zone kei can load.
 pub(crate) fn host_offset(instant: Timestamp) -> Offset {
     jiff::tz::TimeZone::system().to_offset(instant)
 }
 
-/// A host-local wall clock as an instant. `None` when the wall clock does not
-/// happen on this computer (skipped by a daylight-saving change) or happens
-/// twice (repeated by one). See [`zone`] for the edges.
+/// A wall clock in this computer's time zone as an instant. `None` when a
+/// clock change skips it or repeats it.
 pub(crate) fn host_local_instant(civil: jiff::civil::DateTime) -> Option<Timestamp> {
-    zone::local_instant_in(&jiff::tz::TimeZone::system(), civil)
+    instant_in(&jiff::tz::TimeZone::system(), civil)
+}
+
+/// [`host_local_instant`] for a given zone.
+fn instant_in(zone: &jiff::tz::TimeZone, civil: jiff::civil::DateTime) -> Option<Timestamp> {
+    zone.to_ambiguous_timestamp(civil).unambiguous().ok()
 }
 
 /// An instant together with the fixed offset its wall clock is read at.
 ///
 /// Two values are equal when they name the same instant, whatever their
-/// offsets, as chrono's `DateTime<FixedOffset>` compared.
+/// offsets.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LocalTime {
     instant: Timestamp,
@@ -134,10 +121,6 @@ impl LocalTime {
     /// `instant` read in this computer's time zone.
     pub(crate) fn in_host_zone(instant: Timestamp) -> Self {
         Self::new(instant, host_offset(instant))
-    }
-
-    pub(crate) const fn timestamp(&self) -> Timestamp {
-        self.instant
     }
 
     pub(crate) const fn offset(&self) -> Offset {
@@ -165,206 +148,77 @@ impl LocalTime {
     }
 
     /// The same instant moved by `duration`, keeping the offset. `None`
-    /// outside jiff's range.
+    /// outside the years -9999 to 9999.
+    #[cfg(test)]
     pub(crate) fn checked_add(&self, duration: jiff::SignedDuration) -> Option<Self> {
-        Some(Self::new(self.instant.checked_add(duration).ok()?, self.offset))
+        Some(Self::new(
+            self.instant.checked_add(duration).ok()?,
+            self.offset,
+        ))
     }
 
-    fn moment(&self) -> strftime::Moment {
-        strftime::Moment {
-            civil: self.civil(),
-            offset_seconds: self.offset.seconds(),
-            unix_seconds: unix_seconds(self.instant),
-        }
-    }
-
-    /// Render a folder template's date codes.
-    pub(crate) fn render(&self, template: &str) -> Result<String, strftime::InvalidCode> {
-        strftime::render(template, &self.moment())
+    /// Render strftime codes. Fails only on a code jiff cannot render;
+    /// folder templates pass [`template::check`] first.
+    pub(crate) fn render(&self, format: &str) -> Result<String, jiff::Error> {
+        let zoned = self
+            .instant
+            .to_zoned(jiff::tz::TimeZone::fixed(self.offset));
+        jiff::fmt::strtime::format(format, &zoned)
     }
 
     /// `YYYY:MM:DD HH:MM:SS`, the EXIF date and time form.
     pub(crate) fn exif_date_time(&self) -> String {
-        let civil = self.civil();
-        let mut out = String::with_capacity(19);
-        let _ = std::fmt::Write::write_fmt(
-            &mut out,
-            format_args!(
-                "{}:{:02}:{:02} {:02}:{:02}:{:02}",
-                year4(civil.year()),
-                civil.month(),
-                civil.day(),
-                civil.hour(),
-                civil.minute(),
-                civil.second()
-            ),
-        );
-        out
+        self.civil().strftime("%Y:%m:%d %H:%M:%S").to_string()
     }
 
-    /// `YYYY-MM-DDTHH:MM:SS` and a fraction of 3, 6 or 9 digits when the
-    /// time has one, the XMP date form kei writes.
+    /// `YYYY-MM-DDTHH:MM:SS` with any fraction of a second in 3, 6 or 9
+    /// digits, the XMP date form kei has always written.
+    #[cfg(any(feature = "xmp", test))]
     pub(crate) fn xmp_date_time(&self) -> String {
-        let civil = self.civil();
-        let mut out = String::with_capacity(29);
-        let _ = std::fmt::Write::write_fmt(
-            &mut out,
-            format_args!(
-                "{}-{:02}-{:02}T{:02}:{:02}:{:02}",
-                year4(civil.year()),
-                civil.month(),
-                civil.day(),
-                civil.hour(),
-                civil.minute(),
-                civil.second()
-            ),
-        );
-        strftime::write_auto_fraction(&mut out, i64::from(civil.subsec_nanosecond()));
-        out
+        let mut text = self.civil().strftime("%Y-%m-%dT%H:%M:%S").to_string();
+        push_fraction(&mut text, self.subsec_nanos());
+        text
     }
 
     /// RFC 3339 with this value's offset, such as
-    /// `2025-01-15T11:30:00.120+01:00`.
-    pub(crate) fn to_rfc3339(&self) -> String {
-        let mut out = String::with_capacity(32);
-        rfc3339::write(
-            &mut out,
-            self.civil(),
-            self.offset.seconds(),
-            rfc3339::Seconds::Auto,
-            false,
-        );
-        out
+    /// `2025-01-15T11:30:00.120+01:00`, in the exact form chrono wrote. The
+    /// metadata pass hashes this text to tell whether a photo's metadata
+    /// changed, so a different form would rewrite metadata that did not.
+    pub(crate) fn to_rfc3339(self) -> String {
+        let civil = self.civil();
+        let mut text = if (0..=9999).contains(&civil.year()) {
+            civil.strftime("%Y-%m-%dT%H:%M:%S").to_string()
+        } else {
+            format!("{:+05}{}", civil.year(), civil.strftime("-%m-%dT%H:%M:%S"))
+        };
+        push_fraction(&mut text, self.subsec_nanos());
+        // Offset seconds round to the nearest minute.
+        let seconds = self.offset.seconds();
+        let minutes = (seconds.unsigned_abs() + 30) / 60;
+        let sign = if seconds < 0 { '-' } else { '+' };
+        text.push_str(&format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60));
+        text
     }
+}
+
+/// A fraction of a second as chrono wrote it: nothing for a whole second,
+/// otherwise 3, 6 or 9 digits.
+fn push_fraction(text: &mut String, nanos: u32) {
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos.is_multiple_of(1_000_000) {
+        format!(".{:03}", nanos / 1_000_000)
+    } else if nanos.is_multiple_of(1_000) {
+        format!(".{:06}", nanos / 1_000)
+    } else {
+        format!(".{nanos:09}")
+    };
+    text.push_str(&fraction);
 }
 
 impl std::fmt::Display for LocalTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.to_rfc3339())
-    }
-}
-
-/// A year as chrono's `%Y` writes it with zero padding.
-fn year4(year: i16) -> String {
-    let year = i64::from(year);
-    if (0..10_000).contains(&year) {
-        format!("{year:04}")
-    } else {
-        format!("{year:+05}")
-    }
-}
-
-/// `instant` in UTC as RFC 3339 with a `+00:00` offset, such as
-/// `2025-01-15T10:30:00.120+00:00`.
-pub(crate) fn rfc3339_utc(instant: Timestamp) -> String {
-    utc_text(instant, rfc3339::Seconds::Auto, false)
-}
-
-/// `instant` in UTC as RFC 3339 ending in `Z`, such as
-/// `2025-01-15T10:30:00.120Z`. kei's JSON files use this form.
-pub(crate) fn rfc3339_utc_z(instant: Timestamp) -> String {
-    utc_text(instant, rfc3339::Seconds::Auto, true)
-}
-
-/// `instant` in UTC as RFC 3339 in whole seconds ending in `Z`.
-pub(crate) fn rfc3339_utc_whole_z(instant: Timestamp) -> String {
-    utc_text(instant, rfc3339::Seconds::Whole, true)
-}
-
-fn utc_text(instant: Timestamp, seconds: rfc3339::Seconds, use_z: bool) -> String {
-    let mut out = String::with_capacity(32);
-    rfc3339::write(&mut out, Offset::UTC.to_datetime(instant), 0, seconds, use_z);
-    out
-}
-
-/// `instant` in UTC as `YYYY-MM-DD HH:MM:SS`.
-pub(crate) fn utc_date_time(instant: Timestamp) -> String {
-    let civil = Offset::UTC.to_datetime(instant);
-    format!(
-        "{}-{:02}-{:02} {:02}:{:02}:{:02}",
-        year4(civil.year()),
-        civil.month(),
-        civil.day(),
-        civil.hour(),
-        civil.minute(),
-        civil.second()
-    )
-}
-
-/// The calendar date in `YYYY-MM-DD` form, as config files write it.
-pub(crate) fn date_text(date: Date) -> String {
-    format!(
-        "{}-{:02}-{:02}",
-        year4(date.year()),
-        date.month(),
-        date.day()
-    )
-}
-
-/// Serde for instants in kei's JSON form, `2025-01-15T10:30:00.120Z`.
-pub(crate) mod serde_utc {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use super::Timestamp;
-
-    pub(crate) fn serialize<S: Serializer>(
-        instant: &Timestamp,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&super::rfc3339_utc_z(*instant))
-    }
-
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Timestamp, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        parse(&text).ok_or_else(|| serde::de::Error::custom("not an RFC 3339 date and time"))
-    }
-
-    fn parse(text: &str) -> Option<Timestamp> {
-        let parsed = super::rfc3339::parse(text)?;
-        let offset = super::Offset::from_seconds(parsed.offset_seconds).ok()?;
-        let instant = offset.to_timestamp(parsed.civil).ok()?;
-        if parsed.leap {
-            // chrono kept a leap second past :59 of the same minute.
-            instant
-                .checked_add(jiff::SignedDuration::from_nanos(999_999_999))
-                .ok()
-        } else {
-            Some(instant)
-        }
-    }
-
-    /// The same for an optional instant.
-    pub(crate) mod option {
-        use serde::{Deserialize, Deserializer, Serializer};
-
-        use super::Timestamp;
-
-        #[allow(
-            clippy::ref_option,
-            reason = "serde's serialize_with passes a reference to the field"
-        )]
-        pub(crate) fn serialize<S: Serializer>(
-            instant: &Option<Timestamp>,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            match instant {
-                Some(instant) => serializer.serialize_some(&super::super::rfc3339_utc_z(*instant)),
-                None => serializer.serialize_none(),
-            }
-        }
-
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<Option<Timestamp>, D::Error> {
-            Option::<String>::deserialize(deserializer)?
-                .map(|text| {
-                    super::parse(&text)
-                        .ok_or_else(|| serde::de::Error::custom("not an RFC 3339 date and time"))
-                })
-                .transpose()
-        }
     }
 }
 

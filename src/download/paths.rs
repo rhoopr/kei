@@ -125,8 +125,8 @@ pub(crate) fn local_download_dir(
     let date_path = created_date.render(&expanded).unwrap_or_else(|invalid| {
         // Config resolution rejects templates with a date code kei cannot
         // render, so only a bug in kei reaches this. Keep the template text.
-        debug_assert!(false, "unvalidated folder template code {}", invalid.code);
-        tracing::error!(code = %invalid.code, "Folder template has a date code kei cannot read; using the text as written");
+        debug_assert!(false, "unvalidated folder template: {invalid}");
+        tracing::error!(error = %invalid, "Folder template has a date code kei cannot read; using the text as written");
         expanded.clone()
     });
 

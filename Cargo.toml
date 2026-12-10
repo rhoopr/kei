@@ -75,7 +75,7 @@ secrecy = "0.10"
 aes-gcm = "0.10"
 
 # Dates
-jiff = "0.2.46"
+jiff = { version = "0.2.46", features = ["serde"] }
 
 # Logging
 tracing = "0.1"

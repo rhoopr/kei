@@ -850,7 +850,9 @@ mod tests {
         assert_eq!(asset.filename(), Some("vacation.jpg"));
         assert_eq!(asset.item_type(), Some(AssetItemType::Image));
         assert_eq!(
-            jiff::tz::Offset::UTC.to_datetime(asset.created().unwrap()).date(),
+            jiff::tz::Offset::UTC
+                .to_datetime(asset.created().unwrap())
+                .date(),
             jiff::civil::date(2025, 1, 15)
         );
         assert!(asset.contains_version(AssetVersionSize::Original));

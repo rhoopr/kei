@@ -1,13 +1,20 @@
 use super::{
     CaptureTimestampRepair, MetadataFlags, plan_metadata_write, plan_metadata_write_with_repair,
 };
+use crate::dates::{LocalTime, Offset};
 use crate::download::filter::MetadataPayload;
-use chrono::{DateTime, FixedOffset, TimeZone};
+use jiff::SignedDuration;
 
-fn now_local() -> DateTime<FixedOffset> {
-    FixedOffset::east_opt(39_600)
-        .unwrap()
-        .with_ymd_and_hms(2024, 6, 15, 10, 0, 0)
+/// 2024-06-15 10:00:00 at +11:00.
+fn now_local() -> LocalTime {
+    LocalTime::new(
+        "2024-06-14T23:00:00Z".parse().unwrap(),
+        Offset::from_seconds(39_600).unwrap(),
+    )
+}
+
+fn plus_millis(time: LocalTime, millis: i64) -> LocalTime {
+    time.checked_add(SignedDuration::from_millis(millis))
         .unwrap()
 }
 
@@ -21,7 +28,7 @@ fn plan_metadata_write_respects_probe_skip_for_datetime_and_gps() {
     };
     let flags = MetadataFlags::CAPTURE_DATE | MetadataFlags::LOCATION;
     let created_local = now_local();
-    let capture_local = created_local.format("%Y:%m:%d %H:%M:%S").to_string();
+    let capture_local = created_local.exif_date_time();
 
     let matching_clock = crate::download::metadata::ExifProbe {
         datetime_original: Some(capture_local),
@@ -104,10 +111,11 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         ..MetadataPayload::default()
     };
     let flags = MetadataFlags::CAPTURE_DATE;
-    let created_local = now_local() + chrono::Duration::milliseconds(629);
-    let host_local = (created_local - chrono::Duration::hours(11))
-        .format("%Y:%m:%d %H:%M:%S")
-        .to_string();
+    let created_local = plus_millis(now_local(), 629);
+    let host_local = created_local
+        .checked_add(SignedDuration::from_hours(-11))
+        .unwrap()
+        .exif_date_time();
 
     for existing in [
         host_local,
@@ -119,7 +127,7 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         "2024-06-15T10:00:01+11:00".to_string(),
         // Capture-local wall clock, but claiming a different zone.
         "2024-06-15T10:00:00.629+10:00".to_string(),
-        created_local.format("%Y-%m-%dT%H:%M:%S+05:00").to_string(),
+        created_local.render("%Y-%m-%dT%H:%M:%S+05:00").unwrap(),
     ] {
         let probe = crate::download::metadata::ExifProbe {
             datetime_original: Some(existing.clone()),
@@ -148,7 +156,7 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
 
 #[test]
 fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
-    let created_local = now_local() + chrono::Duration::milliseconds(629);
+    let created_local = plus_millis(now_local(), 629);
     let probe = crate::download::metadata::ExifProbe {
         datetime_original: Some("2024:06:14 23:00:00".into()),
         offset_time_original: Some("+05:00".into()),
@@ -211,16 +219,16 @@ fn plan_metadata_write_accepts_iso_timestamps_from_the_xmp_probe() {
         timezone_offset: Some(39_600),
         ..MetadataPayload::default()
     };
-    let created_local = now_local() + chrono::Duration::milliseconds(629);
+    let created_local = plus_millis(now_local(), 629);
 
     for existing in [
-        created_local.format("%Y-%m-%dT%H:%M:%S").to_string(),
-        created_local.format("%Y-%m-%dT%H:%M:%S+11:00").to_string(),
+        created_local.render("%Y-%m-%dT%H:%M:%S").unwrap(),
+        created_local.render("%Y-%m-%dT%H:%M:%S+11:00").unwrap(),
         "2024-06-15T10:00:00.629+11:00".to_string(),
         "2024-06-15T10:00:00.000+11:00".to_string(),
         "2024-06-15T10:00:00.629".to_string(),
         "2024-06-15T10:00:00.000".to_string(),
-        format!("  {}\0", created_local.format("%Y:%m:%d %H:%M:%S")),
+        format!("  {}\0", created_local.exif_date_time()),
     ] {
         let probe = crate::download::metadata::ExifProbe {
             datetime_original: Some(existing.clone()),

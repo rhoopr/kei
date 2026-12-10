@@ -67,6 +67,22 @@ pub(super) fn validate_template_tokens(
     let key = kind.config_key();
     let category = kind.category_token();
 
+    if let Err(unsupported) = crate::dates::template::check(stripped) {
+        let code = &unsupported.code;
+        match unsupported.replacement {
+            Some(replacement) => anyhow::bail!(
+                "{key} uses the date code `{code}`, which kei no longer supports. \
+                 Write `{replacement}` instead; it gives the same folder names. \
+                 Template: \"{folder_structure}\""
+            ),
+            None => anyhow::bail!(
+                "{key} uses `{code}`, which is not a date code kei supports. \
+                 See \"Date codes\" in the configuration docs for the codes you can use. \
+                 Write `%%` for a literal percent sign. Template: \"{folder_structure}\""
+            ),
+        }
+    }
+
     // Reject category tokens that don't belong here.
     for (token, owner) in [
         (TOKEN_ALBUM, TemplateKind::Albums.config_key()),
@@ -120,6 +136,31 @@ pub(super) fn validate_template_tokens(
 #[cfg(test)]
 mod tests {
     use super::{TemplateKind, validate_template_tokens};
+
+    #[test]
+    fn date_codes_that_change_folder_names_are_rejected_with_a_replacement() {
+        let err = validate_template_tokens("{:%x}", TemplateKind::Unfiled).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("[download].folder_structure uses the date code `%x`"),
+            "{text}"
+        );
+        assert!(text.contains("Write `%m/%d/%y` instead"), "{text}");
+
+        let err = validate_template_tokens("{album}/%s", TemplateKind::Albums).unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("[download].folder_structure_albums uses `%s`, which is not a date code kei supports"),
+            "{text}"
+        );
+
+        let err = validate_template_tokens("{smart-folder}/%Y/%", TemplateKind::SmartFolders)
+            .unwrap_err();
+        assert!(err.to_string().contains("uses `%`,"), "{err}");
+
+        validate_template_tokens("%Y/%-m/%B %e", TemplateKind::Unfiled).unwrap();
+        validate_template_tokens("none", TemplateKind::Unfiled).unwrap();
+    }
 
     #[test]
     fn validate_template_tokens_accepts_default_per_category_templates() {

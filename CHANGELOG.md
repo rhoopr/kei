@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Building kei from source now needs Rust 1.94 or newer, the version kei is tested with. Run `rustup update` if Cargo reports that kei requires a newer rustc.
+- kei now checks the date codes in folder templates before it starts. A code that would name folders differently from earlier versions, such as `%x`, is refused, and the error gives a code to write instead where there is one. Before, an unknown code stopped a sync partway. See [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+- Times in `health.json`, the sync report, `kei manifest` and support bundles now end in `Z` and leave out trailing zeros, such as `2024-01-02T09:31:12.5Z` for `2024-01-02T09:31:12.500+00:00`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+- A `--skip-created-before` or `--skip-created-after` time at a daylight saving change is read differently. The first second of a skipped hour, such as `2025-03-09T02:00:00` in New York, is now refused like the rest of that hour, and the first second after a repeated hour is now accepted ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 
 ### Fixed
 
@@ -24,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file you changed stayed "locally modified" even after you put back the bytes kei saved, and `kei reconcile --confirm-damage` refused it. Each sync now checks these files again and updates any that match what kei saved ([#1308](https://github.com/rhoopr/kei/issues/1308)).
 - The docs said `deleted_at` in `kei manifest` is when the photo was deleted. It is when iCloud removes it for good, usually 30 days later ([#1308](https://github.com/rhoopr/kei/issues/1308)).
 - Updated serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#1316](https://github.com/rhoopr/kei/issues/1316)).
+- Replaced chrono, which is no longer maintained (RUSTSEC-2026-0543), with jiff. Date folders, date limits and saved data read the same as before ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 
 ## [0.30.0] - 2026-12-05
 

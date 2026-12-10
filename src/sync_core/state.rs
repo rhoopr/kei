@@ -471,7 +471,7 @@ fn each_file(
 
 /// A date iCloud stores in milliseconds, read from column `idx` of a query.
 /// A missing value, or a value of another type, is no date.
-fn stored_date(row: &rusqlite::Row<'_>, idx: usize) -> Option<chrono::DateTime<chrono::Utc>> {
+fn stored_date(row: &rusqlite::Row<'_>, idx: usize) -> Option<crate::dates::Timestamp> {
     row.get::<_, Option<f64>>(idx)
         .ok()
         .flatten()
@@ -536,7 +536,7 @@ pub(crate) struct Deletion {
     /// that master.
     pub(crate) master: Option<String>,
     /// iCloud's `dateExpunged`, when the record carries one.
-    pub(crate) deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) deleted_at: Option<crate::dates::Timestamp>,
 }
 
 /// A file the previous release saved that no copy took over after the
@@ -2390,9 +2390,9 @@ pub(crate) struct ListedFile {
     /// That app's bundle identifier, from `importedByBundleIdentifierEnc`.
     pub(crate) imported_by_bundle_id: Option<String>,
     /// When the photo was taken, from `assetDate`.
-    pub(crate) created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) created_at: Option<crate::dates::Timestamp>,
     /// When the photo was added to the iCloud library, from `addedDate`.
-    pub(crate) added_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) added_at: Option<crate::dates::Timestamp>,
 }
 
 /// The most recent cycle.

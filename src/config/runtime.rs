@@ -1,8 +1,8 @@
 //! Resolved runtime policy types and date-bound semantics.
 
+use crate::dates::{Date, Timestamp};
 use crate::password::SecretString;
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
-use crate::dates::{Date, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -150,11 +150,7 @@ pub enum CreatedDateFilter {
 }
 
 impl CreatedDateFilter {
-    pub(crate) fn excludes_before(
-        self,
-        created_at: Timestamp,
-        capture_date: Date,
-    ) -> bool {
+    pub(crate) fn excludes_before(self, created_at: Timestamp, capture_date: Date) -> bool {
         match self {
             Self::Instant(boundary) => created_at < boundary,
             Self::CaptureDate(boundary) => capture_date < boundary,
@@ -173,8 +169,8 @@ impl CreatedDateFilter {
     ///
     /// Bounds of the same form compare exactly. A capture date names a span of
     /// instants rather than one, because the filter compares each asset's
-    /// capture-local date, so a mixed window is judged against the widest span
-    /// `FixedOffset` admits. Reporting a workable window as impossible would
+    /// capture-local date, so a mixed window is judged against the widest
+    /// capture offset kei accepts. Reporting a workable window as impossible would
     /// be worse than staying quiet about a narrow contradictory one.
     pub(crate) fn is_strictly_after(self, other: Self) -> bool {
         match (self, other) {
@@ -208,7 +204,9 @@ impl CreatedDateFilter {
     /// Midnight UTC at the start of `date`. `None` only at the edge of the
     /// representable calendar.
     fn utc_midnight(date: Date) -> Option<Timestamp> {
-        jiff::tz::Offset::UTC.to_timestamp(date.to_datetime(jiff::civil::Time::midnight())).ok()
+        jiff::tz::Offset::UTC
+            .to_timestamp(date.to_datetime(jiff::civil::Time::midnight()))
+            .ok()
     }
 
     /// First instant that can no longer fall on `date` in capture-local time.
@@ -227,14 +225,10 @@ impl CreatedDateFilter {
 impl std::fmt::Display for CreatedDateFilter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Instant(boundary) => write!(
-                f,
-                "instant {}",
-                crate::dates::rfc3339_utc_whole_z(*boundary)
-            ),
-            Self::CaptureDate(boundary) => {
-                write!(f, "capture date {}", crate::dates::date_text(*boundary))
+            Self::Instant(boundary) => {
+                write!(f, "instant {}", boundary.strftime("%Y-%m-%dT%H:%M:%SZ"))
             }
+            Self::CaptureDate(boundary) => write!(f, "capture date {boundary}"),
         }
     }
 }
@@ -506,21 +500,12 @@ pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFi
             "Relative dates such as 30d are no longer supported. Use a fixed date (YYYY-MM-DD) or a date and time in this computer's time zone (YYYY-MM-DDTHH:MM:SS), or remove this date limit from [filters] or the command line."
         );
     }
-    use crate::dates::strptime;
-    if let Some(date) = strptime::date(s, strptime::DATE_DASHED) {
+    if let Ok(date) = jiff::civil::Date::strptime("%Y-%m-%d", s) {
         return Ok(CreatedDateFilter::CaptureDate(date));
     }
-    if let Some(wall) = strptime::date_time(s, strptime::DATE_TIME_T)
-        && let Some(instant) = crate::dates::host_local_instant(wall.civil)
+    if let Ok(civil) = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s)
+        && let Some(instant) = crate::dates::host_local_instant(civil)
     {
-        // A leap second (`:60`) sorts after every instant of second 59.
-        let instant = if wall.leap {
-            instant
-                .checked_add(jiff::SignedDuration::from_nanos(999_999_999))
-                .unwrap_or(instant)
-        } else {
-            instant
-        };
         return Ok(CreatedDateFilter::Instant(instant));
     }
     anyhow::bail!(
@@ -553,14 +538,51 @@ mod tests {
             CreatedDateFilter::Instant(_)
         ));
     }
+    /// Both limits are inclusive. A date compares the photo's capture date
+    /// as shown where it was taken, so a photo at 00:00 or 23:59:59.999 on
+    /// the limit's day is kept; a date and time compares the instant, and a
+    /// photo taken exactly at it is kept.
+    #[test]
+    fn date_limits_keep_photos_on_the_limit_itself() {
+        let at = |text: &str, offset: i32| {
+            let instant: crate::dates::Timestamp = text.parse().unwrap();
+            let offset = crate::dates::capture_offset(offset).unwrap();
+            (
+                instant,
+                crate::dates::LocalTime::new(instant, offset).date(),
+            )
+        };
+        let before = CreatedDateFilter::CaptureDate(date(2025, 1, 15));
+        let after = CreatedDateFilter::CaptureDate(date(2025, 1, 15));
+        // Capture-local midnight at +09:00 is 15:00 UTC the day before.
+        let (instant, day) = at("2025-01-14T15:00:00Z", 32_400);
+        assert!(!before.excludes_before(instant, day));
+        let (instant, day) = at("2025-01-14T14:59:59.999Z", 32_400);
+        assert!(before.excludes_before(instant, day));
+        // 23:59:59.999 at -05:00 on the 15th is 04:59:59.999 UTC on the 16th.
+        let (instant, day) = at("2025-01-16T04:59:59.999Z", -18_000);
+        assert!(!after.excludes_after(instant, day));
+        let (instant, day) = at("2025-01-16T05:00:00Z", -18_000);
+        assert!(after.excludes_after(instant, day));
+
+        let boundary = utc_midnight(2025, 1, 15);
+        let instant = CreatedDateFilter::Instant(boundary);
+        let day = date(2025, 1, 15);
+        assert!(!instant.excludes_before(boundary, day));
+        assert!(!instant.excludes_after(boundary, day));
+        let just_before = boundary - jiff::SignedDuration::from_millis(1);
+        let just_after = boundary + jiff::SignedDuration::from_millis(1);
+        assert!(instant.excludes_before(just_before, day));
+        assert!(instant.excludes_after(just_after, day));
+    }
+
     /// The contradictory-window warning reads back to whoever wrote the
     /// config, so each bound has to name the form it took rather than leaning
     /// on Rust's derived `Debug`.
     #[test]
     fn filter_bounds_render_their_form_for_diagnostics() {
         assert_eq!(
-            CreatedDateFilter::CaptureDate(date(2025, 6, 1))
-                .to_string(),
+            CreatedDateFilter::CaptureDate(date(2025, 6, 1)).to_string(),
             "capture date 2025-06-01"
         );
         assert_eq!(
@@ -812,9 +834,7 @@ mod tests {
     }
     #[test]
     fn contradictory_window_detection_spans_date_and_instant_bounds() {
-        let june = CreatedDateFilter::CaptureDate(
-            date(2025, 6, 1),
-        );
+        let june = CreatedDateFilter::CaptureDate(date(2025, 6, 1));
         let january = CreatedDateFilter::Instant(utc_midnight(2025, 1, 1));
 
         assert!(!june.is_strictly_after(june), "one capture day is a window");
@@ -852,9 +872,8 @@ mod tests {
 
         // The diagnostic still fires once no offset can bridge the gap.
         assert!(
-            instant_at(2025, 6, 1, 0).is_strictly_after(CreatedDateFilter::CaptureDate(
-                date(2025, 1, 1)
-            ))
+            instant_at(2025, 6, 1, 0)
+                .is_strictly_after(CreatedDateFilter::CaptureDate(date(2025, 1, 1)))
         );
     }
 }

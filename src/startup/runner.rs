@@ -285,7 +285,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
             config.server.bind,
             config.server.port,
             metrics_shutdown,
-            Some(chrono::Duration::seconds((interval * 2) as i64)),
+            Some(jiff::SignedDuration::from_secs((interval * 2) as i64)),
         )?;
         (Some(handle), Some(task))
     } else {

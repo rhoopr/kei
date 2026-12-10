@@ -119,13 +119,11 @@ pub struct AssetMetadata {
     /// Longer description / notes.
     pub description: Option<String>,
     /// When metadata was last edited at source.
-    #[serde(with = "crate::dates::serde_utc::option")]
     pub modified_at: Option<Timestamp>,
     /// Soft-deleted at source.
     pub is_deleted: bool,
     /// When the source removes the deleted asset for good. For iCloud this
     /// is `dateExpunged`, usually 30 days after the deletion.
-    #[serde(with = "crate::dates::serde_utc::option")]
     pub deleted_at: Option<Timestamp>,
     /// JSON object of facts kei derives from the provider record that do not
     /// fit the fields above (explicit field absence, original orientation
@@ -163,7 +161,13 @@ mod tests {
         // No offset, an offset far outside a day, and the first offset past
         // a day (which jiff could hold but kei has never used) all fall back
         // to this computer's time zone.
-        for timezone_offset in [None, Some(i32::MAX), Some(86_400), Some(-86_400), Some(93_599)] {
+        for timezone_offset in [
+            None,
+            Some(i32::MAX),
+            Some(86_400),
+            Some(-86_400),
+            Some(93_599),
+        ] {
             let metadata = AssetMetadata {
                 timezone_offset,
                 ..AssetMetadata::default()
