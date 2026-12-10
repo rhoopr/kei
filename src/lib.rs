@@ -32,6 +32,7 @@ mod cli;
 mod commands;
 mod config;
 mod credential;
+mod dates;
 mod download;
 mod fs_util;
 mod health;

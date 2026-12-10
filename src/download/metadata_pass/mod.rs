@@ -12,7 +12,6 @@ mod planning;
 
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset};
 use sha2::{Digest, Sha256};
 
 use super::file::ExistingFileFingerprint;
@@ -91,7 +90,7 @@ pub(crate) struct Payload {
     sidecar: MetadataPayload,
     /// `None` for a photo iCloud sent without a capture date: no capture
     /// date is written for it.
-    created_local: Option<DateTime<FixedOffset>>,
+    created_local: Option<crate::dates::LocalTime>,
     /// Identifies the values this payload writes, not the file's state.
     pub(crate) hash: String,
 }
@@ -365,7 +364,7 @@ struct EmbedRequest {
     expected: ExistingFileFingerprint,
     original_bytes: bool,
     payload: MetadataPayload,
-    created_local: Option<DateTime<FixedOffset>>,
+    created_local: Option<crate::dates::LocalTime>,
     flags: MetadataFlags,
     repair: CaptureTimestampRepair,
 }
@@ -420,8 +419,8 @@ fn plan_embed_blocking(
         };
         match probe.native_heif_capture_time_repair_required(created_local, &expected_offset) {
             Ok(Some(_)) => {
-                write.datetime = Some(created_local.format("%Y:%m:%d %H:%M:%S").to_string());
-                let millis = created_local.timestamp_subsec_millis();
+                write.datetime = Some(created_local.exif_date_time());
+                let millis = created_local.subsec_millis();
                 write.datetime_subseconds = (millis != 0).then(|| format!("{millis:03}"));
                 write.offset_time_original = Some(expected_offset);
                 write.clear_datetime_offsets = probe.has_any_datetime_offset();
@@ -438,7 +437,7 @@ fn plan_embed_blocking(
         "support_metadata_v1",
         serde_json::json!({
             "operation": "prepare",
-            "source_fractional": created_local.is_some_and(|created| created.timestamp_subsec_nanos() != 0),
+            "source_fractional": created_local.is_some_and(|created| created.subsec_nanos() != 0),
             "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             "timestamp_planned": write.datetime.is_some()}),
     );
@@ -614,7 +613,7 @@ pub(crate) async fn write_sidecar(
         "support_metadata_v1",
         serde_json::json!({
             "operation": "sidecar",
-            "source_fractional": created_local.is_some_and(|created| created.timestamp_subsec_nanos() != 0),
+            "source_fractional": created_local.is_some_and(|created| created.subsec_nanos() != 0),
             "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             "timestamp_planned": write.datetime.is_some()}),
     );
@@ -662,7 +661,7 @@ fn plan_sidecar_write(
     path: &Path,
     payload: &MetadataPayload,
     fields: MetadataFlags,
-    created_local: Option<&DateTime<FixedOffset>>,
+    created_local: Option<&crate::dates::LocalTime>,
     source_sha256: Option<&str>,
 ) -> (super::metadata::MetadataWrite, Option<anyhow::Error>) {
     let location = fields.contains(MetadataFlags::LOCATION);
@@ -700,7 +699,7 @@ fn plan_sidecar_write(
             }
         });
     let mut write = super::metadata::MetadataWrite {
-        datetime: created_local.map(|created| created.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),
+        datetime: created_local.map(|created| created.xmp_date_time()),
         // An offset describes a timestamp; an undated photo has none.
         offset_time_original: created_local.and_then(|_| offset_time_original(payload)),
         gps_datetime: source_gps.datetime,
@@ -761,7 +760,6 @@ fn limit_sidecar_write(write: &mut super::metadata::MetadataWrite, fields: Metad
 mod tests {
     use super::*;
     use crate::test_helpers::{exif_with_source_gps, ur64};
-    use chrono::TimeZone;
 
     /// A JPEG whose EXIF fixes 37.7 N, 122.4 W with a 1.5 m horizontal error.
     fn jpeg_with_location() -> Vec<u8> {
@@ -787,6 +785,69 @@ mod tests {
             .write_to_vec(&mut bytes, little_exif::filetype::FileExtension::JPEG)
             .unwrap();
         bytes
+    }
+
+    /// The saved metadata hash includes the capture time as text. These
+    /// values were computed by kei before it moved from chrono to jiff, so a
+    /// library upgraded in place sees the same hash and owes no metadata
+    /// rewrite.
+    #[test]
+    fn payload_hash_matches_what_kei_saved_before_jiff() {
+        let config = crate::config::MetadataConfig {
+            embed: MetadataFlags::RATING,
+            sidecar: MetadataFlags::empty(),
+        };
+        let settings =
+            Settings::from_config(&config, CaptureTimestampRepair::Preserve, ".part").unwrap();
+        let hash = |fields: serde_json::Value| {
+            let asset = crate::icloud::photos::asset::PhotoAsset::new(
+                serde_json::json!({"recordName": "M1"}),
+                serde_json::json!({"recordName": "A1", "fields": fields}),
+            );
+            payload(
+                (&settings, "key"),
+                &asset,
+                "original",
+                &[],
+                EmbeddedMetadataFields::default(),
+            )
+            .unwrap()
+            .hash
+        };
+        let hashes = [
+            // Milliseconds at +05:30.
+            hash(serde_json::json!({
+                "assetDate": {"value": 1_736_937_000_629.0_f64},
+                "timeZoneOffset": {"value": 19_800},
+            })),
+            // A whole second at UTC.
+            hash(serde_json::json!({
+                "assetDate": {"value": 1_736_937_000_000.0_f64},
+                "timeZoneOffset": {"value": 0},
+            })),
+            // Half a second at -05:00.
+            hash(serde_json::json!({
+                "assetDate": {"value": 1_736_937_000_500.0_f64},
+                "timeZoneOffset": {"value": -18_000},
+            })),
+            // Before 1970, with an offset in seconds.
+            hash(serde_json::json!({
+                "assetDate": {"value": -1_500.0_f64},
+                "timeZoneOffset": {"value": 19_831},
+            })),
+            // No capture date.
+            hash(serde_json::json!({})),
+        ];
+        assert_eq!(
+            hashes,
+            [
+                "56feb7fcb122ff6c0b738c07cb2afd4d143967f6f8174fc4b59252a4fc2a537c",
+                "cfbdd5c73b003ec0b4b6885c1839d2ae8cd8e5bf398ec69d49e26bd8d534fc46",
+                "2357ff97e8ee5a582962372caa5ddbaf4b6b74123c21abb580013d94581e085c",
+                "2e797ae62a0e2311cec79ad98ead440413a6a87a8e64295e1a0d3f374a2d1e9d",
+                "32c1700cfcaeffcbf56996cbcbde5f223d23e84defe7b97a183f060f32e342a5",
+            ]
+        );
     }
 
     #[test]
@@ -839,10 +900,10 @@ mod tests {
             longitude: Some(longitude),
             ..MetadataPayload::default()
         };
-        let created = FixedOffset::east_opt(0)
-            .unwrap()
-            .with_ymd_and_hms(2024, 6, 15, 10, 0, 0)
-            .unwrap();
+        let created = crate::dates::LocalTime::new(
+            "2024-06-15T10:00:00Z".parse().unwrap(),
+            crate::dates::Offset::UTC,
+        );
         let (latitude, longitude) = (source.latitude.unwrap(), source.longitude.unwrap());
 
         let (write, error) = plan_sidecar_write(
@@ -926,10 +987,10 @@ mod tests {
             keywords: vec!["coast".into()],
             ..MetadataPayload::default()
         };
-        let created = FixedOffset::east_opt(0)
-            .unwrap()
-            .with_ymd_and_hms(2024, 6, 15, 10, 0, 0)
-            .unwrap();
+        let created = crate::dates::LocalTime::new(
+            "2024-06-15T10:00:00Z".parse().unwrap(),
+            crate::dates::Offset::UTC,
+        );
         let without_location = MetadataFlags::LEGACY_SIDECAR.difference(MetadataFlags::LOCATION);
         let (write, error) =
             plan_sidecar_write(&path, &payload, without_location, Some(&created), None);

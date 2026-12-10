@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, FixedOffset, Local, Utc};
+use crate::dates::{LocalTime, Offset, Timestamp};
 
 pub(crate) mod embedded_absence {
     pub(crate) const RATING: u8 = 1;
@@ -119,12 +119,12 @@ pub struct AssetMetadata {
     /// Longer description / notes.
     pub description: Option<String>,
     /// When metadata was last edited at source.
-    pub modified_at: Option<DateTime<Utc>>,
+    pub modified_at: Option<Timestamp>,
     /// Soft-deleted at source.
     pub is_deleted: bool,
     /// When the source removes the deleted asset for good. For iCloud this
     /// is `dateExpunged`, usually 30 days after the deletion.
-    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<Timestamp>,
     /// JSON object of facts kei derives from the provider record that do not
     /// fit the fields above (explicit field absence, original orientation
     /// evidence). Raw provider fields are not copied here.
@@ -132,19 +132,19 @@ pub struct AssetMetadata {
 }
 
 impl AssetMetadata {
-    /// Return Apple's offset when it can be represented by chrono.
-    pub(crate) fn valid_timezone_offset(&self) -> Option<FixedOffset> {
-        self.timezone_offset.and_then(FixedOffset::east_opt)
+    /// Return Apple's offset when it lies within a day of UTC.
+    pub(crate) fn valid_timezone_offset(&self) -> Option<Offset> {
+        self.timezone_offset.and_then(crate::dates::capture_offset)
     }
 
     /// Resolve an asset instant to its capture-local wall clock.
     ///
     /// Missing or invalid offsets retain the host-local rendering used when
     /// Apple supplies no capture timezone.
-    pub(crate) fn capture_local(&self, created_at: DateTime<Utc>) -> DateTime<FixedOffset> {
+    pub(crate) fn capture_local(&self, created_at: Timestamp) -> LocalTime {
         self.valid_timezone_offset().map_or_else(
-            || created_at.with_timezone(&Local).fixed_offset(),
-            |offset| created_at.with_timezone(&offset),
+            || LocalTime::in_host_zone(created_at),
+            |offset| LocalTime::new(created_at, offset),
         )
     }
 }
@@ -152,33 +152,40 @@ impl AssetMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn capture_local_uses_asset_offset_or_host_local_fallback() {
-        let created_at = Utc.with_ymd_and_hms(2025, 2, 1, 2, 0, 0).unwrap();
-        let expected_host_local = created_at.with_timezone(&Local).fixed_offset();
+        let created_at: Timestamp = "2025-02-01T02:00:00Z".parse().unwrap();
+        let expected_host_local = LocalTime::in_host_zone(created_at);
 
-        for metadata in [
-            AssetMetadata::default(),
-            AssetMetadata {
-                timezone_offset: Some(i32::MAX),
-                ..AssetMetadata::default()
-            },
+        // No offset, an offset far outside a day, and the first offset past
+        // a day (which jiff could hold but kei has never used) all fall back
+        // to this computer's time zone.
+        for timezone_offset in [
+            None,
+            Some(i32::MAX),
+            Some(86_400),
+            Some(-86_400),
+            Some(93_599),
         ] {
+            let metadata = AssetMetadata {
+                timezone_offset,
+                ..AssetMetadata::default()
+            };
             let resolved = metadata.capture_local(created_at);
-            assert_eq!(resolved.naive_local(), expected_host_local.naive_local());
+            assert_eq!(resolved.civil(), expected_host_local.civil());
             assert_eq!(resolved.offset(), expected_host_local.offset());
         }
 
-        let offset = FixedOffset::east_opt(50_400).unwrap();
-        let metadata = AssetMetadata {
-            timezone_offset: Some(offset.local_minus_utc()),
-            ..AssetMetadata::default()
-        };
-        let resolved = metadata.capture_local(created_at);
-        let expected = created_at.with_timezone(&offset);
-        assert_eq!(resolved.naive_local(), expected.naive_local());
-        assert_eq!(resolved.offset(), expected.offset());
+        for seconds in [50_400, 86_399, -86_399] {
+            let offset = Offset::from_seconds(seconds).unwrap();
+            let metadata = AssetMetadata {
+                timezone_offset: Some(seconds),
+                ..AssetMetadata::default()
+            };
+            let resolved = metadata.capture_local(created_at);
+            assert_eq!(resolved.civil(), offset.to_datetime(created_at));
+            assert_eq!(resolved.offset(), offset);
+        }
     }
 }

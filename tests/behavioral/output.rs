@@ -69,7 +69,7 @@ friendly = false
     assert!(
         json["timestamp"]
             .as_str()
-            .is_some_and(|ts| chrono::DateTime::parse_from_rfc3339(ts).is_ok()),
+            .is_some_and(|ts| ts.parse::<jiff::Timestamp>().is_ok()),
         "timestamp must be RFC3339: {}",
         json["timestamp"]
     );

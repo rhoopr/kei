@@ -1349,7 +1349,7 @@ mod tests {
             br#"{"session_token":"synthetic-valid-cache-token"}"#,
         )
         .unwrap();
-        std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":chrono::Utc::now().timestamp(),"account_data":{"dsInfo":{"dsid":"synthetic-cached-provider"}}})).unwrap()).unwrap();
+        std::fs::write(&cache, serde_json::to_vec(&serde_json::json!({"validated_at":crate::dates::now_unix_seconds(),"account_data":{"dsInfo":{"dsid":"synthetic-cached-provider"}}})).unwrap()).unwrap();
         let legacy = directory.path().join("adoptionexampleinvalid.session");
         std::fs::write(&legacy, b"synthetic legacy auth preserved").unwrap();
         let called = Arc::new(AtomicBool::new(false));
@@ -1448,7 +1448,7 @@ mod tests {
         .await
         .expect("session file");
         let cache = responses::ValidationCache {
-            validated_at: chrono::Utc::now().timestamp(),
+            validated_at: crate::dates::now_unix_seconds(),
             account_data: make_response(2, true, false, true),
         };
         let cache_json = serde_json::to_vec(&cache).expect("cache json");

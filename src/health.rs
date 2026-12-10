@@ -1,12 +1,12 @@
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use crate::dates::Timestamp;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct HealthStatus {
-    pub(crate) last_sync_at: Option<DateTime<Utc>>,
-    pub(crate) last_success_at: Option<DateTime<Utc>>,
+    pub(crate) last_sync_at: Option<Timestamp>,
+    pub(crate) last_success_at: Option<Timestamp>,
     pub(crate) consecutive_failures: u32,
     pub(crate) last_error: Option<String>,
 }
@@ -22,7 +22,7 @@ impl HealthStatus {
     }
 
     pub(crate) fn record_success(&mut self) {
-        let now = Utc::now();
+        let now = crate::dates::now();
         self.last_sync_at = Some(now);
         self.last_success_at = Some(now);
         self.consecutive_failures = 0;
@@ -30,7 +30,7 @@ impl HealthStatus {
     }
 
     pub(crate) fn record_failure(&mut self, error: &str) {
-        self.last_sync_at = Some(Utc::now());
+        self.last_sync_at = Some(crate::dates::now());
         self.consecutive_failures += 1;
         self.last_error = Some(error.to_string());
     }
@@ -139,7 +139,7 @@ fn install(temp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// A `health.json` with every field set, for `tests/data/public-surface.txt`.
 #[cfg(test)]
 pub(crate) fn surface_sample() -> String {
-    let at = |text: &str| Some(text.parse::<DateTime<Utc>>().unwrap());
+    let at = |text: &str| Some(text.parse::<Timestamp>().unwrap());
     serde_json::to_string_pretty(&HealthStatus {
         last_sync_at: at("2026-04-15T12:00:00Z"),
         last_success_at: at("2026-04-14T12:00:00Z"),
@@ -320,7 +320,7 @@ mod tests {
         for key in &["last_sync_at", "last_success_at"] {
             let ts = parsed[key].as_str().unwrap();
             assert!(
-                chrono::DateTime::parse_from_rfc3339(ts).is_ok(),
+                ts.parse::<Timestamp>().is_ok(),
                 "{key} timestamp is not ISO 8601: {ts}"
             );
         }

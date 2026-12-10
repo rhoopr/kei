@@ -42,7 +42,7 @@ rendition of one photo in one album folder, or its unfiled copy.
     "imported_by_name": "WhatsApp",
     "imported_by_bundle_id": "net.whatsapp.WhatsApp",
     "created_at": "2024-01-02T09:30:00Z",
-    "added_at": "2024-01-02T09:31:12.500Z"
+    "added_at": "2024-01-02T09:31:12.5Z"
   }
 ]
 ```

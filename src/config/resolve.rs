@@ -599,7 +599,6 @@ mod tests {
         assert_album_raw, build_from_toml, default_globals, default_password, default_sync, strings,
     };
     use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
-    use chrono::NaiveDate;
     use std::path::PathBuf;
 
     #[test]
@@ -1943,12 +1942,12 @@ mod tests {
         let before = cfg.filters.skip_created_before.unwrap();
         assert_eq!(
             before,
-            CreatedDateFilter::CaptureDate(NaiveDate::from_ymd_opt(2023, 6, 1).unwrap())
+            CreatedDateFilter::CaptureDate(jiff::civil::date(2023, 6, 1))
         );
         let after = cfg.filters.skip_created_after.unwrap();
         assert_eq!(
             after,
-            CreatedDateFilter::CaptureDate(NaiveDate::from_ymd_opt(2024, 6, 1).unwrap())
+            CreatedDateFilter::CaptureDate(jiff::civil::date(2024, 6, 1))
         );
     }
     #[test]
@@ -2933,9 +2932,9 @@ mod tests {
             Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
         assert_eq!(
             cfg.filters.skip_created_before,
-            Some(CreatedDateFilter::CaptureDate(
-                NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()
-            ))
+            Some(CreatedDateFilter::CaptureDate(jiff::civil::date(
+                2024, 1, 1
+            )))
         );
     }
     #[test]

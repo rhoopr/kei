@@ -6,12 +6,13 @@ use super::formats::is_heif_file;
 use super::formats::native_file_type;
 #[cfg(feature = "xmp")]
 use super::xmp_fields::{EXIF_EX_XMP_NS, ensure_initialized};
+use crate::dates::{LocalTime, Offset};
 #[cfg(feature = "xmp")]
 use crate::download::heif;
 #[cfg(feature = "xmp")]
 use anyhow::Context;
 use anyhow::Result;
-use chrono::{DateTime, FixedOffset, NaiveDateTime, Timelike};
+use jiff::civil::DateTime as WallClock;
 use little_exif::exif_tag::ExifTag;
 use little_exif::filetype::FileExtension;
 use little_exif::metadata::Metadata;
@@ -61,7 +62,7 @@ impl ExifProbe {
     /// written before capture-local resolution holds a wall clock in the
     /// backup host's timezone, so pairing Apple's offset with it would assert
     /// an instant the asset never had.
-    pub(crate) fn denotes_capture_time(&self, created_local: &DateTime<FixedOffset>) -> bool {
+    pub(crate) fn denotes_capture_time(&self, created_local: &LocalTime) -> bool {
         let Some(existing) = self.datetime_original.as_deref() else {
             return false;
         };
@@ -70,7 +71,7 @@ impl ExifProbe {
 
     pub(crate) fn native_heif_capture_time_repair_required(
         &self,
-        created_local: &DateTime<FixedOffset>,
+        created_local: &LocalTime,
         expected_offset: &str,
     ) -> std::result::Result<Option<bool>, &'static str> {
         #[cfg(not(feature = "xmp"))]
@@ -98,8 +99,8 @@ impl ExifProbe {
                 offset_time_original: Some(offset),
             } => {
                 let denotes_capture_time = capture_timestamp_matches(datetime, created_local);
-                let expected_subseconds = (created_local.timestamp_subsec_millis() != 0)
-                    .then(|| format!("{:03}", created_local.timestamp_subsec_millis()));
+                let expected_subseconds = (created_local.subsec_millis() != 0)
+                    .then(|| format!("{:03}", created_local.subsec_millis()));
                 Ok(Some(
                     !denotes_capture_time
                         || offset != expected_offset
@@ -191,19 +192,20 @@ pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) 
     }
 }
 
-fn capture_timestamp_matches(value: &str, expected: &DateTime<FixedOffset>) -> bool {
+fn capture_timestamp_matches(value: &str, expected: &LocalTime) -> bool {
     let parsed = parse_capture_timestamp(value);
+    let expected_clock = expected.civil();
     let verified = parsed.is_some_and(|(wall_clock, zone)| {
         // Native writers may omit subseconds. Never forgive an incorrect nonzero fraction.
-        (wall_clock == expected.naive_local()
-            || Some(wall_clock) == expected.naive_local().with_nanosecond(0))
-            && zone.is_none_or(|zone| zone == *expected.offset())
+        (wall_clock == expected_clock
+            || Some(wall_clock) == expected_clock.with().subsec_nanosecond(0).build().ok())
+            && zone.is_none_or(|zone| zone == expected.offset())
     });
     crate::support::observe(
         "support_metadata_v1",
         serde_json::json!({
-            "operation": "probe", "source_fractional": expected.timestamp_subsec_nanos() != 0,
-            "written_fractional": parsed.map(|(clock, _)| clock.nanosecond() != 0), "verified": verified,
+            "operation": "probe", "source_fractional": expected.subsec_nanos() != 0,
+            "written_fractional": parsed.map(|(clock, _)| clock.subsec_nanosecond() != 0), "verified": verified,
         }),
     );
     verified
@@ -213,19 +215,28 @@ fn capture_timestamp_matches(value: &str, expected: &DateTime<FixedOffset>) -> b
 /// any. XMP holds ISO 8601 and the native EXIF block holds
 /// `YYYY:MM:DD HH:MM:SS`, so both forms reach the probe, and either may arrive
 /// padded with whitespace or trailing NULs.
-fn parse_capture_timestamp(value: &str) -> Option<(NaiveDateTime, Option<FixedOffset>)> {
+fn parse_capture_timestamp(value: &str) -> Option<(WallClock, Option<Offset>)> {
     let value = value.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-    if let Ok(zoned) = DateTime::parse_from_rfc3339(value) {
-        return Some((zoned.naive_local(), Some(*zoned.offset())));
+    // jiff reads a leap second as second 59, which could match a capture time
+    // the file never held. kei never writes second 60, so it never matches.
+    if value.get(17..19) == Some("60") {
+        return None;
     }
-    [
-        "%Y:%m:%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S%.f",
-    ]
-    .into_iter()
-    .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
-    .map(|wall_clock| (wall_clock, None))
+    if let Ok(pieces) = jiff::fmt::temporal::Pieces::parse(value)
+        && let Some(time) = pieces.time()
+    {
+        let zone = match pieces.offset() {
+            None => None,
+            Some(jiff::fmt::temporal::PiecesOffset::Zulu) => Some(Offset::UTC),
+            Some(jiff::fmt::temporal::PiecesOffset::Numeric(numeric)) => Some(numeric.offset()),
+            // A kind of offset kei does not know cannot prove the capture zone.
+            Some(_) => return None,
+        };
+        return Some((pieces.date().to_datetime(time), zone));
+    }
+    WallClock::strptime("%Y:%m:%d %H:%M:%S%.f", value)
+        .ok()
+        .map(|wall_clock| (wall_clock, None))
 }
 
 /// Read the existing XMP / EXIF state of a media file.

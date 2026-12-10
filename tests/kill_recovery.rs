@@ -310,7 +310,7 @@ impl Fixture {
         std::fs::write(
             self.data.join(format!("{}.cache", namespace(USERNAME))),
             serde_json::to_vec(&json!({
-                "validated_at": chrono::Utc::now().timestamp(),
+                "validated_at": jiff::Timestamp::now().as_second(),
                 "account_data": {
                     "dsInfo": {"dsid": "synthetic-kill-test-provider"},
                     "webservices": {"ckdatabasews": {"url": self.fake.base}}

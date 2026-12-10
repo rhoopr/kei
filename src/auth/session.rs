@@ -372,13 +372,13 @@ fn broad_cookie_domain(host: Option<&str>) -> Option<&str> {
 
 /// Check if a Set-Cookie header string represents an expired cookie.
 /// Parses the `cookie` crate's `Cookie::parse()` to extract `Expires`.
-fn is_cookie_expired(cookie_str: &str, now: &chrono::DateTime<chrono::Utc>) -> bool {
+fn is_cookie_expired(cookie_str: &str, now: &crate::dates::Timestamp) -> bool {
     if let Ok(parsed) = cookie::Cookie::parse(cookie_str)
         && let Some(expires) = parsed.expires_datetime()
     {
-        let expires_utc =
-            chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::from(expires));
-        return expires_utc < *now;
+        // An expiry past the years kei can represent has not happened yet.
+        return crate::dates::from_system_time(std::time::SystemTime::from(expires))
+            .is_some_and(|expires| expires < *now);
     }
     false
 }
@@ -701,7 +701,7 @@ impl Session {
             match read {
                 Ok(contents) => match serde_json::from_str::<Vec<CookieEntry>>(&contents) {
                     Ok(entries) => {
-                        let now = chrono::Utc::now();
+                        let now = crate::dates::now();
                         for entry in entries {
                             if is_cookie_expired(&entry.cookie, &now) {
                                 tracing::debug!(host = %crate::redact::host(&entry.url), "Pruning expired cookie");
@@ -871,7 +871,7 @@ impl Session {
         let path = self.cache_path();
         let contents = fs::read_to_string(&path).await.ok()?;
         let cache: super::responses::ValidationCache = serde_json::from_str(&contents).ok()?;
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::dates::now_unix_seconds();
         if now - cache.validated_at > grace_secs {
             tracing::debug!(
                 age_secs = now - cache.validated_at,
@@ -896,7 +896,7 @@ impl Session {
             return;
         }
         let cache = super::responses::ValidationCache {
-            validated_at: chrono::Utc::now().timestamp(),
+            validated_at: crate::dates::now_unix_seconds(),
             account_data: data.clone(),
         };
         let Ok(json) = serde_json::to_string_pretty(&cache) else {
@@ -1880,7 +1880,7 @@ mod tests {
 
     #[test]
     fn test_is_cookie_expired_past() {
-        let now = chrono::Utc::now();
+        let now = crate::dates::now();
         assert!(is_cookie_expired(
             "foo=bar; Expires=Thu, 01 Jan 2020 00:00:00 GMT",
             &now
@@ -1889,7 +1889,7 @@ mod tests {
 
     #[test]
     fn test_is_cookie_expired_future() {
-        let now = chrono::Utc::now();
+        let now = crate::dates::now();
         assert!(!is_cookie_expired(
             "foo=bar; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
             &now
@@ -1898,7 +1898,7 @@ mod tests {
 
     #[test]
     fn test_is_cookie_expired_no_expiry() {
-        let now = chrono::Utc::now();
+        let now = crate::dates::now();
         assert!(!is_cookie_expired("foo=bar", &now));
     }
 
@@ -2506,7 +2506,7 @@ mod tests {
 
         // Write a cache with an old timestamp
         let cache = responses::ValidationCache {
-            validated_at: chrono::Utc::now().timestamp() - 3600,
+            validated_at: crate::dates::now_unix_seconds() - 3600,
             account_data: responses::AccountLoginResponse {
                 ds_info: None,
                 webservices: None,
@@ -2559,7 +2559,7 @@ mod tests {
 
         // Write a cache with a very old timestamp (1 week ago)
         let cache = responses::ValidationCache {
-            validated_at: chrono::Utc::now().timestamp() - 604_800,
+            validated_at: crate::dates::now_unix_seconds() - 604_800,
             account_data: responses::AccountLoginResponse {
                 ds_info: None,
                 webservices: Some(responses::Webservices {

@@ -658,12 +658,12 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
             return fields
                 .filter(|_| edited)
                 .and_then(crate::icloud::photos::enc::decode_adjustment_timestamp)
-                .map_or_else(|| chrono::Utc::now().timestamp(), |time| time.timestamp());
+                .map_or_else(crate::dates::now_unix_seconds, crate::dates::unix_seconds);
         }
         // A photo without a capture date keeps its download time.
         fields
             .and_then(capture_seconds)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp())
+            .unwrap_or_else(crate::dates::now_unix_seconds)
     };
     out.jobs = pending
         .into_iter()
@@ -795,7 +795,7 @@ async fn untouched(
 /// [`PhotoAsset::created`]: crate::icloud::photos::PhotoAsset::created
 fn capture_seconds(fields: &serde_json::Value) -> Option<i64> {
     let millis = fields.get("assetDate")?.get("value")?.as_f64()?;
-    crate::icloud::photos::asset::f64_to_millis_datetime(millis).map(|time| time.timestamp())
+    crate::icloud::photos::asset::f64_to_millis_datetime(millis).map(crate::dates::unix_seconds)
 }
 
 #[cfg(test)]

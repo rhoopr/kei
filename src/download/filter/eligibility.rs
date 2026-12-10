@@ -50,13 +50,13 @@ pub(crate) fn is_asset_filtered(
         return None;
     };
     if let Some(before) = config.skip_created_before
-        && before.excludes_before(created_utc, created_local.date_naive())
+        && before.excludes_before(created_utc, created_local.date())
     {
         tracing::debug!(target: "kei::download::filter", asset = %crate::redact::alias(asset.id()), date = %created_local, "Skipping (before date range)");
         return Some(FilterReason::DateRange);
     }
     if let Some(after) = config.skip_created_after
-        && after.excludes_after(created_utc, created_local.date_naive())
+        && after.excludes_after(created_utc, created_local.date())
     {
         tracing::debug!(target: "kei::download::filter", asset = %crate::redact::alias(asset.id()), date = %created_local, "Skipping (after date range)");
         return Some(FilterReason::DateRange);

@@ -302,7 +302,7 @@ Paths are inside `[download].directory`. An album inside a folder in Photos gets
 
 A template is a path with `/` between folders. It can use:
 
-- Date codes from `strftime`, such as `%Y` (year), `%m` (month), `%d` (day) or `%B` (month name). The icloudpd form `{:%Y/%m/%d}` also works.
+- Date codes, such as `%Y` (year), `%m` (month), `%d` (day) or `%B` (month name). The icloudpd form `{:%Y/%m/%d}` also works. See [Date codes](#date-codes) for the full list.
 - `{album}` in `folder_structure_albums` only, and `{smart-folder}` in `folder_structure_smart_folders` only.
 - `{library}` in any of the three.
 - Plain text, such as `Photos/%Y`.
@@ -323,6 +323,46 @@ Rules kei checks before it starts:
 | `{album}/%Y/{album}` | no: `{album}` twice |
 
 Keep `{album}` in `folder_structure_albums` so each album gets its own folder.
+
+### Date codes
+
+Templates can use these codes:
+
+| Code | Gives | Example |
+|---|---|---|
+| `%Y` | Year | `2024` |
+| `%y` | Year, two digits | `24` |
+| `%C` | Century | `20` |
+| `%G`, `%g` | ISO week-based year, full and two digits | `2024`, `24` |
+| `%q` | Quarter | `1` |
+| `%m` | Month | `03` |
+| `%b` or `%h`, `%B` | Month name, short and full | `Mar`, `March` |
+| `%d` | Day of the month | `05` |
+| `%e` | Day of the month, padded with a space | ` 5` |
+| `%j` | Day of the year | `065` |
+| `%a`, `%A` | Weekday name, short and full | `Tue`, `Tuesday` |
+| `%u`, `%w` | Weekday number, Monday = 1 and Sunday = 0 | `2`, `2` |
+| `%U`, `%W`, `%V` | Week of the year: from Sunday, from Monday, ISO | `09`, `10`, `10` |
+| `%H`, `%k` | Hour, 00-23, and padded with a space | `14`, `14` |
+| `%I`, `%l` | Hour, 01-12, and padded with a space | `02`, ` 2` |
+| `%M`, `%S` | Minute, second | `30`, `05` |
+| `%p`, `%P` | AM or PM, upper and lower case | `PM`, `pm` |
+| `%F`, `%D` | `%Y-%m-%d`, `%m/%d/%y` | `2024-03-05`, `03/05/24` |
+| `%R`, `%T`, `%X` | `%H:%M`, `%H:%M:%S`, `%H:%M:%S` | `14:30`, `14:30:05` |
+| `%::z` | Offset from UTC | `+01:00:00` |
+| `%.3f`, `%.6f`, `%.9f`, `%3f`, `%6f`, `%9f` | Fraction of a second | `.120`, `120` |
+| `%t`, `%n`, `%%` | Tab, new line, `%` | |
+
+Add `-` to a number code to drop its padding (`%-m` gives `3`), `_` to pad with spaces, or `0` to pad with zeros.
+
+kei refuses any other code before it starts, because it would name folders differently from earlier versions. The error names the code. For these four, it also gives a replacement that names folders the same way:
+
+| Instead of | Write |
+|---|---|
+| `%x` | `%m/%d/%y` |
+| `%c` | `%a %b %e %H:%M:%S %Y` |
+| `%v` | `%e-%b-%Y` |
+| `%r` | `%I:%M:%S %p` |
 
 `folder_structure = "none"` puts photos outside albums straight in the download folder.
 

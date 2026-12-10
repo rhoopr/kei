@@ -14,7 +14,7 @@ const RETRY_AFTER_MAX: Duration = Duration::from_secs(120);
 async fn dump_body(dir: &std::path::Path, id: usize, kind: &str, body: &str) {
     use tokio::io::AsyncWriteExt;
 
-    let timestamp = chrono::Utc::now().timestamp_millis();
+    let timestamp = crate::dates::now_unix_millis();
     let result: std::io::Result<()> = async {
         let mut directory = tokio::fs::DirBuilder::new();
         directory.recursive(true);
