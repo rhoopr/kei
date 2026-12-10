@@ -106,16 +106,27 @@ impl CoreConfig {
     /// Changes to any of these, or to [`PLAN_RULES`], re-plan every asset.
     /// Paths already chosen stay; only which copies are wanted, and where
     /// new ones go, changes.
+    ///
+    /// `the_planning_fingerprint_changes_only_on_purpose` pins the text and
+    /// the hash, so a refactor of these types cannot change them unnoticed
+    /// (#1304).
     fn plan_fingerprint(&self) -> String {
-        let text = format!(
+        format!(
+            "{:x}",
+            Sha256::digest(self.plan_fingerprint_text().as_bytes())
+        )
+    }
+
+    /// The text [`Self::plan_fingerprint`] hashes.
+    fn plan_fingerprint_text(&self) -> String {
+        format!(
             "{PLAN_RULES}|{:?}|{:?}|{:?}|{:?}|{}",
             self.paths,
             self.albums,
             self.smart_folders,
             self.unfiled,
             self.directory.display()
-        );
-        format!("{:x}", Sha256::digest(text.as_bytes()))
+        )
     }
 }
 

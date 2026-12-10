@@ -10294,3 +10294,98 @@ async fn contract_adoption_needs_one_claimant_a_carried_over_copy_is_not_contest
     );
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), a);
 }
+
+/// The settings the planning fingerprint covers, each away from its default.
+fn every_placement_setting_changed(config: &mut CoreConfig) {
+    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    config.paths.folder_structure = "%Y/%m".into();
+    config.paths.folder_structure_albums = "Albums/{album}".into();
+    config.paths.folder_structure_smart_folders = "Smart/{smart-folder}".into();
+    config.paths.media = crate::config::MediaSelection {
+        photos: true,
+        videos: false,
+        live_photos: true,
+    };
+    config.paths.skip_created_before = Some(crate::config::CreatedDateFilter::CaptureDate(
+        chrono::NaiveDate::from_ymd_opt(2020, 1, 2).unwrap(),
+    ));
+    config.paths.skip_created_after = Some(crate::config::CreatedDateFilter::Instant(
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+    ));
+    config.paths.live_photo_mode = crate::types::LivePhotoMode::ImageOnly;
+    config.paths.live_photo_mov_filename_policy =
+        crate::types::LivePhotoMovFilenamePolicy::Original;
+    config.paths.edited_naming = crate::types::EditedNaming::Primary;
+    config.paths.file_match_policy = crate::types::FileMatchPolicy::NameId7;
+    config.paths.keep_unicode_in_filenames = true;
+    config.albums = AlbumSelector::Named {
+        included: names(&["Trip", "Travel/Paris"]),
+        excluded: names(&["Work"]),
+    };
+    config.smart_folders = crate::selection::SmartFolderSelector::All {
+        include_sensitive: true,
+        excluded: names(&["Videos"]),
+    };
+    config.unfiled = false;
+}
+
+/// #1304: the planning fingerprint hashes the `Debug` output of the settings
+/// that decide which copies are wanted and where they go. When it changes,
+/// every user's next sync plans every photo again, which takes minutes on a
+/// large library, so it must change only on purpose.
+///
+/// If this fails after a change that leaves placement as it was, such as a
+/// renamed or removed field, keep the hashed text as it is here. If a
+/// placement rule or setting changed, bump `PLAN_RULES` for a rule, update
+/// the text and the hash below, and say in the changelog that the next sync
+/// plans every photo again.
+#[test]
+fn the_planning_fingerprint_changes_only_on_purpose() {
+    type Tweak = Option<fn(&mut CoreConfig)>;
+    let config = |tweak: Tweak| {
+        let directory = PathBuf::from("/photos");
+        let mut config = CoreConfig {
+            directory: directory.clone(),
+            paths: PathDerivationConfig::from_path_fields(
+                Arc::from(directory.as_path()),
+                resolve_path_derivation_fields(None).unwrap(),
+                crate::config::MediaSelection::default(),
+            ),
+            albums: AlbumSelector::default(),
+            smart_folders: crate::selection::SmartFolderSelector::None,
+            unfiled: true,
+            temp_suffix: ".kei-tmp".into(),
+            concurrency: 1,
+            retry: RetryConfig {
+                max_retries: 0,
+                base_delay_secs: 0,
+                max_delay_secs: 0,
+            },
+            transfer: Transfer::All,
+            bandwidth: None,
+            metadata: None,
+            refresh_metadata: false,
+        };
+        if let Some(tweak) = tweak {
+            tweak(&mut config);
+        }
+        config
+    };
+    let pinned: [(Tweak, &str, &str); 2] = [
+        (
+            None,
+            "2|PathDerivationConfig { directory: \"/photos\", folder_structure: \"%Y/%m/%d\", folder_structure_albums: \"{album}\", folder_structure_smart_folders: \"{smart-folder}\", media: MediaSelection { photos: true, videos: true, live_photos: true }, skip_created_before: None, skip_created_after: None, live_photo_mode: Both, live_photo_mov_filename_policy: Suffix, edited_naming: Suffix, file_match_policy: NameSizeDedupWithSuffix, keep_unicode_in_filenames: false, album_name: None, library: \"PrimarySync\" }|All { excluded: {} }|None|true|/photos",
+            "bfe2621a99ad836be378874e3c5c0291197c1177568a4271da1e5ec74489f008",
+        ),
+        (
+            Some(every_placement_setting_changed),
+            "2|PathDerivationConfig { directory: \"/photos\", folder_structure: \"%Y/%m\", folder_structure_albums: \"Albums/{album}\", folder_structure_smart_folders: \"Smart/{smart-folder}\", media: MediaSelection { photos: true, videos: false, live_photos: true }, skip_created_before: Some(CaptureDate(2020-01-02)), skip_created_after: Some(Instant(2023-11-14T22:13:20Z)), live_photo_mode: ImageOnly, live_photo_mov_filename_policy: Original, edited_naming: Primary, file_match_policy: NameId7, keep_unicode_in_filenames: true, album_name: None, library: \"PrimarySync\" }|Named { included: {\"Travel/Paris\", \"Trip\"}, excluded: {\"Work\"} }|All { include_sensitive: true, excluded: {\"Videos\"} }|false|/photos",
+            "ee574a8bc3a7c3564d69d640df58662c3a94dd15bc8c7064f21cbadfc28be074",
+        ),
+    ];
+    for (tweak, text, fingerprint) in pinned {
+        let config = config(tweak);
+        assert_eq!(config.plan_fingerprint_text(), text);
+        assert_eq!(config.plan_fingerprint(), fingerprint);
+    }
+}
