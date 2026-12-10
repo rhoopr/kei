@@ -753,7 +753,7 @@ const FOLDER_SAMPLE: u64 = 8;
 /// Why the download folder looks unmounted or emptied, if it does. It
 /// applies while the state records saved copies in the configured folder,
 /// and is skipped when the folder setting changed, which
-/// [`follow_directory_change`] handles. The folder looks unmounted when it
+/// [`directory_change`] checks. The folder looks unmounted when it
 /// is missing, cannot be read, or has no entries at all, as an unmounted
 /// mount point or an empty bind mount has; or when it is on another
 /// filesystem than the last cycle saw and holds none of a sample of the
@@ -1024,8 +1024,12 @@ fn new_folder_problem(directory: &Path, previous: &str, saved: u64) -> Option<St
             ("does not exist".to_owned(), None)
         }
         Err(error) => {
+            // A permission problem gets its own advice. Any other error may
+            // be a mistyped path or a drive that is not mounted, so it keeps
+            // the advice to fix the path or set the old folder back.
             let (problem, advice) = unreadable_folder(&error);
-            (problem, Some(advice))
+            let advice = (error.kind() == std::io::ErrorKind::PermissionDenied).then_some(advice);
+            (problem, advice)
         }
         Ok(mut entries) => {
             if entries.next().is_some() {

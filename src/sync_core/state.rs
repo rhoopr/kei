@@ -3051,12 +3051,15 @@ fn owner_only(_path: &Path) -> std::io::Result<()> {
 /// [`State::saved_or_held`] lists them. Reads only, so a read-only
 /// connection can use it.
 pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
-    let count: i64 = conn.query_row(
+    // State from schema 4 and earlier has no `held` column until it is
+    // opened for writing; none of its copies is held.
+    let sql = if has_column(conn, "files", "held")? {
         "SELECT COUNT(*) FROM files WHERE wanted = 1
-             AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))",
-        [],
-        |row| row.get(0),
-    )?;
+             AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))"
+    } else {
+        "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'"
+    };
+    let count: i64 = conn.query_row(sql, [], |row| row.get(0))?;
     Ok(u64::try_from(count)?)
 }
 
@@ -3359,6 +3362,27 @@ fn apply_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Startup counts saved copies on a read-only connection, before state
+    /// from schema 4 or earlier gets its `held` column.
+    #[test]
+    fn saved_copies_are_counted_in_state_without_holds() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE files (path TEXT NOT NULL, state TEXT NOT NULL,
+                 wanted INTEGER NOT NULL);
+             INSERT INTO files VALUES ('a', 'done', 1), ('b', 'done', 0),
+                 ('c', 'modified', 1), ('d', 'pending', 1);",
+        )
+        .unwrap();
+        assert_eq!(saved_or_held_count(&conn).unwrap(), 1);
+        conn.execute_batch(
+            "ALTER TABLE files ADD COLUMN held TEXT;
+             INSERT INTO files VALUES ('e', 'modified', 1, 'read_only');",
+        )
+        .unwrap();
+        assert_eq!(saved_or_held_count(&conn).unwrap(), 2);
+    }
 
     fn asset(name: &str, master: &str) -> Observation {
         Observation::Asset {
