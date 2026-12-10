@@ -164,7 +164,7 @@ docker compose exec --user 1000:1000 kei kei login get-code --config /config/con
 docker compose exec --user 1000:1000 kei kei login submit-code 123456 --config /config/config.toml
 ```
 
-Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. The service carries on with the new session. If the 10 minutes passed, send the code the same way, then run `docker compose restart kei`.
+Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code --config /config/config.toml`. The service carries on with the new session. If the 10 minutes passed, send the code the same way, then run `docker compose restart kei`.
 
 `get-code` may need your password, so the container needs a saved password or a password file. With `docker run` or a container named `kei`, use `docker exec --user 1000:1000 kei kei login ...` instead.
 
