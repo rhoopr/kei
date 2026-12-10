@@ -419,7 +419,7 @@ folder_structure = "%Y/%m"
 
 ### Changing the layout later
 
-A new template applies to copies kei plans after the change. Existing files keep their paths, and kei does not move them. Changing `[download].directory` downloads again the copies that are missing from the new folder. To check paths before downloading, run `kei sync --only-print-filenames`. See [Move the backup or change its layout](backup-maintenance.md#move-the-backup-or-change-its-layout).
+A new template applies to copies kei plans after the change. Existing files keep their paths, and kei does not move them. Changing `[download].directory` downloads again the copies that are missing from the new folder. If the new folder holds none of them, the sync stops instead; see [A changed download folder](storage.md#a-changed-download-folder). To check paths before downloading, run `kei sync --only-print-filenames`. See [Move the backup or change its layout](backup-maintenance.md#move-the-backup-or-change-its-layout).
 
 ## File names
 

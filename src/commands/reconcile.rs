@@ -67,11 +67,7 @@ pub(crate) async fn run_reconcile(
         println!("Dry run: {total} missing files would be downloaded again by the next sync.");
         return Ok(());
     }
-    for path in &missing {
-        if let Some(row) = state.file_at(path).await? {
-            state.owe_again(row.id, None).await?;
-        }
-    }
+    state.owe_again_at(missing, Vec::new()).await?;
     println!("{total} missing files will be downloaded again by the next sync.");
     Ok(())
 }
