@@ -17,6 +17,8 @@ pub(crate) use import::run_import_existing;
 pub(crate) use list::run_list;
 pub(crate) use login::run_login;
 pub(crate) use manifest::run_manifest;
+#[cfg(test)]
+pub(crate) use manifest::surface_sample as manifest_surface_sample;
 pub(crate) use migrate_state::run_migrate_state;
 pub(crate) use password::run_password;
 pub(crate) use reconcile::run_reconcile;

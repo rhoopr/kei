@@ -21,12 +21,25 @@ No trigger filter selects work, so `CI` reports on every PR. Labels and reposito
 
 | Job | What it checks |
 |-----|----------------|
-| Quality | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, shell/Python/workflow lint, typos, the live test selection guard, the safety contract catalog, workflow hardening and CI policy tests. |
+| Quality | Rust formatting, the serializer roundtrip diff against the PR event's base SHA, shell/Python/workflow lint, typos, the live test selection guard, the safety contract catalog, workflow hardening, CI policy tests, and a changelog entry for any change to the [public surface file](#the-public-surface-file). |
 | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`, then `cargo check --locked --release`. The release check catches code that only debug and test builds use, which a release build under `-Dwarnings` rejects. Main runs the same check. |
 | No default features | `cargo clippy --locked --all-targets --no-default-features -- -D warnings`, then `cargo test --locked --no-default-features`, as on `main`. This is the build for platforms without the C++ toolchain the XMP library needs. |
-| Tests | The complete offline suite, `cargo test --locked --all-features`, from [platform-tests.yml](../../.github/workflows/platform-tests.yml): on Linux for every code change, and on macOS and Windows too for platform-sensitive changes. It includes the process-kill recovery target, `tests/kill_recovery.rs`, and the tests that read docs. On Linux, [`scripts/ci/named_tests.py`](../../scripts/ci/named_tests.py) then reads the suite's output. It fails unless nine named tests passed: no-overwrite publication, resuming an interrupted listing, a plain download, five kill-recovery cases and `validation::maintenance_refresh_example_accepts_complete_sweep`. It also fails if a test skipped because the host refused a loopback bind. The same checks run on `main`. To run them locally: `cargo test --all-features 2>&1 \| tee suite.log`, then `python3 scripts/ci/named_tests.py suite.log`. Some tests run `just`, so the job installs it. |
+| Tests | The complete offline suite, `cargo test --locked --all-features`, from [platform-tests.yml](../../.github/workflows/platform-tests.yml): on Linux for every code change, and on macOS and Windows too for platform-sensitive changes. It includes the process-kill recovery target, `tests/kill_recovery.rs`, and the tests that read docs. On Linux, [`scripts/ci/named_tests.py`](../../scripts/ci/named_tests.py) then reads the suite's output. It fails unless eleven named tests passed: no-overwrite publication, resuming an interrupted listing, a plain download, the [public surface file](#the-public-surface-file) and planning fingerprint pins, five kill-recovery cases and `validation::maintenance_refresh_example_accepts_complete_sweep`. It also fails if a test skipped because the host refused a loopback bind. The same checks run on `main`. To run them locally: `cargo test --all-features 2>&1 \| tee suite.log`, then `python3 scripts/ci/named_tests.py suite.log`. Some tests run `just`, so the job installs it. |
 
 Branch protection requires `CI`. It passes only when Route and every job Route selected succeed for the PR merge commit; a failed or missing Route fails it. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates without platform-sensitive changes. PRs with them also wait for the macOS and Windows suites. Track cold and warm builds, code-changing PRs and platform-routed PRs separately.
+
+### The public surface file
+
+[`tests/data/public-surface.txt`](../../tests/data/public-surface.txt) lists what people script against: every command and flag with its values, default and environment variable, every config key, the exit codes, the notification script's events and variables, the `/metrics` series, and a `kei manifest` row, a `health.json` and a sync report with every field present. The test in `src/public_surface.rs` renders the same text from the code and fails when the two differ. A rename, a removed flag or a dropped report field then shows up as a diff of that file in review.
+
+kei is pre-1.0 and may change any of these on purpose. To do that:
+
+1. Run `KEI_UPDATE_PUBLIC_SURFACE=1 cargo test --lib public_surface` and commit the file.
+2. Add a `CHANGELOG.md` entry that says what changes for users. Quality runs [`scripts/ci/surface_changelog.py`](../../scripts/ci/surface_changelog.py), which fails a PR that changes the file and not `CHANGELOG.md`.
+
+The file does not cover help text, log lines, the meaning of a setting, or environment variables kei reads outside the command line, such as `ICLOUD_USERNAME` and `KEI_DATA_DIR`.
+
+Two pins cover what the file cannot. `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for two fixed configs: a change to it makes every user's next sync plan the whole library again, so change the stored values only when that is intended. [The v0.30.0 baseline](#the-v0300-baseline) proves a v0.30.0 config and state still work.
 
 ## Broader checks
 
@@ -34,7 +47,20 @@ Pushes to `main` run the full Linux, macOS and Windows offline suites, Linux no-
 
 Heavy qualification runs on release tags and on manual dispatch of **Heavy qualification**. It has no timer: a weekly copy of the same `main` work would duplicate the push suite and nightly coverage without qualifying a new commit. Release tags always rerun it on the release commit and require separate local evidence before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit. For local development, run focused tests for the behavior you changed. `just gate` remains available for offline diagnosis.
 
-Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release and the newest prerelease, a beta or a release candidate, each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable and beta pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable and beta pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). None of the candidate's commands may leave `-wal` or `-shm` files beside the previous release's state file; `sync --dry-run` reads that file the same way. Nightly runs the same check. A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
+Heavy qualification also runs the released upgrade. [`scripts/ci/upgrade-pins.json`](../../scripts/ci/upgrade-pins.json) names the latest stable release, the newest prerelease, a beta or a release candidate, and the [v0.30.0 baseline](#the-v0300-baseline), each with its Linux x86_64 archive, the archive's SHA-256 and its `--version` output. It also has a `schema` pin for each release whose schema is checked in under `tests/data/` (v0.24.0, v0.30.0-beta.3 and v0.30.0-beta.4); the stable, beta and baseline pins name no schema file. The default gate seeds upgrade tests from those files, so the released binary must create exactly that schema. [`scripts/qualify-released-upgrade.py`](../../scripts/qualify-released-upgrade.py) downloads each archive and its `SHA256SUMS.txt` with `gh release download`, and stops unless the archive matches both. With the network disabled in a Linux namespace, each released binary creates its state, which must match the pin's `schema_file` when it names one. For the stable, beta and baseline pins, the released binary's `verify --checksums` must report every copy verified and name an externally edited one, and then the candidate upgrades the state, runs a first `reconcile` and `verify --checksums` cycle and two repeats that must change nothing (`tests/behavioral/released_upgrade.rs`). None of the candidate's commands may leave `-wal` or `-shm` files beside the previous release's state file; `sync --dry-run` reads that file the same way. Nightly runs the same check. A failure blocks the release. No step contacts iCloud. Run it locally with `--assets DIR`, where `DIR/<tag>/` holds the two downloaded files.
+
+### The v0.30.0 baseline
+
+The `stable` and `beta` pins move with each release, so they only prove an upgrade from the release before. The `baseline` pin stays on v0.30.0. It proves that someone still on v0.30.0 can install the candidate and run it with no other step.
+
+The baseline uses [`tests/data/baseline-v0300-config.toml`](../../tests/data/baseline-v0300-config.toml), which sets every setting v0.30.0 has. v0.30.0 creates state with that config. The candidate must then read the same settings from the file as v0.30.0 did (`kei config show`), use the state v0.30.0 saved, owe no download v0.30.0 did not owe, and leave the config file as it is.
+
+When the baseline fails, the candidate breaks v0.30.0 users. Fix the candidate unless the break is intended. For an intended break, in the same PR:
+
+1. Add a `CHANGELOG.md` entry that says what v0.30.0 users must do, and update [the upgrade checklist](../upgrade.md).
+2. Change the expectation in `tests/behavioral/released_upgrade.rs` to match what the candidate now does with the v0.30.0 config or state. Do not edit the config file to make the candidate pass.
+
+Move the baseline to a later release only when kei stops supporting a direct upgrade from v0.30.0, and say so in the changelog. `scripts/ci/test_upgrade_pins.py` names the baseline's tag, so moving it is a visible change.
 
 Release qualification does not search for new fuzz inputs; nightly does. Its **Fuzz corpus replay** job first requires a nightly on `main` whose **Seeded fuzzing** job passed in the last 7 days. If none did, run **Nightly qualification** on `main`, wait for fuzzing to pass, and rerun the job. It then restores nightly's `fuzz/corpus` cache and runs every saved input and checked-in seed once on the release commit (`FUZZ_REPLAY=1`). It never saves the cache. The replay runs in parallel with source-package and optimized library tests, and must pass before release artifacts can be published.
 
@@ -49,23 +75,31 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
 1. Make sure `scripts/ci/upgrade-pins.json` names the latest published stable
    release (`stable`) and the newest published beta or release candidate
    (`beta`), and change it in
-   the release PR when a release since the last update replaced either. For a
+   the release PR when a release since the last update replaced either. Leave
+   the `baseline` pin alone; see [The v0.30.0 baseline](#the-v0300-baseline).
+   `stable` may name the same release as `baseline`. For a
    new pin, take `sha256` for `kei-linux-x86_64.tar.gz` from that release's
    `SHA256SUMS.txt` and check it against the downloaded archive, set `version`
    to the binary's `--version` output, `state` to `legacy` (`<account>.db`) or
    `sync` (`<account>.sync.db`), `schema` to the `PRAGMA user_version` the
    binary creates, `config_version` to the value its config needs (`null`
    before v0.30), and `verified_label` and `changed_label` to the labels its
-   `verify --checksums` prints for a verified count and a changed file. Keep
+   `verify --checksums` prints for a verified count and a changed file. Set
+   `config_file` to `null`; only the baseline has one. Keep
    one `schema` pin per `tests/data/released-*-schema.sql` file. When you
    change a pin, run `python3 scripts/qualify-released-upgrade.py --download
    --scratch DIR` with `DIR` outside `/tmp`. Otherwise nightly has already run
    it on `main`.
-2. Check out the release PR head with a clean worktree. Do not change it
+2. For the first release of a new minor version, such as v0.31.0, change the
+   Docker image tag in `README.md`, `docs/docker-first-backup.md`,
+   `docs/docker.md` and `docs/install.md` to the new `X.Y` in the release PR.
+   `scripts/ci/test_quickstart_tags.py` fails while they name another minor
+   version than a release's `Cargo.toml`.
+3. Check out the release PR head with a clean worktree. Do not change it
    after qualification starts. You can run the next step while the PR's CI
    runs: evidence for a commit counts for any commit with exactly the same
    source tree, such as the squash merge of an up-to-date PR.
-3. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
+4. Run `KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` on the prepared Linux host.
    The variable is the explicit authorization for credential-bearing checks;
    without it the recipe stops with exit status 64 before any phase runs.
    This builds the live CLI/container fixtures, then runs provider, shell,
@@ -75,17 +109,17 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    include an edited photo while the stable pin is v0.26.0. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized
    report and private logs.
-4. Check out the release commit and run
+5. Check out the release commit and run
    `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
    The validator rejects missing, skipped, rate-limited, failed, or dirty-head
    evidence, and evidence from a commit whose source tree differs from
    `COMMIT`. If main moved and the trees differ, run release-local again. All discovered shell suites must pass. Cross-zone testing remains an explicit fixture-dependent extension.
-5. Post only the redacted summary and report digest to the release PR. Do not
+6. Post only the redacted summary and report digest to the release PR. Do not
    upload private logs, credentials, provider identifiers, or local account paths.
-6. As part of the authorized release, repeat the record command with
+7. As part of the authorized release, repeat the record command with
    `--publish --evidence-url COMMENT_URL`. The release gate accepts only the latest
    repository-owner status for that exact commit, no older than seven days.
-7. Start the release only after those prerequisites pass. A tag starts heavy
+8. Start the release only after those prerequisites pass. A tag starts heavy
    qualification. Do not dispatch Heavy qualification on the release branch
    first: every PR runs the offline suite and the release build check, and
    nightly runs the released upgrade, the source package and fuzzing. Manual

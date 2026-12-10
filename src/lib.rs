@@ -58,6 +58,8 @@ mod types;
 mod upgrade_hints;
 
 #[cfg(test)]
+mod public_surface;
+#[cfg(test)]
 mod test_helpers;
 
 use std::path::{Path, PathBuf};

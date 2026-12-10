@@ -4,10 +4,15 @@
 //! qualification runs `released_binary_history_upgrades_and_repeats_quietly`
 //! once per release in `scripts/ci/upgrade-pins.json`: that release's own
 //! binary creates the state and, for a checked-in schema, proves the file
-//! still matches it; for the stable and beta pins the candidate then
-//! upgrades that state. Both run inside a
+//! still matches it; for the stable, beta and baseline pins the candidate
+//! then upgrades that state. Both run inside a
 //! Linux network namespace, and neither contacts iCloud, so a cycle here is
 //! the offline `reconcile` and `verify --checksums` pair.
+//!
+//! The stable and beta pins follow each release. The baseline pin stays on
+//! one release and uses a checked-in config with every setting of that
+//! release: the candidate must read the same settings from that file as the
+//! release did, and must not need it changed.
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -51,18 +56,21 @@ const ENTRIES: [(&str, &str, &str, &str, &[u8]); 4] = [
 ];
 const PARTIAL: &[u8] = b"synthetic partial transfer";
 
-fn run(binary: &Path, root: &Path, args: &[&str], success: bool) -> String {
+fn command(binary: &Path, root: &Path, args: &[&str]) -> assert_cmd::Command {
     let mut command = assert_cmd::Command::new(binary);
-    let output = command
+    command
         .env_clear()
         .env("ICLOUD_USERNAME", USERNAME)
         .env("KEI_DATA_DIR", root)
         .arg("--config")
         .arg(root.join("config.toml"))
         .args(args)
-        .timeout(std::time::Duration::from_secs(15))
-        .output()
-        .unwrap();
+        .timeout(std::time::Duration::from_secs(15));
+    command
+}
+
+fn run(binary: &Path, root: &Path, args: &[&str], success: bool) -> String {
+    let output = command(binary, root, args).output().unwrap();
     assert_eq!(
         output.status.success(),
         success,
@@ -71,6 +79,18 @@ fn run(binary: &Path, root: &Path, args: &[&str], success: bool) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap()
+}
+
+/// The settings `binary` reads from the config, as `kei config show` prints
+/// them.
+fn shown_settings(binary: &Path, root: &Path) -> toml::Value {
+    let output = command(binary, root, &["config", "show"]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{binary:?} config show: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    toml::from_str(&String::from_utf8(output.stdout).unwrap()).unwrap()
 }
 
 fn rows(db: &Path, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
@@ -334,14 +354,18 @@ fn released_v0240_history_upgrades_without_changing_the_released_file() {
 
 /// A release from `scripts/ci/upgrade-pins.json` creates its own state,
 /// which must match the pin's checked-in schema file, if it has one. A
-/// `schema` pin stops there. A `stable` or `beta` pin then checks the state
-/// with the released binary, and the candidate upgrades it.
+/// `schema` pin stops there. A `stable`, `beta` or `baseline` pin then checks
+/// the state with the released binary, and the candidate upgrades it. The
+/// `baseline` pin does all of it with its checked-in config, which the
+/// candidate must read as the release did and leave as it is.
 /// `scripts/qualify-released-upgrade.py` verifies the binary against the
 /// release's checksums and the pin first.
 #[test]
 #[ignore = "needs a released kei binary; run by scripts/qualify-released-upgrade.py"]
 fn released_binary_history_upgrades_and_repeats_quietly() {
     let tag = std::env::var("KEI_TEST_RELEASED_TAG").expect("KEI_TEST_RELEASED_TAG names a pin");
+    let role =
+        std::env::var("KEI_TEST_RELEASED_ROLE").expect("KEI_TEST_RELEASED_ROLE is the pin's role");
     let old = PathBuf::from(
         std::env::var_os("KEI_TEST_RELEASED_BINARY")
             .expect("KEI_TEST_RELEASED_BINARY is the verified released binary"),
@@ -351,8 +375,8 @@ fn released_binary_history_upgrades_and_repeats_quietly() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|pin| pin["tag"] == tag.as_str())
-        .unwrap_or_else(|| panic!("{tag} is not in scripts/ci/upgrade-pins.json"));
+        .find(|pin| pin["tag"] == tag.as_str() && pin["role"] == role.as_str())
+        .unwrap_or_else(|| panic!("{role} {tag} is not in scripts/ci/upgrade-pins.json"));
     let version = assert_cmd::Command::new(&old)
         .env_clear()
         .arg("--version")
@@ -369,14 +393,23 @@ fn released_binary_history_upgrades_and_repeats_quietly() {
     std::fs::create_dir(&media).unwrap();
     let config = root.join("config.toml");
     let mut released_config = String::new();
-    if let Some(config_version) = pin["config_version"].as_i64() {
-        released_config.push_str(&format!("config_version = {config_version}\n"));
+    if let Some(file) = pin["config_file"].as_str() {
+        // The scratch folder's name needs no TOML escaping.
+        let scratch = root.to_str().unwrap();
+        assert!(!scratch.contains(['"', '\\']), "{scratch}");
+        released_config = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
+            .unwrap()
+            .replace("@ROOT@", scratch);
+    } else {
+        if let Some(config_version) = pin["config_version"].as_i64() {
+            released_config.push_str(&format!("config_version = {config_version}\n"));
+        }
+        released_config.push_str(&format!(
+            "[download]\ndirectory = {}\n",
+            crate::common::toml_string(media.to_str().unwrap())
+        ));
     }
-    released_config.push_str(&format!(
-        "[download]\ndirectory = {}\n",
-        crate::common::toml_string(media.to_str().unwrap())
-    ));
-    std::fs::write(&config, released_config).unwrap();
+    std::fs::write(&config, &released_config).unwrap();
     let legacy = root.join(format!(
         "{}.db",
         super::support::sanitize_username(USERNAME)
@@ -404,17 +437,35 @@ fn released_binary_history_upgrades_and_repeats_quietly() {
             legacy.clone()
         }
         "sync" => {
-            // Created on an empty file, then refused until the file records
-            // the account, as a sync would.
+            let account = super::support::sanitize_username(USERNAME);
             std::fs::write(&state_db, []).unwrap();
-            run(&old, root, &["verify"], false);
-            Connection::open(&state_db)
+            let refused = !command(&old, root, &["verify"])
+                .output()
                 .unwrap()
-                .execute(
-                    "INSERT INTO kv (key, value) VALUES ('account_key', ?1)",
-                    [super::support::sanitize_username(USERNAME)],
+                .status
+                .success();
+            let conn = Connection::open(&state_db).unwrap();
+            if refused {
+                // Up to v0.30.0-rc.2 a command creates the state on an
+                // empty file, then refuses it until it records the account,
+                // as a sync would.
+            } else {
+                // From v0.30.0 only a sync creates state, and a file that
+                // records nothing counts as none. Fixture SQL records the
+                // account, in the table every release keeps it in; the
+                // released binary creates the rest.
+                assert_eq!(std::fs::metadata(&state_db).unwrap().len(), 0);
+                conn.execute_batch(
+                    "CREATE TABLE kv (\n    key TEXT PRIMARY KEY,\n    value TEXT NOT NULL\n) STRICT;",
                 )
                 .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO kv (key, value) VALUES ('account_key', ?1)",
+                [account],
+            )
+            .unwrap();
+            drop(conn);
             run(&old, root, &["verify"], true);
             state_db.clone()
         }
@@ -454,7 +505,30 @@ fn released_binary_history_upgrades_and_repeats_quietly() {
         other => panic!("{tag}: a {other} state is checked for its schema only"),
     };
 
-    // Upgrading starts by adding the marker the current config requires.
-    super::write_sync_config(&config, media.to_str().unwrap());
+    if pin["role"] == "baseline" {
+        // Nobody edits the baseline's config for the candidate. The
+        // candidate reads from it every setting the release read, with the
+        // same value. A candidate that drops, renames or reinterprets one
+        // fails here: see docs/dev/ci.md, "The v0.30.0 baseline".
+        assert_eq!(
+            shown_settings(&candidate(), root),
+            shown_settings(&old, root),
+            "the candidate reads {tag}'s config differently than {tag} did"
+        );
+    } else {
+        // Upgrading starts by adding the marker the current config requires.
+        super::write_sync_config(&config, media.to_str().unwrap());
+    }
     candidate_cycles(root, &state_db, legacy.as_deref());
+    if pin["role"] == "baseline" {
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), released_config);
+        assert_eq!(
+            rows(
+                &state_db,
+                "SELECT path FROM files WHERE state != 'done' ORDER BY path"
+            ),
+            text(&["pending.jpg", "removed.jpg"]),
+            "the candidate owes more than the download {tag} owed and the copy removed above"
+        );
+    }
 }

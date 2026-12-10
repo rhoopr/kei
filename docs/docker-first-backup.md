@@ -32,7 +32,7 @@ Create `compose.yaml` next to the two folders:
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:latest
+    image: ghcr.io/rhoopr/kei:0.30
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
@@ -43,7 +43,7 @@ services:
       - ./photos:/photos
 ```
 
-Change `PUID` and `PGID` to your user's IDs, from `id -u` and `id -g`, so the files belong to you and not to root. To control when kei upgrades, replace `latest` with a version such as `0.30.0`; see [Image tags](docker.md#image-tags).
+Change `PUID` and `PGID` to your user's IDs, from `id -u` and `id -g`, so the files belong to you and not to root. The `0.30` tag gets fixes for v0.30 and stays on it when a newer version comes out, since a new minor version can change how kei works. To upgrade, read the [upgrade checklist](upgrade.md), then change the tag; see [Image tags](docker.md#image-tags).
 
 ## Sign in
 

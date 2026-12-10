@@ -390,6 +390,57 @@ pub(crate) async fn render_metrics_for_test(handle: &MetricsHandle) -> String {
     String::from_utf8(body.to_vec()).unwrap()
 }
 
+/// Every metric `/metrics` serves, one line per series without its value,
+/// after each family's type, for `tests/data/public-surface.txt`.
+#[cfg(test)]
+pub(crate) async fn surface_sample() -> String {
+    let handle = MetricsHandle::new(None);
+    let mut health = HealthStatus::new();
+    health.last_sync_at = "2026-04-15T12:00:00Z".parse().ok();
+    health.last_success_at = health.last_sync_at;
+    use crate::sync_stats::FullEnumerationReason as Reason;
+    const REASONS: [Reason; 2] = [Reason::NoStoredToken, Reason::PositionRejected];
+    // A new reason has to be added to REASONS above.
+    match REASONS[0] {
+        Reason::NoStoredToken | Reason::PositionRejected => {}
+    }
+    for reason in REASONS {
+        let stats = SyncStats {
+            full_enumeration_reason: Some(reason),
+            interrupted: true,
+            ..SyncStats::default()
+        };
+        handle.update(&stats, &health).await;
+    }
+    handle.record_session_expiration();
+    handle.record_db_summary_failure();
+    handle.update_db_stats(&crate::sync_core::state::Completeness::default(), 0);
+    // Families keep the order they are served in. The series of a family
+    // come out in no fixed order, so they are sorted.
+    let mut families: Vec<(String, Vec<String>)> = Vec::new();
+    for line in render_metrics_for_test(&handle).await.lines() {
+        if let Some(family) = line.strip_prefix("# TYPE ") {
+            families.push((format!("TYPE {family}"), Vec::new()));
+        } else if !line.starts_with('#')
+            && let Some((_, series)) = families.last_mut()
+        {
+            let name = line.rsplit_once(' ').map_or(line, |(name, _)| name);
+            series.push(format!("  {name}"));
+        }
+    }
+    let mut out = String::new();
+    for (family, mut series) in families {
+        series.sort();
+        out.push_str(&family);
+        out.push('\n');
+        for name in series {
+            out.push_str(&name);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 // ── Server entrypoint ─────────────────────────────────────────────────────────
 
 /// Bind and spawn the metrics HTTP server as a background tokio task.

@@ -88,7 +88,7 @@ And this as `compose.yaml`, with your user's IDs from `id -u` and `id -g`:
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:latest
+    image: ghcr.io/rhoopr/kei:0.30
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
@@ -112,7 +112,7 @@ docker compose run --rm -it kei login
 docker compose up -d
 ```
 
-kei downloads your library, then syncs once a day. [First backup with Docker](docs/docker-first-backup.md) explains each step, how to check progress and what to do when Apple asks for a new code. On a NAS, see [Docker: Synology](docs/docker.md#synology).
+kei downloads your library, then syncs once a day. The `0.30` tag gets fixes for v0.30 and stays on it when a newer version comes out; change the tag when you are ready to upgrade. [First backup with Docker](docs/docker-first-backup.md) explains each step, how to check progress and what to do when Apple asks for a new code. On a NAS, see [Docker: Synology](docs/docker.md#synology).
 
 ## Choose what to back up
 

@@ -28,11 +28,34 @@ def tarball(members):
 
 
 class UpgradePinTests(unittest.TestCase):
-    def test_checked_in_pins_name_one_stable_and_one_beta(self):
+    def test_checked_in_pins_name_one_stable_one_beta_and_the_baseline(self):
         pins = qualify.load_pins()
-        self.assertEqual(sorted(pin["role"] for pin in pins if pin["role"] != "schema"), ["beta", "stable"])
+        self.assertEqual(sorted(pin["role"] for pin in pins if pin["role"] != "schema"),
+                         ["baseline", "beta", "stable"])
         for pin in pins:
             self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$", pin["tag"])
+
+    def test_the_baseline_stays_on_v0300_with_its_own_config(self):
+        # Moving this pin drops the proof that a v0.30.0 config and state
+        # still work. Change the tag here only with a changelog entry that
+        # tells v0.30.0 users what to do: docs/dev/ci.md, "The v0.30.0 baseline".
+        baseline = next(pin for pin in qualify.load_pins() if pin["role"] == "baseline")
+        self.assertEqual(baseline["tag"], "v0.30.0")
+        config = (ROOT / baseline["config_file"]).read_text()
+        self.assertIn(f"config_version = {baseline['config_version']}\n", config)
+        self.assertIn('directory = "@ROOT@/media"', config)
+
+    def test_the_stable_pin_may_be_the_baseline_release(self):
+        good = json.loads(qualify.PINS.read_text())
+        baseline = next(pin for pin in good["releases"] if pin["role"] == "baseline")
+        for pin in good["releases"]:
+            if pin["role"] == "stable":
+                pin.update({**baseline, "role": "stable", "config_file": None})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pins.json"
+            path.write_text(json.dumps(good))
+            tags = [pin["tag"] for pin in qualify.load_pins(path) if pin["role"] != "schema"]
+        self.assertEqual(tags.count(baseline["tag"]), 2)
 
     def test_every_checked_in_released_schema_has_a_pin(self):
         # The default gate seeds upgrade tests from these files; a release
@@ -52,10 +75,17 @@ class UpgradePinTests(unittest.TestCase):
             lambda pins: pins["releases"][0].pop("schema"),
             lambda pins: pins["releases"][0].update(verified_label=None),
             lambda pins: pins["releases"][0].update(state="legacy-unowned"),
-            lambda pins: pins["releases"][2].update(schema_file=None),
-            lambda pins: pins["releases"][2].update(schema_file="tests/data/missing.sql"),
-            lambda pins: pins["releases"][2].update(changed_label="CORRUPTED:"),
-            lambda pins: pins["releases"][2].update(role="other"),
+            lambda pins: pins["releases"][3].update(schema_file=None),
+            lambda pins: pins["releases"][3].update(schema_file="tests/data/missing.sql"),
+            lambda pins: pins["releases"][3].update(changed_label="CORRUPTED:"),
+            lambda pins: pins["releases"][3].update(role="other"),
+            lambda pins: pins["releases"].pop(2),
+            lambda pins: pins["releases"][2].update(config_file=None),
+            lambda pins: pins["releases"][2].update(config_file="tests/data/missing.toml"),
+            lambda pins: pins["releases"][2].update(config_version=None),
+            lambda pins: pins["releases"][2].update(tag="v0.30.0-rc.2", version="kei 0.30.0-rc.2"),
+            lambda pins: pins["releases"][0].update(config_file="tests/data/baseline-v0300-config.toml"),
+            lambda pins: pins["releases"].append(dict(pins["releases"][3])),
             lambda pins: pins["releases"][0].update(tag="v0.30.0-rc.1", version="kei 0.30.0-rc.1"),
             lambda pins: pins["releases"][1].update(tag="v0.30.0", version="kei 0.30.0"),
             lambda pins: pins["releases"][1].update(tag="v0.30.0-alpha.1", version="kei 0.30.0-alpha.1"),
@@ -128,8 +158,10 @@ class UpgradePinTests(unittest.TestCase):
         test = (ROOT / "tests/behavioral/released_upgrade.rs").read_text()
         self.assertIn('include_str!("../../scripts/ci/upgrade-pins.json")', test)
         self.assertIn(f"fn {qualify.TEST.rsplit('::', 1)[1]}()", test)
-        for name in ("KEI_TEST_RELEASED_TAG", "KEI_TEST_RELEASED_BINARY"):
+        script = (ROOT / "scripts/qualify-released-upgrade.py").read_text()
+        for name in ("KEI_TEST_RELEASED_TAG", "KEI_TEST_RELEASED_ROLE", "KEI_TEST_RELEASED_BINARY"):
             self.assertIn(name, test)
+            self.assertIn(name, script)
 
     def test_release_qualification_runs_and_requires_the_upgrade(self):
         workflow = (ROOT / ".github/workflows/qualification.yml").read_text()

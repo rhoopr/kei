@@ -25,7 +25,7 @@ That syncs, waits for `[watch].interval`, and syncs again until the container st
 
 Release candidates and betas only get their exact tag. `latest` and `X.Y` don't move to them. `main` and commit images are built from unreleased code without the release checks.
 
-Pin an exact `X.Y.Z` tag in your Compose file, so an upgrade happens only when you change it. Minor versions can contain breaking changes; see [Upgrade the image](#upgrade-the-image).
+Use an `X.Y` tag such as `0.30` in your Compose file. It gets the fixes for that minor version and moves to the next one only when you change it. Minor versions can contain breaking changes; see [Upgrade the image](#upgrade-the-image). Pin an exact `X.Y.Z` tag if no update should happen until you change it. Avoid `latest` for a backup that runs unattended: the next pull after a new minor version can stop the backup until you update the config.
 
 To build an image from a source checkout instead, run `docker build -t kei:local .` in the checkout and use `image: kei:local`.
 
@@ -111,7 +111,7 @@ docker compose exec --user 1000:1000 kei kei status --config /config/config.toml
 For `docker run`, pass the command after the image name:
 
 ```sh
-docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.30.0 status
+docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.30 status
 ```
 
 ## Passwords
@@ -239,7 +239,7 @@ Put `compose.yaml` in `/volume1/docker/kei`, next to the `config` folder:
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:0.30.0
+    image: ghcr.io/rhoopr/kei:0.30
     container_name: kei
     restart: unless-stopped
     stop_grace_period: 30s

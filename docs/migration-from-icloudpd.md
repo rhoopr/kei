@@ -61,7 +61,7 @@ Import reads all selected libraries and albums before recording matches. If that
 
 By default, kei checks the expected path and size, then saves a checksum of the local file for future checks. It also checks kei's existing records so one item cannot claim another item's file.
 
-Kei recognizes supported icloudpd naming patterns, but a matching name and size are not always enough. If two iCloud items could match the same file, kei leaves it unmatched unless its existing records can resolve the conflict. This includes collisions in shortened `name-id7` names, numbered duplicates and names changed to remove unsupported characters. Import does not rename or overwrite those files.
+Kei recognizes supported icloudpd naming patterns, but a matching name and size are not always enough. If two iCloud items could match the same file, kei leaves it unmatched unless its existing records can resolve the conflict, and the next sync downloads both items under other names. This includes collisions in shortened `name-id7` names, numbered duplicates and names changed to remove unsupported characters. Import does not rename or overwrite those files.
 
 ## Match Python's path layout
 

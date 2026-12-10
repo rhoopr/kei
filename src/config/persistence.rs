@@ -413,7 +413,7 @@ fn annotated_sections() -> Vec<AnnotatedSection> {
 
 /// Every setting an annotated config file lays out, as `section.name`.
 #[cfg(test)]
-pub(super) fn annotated_keys() -> std::collections::BTreeSet<String> {
+pub(crate) fn annotated_keys() -> std::collections::BTreeSet<String> {
     annotated_sections()
         .into_iter()
         .flat_map(|section| {
