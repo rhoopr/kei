@@ -92,7 +92,7 @@ kei login submit-code 123456
 |---|---|
 | (none) | Sign in, and ask for a two-factor code if Apple wants one. |
 | `get-code` | Ask Apple to send a two-factor code to your trusted devices. |
-| `submit-code <CODE>` | Enter the 6-digit code without a prompt. Spaces and dashes are ignored, so `123-456` works. Leave `<CODE>` out, or use `-`, to read it from standard input; `KEI_TWO_FACTOR_CODE` also works. |
+| `submit-code <CODE>` | Enter the 6-digit code without a prompt. Spaces and dashes are ignored, so `123-456` works. Leave `<CODE>` out, or use `-`, to read it from standard input; `KEI_TWO_FACTOR_CODE` also works. A set `KEI_TWO_FACTOR_CODE` is used instead of standard input unless you pass `-`. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for this sign-in. Put them before `get-code` or `submit-code`. |
 
 Use `get-code` and `submit-code` when kei runs without a terminal, such as in Docker or under a service manager. Run them as the same user and with the same `--config` as the service. A waiting `kei service run` continues with the new session. See [Sign in](sign-in.md) and [Docker](docker.md).

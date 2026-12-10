@@ -921,8 +921,10 @@ fn submit_code_empty_env_code_reads_stdin() {
 
 #[test]
 fn submit_code_accepts_env_code_without_reading_stdin() {
-    // A valid KEI_TWO_FACTOR_CODE gets past argument parsing and stdin; the missing
-    // Apple ID then stops the command before any network call.
+    // A valid KEI_TWO_FACTOR_CODE gets past argument parsing; the missing Apple
+    // ID then stops the command before stdin is read or any network call is
+    // made. The env-over-stdin choice itself is covered by the unit tests of
+    // `resolve_submitted_code`'s `CodeInput::Given` arm.
     let dir = tempfile::tempdir().unwrap();
     submit_code_cmd(&dir)
         .env_remove("ICLOUD_USERNAME")

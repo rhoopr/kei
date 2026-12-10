@@ -124,12 +124,19 @@ fn resolve_submitted_code(
 fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
     use std::io::BufRead;
 
+    const MALFORMED: &str = "The two-factor code must have exactly 6 digits. Check the code on your Apple device and run the command again.";
+
     let mut line = String::new();
+    // Read one byte past the cap so an overlong line is rejected instead of
+    // truncated into something that happens to hold 6 digits.
     let read = reader
-        .take(MAX_CODE_LINE_BYTES)
+        .take(MAX_CODE_LINE_BYTES + 1)
         .read_line(&mut line)
         .map_err(|e| {
-            anyhow::anyhow!("Could not read the two-factor code from standard input: {e}")
+            anyhow::anyhow!(
+                "Could not read the two-factor code from standard input: {e}. \
+                 Send only the 6-digit code, for example `echo 123456 | kei login submit-code`, and run the command again."
+            )
         })?;
     if read == 0 || line.trim().is_empty() {
         anyhow::bail!(
@@ -137,11 +144,10 @@ fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
              or send it on standard input, for example `echo 123456 | kei login submit-code`."
         );
     }
-    cli::parse_2fa_code(&line).map_err(|_reason| {
-        anyhow::anyhow!(
-            "The two-factor code must have exactly 6 digits. Check the code on your Apple device and run the command again."
-        )
-    })
+    if u64::try_from(read).unwrap_or(u64::MAX) > MAX_CODE_LINE_BYTES {
+        anyhow::bail!(MALFORMED);
+    }
+    cli::parse_2fa_code(&line).map_err(|_reason| anyhow::anyhow!(MALFORMED))
 }
 
 #[cfg(test)]
@@ -177,6 +183,25 @@ mod tests {
     #[test]
     fn overlong_line_is_rejected() {
         let input = "1".repeat(1024);
+        let err = read_code_line(input.as_bytes()).unwrap_err().to_string();
+        assert!(err.contains("exactly 6 digits"), "{err}");
+    }
+
+    #[test]
+    fn given_code_is_used_without_reading_stdin() {
+        let code = resolve_submitted_code(
+            Some(cli::CodeInput::Given("123456".to_string())),
+            crate::InputMode::NoInput,
+        )
+        .unwrap();
+        assert_eq!(code, "123456");
+    }
+
+    #[test]
+    fn overlong_line_is_not_truncated_into_a_code() {
+        // Six digits in the first 256 bytes must not be accepted when the
+        // line goes on past the cap.
+        let input = format!("123456{}7\n", " ".repeat(300));
         let err = read_code_line(input.as_bytes()).unwrap_err().to_string();
         assert!(err.contains("exactly 6 digits"), "{err}");
     }
