@@ -1321,6 +1321,52 @@ impl State {
         .await
     }
 
+    /// Whether another photo's copy with this `size` and a different iCloud
+    /// `checksum` has one of the names a collision at `path` gives:
+    /// `<stem>-<anything><extension>`. Two photos that left the file at
+    /// `path` alone have such rows, so a photo that plans `path` later finds
+    /// them here.
+    ///
+    /// Reads the range of `path`'s unique index that holds those names, so
+    /// it costs the same in a small and a large library.
+    pub(crate) async fn same_size_copy_beside(
+        &self,
+        path: &str,
+        size: u64,
+        checksum: &str,
+        zone: &str,
+        asset: &str,
+    ) -> anyhow::Result<bool> {
+        // As `paths::insert_suffix` splits it. `.` is the character after
+        // `-`, so the names run from `<stem>-` up to `<stem>.`.
+        let (stem, extension) = path.split_at(path.rfind('.').unwrap_or(path.len()));
+        let (from, to) = (format!("{stem}-"), format!("{stem}."));
+        let extension = extension.to_owned();
+        let (checksum, zone, asset) = (checksum.to_owned(), zone.to_owned(), asset.to_owned());
+        self.with(move |conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT path FROM files
+                 WHERE path >= ?1 AND path < ?2 AND size = ?3 AND checksum != ?4
+                     AND NOT (zone = ?5 AND asset = ?6)",
+            )?;
+            let mut rows = statement.query(params![
+                from,
+                to,
+                i64::try_from(size)?,
+                checksum,
+                zone,
+                asset
+            ])?;
+            while let Some(row) = rows.next()? {
+                if row.get::<_, String>(0)?.ends_with(&extension) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await
+    }
+
     /// Another photo's copy that holds `path` only because a file with its
     /// name and size was found there (see [`FOUND_FILE_CLAIM`]), when that
     /// photo has this `size` and a different iCloud `checksum`: the file

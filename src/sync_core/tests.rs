@@ -10095,6 +10095,46 @@ async fn contract_adoption_needs_one_claimant_two_photos_with_one_name_and_size_
     assert_eq!(sorted_files(&h.photos()), files);
 }
 
+/// #1321: once two photos left a file alone, a third photo with the same
+/// name and size, listed in a later cycle, does not adopt it either. Its
+/// path is free by then, since no row holds it.
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_a_third_photo_does_not_adopt_the_file_left_alone() {
+    let h = Harness::new().await;
+    let (_, b) = two_photos_one_name_and_size(&h).await;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+
+    let c = jpeg("cccc");
+    let m3 = h.master("M3", "IMG_0001.JPG", &c).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let drain = report.zones[0].drain;
+    assert_eq!((drain.adopted, drain.downloaded), (0, 1), "{report:?}");
+    assert_eq!(
+        row_paths(&h),
+        [
+            ("A1".to_owned(), "2023/IMG_0001-M1.JPG".to_owned()),
+            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
+            ("A3".to_owned(), "2023/IMG_0001-M3.JPG".to_owned()),
+        ]
+    );
+    assert_eq!(h.file("2023/IMG_0001-M3.JPG").unwrap(), c);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), b, "left as it was");
+    assert!(
+        h.state()
+            .await
+            .file_at("2023/IMG_0001.JPG")
+            .await
+            .unwrap()
+            .is_none(),
+        "no photo claims the file"
+    );
+    assert_quiet(&h, 0).await;
+}
+
 /// #1321: the first photo was planned in an earlier batch, here another
 /// library's, so its claim is a row waiting to be hashed.
 #[tokio::test]

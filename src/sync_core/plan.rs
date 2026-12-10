@@ -1064,8 +1064,9 @@ fn size_suffix_first(config: &CoreConfig, rendition: &str) -> bool {
 /// size is adopted; anything else there is left alone.
 ///
 /// A photo adopts nothing once a candidate on its way turned out to be a
-/// file it could own as much as the photo that adopted it; see
-/// [`contests_claim`].
+/// file it could own as much as another photo: one that adopted it (see
+/// [`contests_claim`]), or one that left it alone earlier and has a copy
+/// with the same size at one of the candidate's collision names.
 async fn choose_path(
     state: &State,
     directory: &Path,
@@ -1074,10 +1075,12 @@ async fn choose_path(
     taken: &mut Taken,
 ) -> anyhow::Result<(String, bool)> {
     let Collision {
+        zone,
+        asset,
         size,
+        checksum,
         asset_id,
         size_suffix,
-        ..
     } = collision;
     let mut contests = false;
     let candidates = std::iter::once(relative.to_owned())
@@ -1108,6 +1111,18 @@ async fn choose_path(
             // storage that ignores case or Unicode form, such as a leftover:
             // it is not adopted, and the next candidate is tried.
             Ok(meta) if meta.is_file() && meta.len() == size => {
+                // CONTRACT: ADOPTION_NEEDS_ONE_CLAIMANT
+                // A file two photos left alone has no row, so its path is
+                // free again. The photos' own rows, at the path's collision
+                // names, still say the file could be theirs.
+                if !contests
+                    && state
+                        .same_size_copy_beside(&candidate, size, checksum, zone, asset)
+                        .await?
+                {
+                    contests = true;
+                    taken.contested.insert(candidate.clone(), size);
+                }
                 let components: Vec<&str> = candidate.split('/').collect();
                 if !contests && listed_as_written(directory, &components).await? {
                     return Ok((candidate, true));
