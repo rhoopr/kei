@@ -20,6 +20,24 @@ def needs(**results: str) -> dict:
     return {job: {"result": results.get(job, "success")} for job in nightly.JOBS}
 
 
+APT_STEP = "Run bash scripts/ci/apt-install.sh libdbus-1-dev libimage-exiftool-perl"
+
+
+def run_job(name: str, conclusion: str = "success", *failed_steps: str) -> dict:
+    """One job of a run as GitHub lists it, with the steps that failed."""
+    steps = [{"name": "Set up job", "conclusion": "success"}]
+    steps += [{"name": step, "conclusion": "failure"} for step in failed_steps]
+    return {"name": name, "conclusion": conclusion, "steps": steps}
+
+
+def run_jobs(**failed: tuple[str, ...]) -> list[dict]:
+    """A run's jobs: every gated job passed unless its failed steps are given."""
+    return [
+        run_job(name, "failure", *failed[key]) if key in failed else run_job(name)
+        for key, name in nightly.JOBS.items()
+    ] + [run_job("result", "failure"), run_job("notify")]
+
+
 def issue(
     number: int,
     *,
@@ -60,8 +78,13 @@ class FakeGitHub:
         issues: tuple[dict, ...] = (),
         labels: tuple[str, ...] = nightly.INCIDENT_LABELS,
         page_size: int = 100,
+        jobs: list[dict] | None = None,
+        rerun_fails: bool = False,
     ):
         self.issues = list(issues)
+        self.jobs = jobs
+        self.rerun_fails = rerun_fails
+        self.reruns = []
         self.labels = [{"name": name} for name in labels]
         self.page_size = page_size
         self.reads = []
@@ -69,6 +92,10 @@ class FakeGitHub:
     def check_output(self, command):
         path = command[command.index("--slurp") + 1]
         self.reads.append(path)
+        if re.fullmatch(rf"repos/{REPO}/actions/runs/\d+/attempts/\d+/jobs\?per_page=100", path):
+            if self.jobs is None:
+                raise nightly.subprocess.CalledProcessError(1, command)
+            return json.dumps([{"total_count": len(self.jobs), "jobs": self.jobs}]).encode()
         if path == f"repos/{REPO}/issues?state=all&per_page=100":
             items = self.issues
         elif path == f"repos/{REPO}/labels?per_page=100":
@@ -82,6 +109,12 @@ class FakeGitHub:
         return json.dumps(pages).encode()
 
     def api(self, path: str, *, method: str | None = None, **fields):
+        rerun = re.fullmatch(rf"repos/{REPO}/actions/runs/(\d+)/rerun-failed-jobs", path)
+        if rerun and method == "POST":
+            if self.rerun_fails:
+                raise nightly.subprocess.CalledProcessError(1, ["gh", "api", path])
+            self.reruns.append(rerun.group(1))
+            return {}
         if path == f"repos/{REPO}/labels":
             self.labels.append({"name": fields["name"]})
             return {}
@@ -138,6 +171,7 @@ class NightlyCase(unittest.TestCase):
             jobs = needs(fuzz="failure") if result == "failure" else needs()
         env = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": "refs/heads/main", "RESULT": result,
                "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": attempt,
+               "NIGHTLY_RUN_ID": run_id, "NIGHTLY_RUN_ATTEMPT": attempt,
                "NEEDS": jobs if isinstance(jobs, str) else json.dumps(jobs)}
         with (
             patch.dict(os.environ, env),
@@ -173,8 +207,8 @@ class ReportTests(NightlyCase):
                 self.assertIn("Nightly qualification: cancelled.", body)
                 self.assertIn("- run 39125943231 attempt 1\n", body)
 
-    def test_only_the_report_command_and_main_are_accepted(self):
-        for argv in ((), ("health",), ("report", "extra")):
+    def test_only_the_report_and_retry_commands_and_main_are_accepted(self):
+        for argv in ((), ("health",), ("report", "extra"), ("retry", "extra")):
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 self.report(FakeGitHub(), argv=argv)
         with patch.dict(os.environ, {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": "refs/heads/feature"}), \
@@ -383,6 +417,106 @@ class IncidentTests(NightlyCase):
         self.assertIn("nightly fail", [label["name"] for label in github.labels])
         self.assertEqual(incident["body"], body)
         self.assertEqual(incident["comments"], [])
+
+
+class SetupFailureTests(NightlyCase):
+    def test_only_runner_setup_steps_count_as_setup(self):
+        for step in ("Set up job", "Run actions/checkout@d23441a", "Post Run Swatinem/rust-cache@e18b497",
+                     "Run actions/cache/save@abc", APT_STEP):
+            with self.subTest(step=step):
+                self.assertTrue(nightly.is_setup_step(step))
+        for step in ("Run optimized library tests", "Run python3 scripts/ci/nightly_evidence.py optimized",
+                     "Run sudo apt-get update && sudo apt-get install -y libdbus-1-dev", "Complete job"):
+            with self.subTest(step=step):
+                self.assertFalse(nightly.is_setup_step(step))
+
+    def test_a_job_counts_only_when_every_failed_entry_failed_in_setup(self):
+        storage = nightly.JOBS["storage"]
+        cases = [
+            ([run_job(f"{storage} (ext4)", "failure", APT_STEP)], {"storage": APT_STEP}),
+            ([run_job(f"{storage} (ext4)", "failure", APT_STEP),
+              run_job(f"{storage} (xfs)", "failure", "Verified filesystems")], {}),
+            ([run_job(f"{storage} (ext4)", "failure", APT_STEP),
+              run_job(f"{storage} (xfs)", "failure")], {}),
+            ([run_job(storage, "failure", APT_STEP, "Verified filesystems")], {}),
+        ]
+        for jobs, expected in cases:
+            with self.subTest(jobs=jobs):
+                self.assertEqual(nightly.setup_failures(jobs), expected)
+
+    def test_retry_needs_setup_only_failures_and_every_gated_job(self):
+        self.assertTrue(nightly.retry_eligible(run_jobs(optimized=(APT_STEP,))))
+        self.assertFalse(nightly.retry_eligible(run_jobs()))
+        self.assertFalse(nightly.retry_eligible(run_jobs(optimized=(APT_STEP,), fuzz=("Fuzz every registered target",))))
+        self.assertFalse(nightly.retry_eligible(run_jobs(optimized=())))
+        self.assertFalse(nightly.retry_eligible(run_jobs(optimized=(APT_STEP,))[1:]))
+        cancelled = run_jobs(optimized=(APT_STEP,))
+        cancelled[0]["conclusion"] = "cancelled"
+        self.assertFalse(nightly.retry_eligible(cancelled))
+
+    def test_first_attempt_setup_failure_waits_for_the_retry(self):
+        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)))
+        self.assertEqual(self.report(github, jobs=needs(optimized="failure")), 1)
+        self.assertEqual(github.issues, [])
+
+    def test_retried_setup_failure_names_the_step(self):
+        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)))
+        self.assertEqual(self.report(github, attempt="2", jobs=needs(optimized="failure")), 1)
+        body = github.open_incidents()[0]["body"]
+        self.assertIn(f"Nightly qualification failed: Optimized library tests (runner setup: {APT_STEP}).", body)
+        self.assertIn(f"- run 39125943231 attempt 2: Optimized library tests (runner setup: {APT_STEP})\n", body)
+
+    def test_setup_failure_beside_a_test_failure_is_reported_at_once(self):
+        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,), fuzz=("Fuzz every registered target",)))
+        self.assertEqual(self.report(github, jobs=needs(fuzz="failure", optimized="failure")), 1)
+        body = github.open_incidents()[0]["body"]
+        self.assertIn(f"failed: Seeded fuzzing, Optimized library tests (runner setup: {APT_STEP}).", body)
+
+    def test_failure_is_reported_when_jobs_cannot_be_listed(self):
+        github = FakeGitHub(jobs=None)
+        self.assertEqual(self.report(github, jobs=needs(optimized="failure")), 1)
+        self.assertIn("Nightly qualification failed: Optimized library tests.", github.open_incidents()[0]["body"])
+
+    def test_retry_reruns_a_first_attempt_that_failed_in_setup(self):
+        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)))
+        self.assertEqual(self.report(github, argv=("retry",)), 0)
+        self.assertEqual(github.reruns, ["39125943231"])
+        self.assertEqual(github.issues, [])
+
+    def test_retry_leaves_other_failures_and_later_attempts(self):
+        for jobs, attempt in ((run_jobs(fuzz=("Fuzz every registered target",)), "1"),
+                              (run_jobs(optimized=(APT_STEP,)), "2")):
+            github = FakeGitHub(jobs=jobs)
+            with self.subTest(attempt=attempt):
+                self.assertEqual(self.report(github, attempt=attempt, argv=("retry",)), 0)
+                self.assertEqual(github.reruns, [])
+                self.assertEqual(github.issues, [])
+
+    def test_retry_reports_when_the_rerun_is_refused(self):
+        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)), rerun_fails=True)
+        self.assertEqual(self.report(github, argv=("retry",)), 1)
+        body = github.open_incidents()[0]["body"]
+        self.assertIn("failed in runner setup and could not be re-run: Optimized library tests", body)
+        self.assertIn("- run 39125943231 attempt 1: Optimized library tests (runner setup: ", body)
+
+    def test_retry_reports_when_jobs_cannot_be_listed(self):
+        github = FakeGitHub(jobs=None)
+        self.assertEqual(self.report(github, argv=("retry",)), 1)
+        self.assertEqual(github.reruns, [])
+        self.assertEqual(len(github.open_incidents()), 1)
+        self.assertIn("- run 39125943231 attempt 1\n", github.open_incidents()[0]["body"])
+
+    def test_retry_workflow_follows_nightly(self):
+        nightly_name = re.search(r"(?m)^name: (.+)$", WORKFLOW.read_text()).group(1)
+        retry = (WORKFLOW.parent / "nightly-retry.yml").read_text()
+        self.assertIn(f"  workflow_run:\n    workflows: [{nightly_name}]\n    types: [completed]\n", retry)
+        self.assertIn("github.event.workflow_run.conclusion == 'failure'", retry)
+        self.assertIn("github.event.workflow_run.run_attempt == 1", retry)
+        self.assertIn("github.event.workflow_run.head_branch == 'main'", retry)
+        self.assertIn("NIGHTLY_RUN_ID: ${{ github.event.workflow_run.id }}", retry)
+        self.assertIn("run: python3 scripts/ci/nightly.py retry", retry)
+        self.assertNotIn("concurrency:", retry)
+        self.assertIn("actions: read\n", WORKFLOW.read_text())
 
 
 if __name__ == "__main__":
