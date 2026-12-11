@@ -4,7 +4,9 @@ name: Nightly retry
 # toolchain, caches, package installs) gets its failed jobs re-run once. The
 # nightly's own reporter holds the incident for that attempt; the re-run
 # reports either way. A workflow cannot re-run its own jobs while it runs, so
-# this runs after the nightly completes.
+# this runs after the nightly completes. It has no concurrency group: GitHub
+# keeps one pending job per group and cancels the older one, so sharing
+# nightly-incident could cancel a pending report or this retry.
 on:
   workflow_run:
     workflows: [Nightly qualification]
@@ -19,9 +21,6 @@ jobs:
       github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.run_attempt == 1 &&
       github.event.workflow_run.head_branch == 'main'
-    concurrency:
-      group: nightly-incident
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

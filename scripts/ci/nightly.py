@@ -271,16 +271,24 @@ def retry(repo: str) -> None:
     if attempt != "1":
         print(f"Attempt {attempt} is a re-run; only a first attempt is re-run.")
         return
-    jobs = run_jobs(repo, run_id, attempt)
+    url = f"https://github.com/{repo}/actions/runs/{run_id}"
+    try:
+        jobs = run_jobs(repo, run_id, attempt)
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+        # The report may have held the incident for this retry, so record the
+        # failure here. An incident the report already opened is not duplicated.
+        print(f"Could not list the run's jobs: {error}")
+        notify(repo, Finding("Nightly qualification failed, and its jobs could not be listed to re-run "
+                             "runner setup failures.", url, run_identity(run_id, attempt)))
+        sys.exit(1)
     if not retry_eligible(jobs):
-        print("Nightly qualification failed beyond runner setup; its report already covers it.")
+        print("Nightly qualification did not fail only in runner setup; nothing to re-run.")
         return
     setup = setup_failures(jobs)
     names = failed_jobs({key: {"result": "failure"} for key in setup}, setup)
     try:
         api(f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs", method="POST")
     except subprocess.CalledProcessError:
-        url = f"https://github.com/{repo}/actions/runs/{run_id}"
         notify(repo, Finding(f"Nightly qualification failed in runner setup and could not be re-run: {names}.",
                              url, run_identity(run_id, attempt), names))
         sys.exit(1)

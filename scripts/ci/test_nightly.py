@@ -499,6 +499,13 @@ class SetupFailureTests(NightlyCase):
         self.assertIn("failed in runner setup and could not be re-run: Optimized library tests", body)
         self.assertIn("- run 39125943231 attempt 1: Optimized library tests (runner setup: ", body)
 
+    def test_retry_reports_when_jobs_cannot_be_listed(self):
+        github = FakeGitHub(jobs=None)
+        self.assertEqual(self.report(github, argv=("retry",)), 1)
+        self.assertEqual(github.reruns, [])
+        self.assertEqual(len(github.open_incidents()), 1)
+        self.assertIn("- run 39125943231 attempt 1\n", github.open_incidents()[0]["body"])
+
     def test_retry_workflow_follows_nightly(self):
         nightly_name = re.search(r"(?m)^name: (.+)$", WORKFLOW.read_text()).group(1)
         retry = (WORKFLOW.parent / "nightly-retry.yml").read_text()
@@ -508,7 +515,7 @@ class SetupFailureTests(NightlyCase):
         self.assertIn("github.event.workflow_run.head_branch == 'main'", retry)
         self.assertIn("NIGHTLY_RUN_ID: ${{ github.event.workflow_run.id }}", retry)
         self.assertIn("run: python3 scripts/ci/nightly.py retry", retry)
-        self.assertIn("group: nightly-incident", retry)
+        self.assertNotIn("concurrency:", retry)
         self.assertIn("actions: read\n", WORKFLOW.read_text())
 
 
