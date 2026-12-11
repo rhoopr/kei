@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Report nightly failures once and close the incident after recovery."""
+"""Report nightly failures once, close the incident after recovery, and re-run
+runs that failed only in runner setup."""
 
 import json
 import os
@@ -24,6 +25,19 @@ JOBS = {
     "upgrade": "Released upgrade",
     "storage": "Storage matrix",
 }
+# Steps that only prepare the runner. A job that failed in nothing else failed
+# before kei was built or tested. GitHub names a step that uses an action
+# "Run <action>@<ref>", and that action's cleanup "Post Run <action>@<ref>".
+SETUP_STEPS = (
+    "Set up job",
+    "Run actions/checkout@",
+    "Run actions/cache",
+    "Run dtolnay/rust-toolchain@",
+    "Run Swatinem/rust-cache@",
+    "Run jdx/mise-action@",
+    "Run taiki-e/install-action@",
+    "Run bash scripts/ci/apt-install.sh ",
+)
 RUN_RECORD = re.compile(r"^-\s*run (\d+) attempt (\d+)\b", re.MULTILINE)
 RUN_URL = re.compile(r"/actions/runs/(\d+)(?:/attempts/(\d+))?")
 
@@ -50,12 +64,56 @@ def api(path: str, *, method: str | None = None, **fields):
                 command.extend(["-f", f"{key}[]={item}"])
         else:
             command.extend(["-f", f"{key}={value}"])
-    return json.loads(subprocess.check_output(command))
+    output = subprocess.check_output(command)
+    return json.loads(output) if output.strip() else {}
 
 
 def paginated(path: str) -> list[dict]:
     pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", path]))
     return [item for page in pages for item in page]
+
+
+def run_jobs(repo: str, run_id: str, attempt: str) -> list[dict]:
+    path = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", path]))
+    return [job for page in pages for job in page["jobs"]]
+
+
+def is_setup_step(name: str) -> bool:
+    return name.removeprefix("Post ").startswith(SETUP_STEPS)
+
+
+def gated_runs(jobs: list[dict]) -> dict[str, list[dict]]:
+    """The run's jobs for each gated job. A matrix job has one per entry."""
+    return {
+        key: [job for job in jobs if job["name"] == name or job["name"].startswith(f"{name} (")]
+        for key, name in JOBS.items()
+    }
+
+
+def setup_failures(jobs: list[dict]) -> dict[str, str]:
+    """Name the failed setup step of each gated job that failed only in setup."""
+    found = {}
+    for key, runs in gated_runs(jobs).items():
+        failed = [
+            [step["name"] for step in run.get("steps") or [] if step.get("conclusion") == "failure"]
+            for run in runs
+            if run.get("conclusion") == "failure"
+        ]
+        if failed and all(steps and all(map(is_setup_step, steps)) for steps in failed):
+            found[key] = failed[0][0]
+    return found
+
+
+def retry_eligible(jobs: list[dict]) -> bool:
+    """Whether a gated job failed and every gated job passed or failed only in setup."""
+    setup = setup_failures(jobs)
+    for key, runs in gated_runs(jobs).items():
+        if not runs:
+            return False
+        if key not in setup and any(run.get("conclusion") != "success" for run in runs):
+            return False
+    return bool(setup)
 
 
 def run_identity(run_id: int | str, attempt: int | str) -> str:
@@ -151,44 +209,95 @@ def notify(repo: str, finding: Finding) -> None:
     print(finding.message)
 
 
-def failed_jobs(needs: dict) -> str:
+def failed_jobs(needs: dict, setup: dict[str, str] | None = None) -> str:
     """Name the gated jobs that did not succeed, in workflow order."""
+    setup = setup or {}
     names = []
     for job, name in JOBS.items():
         result = needs.get(job, {}).get("result") if isinstance(needs.get(job), dict) else None
-        if result == "failure":
+        if result == "failure" and job in setup:
+            names.append(f"{name} (runner setup: {setup[job]})")
+        elif result == "failure":
             names.append(name)
         elif result and result != "success":
             names.append(f"{name} ({result})")
     return ", ".join(names)
 
 
-def report_finding(repo: str, run_id: str, attempt: str, result: str, needs: dict) -> Finding:
+def report_finding(repo: str, run_id: str, attempt: str, result: str, needs: dict,
+                   setup: dict[str, str] | None = None) -> Finding:
     url = f"https://github.com/{repo}/actions/runs/{run_id}"
     if result == "success":
         return Finding("Nightly qualification passed.", url, None)
-    jobs = failed_jobs(needs)
+    jobs = failed_jobs(needs, setup)
     message = f"Nightly qualification failed: {jobs}." if jobs else f"Nightly qualification: {result}."
     return Finding(message, url, run_identity(run_id, attempt), jobs)
+
+
+def failed_run_jobs(repo: str, run_id: str, attempt: str) -> list[dict]:
+    """The run's jobs, or none when GitHub cannot list them."""
+    try:
+        return run_jobs(repo, run_id, attempt)
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+        print(f"Could not list the run's jobs, so runner setup failures are not told apart: {error}")
+        return []
+
+
+def report(repo: str) -> None:
+    run_id, attempt, result = (os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
+                               os.environ["RESULT"])
+    try:
+        needs = json.loads(os.environ.get("NEEDS") or "{}")
+    except ValueError:
+        # Still report the failure, without job names.
+        needs = {}
+    jobs = [] if result == "success" else failed_run_jobs(repo, run_id, attempt)
+    if attempt == "1" and retry_eligible(jobs):
+        names = failed_jobs({key: {"result": "failure"} for key in setup_failures(jobs)},
+                            setup_failures(jobs))
+        print(f"Nightly qualification failed only in runner setup: {names}. "
+              "Nightly retry re-runs the failed jobs once; an incident opens if the re-run fails.")
+        sys.exit(1)
+    finding = report_finding(repo, run_id, attempt, result,
+                             needs if isinstance(needs, dict) else {}, setup_failures(jobs))
+    notify(repo, finding)
+    if not finding.healthy:
+        sys.exit(1)
+
+
+def retry(repo: str) -> None:
+    """Re-run a first attempt once when it failed only in runner setup."""
+    run_id, attempt = os.environ["NIGHTLY_RUN_ID"], os.environ["NIGHTLY_RUN_ATTEMPT"]
+    if attempt != "1":
+        print(f"Attempt {attempt} is a re-run; only a first attempt is re-run.")
+        return
+    jobs = run_jobs(repo, run_id, attempt)
+    if not retry_eligible(jobs):
+        print("Nightly qualification failed beyond runner setup; its report already covers it.")
+        return
+    setup = setup_failures(jobs)
+    names = failed_jobs({key: {"result": "failure"} for key in setup}, setup)
+    try:
+        api(f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs", method="POST")
+    except subprocess.CalledProcessError:
+        url = f"https://github.com/{repo}/actions/runs/{run_id}"
+        notify(repo, Finding(f"Nightly qualification failed in runner setup and could not be re-run: {names}.",
+                             url, run_identity(run_id, attempt), names))
+        sys.exit(1)
+    print(f"Re-running the jobs that failed in runner setup: {names}.")
 
 
 def main() -> None:
     repo = os.environ["GITHUB_REPOSITORY"]
     if os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise ValueError("nightly notifications may only run from main")
-    if sys.argv[1:] != ["report"]:
-        raise ValueError("expected report")
-    try:
-        needs = json.loads(os.environ.get("NEEDS") or "{}")
-    except ValueError:
-        # Still report the failure, without job names.
-        needs = {}
-    finding = report_finding(repo, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
-                             os.environ["RESULT"], needs if isinstance(needs, dict) else {})
-    notify(repo, finding)
-    if not finding.healthy:
-        sys.exit(1)
-
+    command = sys.argv[1:]
+    if command == ["report"]:
+        report(repo)
+    elif command == ["retry"]:
+        retry(repo)
+    else:
+        raise ValueError("expected report or retry")
 
 if __name__ == "__main__":
     try:

@@ -206,6 +206,16 @@ issue body changes only when a finding is missing, and repeated reports do not
 add comments. Suppression changes notifications only; the nightly run still
 fails.
 
+A job that failed only in runner setup (checkout, the Rust toolchain, caches,
+tool installs or `scripts/ci/apt-install.sh`) failed before kei was built or
+tested. The incident marks such a job with the step, for example
+`Optimized library tests (runner setup: Run bash scripts/ci/apt-install.sh ...)`.
+When every failed job of a first attempt failed only in setup, the reporter
+opens no incident. **Nightly retry** (`nightly-retry.yml`) runs after the
+nightly completes and re-runs the failed jobs once. The re-run reports as
+usual. If GitHub refuses the re-run, Nightly retry opens the incident itself.
+A failure in any other step is reported at once and is not re-run.
+
 The next passing nightly adds a comment and closes the incident. Incident
 updates share the `nightly-incident` concurrency group, so they stay
 serialized. Nothing checks that nightly ran at all: if GitHub disables or skips
