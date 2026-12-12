@@ -222,7 +222,19 @@ fn parse_capture_timestamp(value: &str) -> Option<(WallClock, Option<Offset>)> {
     if value.get(17..19) == Some("60") {
         return None;
     }
-    if let Ok(pieces) = jiff::fmt::temporal::Pieces::parse(value)
+    // jiff also reads shortened forms, such as a time without seconds
+    // (`2024-06-15T10:00`) or the basic form (`20240615T100000`). A value
+    // like that does not hold the full capture time, so only the extended
+    // form with seconds can match, as before the move to jiff.
+    let at = |index: usize| value.as_bytes().get(index).copied();
+    let extended = value.len() >= 19
+        && at(4) == Some(b'-')
+        && at(7) == Some(b'-')
+        && matches!(at(10), Some(b'T' | b't' | b' '))
+        && at(13) == Some(b':')
+        && at(16) == Some(b':');
+    if extended
+        && let Ok(pieces) = jiff::fmt::temporal::Pieces::parse(value)
         && let Some(time) = pieces.time()
     {
         let zone = match pieces.offset() {

@@ -128,6 +128,10 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         // Capture-local wall clock, but claiming a different zone.
         "2024-06-15T10:00:00.629+10:00".to_string(),
         created_local.render("%Y-%m-%dT%H:%M:%S+05:00").unwrap(),
+        // Shortened forms that do not hold the seconds.
+        "2024-06-15T10:00+11:00".to_string(),
+        "2024-06-15T10".to_string(),
+        "20240615T100000+1100".to_string(),
     ] {
         let probe = crate::download::metadata::ExifProbe {
             datetime_original: Some(existing.clone()),
