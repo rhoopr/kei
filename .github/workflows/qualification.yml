@@ -32,7 +32,7 @@ jobs:
       FUZZ_REPLAY: "1"
       FUZZ_TIMEOUT: "10"
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require a recent nightly fuzz run
@@ -54,7 +54,7 @@ jobs:
       - name: Prepare the fuzz corpus directory
         run: mkdir -p fuzz/corpus
       # Read-only: only nightly on main saves the corpus.
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
           key: fuzz-corpus-replay-${{ github.run_id }}
@@ -69,7 +69,7 @@ jobs:
       CARGO_TERM_COLOR: always
       RUSTFLAGS: -Dwarnings
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -103,7 +103,7 @@ jobs:
       CARGO_TERM_COLOR: always
       RUSTFLAGS: -Dwarnings
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -132,21 +132,21 @@ jobs:
     needs: [quality, artifacts, fuzz, optimized, upgrade]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require every qualification result
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/ci/gate.py quality artifacts fuzz optimized upgrade
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: candidate-*
           path: candidate
           merge-multiple: true
       - name: Validate the complete artifact set and write qualification receipt
         run: python3 scripts/ci/artifact.py verify
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: qualification-receipt
           path: candidate/qualification.json
