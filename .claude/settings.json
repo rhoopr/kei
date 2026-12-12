@@ -4,6 +4,11 @@
     "pr": "",
     "sessionUrl": false
   },
+  "permissions": {
+    "allow": [
+      "Bash(rex:*)"
+    ]
+  },
   "hooks": {
     "PreToolUse": [
       {
