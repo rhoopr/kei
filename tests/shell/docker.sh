@@ -41,7 +41,7 @@ docker_cleanup() {
     # user is container root, and its own IDs would map to other host users.
     local owner_ids
     owner_ids="$(id -u):$(id -g)"
-    if docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+    if grep -q 'name=rootless' < <(docker info --format '{{json .SecurityOptions}}' 2>/dev/null); then
         owner_ids=0:0
     fi
     docker run --rm -v "$DOCKER_CONFIG:/c" -v "$DOCKER_PHOTOS:/p" "$IMAGE" \

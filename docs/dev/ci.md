@@ -8,6 +8,9 @@
 | Push to `main` | **Rust CI** | Deterministic platform suites, no-default-feature checks, copies stress, docs, and dependency policy. | Timed advisory or fuzz checks; release artifacts. |
 | Daily | **Nightly qualification** | The current advisory database, fuzz samples, unused dependencies, release-mode canary, source package, released upgrade, storage matrix, and incidents. | Replaying the full suite; building candidates. |
 | Tag or manual | **Heavy qualification** | Self-contained release evidence, archives, containers, and the receipt. | Scheduled regression. |
+| Weekly or manual | **Tool version bump** | One pull request moving the tool pins in `mise.toml` to releases at least seven days old. | Action pins, which Dependabot updates; the Rust toolchain. |
+
+Lint and helper tool versions live in `mise.toml`; every workflow installs from it. `scripts/ci/test_tool_pins.py` fails when a workflow pins a tool elsewhere or the Rust toolchain pins disagree. The bump workflow opens its pull request with the `TOOL_BUMP_TOKEN` secret, a fine-grained token for this repository with Contents and Pull requests read/write.
 
 ## PR baseline
 

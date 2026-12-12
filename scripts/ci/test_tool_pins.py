@@ -60,6 +60,8 @@ class ToolPinTests(unittest.TestCase):
                 self.assertFalse(inline in text, f"{name}: pin tool versions in mise.toml, not {inline}")
             self.assertFalse("crate-ci/typos@" in text, f"{name}: run typos from mise.toml")
         for name, body in steps:
+            if field(body, "install") == "false":
+                continue
             args = field(body, "install_args")
             self.assertIsNotNone(args, f"{name}: mise-action must install named tools only")
             for tool in args.split():

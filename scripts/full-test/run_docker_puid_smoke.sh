@@ -28,7 +28,7 @@ test_puid="${KEI_DOCKER_TEST_PUID:-4321}"
 test_pgid="${KEI_DOCKER_TEST_PGID:-4322}"
 
 rootless=0
-if docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+if grep -q 'name=rootless' < <(docker info --format '{{json .SecurityOptions}}' 2>/dev/null); then
     rootless=1
 fi
 
