@@ -625,6 +625,9 @@ async fn settle_receipt(
         state.set_meta_temp(id, None).await?;
         return Ok(Settled::Done);
     };
+    // The size of a file kei keeps at the recorded path, which goes on the
+    // leftover list as the receipt is forgotten (#1296).
+    let mut kept = None;
     match &receipt.written {
         Some(written) if remove => {
             // Nothing beside a missing copy is removed; the receipt waits
@@ -649,7 +652,12 @@ async fn settle_receipt(
                     crate::fs_util::fsync_parent_dir_async(&temp).await?;
                 }
                 core_io::RecordedTemp::Kept(reason) => {
-                    tracing::warn!(path = %receipt.path, reason, "Left a file in place: it has the name of kei's temporary metadata file, but it is not the file kei wrote");
+                    kept = kept_file_size(&temp).await?;
+                    if kept.is_some() {
+                        tracing::warn!(path = %receipt.path, reason, "Left a file in place: it has the name of kei's temporary metadata file, but it is not the file kei wrote. `kei status --leftovers` lists it");
+                    } else {
+                        tracing::warn!(path = %receipt.path, reason, "Left a file in place: it has the name of kei's temporary metadata file, but it is not the file kei wrote");
+                    }
                 }
             }
         }
@@ -660,14 +668,64 @@ async fn settle_receipt(
                 crate::fs_util::fsync_parent_dir_async(&temp).await?;
             }
             Ok(_) if !remove => return Ok(Settled::Waiting),
+            Ok(meta) if meta.is_file() => {
+                kept = Some(meta.len());
+                tracing::warn!(path = %receipt.path, "Left a temporary metadata file that kei stopped while writing, because kei cannot confirm its bytes. It is safe to delete while kei is not running. `kei status --leftovers` lists it");
+            }
             Ok(_) => {
                 tracing::warn!(path = %receipt.path, "Left a temporary metadata file that kei stopped while writing, because kei cannot confirm its bytes. It is safe to delete while kei is not running");
             }
             Err(error) => return Err(error.into()),
         },
     }
-    state.set_meta_temp(id, None).await?;
+    match kept {
+        // The file stays; the leftover list records it in the transaction
+        // that forgets the receipt, so `status` keeps reporting it.
+        Some(size) => {
+            state
+                .record_left_temp(id, receipt.path.clone(), size, true)
+                .await?;
+        }
+        None => state.set_meta_temp(id, None).await?,
+    }
     Ok(Settled::Done)
+}
+
+/// The size of the regular file at `path`, or `None` when nothing or
+/// something other than a file is there.
+async fn kept_file_size(path: &std::path::Path) -> anyhow::Result<Option<u64>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => Ok(meta.is_file().then_some(meta.len())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Put the temporary file `receipt` records beside the copy `id` (`copy_rel`
+/// relative to the download folder `root`) on the leftover list, without
+/// forgetting the receipt, when a regular file is there. For a receipt that
+/// is dropped without being settled, such as by `kei reset state` (#1296).
+/// Returns whether the file was recorded.
+pub(super) async fn record_unsettled_temp(
+    state: &State,
+    root: &std::path::Path,
+    id: i64,
+    copy_rel: &str,
+    receipt: &str,
+) -> anyhow::Result<bool> {
+    let Ok(receipt) = serde_json::from_str::<TempReceipt>(receipt) else {
+        return Ok(false);
+    };
+    let Some(temp) = receipt.locate(&root.join(copy_rel), copy_rel) else {
+        return Ok(false);
+    };
+    let Some(size) = kept_file_size(&temp).await? else {
+        return Ok(false);
+    };
+    state
+        .record_left_temp(id, receipt.path, size, false)
+        .await?;
+    Ok(true)
 }
 
 #[cfg(test)]

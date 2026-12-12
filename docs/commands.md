@@ -154,7 +154,7 @@ kei reset leftovers
 | `session` | Delete the saved iCloud session. The next sign-in needs your password and a two-factor code again. The saved password and the state database are kept. Try this when two-factor codes keep failing. |
 | `sync-token` | Make the next sync list the whole library again instead of only what changed. This can take a long time on a large library. Saved files and their records are kept. |
 | `state` | Start the state database over. The list of saved files is kept, so the next sync lists every library again and takes those files over instead of downloading them. Files it does not take over are listed by `kei status --leftovers`. |
-| `leftovers` | Forget the list of files an older release saved that the upgrade did not take over. The files stay on disk. |
+| `leftovers` | Forget the list of files an older release saved that the upgrade did not take over, and of [temporary metadata files](backup-maintenance.md#temporary-metadata-files) kei kept. The files stay on disk. |
 
 `session`, `sync-token` and `state` ask first. Add `-y` or `--yes` to skip the question; without a terminal, they stop with an error unless `--yes` is given. `reset state` on a state database from an older release needs `[download].directory` set.
 
@@ -211,7 +211,7 @@ kei status --failed
 | `--failed` | List files that failed to download, with the error. |
 | `--pending` | List files the next sync still has to download. The list comes from the last sync, so it can include files your current settings no longer select. |
 | `--downloaded` | List downloaded files. |
-| `--leftovers` | List files an older release saved that the upgrade did not take over. kei no longer tracks them. |
+| `--leftovers` | List files an older release saved that the upgrade did not take over, and [temporary metadata files](backup-maintenance.md#temporary-metadata-files) kei kept after it was stopped during a metadata write. kei no longer tracks them. |
 
 Lists stop after 200 entries. `status` reads the state database only; it does not check the files on disk. Use [`verify`](#verify) for that. Without a config file, it cannot tell which libraries and albums you select, so the scope is unknown. [Backup maintenance](backup-maintenance.md#unfinished-work-and-health) explains each count.
 

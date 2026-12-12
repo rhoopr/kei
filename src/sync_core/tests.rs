@@ -5656,6 +5656,19 @@ mod metadata_pass {
         super::row_at(h, "2023/IMG_0001.JPG").await.meta_temp
     }
 
+    /// The temporary metadata files `kei status --leftovers` lists (#1296),
+    /// as `(path, size)`.
+    async fn listed_temps(h: &Harness) -> Vec<(String, u64)> {
+        let state = h.state().await;
+        upgrade::leftovers_on_disk(&state, Some(&h.photos()))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|leftover| leftover.temporary)
+            .map(|leftover| (leftover.path, leftover.size))
+            .collect()
+    }
+
     /// The rating is embedded and recorded as kei's bytes, with no receipt
     /// left, and a repeat cycle changes nothing on disk.
     async fn assert_written_then_quiet(h: &Harness, report: &CycleReport) {
@@ -5695,7 +5708,8 @@ mod metadata_pass {
 
     /// #1048: whatever else is at the recorded path is kept as it is: another
     /// file with the bytes kei wrote, or kei's file with other bytes. The
-    /// receipt is forgotten and the metadata is still written.
+    /// receipt is forgotten, `kei status` lists the file (#1296), and the
+    /// metadata is still written.
     #[tokio::test]
     async fn contract_temp_file_delete_requires_durable_ownership_another_file_at_the_recorded_path_is_kept()
      {
@@ -5729,6 +5743,12 @@ mod metadata_pass {
             );
             assert_written_then_quiet(&h, &report).await;
             assert_eq!(std::fs::read(&temp).unwrap(), kept);
+            let size = u64::try_from(kept.len()).unwrap();
+            assert_eq!(
+                listed_temps(&h).await,
+                [(KILLED_TEMP.to_owned(), size)],
+                "#1296: status lists the kept file"
+            );
         }
     }
 
@@ -5745,6 +5765,7 @@ mod metadata_pass {
         let report = h.run().await;
         assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
         assert_written_then_quiet(&h, &report).await;
+        assert_eq!(listed_temps(&h).await, [], "nothing to list");
     }
 
     /// #1048: the receipt survives restarts that do not visit the copy, and
@@ -5770,7 +5791,7 @@ mod metadata_pass {
 
     /// #1048: kei records the temporary file before creating it but its bytes
     /// only once they are written. A file it stopped while writing cannot be
-    /// proven to be kei's, so it is kept.
+    /// proven to be kei's, so it is kept, and `kei status` lists it (#1296).
     #[tokio::test]
     async fn contract_temp_file_delete_requires_durable_ownership_a_file_kei_stopped_writing_is_kept()
      {
@@ -5790,6 +5811,16 @@ mod metadata_pass {
         let report = h.run().await;
         assert_eq!(std::fs::read(&temp).unwrap(), prepared(), "kept");
         assert_written_then_quiet(&h, &report).await;
+
+        // #1296: `kei status` keeps reporting the file after the receipt
+        // is forgotten, until it is deleted or the list is dismissed.
+        let size = u64::try_from(prepared().len()).unwrap();
+        assert_eq!(listed_temps(&h).await, [(KILLED_TEMP.to_owned(), size)]);
+        h.run().await;
+        assert_eq!(listed_temps(&h).await, [(KILLED_TEMP.to_owned(), size)]);
+        assert_eq!(std::fs::read(&temp).unwrap(), prepared(), "still kept");
+        std::fs::remove_file(&temp).unwrap();
+        assert_eq!(listed_temps(&h).await, []);
     }
 
     /// #1048 review: a receipt that cannot be settled stays, and no new
@@ -8253,6 +8284,7 @@ async fn a_reset_splits_a_shared_album_folder_and_lists_what_moved_as_leftovers(
         [state::Leftover {
             path: "Trip/IMG_0002.JPG".into(),
             size: u64::try_from(jpeg("IMG_0002.JPG").len()).unwrap(),
+            temporary: false,
         }]
     );
     drop(state);
@@ -8508,6 +8540,19 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_canno
     .await
     .unwrap();
     assert!(temp.exists(), "left behind");
+    // #1296: the reset state lists it, though it does not carry the receipt.
+    let state = h.state().await;
+    let listed = upgrade::leftovers_on_disk(&state, Some(&h.photos()))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|leftover| (leftover.path.as_str(), leftover.temporary))
+            .collect::<Vec<_>>(),
+        [("2023/.kei-metadata-999-0.kei-part", true)]
+    );
+    drop(state);
 
     // A file an interrupted replacement moved aside that kei cannot
     // identify, and a folder an earlier kei left, are kept.

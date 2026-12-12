@@ -528,6 +528,53 @@ fn status_counts_copies_carried_over_from_the_previous_state() {
     assert!(out.contains("Checksum verified:              1"), "{out}");
 }
 
+/// #1296: a metadata write's temporary file kei kept is counted and listed
+/// apart from the previous release's leftovers, drops out once deleted, and
+/// `kei reset leftovers` dismisses both lists without touching the files.
+#[test]
+fn status_lists_temporary_metadata_files_kei_kept_apart_from_leftovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    std::fs::create_dir(dir.path().join("2023")).unwrap();
+    let temp = "2023/.kei-metadata-7-0.kei-tmp";
+    let gone = "2023/.kei-metadata-7-1.kei-tmp";
+    std::fs::write(dir.path().join(temp), b"partial").unwrap();
+    std::fs::write(dir.path().join("old.jpg"), b"old").unwrap();
+    let conn = rusqlite::Connection::open(&state).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO leftovers (path, zone, rendition, size, sha256) VALUES
+             ('{temp}', 'PrimarySync', 'metadata-temp', 7, NULL),
+             ('{gone}', 'PrimarySync', 'metadata-temp', 3, NULL),
+             ('old.jpg', 'PrimarySync', 'original', 3, NULL);"
+    ))
+    .unwrap();
+    drop(conn);
+
+    let out = stdout(&mut kei(dir.path(), &["status"]));
+    assert!(
+        out.contains("  Leftovers:        1 (saved by the previous release"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  Temporary files:  1 (left by a metadata write kei was stopped during"),
+        "{out}"
+    );
+    assert!(!out.contains(temp), "listed only with --leftovers:\n{out}");
+
+    let out = stdout(&mut kei(dir.path(), &["status", "--leftovers"]));
+    let listing = out.split_once("\nLeftover files").unwrap().1;
+    let (leftovers, temporary) = listing.split_once("\nTemporary metadata files").unwrap();
+    assert!(leftovers.contains("  old.jpg (3 bytes)"), "{out}");
+    assert!(temporary.contains(&format!("  {temp} (7 bytes)")), "{out}");
+    assert!(!out.contains(gone), "a deleted file is not listed:\n{out}");
+
+    stdout(&mut kei(dir.path(), &["reset", "leftovers"]));
+    let out = stdout(&mut kei(dir.path(), &["status", "--leftovers"]));
+    assert!(!out.contains("Temporary"), "{out}");
+    assert!(!out.contains("Leftover"), "{out}");
+    assert_eq!(std::fs::read(dir.path().join(temp)).unwrap(), b"partial");
+}
+
 #[test]
 fn reconcile_owes_missing_copies_again_and_dry_run_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
