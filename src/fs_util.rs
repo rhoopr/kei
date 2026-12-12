@@ -770,6 +770,29 @@ pub(crate) fn log_remove(path: &Path) {
     }
 }
 
+/// A name for a new temporary file in `dir` that no other writer uses: two
+/// processes can share a folder, and two containers can both be pid 1.
+pub(crate) fn unique_temp_name(dir: &Path, prefix: &str, suffix: &str) -> PathBuf {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(
+        "{prefix}{}-{nanos}-{sequence}{suffix}",
+        std::process::id()
+    ))
+}
+
+/// Whether `error` says the volume, or the user's quota on it, has no space
+/// left (ENOSPC or EDQUOT).
+pub(crate) fn is_storage_full(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    )
+}
+
 /// Async sibling of [`log_remove`] for callers already on a tokio task;
 /// uses `tokio::fs::remove_file` so it doesn't block a runtime worker.
 pub(crate) async fn log_remove_async(path: &Path) {

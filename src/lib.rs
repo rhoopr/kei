@@ -418,6 +418,9 @@ enum ExitClassification {
     TerminalAuth,
     /// A one-shot run stopped by a signal; carries the exit code.
     Stopped(u8),
+    /// The data folder ran out of space. Not a bug in kei, so no bug-report
+    /// footer.
+    DataFolderFull,
     Other,
 }
 
@@ -428,7 +431,7 @@ impl ExitClassification {
             Self::Auth | Self::TwoFactor => EXIT_AUTH,
             Self::TerminalAuth => EXIT_TERMINAL_AUTH,
             Self::Stopped(code) => code,
-            Self::Other => 1,
+            Self::DataFolderFull | Self::Other => 1,
         }
     }
 
@@ -458,6 +461,8 @@ fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
         ExitClassification::Partial
     } else if e.downcast_ref::<auth::error::AuthError>().is_some() {
         ExitClassification::Auth
+    } else if e.downcast_ref::<state::full::DataFolderFull>().is_some() {
+        ExitClassification::DataFolderFull
     } else {
         ExitClassification::Other
     }
@@ -852,6 +857,10 @@ async fn run(
     let mut command = cli.command;
     // Restore the password scrubbed before runtime creation for every command.
     command.inject_env_password(env_password);
+    let data_dir = (
+        globals.data_dir.clone(),
+        config.toml.as_ref().and_then(|t| t.data_dir.clone()),
+    );
     let result = dispatch_command(
         command,
         &globals,
@@ -894,7 +903,31 @@ async fn run(
     if let Some(guard) = support_guard {
         guard.finish().await;
     }
-    result
+    match result {
+        Err(error) => Err(explain_full_data_folder(error, data_dir).await),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// Replace a state database error caused by a full data folder with a plain
+/// message naming the folder. `data_dir` is `KEI_DATA_DIR` and the config
+/// file's `data_dir`, resolved as the command resolved them. Any other
+/// error, or one kei cannot check, is returned unchanged. A sync cycle
+/// checks its own errors while its state is open (`sync_core::run_cycle`);
+/// this covers the rest, such as opening the state.
+async fn explain_full_data_folder(
+    error: anyhow::Error,
+    data_dir: (Option<String>, Option<String>),
+) -> anyhow::Error {
+    let (cli, configured) = data_dir;
+    // Finding the default data folder looks at the disk.
+    let folder = fs_util::run_blocking(move || {
+        config::resolve_data_dir(cli.as_deref(), configured.as_deref()).ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    state::full::explain(error, folder.as_deref()).await
 }
 
 /// Config discovery facts and the load result, including recoverable doctor errors.
@@ -1979,6 +2012,21 @@ mod tests {
         assert!(!c.should_log());
         assert!(!c.should_suggest_diagnostics());
         assert!(shutdown::stop_result(true).is_ok());
+    }
+
+    /// A full data folder is not a bug in kei: no diagnostics or bug-report
+    /// footer.
+    #[test]
+    fn classify_exit_error_full_data_folder_skips_the_bug_report_footer() {
+        let e: anyhow::Error = state::full::DataFolderFull {
+            folder: PathBuf::from("/config"),
+        }
+        .into();
+        let c = classify_exit_error(&e);
+        assert_eq!(c, ExitClassification::DataFolderFull);
+        assert_eq!(c.exit_code(), 1);
+        assert!(c.should_log());
+        assert!(!c.should_suggest_diagnostics());
     }
 
     #[test]

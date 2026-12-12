@@ -513,6 +513,13 @@ pub(super) fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
     if report.interrupted {
         return crate::shutdown::stop_result(false);
     }
+    // Ends like a full data folder found outside a cycle: one plain message.
+    if let Some(folder) = &report.data_folder_full {
+        return Err(crate::state::full::DataFolderFull {
+            folder: folder.clone(),
+        }
+        .into());
+    }
     match exit_problem(report) {
         Some(message) => Err(crate::PartialSyncError(message).into()),
         None => Ok(()),
@@ -678,6 +685,30 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
 mod tests {
     use super::*;
     use crate::sync_core::ZoneReport;
+
+    /// A step that found the data folder full ends a one-time sync with the
+    /// same plain message and exit status as a full folder found outside a
+    /// cycle, not as a partial sync quoting the zone's error.
+    #[test]
+    fn a_full_data_folder_ends_a_one_time_sync_with_the_plain_message() {
+        let folder = PathBuf::from("/config");
+        let mut report = CycleReport::default();
+        report.zones.push(ZoneReport {
+            zone: "PrimarySync".into(),
+            error: Some("kei's data folder /config is full".into()),
+            ..ZoneReport::default()
+        });
+        report.completeness.failed = 1;
+        report.data_folder_full = Some(folder.clone());
+
+        let error = one_shot_end(&report).unwrap_err();
+
+        assert!(error.downcast_ref::<crate::PartialSyncError>().is_none());
+        assert_eq!(
+            error.to_string(),
+            crate::state::full::DataFolderFull { folder }.to_string()
+        );
+    }
 
     #[test]
     fn an_unreadable_library_is_named_before_the_download_count() {

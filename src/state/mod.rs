@@ -3,6 +3,7 @@
 
 pub mod db;
 pub mod error;
+pub(crate) mod full;
 pub mod types;
 
 pub use types::AssetMetadata;

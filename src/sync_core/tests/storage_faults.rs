@@ -87,6 +87,67 @@ async fn storage_full_volume_fails_the_copy_and_recovers_when_space_returns() {
     assert_fault_then_recovery(&h, fault, || std::fs::remove_file(&filler).unwrap()).await;
 }
 
+/// A full data folder (`KEI_DATA_DIR`, `/config` in Docker) stops the cycle,
+/// and kei names the folder instead of SQLite's error. Opening the state
+/// needs room for SQLite's shared-memory file and the cycle records what it
+/// saves: either fails. Saved progress stays intact, and the next cycles
+/// finish once space returns.
+#[tokio::test]
+#[ignore = "needs a volume it may fill; run by scripts/ci/storage-matrix.sh faults"]
+async fn storage_full_data_folder_names_the_folder_and_recovers_when_space_returns() {
+    let data = volume("KEI_TEST_STORAGE_DATA_FULL").join("data");
+    std::fs::create_dir(&data).unwrap();
+    let mut h = Harness::new().await;
+    h.state_at = Some(data.join("state.sync.db"));
+    photo(&h, "1", "IMG_0001.JPG").await;
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    photo(&h, "2", "IMG_0002.JPG").await;
+    let filler = data.join("filler");
+    fill(&filler);
+
+    let error = h
+        .try_run(&CancellationToken::new())
+        .await
+        .expect_err("a full data folder stops the cycle");
+    let full = crate::state::full::check(error, Some(&data)).await.unwrap();
+    assert_eq!(full.folder, data);
+    // SQLite's word alone is not trusted: the probe confirms SQLITE_FULL too.
+    let sqlite_full = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(13), None);
+    let full = crate::state::full::check(sqlite_full.into(), Some(&data))
+        .await
+        .unwrap();
+    assert_eq!(full.folder, data);
+    assert!(
+        !std::fs::read_dir(&data).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".kei-space-probe")),
+        "the free-space probe was left behind"
+    );
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), large_jpeg("1"));
+
+    std::fs::remove_file(&filler).unwrap();
+    let db = rusqlite::Connection::open(data.join("state.sync.db")).unwrap();
+    let check: String = db
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+    drop(db);
+    let second = h.run().await;
+    assert!(second.complete(), "{second:?}");
+    assert_eq!(second.zones[0].drain.downloaded, 1, "{second:?}");
+    assert_eq!(h.file("2023/IMG_0002.JPG").unwrap(), large_jpeg("2"));
+    let third = h.run().await;
+    assert!(third.complete(), "{third:?}");
+    assert_eq!(third.zones[0].drain.downloaded, 0, "{third:?}");
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs a prepared volume and a non-root user; run by scripts/ci/storage-matrix.sh faults"]
 async fn storage_read_only_folder_fails_the_copy_and_recovers_when_writable() {

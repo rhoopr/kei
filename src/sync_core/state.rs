@@ -674,6 +674,8 @@ pub(crate) struct MetadataBacklog {
 #[derive(Clone)]
 pub(crate) struct State {
     conn: Arc<Mutex<Connection>>,
+    /// The folder holding the database file; `None` in memory.
+    folder: Option<Arc<Path>>,
 }
 
 impl std::fmt::Debug for State {
@@ -695,9 +697,17 @@ impl State {
                 .with_context(|| format!("Could not restrict access to {}", path.display()))?;
             let conn = Connection::open(&path)
                 .with_context(|| format!("Could not open the state database {}", path.display()))?;
-            Self::init(conn)
+            Ok(Self {
+                folder: path.parent().map(Arc::from),
+                ..Self::init(conn)?
+            })
         })
         .await?
+    }
+
+    /// The folder holding the database file, which is kei's data folder.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
     }
 
     #[cfg(test)]
@@ -810,6 +820,7 @@ impl State {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            folder: None,
         })
     }
 

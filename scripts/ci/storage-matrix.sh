@@ -3,7 +3,8 @@
 # and sync_core suites on real Linux filesystems, then inject storage faults.
 #
 #   storage-matrix.sh verified     ext4, xfs, btrfs, case-folded ext4
-#   storage-matrix.sh faults       full volume, read-only folder, lazy unmount
+#   storage-matrix.sh faults       full volume, full data folder, read-only folder,
+#                                  lazy unmount
 #   storage-matrix.sh unverified   exFAT, and NFS and SMB shares from localhost
 #   storage-matrix.sh list         print the filesystems of each tier
 #
@@ -42,6 +43,7 @@ FAULTS=(
     storage_full_volume_fails_the_copy_and_recovers_when_space_returns
     storage_read_only_folder_fails_the_copy_and_recovers_when_writable
     storage_lazy_unmount_between_cycles_writes_nothing_to_the_bare_mountpoint
+    storage_full_data_folder_names_the_folder_and_recovers_when_space_returns
 )
 # Image sizes in MiB. kei stops a cycle when the download folder has less
 # than 1 GiB free (MIN_FREE_BYTES in src/lib.rs), so every volume must leave
@@ -51,6 +53,9 @@ FAULTS=(
 # and the copy succeeds once the filler is removed.
 VOLUME_MIB=2048
 FULL_VOLUME_MIB=1280
+# The full data folder holds only the state file; the download folder stays
+# on the runner's disk.
+DATA_VOLUME_MIB=64
 
 work="${KEI_STORAGE_WORK:-${RUNNER_TEMP:-/var/tmp}/kei-storage}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -289,6 +294,10 @@ faults() {
     run_fault "${FAULTS[2]}" sudo env "PATH=$PATH" "KEI_TEST_STORAGE_UNMOUNT=$work/mnt/lazy" "TMPDIR=$work/tmp" ||
         failed=1
     if mountpoint -q "$work/mnt/lazy"; then sudo umount "$work/mnt/lazy"; fi
+    # A full data folder (KEI_DATA_DIR), with the download folder elsewhere.
+    mount_image ext4 "$DATA_VOLUME_MIB" "$work/mnt/data"
+    KEI_TEST_STORAGE_DATA_FULL="$work/mnt/data" TMPDIR="$work/tmp" run_fault "${FAULTS[3]}" env || failed=1
+    sudo umount "$work/mnt/data"
     report faults
     return "$failed"
 }
