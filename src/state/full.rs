@@ -50,12 +50,57 @@ impl Suspect {
 /// [`DataFolderFull`] for `folder`, in place of SQLite's `error`, which is
 /// logged at DEBUG.
 pub(crate) fn replace(error: &anyhow::Error, folder: PathBuf) -> anyhow::Error {
+    log_sqlite_text(error, &folder);
+    DataFolderFull { folder }.into()
+}
+
+/// An error as a log line or report shows it.
+#[derive(Debug)]
+pub(crate) struct Described {
+    pub(crate) text: String,
+    /// The data folder, when its being full explains the error.
+    pub(crate) full: Option<PathBuf>,
+}
+
+/// Show `error` in a log line or report: the plain [`DataFolderFull`]
+/// message when `folder`, the folder holding the state database, is full
+/// and explains it; otherwise the error with its causes. SQLite's own text
+/// is then logged at DEBUG.
+pub(crate) async fn describe(error: &anyhow::Error, folder: Option<&Path>) -> Described {
+    let full = match (Suspect::find(error), folder) {
+        (Some(suspect), Some(folder)) => {
+            let folder = folder.to_path_buf();
+            crate::fs_util::run_blocking(move || suspect.confirm(&folder).then_some(folder))
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    };
+    match full {
+        Some(folder) => {
+            log_sqlite_text(error, &folder);
+            Described {
+                text: DataFolderFull {
+                    folder: folder.clone(),
+                }
+                .to_string(),
+                full: Some(folder),
+            }
+        }
+        None => Described {
+            text: format!("{error:#}"),
+            full: None,
+        },
+    }
+}
+
+fn log_sqlite_text(error: &anyhow::Error, folder: &Path) {
     tracing::debug!(
         error = %format!("{error:#}"),
         folder = %folder.display(),
         "A state database write failed because the data folder is full"
     );
-    DataFolderFull { folder }.into()
 }
 
 /// Replace `error` with [`DataFolderFull`] when a state database write failed
@@ -151,6 +196,31 @@ mod tests {
             .execute("INSERT INTO t VALUES (zeroblob(100000))", [])
             .unwrap_err();
         anyhow::Error::from(error).context("Could not record the saved copy")
+    }
+
+    /// Log lines and reports show the plain message and record the folder,
+    /// and keep the error's own text when it is not about a full folder or
+    /// the folder is unknown, as for a state database in memory.
+    #[tokio::test]
+    async fn describe_shows_the_plain_message_only_for_a_full_data_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let full = describe(&database_full(), Some(folder.path())).await;
+        assert_eq!(full.full.as_deref(), Some(folder.path()));
+        assert_eq!(
+            full.text,
+            DataFolderFull {
+                folder: folder.path().to_path_buf()
+            }
+            .to_string()
+        );
+
+        let error = database_full();
+        let unknown = describe(&error, None).await;
+        assert_eq!((unknown.text, unknown.full), (format!("{error:#}"), None));
+
+        let error = anyhow::anyhow!("iCloud sent an unreadable list of library changes");
+        let other = describe(&error, Some(folder.path())).await;
+        assert_eq!((other.text, other.full), (format!("{error:#}"), None));
     }
 
     #[test]
