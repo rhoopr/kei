@@ -2185,17 +2185,20 @@ impl State {
 
     /// The leftovers no row has claimed, as path to recorded rendition and
     /// size. The zone a leftover recorded is left out: older releases could
-    /// record a copy under another zone than its photo's (#1146).
+    /// record a copy under another zone than its photo's (#1146). Temporary
+    /// metadata files kei kept belong to no photo, so they are left out and
+    /// never start the search for deleted photos (#1296).
     pub(crate) async fn unclaimed_leftovers(
         &self,
     ) -> anyhow::Result<std::collections::HashMap<String, (String, u64)>> {
         self.with(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT path, rendition, size FROM leftovers l
-                 WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
+                 WHERE rendition != ?1
+                   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
             )?;
             let rows = stmt
-                .query_map([], |row| {
+                .query_map([LEFT_TEMP_RENDITION], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -3708,6 +3711,46 @@ mod tests {
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0].sha256.as_deref(), Some("abc"));
         assert_eq!(copies[0].source_sha, None);
+    }
+
+    /// #1296: a temporary metadata file kei kept is listed for `status`,
+    /// but belongs to no photo, so it is not offered to the deleted photos
+    /// a leftover can be given back to.
+    #[tokio::test]
+    async fn a_kept_temporary_file_is_listed_but_never_claimed_by_a_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(&dir.path().join("a.sync.db")).await.unwrap();
+        state
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
+                     VALUES ('Z', 'A', 'original', '', '2023/IMG_0001.JPG', 3, 'c', 'done')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let id = state
+            .file_at("2023/IMG_0001.JPG")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let temp = "2023/.kei-metadata-7-0.kei-tmp";
+        state
+            .record_left_temp(id, temp.to_owned(), 9, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.list_leftovers().await.unwrap(),
+            [Leftover {
+                path: temp.into(),
+                size: 9,
+                temporary: true,
+            }]
+        );
+        assert!(state.unclaimed_leftovers().await.unwrap().is_empty());
     }
 
     #[tokio::test]

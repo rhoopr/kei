@@ -214,7 +214,9 @@ pub struct StatusArgs {
     pub downloaded: bool,
 
     /// Show files the previous release saved that the upgrade did not take
-    /// over. They stay on disk and kei no longer tracks them.
+    /// over, and temporary metadata files kei kept after it was stopped
+    /// during a metadata write. They stay on disk and kei no longer tracks
+    /// them.
     #[arg(long)]
     pub leftovers: bool,
 }
@@ -426,8 +428,8 @@ pub enum ResetCommand {
     /// Dismiss the list of files the upgrade did not take over.
     ///
     /// `kei status --leftovers` lists files the previous release saved that
-    /// this release does not track. This forgets that list; the files stay
-    /// on disk.
+    /// this release does not track, and temporary metadata files kei kept.
+    /// This forgets that list; the files stay on disk.
     Leftovers,
     /// Delete the saved iCloud session so the next sign-in starts from scratch
     ///
