@@ -34,7 +34,7 @@ impl Suspect {
     /// The failure among `error`'s causes, if any. Reads only `error`, so
     /// callers can skip the folder lookup and probe for every other error.
     pub(crate) fn find(error: &anyhow::Error) -> Option<Self> {
-        sqlite_failure(error).map(Self)
+        classify_state_full_error(error).map(Self)
     }
 
     /// Whether `folder` being full explains the failure. `SQLITE_FULL` says
@@ -74,7 +74,7 @@ pub(crate) fn explain(error: anyhow::Error, folder: &Path) -> anyhow::Error {
 /// The SQLite failure in `error`'s causes that a full volume can cause:
 /// `SQLITE_FULL` or any `SQLITE_IOERR`. `None` when an error with its own
 /// recovery steps is among the causes, because those steps matter more.
-fn sqlite_failure(error: &anyhow::Error) -> Option<ErrorCode> {
+fn classify_state_full_error(error: &anyhow::Error) -> Option<ErrorCode> {
     let mut found = None;
     for cause in error.chain() {
         if matches!(

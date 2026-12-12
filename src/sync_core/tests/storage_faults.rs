@@ -114,11 +114,11 @@ async fn storage_full_data_folder_names_the_folder_and_recovers_when_space_retur
         .expect_err("a full data folder stops the cycle");
     let error = explain(error, &data);
     assert_eq!(
-        error
-            .downcast_ref::<DataFolderFull>()
-            .map(|full| &full.folder),
-        Some(&data),
-        "{error:#}"
+        format!("{error:#}"),
+        DataFolderFull {
+            folder: data.clone()
+        }
+        .to_string()
     );
     assert!(
         !std::fs::read_dir(&data).unwrap().any(|entry| entry
