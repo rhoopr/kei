@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Docker live integration tests.
 #
 # Exercises actual sync inside the kei container against live iCloud:

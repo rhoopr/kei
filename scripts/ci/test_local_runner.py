@@ -1,5 +1,6 @@
 """Exercise local dispatch and evidence without credentials."""
 
+import datetime
 import json
 import os
 import shutil
@@ -42,7 +43,10 @@ class LocalRunnerTests(unittest.TestCase):
                        '"${KEI_LIVE_LISTING_CACHE_DIR-unset}" >> "$CALLS"\n'
                        'mkdir -p "$KEI_LIVE_LISTED_STATE_DIR" && : > "$KEI_LIVE_LISTED_STATE_DIR/state"\n')
             executable(scripts / "run_live_import_rehearsal.sh", ":\n")
-            executable(scripts / "run_live_released_upgrade.sh", ":\n")
+            # Records the date window the last live phase sees.
+            executable(scripts / "run_live_released_upgrade.sh",
+                       'printf "window %s %s\\n" "$KEI_LIVE_SKIP_CREATED_BEFORE" '
+                       '"${KEI_LIVE_SKIP_CREATED_AFTER-unset}" >> "$CALLS"\n')
             executable(scripts / "run_live_smokes.sh", "\n".join(
                 f"scripts/full-test/time_phase.sh --live {phase} -- true" for phase in sorted(local_release.LIVE_COMMANDS)))
             def git(*args):
@@ -57,10 +61,14 @@ class LocalRunnerTests(unittest.TestCase):
                    "KEI_TEST_SCRATCH_DIR": str(Path(directory) / "shell"),
                    "KEI_FULL_TEST_TMPDIR": str(Path(directory) / "tmp"),
                    "KEI_TEST_ROOT": str(Path(directory) / "root"),
-                   "KEI_RELEASE_LOCAL_AUTHORIZED": "0", "KEI_FULL_TEST_CROSS_ZONE_ALBUM": ""}
+                   "KEI_RELEASE_LOCAL_AUTHORIZED": "0", "KEI_FULL_TEST_CROSS_ZONE_ALBUM": "",
+                   # The run replaces a window set by the caller with the last 14 days.
+                   "KEI_LIVE_SKIP_CREATED_BEFORE": "2025-01-02", "KEI_LIVE_SKIP_CREATED_AFTER": "2025-01-03"}
             env.pop("KEI_DOCKER_IMAGE", None)
             env.pop("KEI_LIVE_LISTING_CACHE_DIR", None)
             kept = Path(directory) / "root/live-listing-cache"
+            def window():
+                return f"window {datetime.date.today() - datetime.timedelta(days=14)} unset"
             def run():
                 return subprocess.run(["bash", str(scripts / "run_local_release.sh")], cwd=root, env=env, capture_output=True, text=True, check=False)
             refused = run()
@@ -69,26 +77,35 @@ class LocalRunnerTests(unittest.TestCase):
             self.assertFalse(Path(env["CALLS"]).exists())
             self.assertFalse(state.exists())
             env["KEI_RELEASE_LOCAL_AUTHORIZED"] = "1"
+            started = window()
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             record = json.loads((state / "qualified.json").read_text())
             self.assertEqual(set(record["phases"]),
                              local_release.BASE_PHASES | local_release.LIVE_COMMANDS | {"live_listing"})
             listed = Path(directory) / "shell/listed-state-run"
-            self.assertEqual(Path(env["CALLS"]).read_text().splitlines(), [
+            calls = Path(env["CALLS"]).read_text().splitlines()
+            self.assertEqual(calls[:-1], [
                 "cargo build --locked --release", "docker build -t kei:local-release .",
                 f"build_live_listing {listed} {kept}", "just test live"])
+            # A run that crosses midnight saw the date from when it started.
+            self.assertIn(calls[-1], {started, window()})
             self.assertFalse(listed.exists(), "the run removes its shared listing")
             self.assertFalse((state / ".run-marker").exists())
             Path(env["CALLS"]).unlink()
             env["KEI_DOCKER_IMAGE"] = "fixture:explicit-release"
             # An empty setting turns the kept listing off.
             env["KEI_LIVE_LISTING_CACHE_DIR"] = ""
+            # Without a window from the caller, the run still sets the last 14 days.
+            del env["KEI_LIVE_SKIP_CREATED_BEFORE"], env["KEI_LIVE_SKIP_CREATED_AFTER"]
+            started = window()
             result = run()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(Path(env["CALLS"]).read_text().splitlines(), [
+            calls = Path(env["CALLS"]).read_text().splitlines()
+            self.assertEqual(calls[:-1], [
                 "cargo build --locked --release", "docker build -t fixture:explicit-release .",
                 f"build_live_listing {listed} ", "just test live"])
+            self.assertIn(calls[-1], {started, window()})
             self.assertFalse((state / ".run-marker").exists())
             (root / "dirty").touch()
             self.assertNotEqual(run().returncode, 0)

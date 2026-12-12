@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Sync-position and planning invariants against live iCloud.
 #
 # Covers the state the sync core keeps between runs: the library's saved
