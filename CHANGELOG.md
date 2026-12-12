@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Replaced chrono, which is no longer maintained (RUSTSEC-2026-0543), with jiff. Date folders, date limits and saved data read the same as before ([#1066](https://github.com/rhoopr/kei/issues/1066)).
-- When the drive holding kei's data folder (`KEI_DATA_DIR`, `/config` in Docker) is full, kei now names the folder and says to free some space, in its warnings and when it stops. Before, it showed `disk I/O error` or `database or disk is full` and asked for a bug report. Saved progress is kept either way ([#1302](https://github.com/rhoopr/kei/issues/1302)).
+- When the drive holding kei's data folder (`KEI_DATA_DIR`, `/config` in Docker) is full, kei now names the folder and says to free some space, instead of showing `disk I/O error` or `database or disk is full` and asking for a bug report. Saved progress is kept, and a one-time sync that stops for this exits with status 1 ([#1302](https://github.com/rhoopr/kei/issues/1302)).
 
 ## [0.30.1] - 2026-12-12
 

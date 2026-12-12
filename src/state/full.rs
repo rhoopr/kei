@@ -14,7 +14,7 @@ use super::error::StateError;
 /// is left as it was before the failed write.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "kei's data folder {} is full, so kei could not save its progress. Free some space there, then run kei again. Saved progress is kept.",
+    "kei's data folder {} is full, so kei could not use its saved progress. Free some space there. Saved progress is kept, and the next sync continues from it.",
     folder.display()
 )]
 pub(crate) struct DataFolderFull {
@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(
             full.to_string(),
             format!(
-                "kei's data folder {} is full, so kei could not save its progress. Free some space there, then run kei again. Saved progress is kept.",
+                "kei's data folder {} is full, so kei could not use its saved progress. Free some space there. Saved progress is kept, and the next sync continues from it.",
                 folder.path().display()
             )
         );

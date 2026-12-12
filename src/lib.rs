@@ -910,8 +910,8 @@ async fn run(
 }
 
 /// Replace a state database error caused by a full data folder with a plain
-/// message naming the folder. `data_dir` is the command line's and the
-/// config file's `data_dir`, resolved as the command resolved them. Any other
+/// message naming the folder. `data_dir` is `KEI_DATA_DIR` and the config
+/// file's `data_dir`, resolved as the command resolved them. Any other
 /// error, or one kei cannot check, is returned unchanged.
 async fn explain_full_data_folder(
     error: anyhow::Error,
