@@ -557,13 +557,22 @@ pub(crate) struct Deletion {
 }
 
 /// A file the previous release saved that no copy took over after the
-/// upgrade. It stays on disk; kei no longer tracks it.
+/// upgrade, or a metadata rewrite's temporary file kei kept because it
+/// could not prove the file was its own (#1296). It stays on disk; kei no
+/// longer tracks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Leftover {
     /// Relative to the download directory, with `/` separators.
     pub(crate) path: String,
     pub(crate) size: u64,
+    /// A metadata rewrite's temporary file, not a previous release's copy.
+    pub(crate) temporary: bool,
 }
+
+/// The rendition the leftover list records for a metadata rewrite's
+/// temporary file kei kept (#1296). No photo has it, so such a leftover is
+/// never given back to a photo.
+pub(crate) const LEFT_TEMP_RENDITION: &str = "metadata-temp";
 
 /// An asset whose wanted copies must be recomputed.
 #[derive(Debug, Clone)]
@@ -1991,27 +2000,65 @@ impl State {
     }
 
     /// Files the previous release saved that this one did not take over,
-    /// leaving out any whose path a copy row has claimed since.
+    /// and metadata rewrites' temporary files kei kept, leaving out any
+    /// whose path a copy row has claimed since.
     pub(crate) async fn list_leftovers(&self) -> anyhow::Result<Vec<Leftover>> {
         self.with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT path, size FROM leftovers l
+                "SELECT path, size, rendition = ?1 FROM leftovers l
                  WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)
                  ORDER BY path",
             )?;
             let rows = stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                .query_map([LEFT_TEMP_RENDITION], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows.into_iter()
-                .map(|(path, size)| {
+                .map(|(path, size, temporary)| {
                     Ok(Leftover {
                         path,
                         size: u64::try_from(size)?,
+                        temporary,
                     })
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Record `path`, a metadata rewrite's temporary file beside the copy
+    /// `id` that kei keeps because it cannot prove the file is its own, in
+    /// the leftover list, so `status` reports it (#1296). With
+    /// `forget_receipt`, the copy's temporary-file receipt is forgotten in
+    /// the same transaction, so the file is never left unrecorded. The
+    /// file itself is not touched.
+    pub(crate) async fn record_left_temp(
+        &self,
+        id: i64,
+        path: String,
+        size: u64,
+        forget_receipt: bool,
+    ) -> anyhow::Result<()> {
+        let size = i64::try_from(size)?;
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO leftovers (path, zone, rendition, size, sha256)
+                 SELECT ?2, zone, ?3, ?4, NULL FROM files WHERE id = ?1
+                 ON CONFLICT (path) DO UPDATE SET zone = excluded.zone,
+                     rendition = excluded.rendition, size = excluded.size, sha256 = NULL",
+                params![id, path, LEFT_TEMP_RENDITION, size],
+            )?;
+            if forget_receipt {
+                tx.execute("UPDATE files SET meta_temp = NULL WHERE id = ?1", [id])?;
+            }
+            tx.commit()?;
+            Ok(())
         })
         .await
     }
@@ -2138,17 +2185,20 @@ impl State {
 
     /// The leftovers no row has claimed, as path to recorded rendition and
     /// size. The zone a leftover recorded is left out: older releases could
-    /// record a copy under another zone than its photo's (#1146).
+    /// record a copy under another zone than its photo's (#1146). Temporary
+    /// metadata files kei kept belong to no photo, so they are left out and
+    /// never start the search for deleted photos (#1296).
     pub(crate) async fn unclaimed_leftovers(
         &self,
     ) -> anyhow::Result<std::collections::HashMap<String, (String, u64)>> {
         self.with(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT path, rendition, size FROM leftovers l
-                 WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
+                 WHERE rendition != ?1
+                   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
             )?;
             let rows = stmt
-                .query_map([], |row| {
+                .query_map([LEFT_TEMP_RENDITION], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -3663,6 +3713,46 @@ mod tests {
         assert_eq!(copies[0].source_sha, None);
     }
 
+    /// #1296: a temporary metadata file kei kept is listed for `status`,
+    /// but belongs to no photo, so it is not offered to the deleted photos
+    /// a leftover can be given back to.
+    #[tokio::test]
+    async fn a_kept_temporary_file_is_listed_but_never_claimed_by_a_photo() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(&dir.path().join("a.sync.db")).await.unwrap();
+        state
+            .with(|conn| {
+                conn.execute(
+                    "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
+                     VALUES ('Z', 'A', 'original', '', '2023/IMG_0001.JPG', 3, 'c', 'done')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let id = state
+            .file_at("2023/IMG_0001.JPG")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let temp = "2023/.kei-metadata-7-0.kei-tmp";
+        state
+            .record_left_temp(id, temp.to_owned(), 9, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.list_leftovers().await.unwrap(),
+            [Leftover {
+                path: temp.into(),
+                size: 9,
+                temporary: true,
+            }]
+        );
+        assert!(state.unclaimed_leftovers().await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn a_schema_four_file_gains_leftovers() {
         let dir = tempfile::tempdir().unwrap();
@@ -3705,7 +3795,8 @@ mod tests {
             state.list_leftovers().await.unwrap(),
             [Leftover {
                 path: "kept.jpg".into(),
-                size: 1
+                size: 1,
+                temporary: false,
             }]
         );
         drop(state);

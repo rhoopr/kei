@@ -9,6 +9,7 @@ Keep an independent backup before local repairs. Do not delete conflicting files
 | See saved, owed, failed and locally modified copies | `kei status` | Nothing |
 | Check every copy's bytes against its recorded SHA-256 | `kei verify --checksums` | Nothing; differences are reported, not repaired |
 | List saved copies whose file is missing | `kei reconcile --dry-run` | Nothing |
+| List files kei left behind, such as [temporary metadata files](#temporary-metadata-files) | `kei status --leftovers` | Nothing |
 | Download missing copies again | `kei reconcile`, then `kei sync` | State only; the next sync downloads them |
 | Inspect one changed copy | `kei reconcile --inspect-path /absolute/path` | Nothing; prints its fingerprint |
 | Replace that copy | Repeat inspection with `--confirm-damage SHA256:SIZE`, then `kei sync` | That one file, if it still has the inspected bytes |
@@ -83,6 +84,14 @@ A hardlinked copy is replaced like any other copy. The new version is a new file
 ## Missing files
 
 `kei reconcile` lists saved, selected copies whose file is missing and owes them again; the next sync downloads them to the same paths. `--dry-run` only lists them. Copies carried over from an earlier release that nothing has taken over yet are listed too; the next sync downloads those as new copies.
+
+## Temporary metadata files
+
+With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `.kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync removes it when it can prove the file is the one kei wrote.
+
+kei cannot prove that for a copy it was still writing when it stopped, and it never deletes a file it cannot prove is its own. It keeps the file and logs a warning. `kei status` counts these files as `Temporary files:`, and `kei status --leftovers` lists them. The photo itself is correct and recorded.
+
+These files are safe to delete while kei is not running. Once you delete one, `kei status` stops listing it. A file an earlier release left may not be listed, and is safe to delete the same way. `kei reset leftovers` dismisses the list and leaves the files on disk.
 
 ## Move the backup or change its layout
 

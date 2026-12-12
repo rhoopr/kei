@@ -25,8 +25,11 @@ pub(crate) async fn run_status(
     let carried_over = state.list_imported().await?;
     // Only a file still there is left over; one the user removed is not.
     let directory = super::state_directory(toml, &state).await?;
-    let leftovers =
-        crate::sync_core::upgrade::leftovers_on_disk(&state, directory.as_deref()).await?;
+    let (temporary, leftovers): (Vec<_>, Vec<_>) =
+        crate::sync_core::upgrade::leftovers_on_disk(&state, directory.as_deref())
+            .await?
+            .into_iter()
+            .partition(|leftover| leftover.temporary);
     let shared_folders = crate::sync_core::plan::shared_album_folders(&state).await?;
     let config = status_config(globals, toml);
 
@@ -69,6 +72,13 @@ pub(crate) async fn run_status(
             "  Leftovers:        {} (saved by the previous release, not taken over; untracked, \
              see --leftovers)",
             leftovers.len()
+        );
+    }
+    if !temporary.is_empty() {
+        println!(
+            "  Temporary files:  {} (left by a metadata write kei was stopped during; safe to \
+             delete while kei is not running, see --leftovers)",
+            temporary.len()
         );
     }
     if let Ok(config) = &config
@@ -193,6 +203,18 @@ pub(crate) async fn run_status(
             println!("  {} ({} bytes)", leftover.path, leftover.size);
         }
         print_truncation_tail(leftovers.len(), leftovers.len().min(LISTING_CAP));
+    }
+    if args.leftovers && !temporary.is_empty() {
+        println!();
+        println!(
+            "Temporary metadata files (left by a metadata write kei was stopped during. kei \
+             cannot confirm they are its own, so it keeps them. They are safe to delete while \
+             kei is not running. `kei reset leftovers` dismisses this list):"
+        );
+        for leftover in temporary.iter().take(LISTING_CAP) {
+            println!("  {} ({} bytes)", leftover.path, leftover.size);
+        }
+        print_truncation_tail(temporary.len(), temporary.len().min(LISTING_CAP));
     }
     Ok(())
 }

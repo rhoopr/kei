@@ -285,24 +285,39 @@ pub(crate) const PREVIOUS_NEEDS_DIRECTORY: &str = "Set [download].directory in t
 /// would, since the new state does not carry its receipt.
 async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> {
     for (id, path, receipt, recorded) in state.temp_receipts().await? {
-        // The reset state does not carry these receipts, so a file this
-        // cannot settle stays unrecorded.
-        let left_behind = |error: Option<&anyhow::Error>| {
-            let temp = super::metadata::receipt_path(&receipt);
-            tracing::warn!(path = %path, temp = ?temp, error = ?error.map(|error| format!("{error:#}")), "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
-        };
         let copy = directory.join(&path);
-        if let Err(error) =
-            crate::download::core_io::recover_replacement(directory, &copy, recorded.as_deref())
-                .await
+        let error = match crate::download::core_io::recover_replacement(
+            directory,
+            &copy,
+            recorded.as_deref(),
+        )
+        .await
         {
-            left_behind(Some(&error));
-            continue;
-        }
-        match super::metadata::settle_temp(state, directory, &copy, id, &path, &receipt).await {
-            Ok(super::metadata::Settled::Done) => {}
-            Ok(super::metadata::Settled::Waiting) => left_behind(None),
-            Err(error) => left_behind(Some(&error)),
+            Err(error) => Some(error),
+            Ok(()) => {
+                match super::metadata::settle_temp(state, directory, &copy, id, &path, &receipt)
+                    .await
+                {
+                    Ok(super::metadata::Settled::Done) => continue,
+                    Ok(super::metadata::Settled::Waiting) => None,
+                    Err(error) => Some(error),
+                }
+            }
+        };
+        // The reset state does not carry these receipts, so a file this
+        // cannot settle goes on the leftover list, which it does carry.
+        let temp = super::metadata::receipt_path(&receipt);
+        let error = error.map(|error| format!("{error:#}"));
+        match super::metadata::record_unsettled_temp(state, directory, id, &path, &receipt).await {
+            Ok(true) => {
+                tracing::warn!(path = %path, temp = ?temp, error = ?error, "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running. `kei status --leftovers` lists it");
+            }
+            Ok(false) => {
+                tracing::warn!(path = %path, temp = ?temp, error = ?error, "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
+            }
+            Err(record) => {
+                tracing::warn!(path = %path, temp = ?temp, error = ?error, record = %format!("{record:#}"), "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
+            }
         }
     }
     for (id, path, receipt) in state.receipts().await? {
