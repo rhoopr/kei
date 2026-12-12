@@ -17,7 +17,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 CONTEXT = "Release local qualification"
@@ -69,7 +69,7 @@ def validate_statuses(statuses: list[dict], owner: str, now: datetime) -> dict:
     latest = matching[0]
     if latest.get("state") != "success" or latest.get("creator", {}).get("login") != owner:
         raise ValueError("latest local qualification must be successful and attested by the repository owner")
-    created = datetime.fromisoformat(latest["created_at"].replace("Z", "+00:00"))
+    created = datetime.fromisoformat(latest["created_at"])
     if not timedelta(0) <= now - created <= MAX_AGE:
         raise ValueError("local release attestation is stale or future-dated")
     description = latest.get("description", "")
@@ -101,7 +101,7 @@ def main() -> None:
     if args.mode == "check":
         pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", f"repos/{args.repo}/commits/{args.sha}/statuses?per_page=100"]))
         latest = validate_statuses([s for page in pages for s in page], args.repo.split("/")[0],
-                                   datetime.now(timezone.utc))
+                                   datetime.now(UTC))
         if latest["description"].startswith(WAIVER_PREFIX):
             print(f"local release qualification waived by the repository owner for {args.sha}: "
                   f"{latest['description'][len(WAIVER_PREFIX):]} ({latest.get('target_url', 'no link')})")

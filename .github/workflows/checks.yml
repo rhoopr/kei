@@ -38,19 +38,15 @@ jobs:
       # Cargo.lock is committed and in sync with Cargo.toml.
       - name: Lockfile
         run: cargo fetch --locked
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            actionlint = "1.7.12"
-            ruff = "0.16.3"
-            shellcheck = "0.11.0"
-            shfmt = "3.13.1"
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: aqua:rhysd/actionlint ruff shellcheck shfmt typos
       - name: Workflow and script lint
         run: bash scripts/ci/lint.sh
-      - uses: crate-ci/typos@5374cbf686e897b15713110e233094e2874de7ef # master
+      - name: Spelling
+        run: typos
       - name: Live test selection guard
         run: python3 scripts/fixtures/check_live_selection.py
       - name: Contract traceability
@@ -98,13 +94,11 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
       - name: Install just for executable dispatcher tests
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            just = "1.50.0"
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: just
       - run: cargo test --no-default-features
 
   # Runs the test suite on all major platforms to catch platform-specific bugs.
@@ -170,7 +164,9 @@ jobs:
         with:
           toolchain: ${{ env.RUST_NIGHTLY_TOOLCHAIN }}
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
-      - uses: taiki-e/install-action@7170fe35ac006b4d8f0bcdfba8168cf5c431a122 # cargo-udeps
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-udeps@0.1.61
       - run: cargo +"${RUST_NIGHTLY_TOOLCHAIN}" udeps --all-targets
 
   # Fast unused-dependency check on the stable toolchain, for main pushes.
@@ -183,9 +179,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
-      - uses: taiki-e/install-action@b7d831ec1a6ef0d81d27cf61932d92140b2271d4 # cargo-machete
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
-          tool: cargo-machete
+          tool: cargo-machete@0.10.1
       - run: cargo machete
 
   # Enforces the dependency policy in deny.toml: advisories, licenses, bans,
@@ -195,9 +191,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: taiki-e/install-action@b7d831ec1a6ef0d81d27cf61932d92140b2271d4 # cargo-deny
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          tool: cargo-deny
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: cargo-deny
       # Ignore list + rationale: deny.toml.
       - run: cargo deny check
 

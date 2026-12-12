@@ -110,7 +110,7 @@ docker run --rm -e PUID="$test_puid" -e PGID="$test_pgid" -e KEI_CHOWN_PHOTOS=0 
 echo "--- read-only repair warns and still drops privileges ---"
 readonly_out=$(docker run --rm -e PUID="$test_puid" -e PGID="$test_pgid" \
     -v "$work/photos:/photos:ro" "$image" id -u 2>&1)
-echo "$readonly_out" | grep -q 'warning: chown /photos failed'
+grep -q 'warning: chown /photos failed' <<<"$readonly_out"
 test "${readonly_out##*$'\n'}" = "$test_puid"
 
 echo "--- explicit numeric root UID and non-root GID ---"
@@ -229,12 +229,12 @@ bad_out=$(docker run --rm \
     --entrypoint /usr/local/bin/entrypoint.sh \
     "$image" id 2>&1 || true)
 printf '%s\n' "$bad_out"
-echo "$bad_out" | grep -q "PUID/PGID must be numeric"
+grep -q "PUID/PGID must be numeric" <<<"$bad_out"
 
 echo "--- invalid PGID and photo policy rejected ---"
 for assignment in PGID=notanumber KEI_CHOWN_PHOTOS=invalid; do
     invalid_out=$(docker run --rm -e PUID="$test_puid" -e PGID="$test_pgid" -e "$assignment" "$image" id 2>&1 || true)
-    echo "$invalid_out" | grep -Eq 'must be numeric|must be 0 or 1'
+    grep -Eq 'must be numeric|must be 0 or 1' <<<"$invalid_out"
 done
 
 echo "--- partial PUID/PGID rejected ---"
@@ -243,10 +243,10 @@ partial_out=$(docker run --rm \
     --entrypoint /usr/local/bin/entrypoint.sh \
     "$image" id 2>&1 || true)
 printf '%s\n' "$partial_out"
-echo "$partial_out" | grep -q "must be set together"
+grep -q "must be set together" <<<"$partial_out"
 
 pgid_only_out=$(docker run --rm -e PGID="$test_pgid" "$image" id 2>&1 || true)
-echo "$pgid_only_out" | grep -q "must be set together"
+grep -q "must be set together" <<<"$pgid_only_out"
 
 echo "--- v0.20 Docker preflight: removed env config requires /config/config.toml ---"
 prefail_out=$(docker run --rm \
@@ -255,9 +255,9 @@ prefail_out=$(docker run --rm \
     --entrypoint /usr/local/bin/entrypoint.sh \
     "$image" sync --dry-run 2>&1 || true)
 printf '%s\n' "$prefail_out"
-echo "$prefail_out" | grep -q "no /config/config.toml was found, and sync settings now go in that file"
-echo "$prefail_out" | grep -q "KEI_DOWNLOAD_DIR"
-echo "$prefail_out" | grep -q "docs/v0.20-migration.md"
+grep -q "no /config/config.toml was found, and sync settings now go in that file" <<<"$prefail_out"
+grep -q "KEI_DOWNLOAD_DIR" <<<"$prefail_out"
+grep -q "docs/v0.20-migration.md" <<<"$prefail_out"
 
 echo "--- v0.20 Docker preflight: --version bypasses removed env config check ---"
 preflight_version_out=$(docker run --rm \
@@ -265,7 +265,7 @@ preflight_version_out=$(docker run --rm \
     --entrypoint /usr/local/bin/entrypoint.sh \
     "$image" --version 2>&1)
 printf '%s\n' "$preflight_version_out"
-echo "$preflight_version_out" | grep -q "^kei "
+grep -q "^kei " <<<"$preflight_version_out"
 
 echo "--- v0.20 Docker preflight: explicit non-default --config bypasses check ---"
 custom_cfg_dir="$work/custom-config"
@@ -281,7 +281,7 @@ preflight_custom_out=$(docker run --rm \
     --entrypoint /usr/local/bin/entrypoint.sh \
     "$image" config show --config /tmp/cfg/custom.toml 2>&1)
 printf '%s\n' "$preflight_custom_out"
-echo "$preflight_custom_out" | grep -q "docker-preflight@example.invalid"
+grep -q "docker-preflight@example.invalid" <<<"$preflight_custom_out"
 
 echo "--- kei subcommand under dropped uid ---"
 sub_out=$(docker run --rm \
@@ -293,7 +293,7 @@ sub_out=$(docker run --rm \
     -v "$work/sub-photos:/photos" \
     "$image" status --downloaded 2>&1)
 printf '%s\n' "$sub_out" | tail -5
-echo "$sub_out" | grep -q "No state database found"
+grep -q "No state database found" <<<"$sub_out"
 
 sub_owner=$(stat -c %u "$work/sub-config" 2>/dev/null || echo "")
 expected_sub_owner=$(host_ids "$test_puid" "$test_pgid" | cut -d: -f1)

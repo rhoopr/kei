@@ -1,0 +1,5 @@
+# Ruff's default rules change between releases, so a different ruff would
+# lint differently. Keep this in step with mise.toml.
+required-version = "==0.17.7"
+# The scripts use tomllib, so Python 3.11 is the oldest they run on.
+target-version = "py311"

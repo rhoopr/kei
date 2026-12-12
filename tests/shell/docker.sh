@@ -295,7 +295,7 @@ STATUS_OUT=$(docker run --rm \
     --downloaded \
     2>&1)
 echo "$STATUS_OUT" | tail -5
-echo "$STATUS_OUT" | grep -q "Saved copies:"
+grep -q "Saved copies:" <<<"$STATUS_OUT"
 kei_check "--downloaded listing renders inside container"
 
 echo ""
@@ -313,7 +313,7 @@ COMBINED_OUT=$(docker run --rm \
     --pending --failed --downloaded \
     2>&1)
 COMBINED_EC=$?
-echo "$COMBINED_OUT" | grep -q "Saved copies:"
+grep -q "Saved copies:" <<<"$COMBINED_OUT"
 HAS_DOWNLOADED=$?
 kei_check "--pending --failed --downloaded combined exits 0" "$COMBINED_EC"
 kei_check "combined flags render Downloaded section" "$HAS_DOWNLOADED"

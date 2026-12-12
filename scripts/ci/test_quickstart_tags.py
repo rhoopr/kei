@@ -6,10 +6,9 @@ tag gets that minor version's fixes only.
 """
 
 import re
+import tomllib
 import unittest
 from pathlib import Path
-
-import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 QUICK_STARTS = ("README.md", "docs/docker-first-backup.md", "docs/docker.md", "docs/install.md")
