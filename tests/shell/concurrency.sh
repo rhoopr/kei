@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Concurrency, resume, and partial-failure tests against live iCloud.
 #
 # Covers scenarios that are easier to exercise from shell than from Rust:

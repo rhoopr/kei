@@ -146,9 +146,9 @@ test MODE="" *ARGS="":
         offline)
             # Offline fixtures own their account/config inputs, even with a live .env loaded.
             unset ICLOUD_USERNAME ICLOUD_PASSWORD KEI_DATA_DIR KEI_CONFIG KEI_PASSWORD_FILE KEI_PASSWORD_COMMAND
-            # The local release run exports its shared live listing paths; fixtures that
-            # drive the live shell helpers must not build into or read from them.
-            unset KEI_LIVE_LISTED_STATE_DIR KEI_LIVE_LISTING_CACHE_DIR
+            # The local release run exports its shared live listing paths and date window;
+            # fixtures that drive the live shell helpers must not build into or read from them.
+            unset KEI_LIVE_LISTED_STATE_DIR KEI_LIVE_LISTING_CACHE_DIR KEI_LIVE_SKIP_CREATED_BEFORE
             cargo test --all-features
             cargo test --no-default-features
             scripts/test-scenarios/check.sh

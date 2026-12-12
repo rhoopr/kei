@@ -34,6 +34,14 @@ if [[ -f .env ]]; then
     source .env
     set +a
 fi
+# Release qualification always selects the photos taken in the last 14 days. The
+# date is fixed once, here, so every phase of the run selects the same photos, and it
+# replaces any window set in the environment or .env. It is this computer's local date,
+# the time zone kei compares capture dates in.
+KEI_LIVE_SKIP_CREATED_BEFORE=$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.UTC).astimezone().date() - datetime.timedelta(days=14))')
+export KEI_LIVE_SKIP_CREATED_BEFORE
+unset KEI_LIVE_SKIP_CREATED_AFTER
+echo "Live checks use photos taken on or after $KEI_LIVE_SKIP_CREATED_BEFORE (the last 14 days)"
 scripts/full-test/check_prereqs.sh
 [[ ! -e "$KEI_FULL_TEST_RUNS_DIR/.live-skipped" ]] || {
     echo "local release prerequisites are unavailable; no qualification recorded" >&2

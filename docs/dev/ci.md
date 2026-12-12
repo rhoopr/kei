@@ -112,7 +112,12 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    This builds the live CLI/container fixtures, then runs provider, shell,
    release-binary and import checks, and upgrades a bounded live selection
    that the `stable` pin's released binary saved
-   (`scripts/full-test/run_live_released_upgrade.sh`). The live dates must
+   (`scripts/full-test/run_live_released_upgrade.sh`). Every live phase
+   selects the photos taken in the last 14 days: the run sets
+   `KEI_LIVE_SKIP_CREATED_BEFORE` to the date 14 days before it starts and
+   clears `KEI_LIVE_SKIP_CREATED_AFTER`, replacing any window you set. The test
+   account needs at least one photo taken in that window, or the listing check
+   fails before anything downloads. The live dates must
    include an edited photo when the stable pin's config has no version, as
    v0.26.0's did. It does not repeat the hosted offline
    suite. It requires working credentials and Docker. Retain the finalized
