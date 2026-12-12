@@ -28,22 +28,22 @@ pub(crate) struct DataFolderFull {
 /// SQLite reports a write that hit a full volume as `SQLITE_FULL`. Growing
 /// its other files on a full volume, or a write past the user's quota, fails
 /// with an `SQLITE_IOERR` code instead, such as `SQLITE_IOERR_SHMSIZE` (4874),
-/// which reads like failing hardware. For those, a small write in `folder`
-/// must also fail for lack of space; it runs on the blocking pool.
+/// which reads like failing hardware. Either way, a small write in `folder`
+/// must also fail for lack of space: `SQLITE_FULL` also comes from SQLite's
+/// temporary files, which live in the temporary folder, often on another
+/// volume. The write runs on the blocking pool.
 pub(crate) async fn check(
     error: anyhow::Error,
     folder: Option<&Path>,
 ) -> Result<DataFolderFull, anyhow::Error> {
-    let (Some(code), Some(folder)) = (classify_state_full_error(&error), folder) else {
+    let Some(folder) = folder.filter(|_| classify_state_full_error(&error)) else {
         return Err(error);
     };
     let folder = folder.to_path_buf();
-    let full = code == ErrorCode::DiskFull || {
-        let probed = folder.clone();
-        crate::fs_util::run_blocking(move || out_of_space(&probed))
-            .await
-            .unwrap_or(false)
-    };
+    let probed = folder.clone();
+    let full = crate::fs_util::run_blocking(move || out_of_space(&probed))
+        .await
+        .unwrap_or(false);
     if !full {
         return Err(error);
     }
@@ -55,27 +55,30 @@ pub(crate) async fn check(
     Ok(DataFolderFull { folder })
 }
 
-/// The SQLite failure in `error`'s causes that a full volume can cause:
-/// `SQLITE_FULL` or any `SQLITE_IOERR`. `None` when an error with its own
+/// [`check`]'s answer as an error: [`DataFolderFull`], or `error` unchanged.
+pub(crate) async fn explain(error: anyhow::Error, folder: Option<&Path>) -> anyhow::Error {
+    check(error, folder)
+        .await
+        .map_or_else(|error| error, anyhow::Error::from)
+}
+
+/// Whether `error`'s causes hold an SQLite failure a full volume can cause:
+/// `SQLITE_FULL` or any `SQLITE_IOERR`. Not when an error with its own
 /// recovery steps is among the causes, because those steps matter more.
-fn classify_state_full_error(error: &anyhow::Error) -> Option<ErrorCode> {
-    let mut found = None;
+fn classify_state_full_error(error: &anyhow::Error) -> bool {
+    let mut found = false;
     for cause in error.chain() {
         if matches!(
             cause.downcast_ref::<StateError>(),
             Some(StateError::AccountRollbackRecoveryRequired(_))
         ) {
-            return None;
+            return false;
         }
-        if let Some(rusqlite::Error::SqliteFailure(failure, _)) =
-            cause.downcast_ref::<rusqlite::Error>()
-            && matches!(
-                failure.code,
-                ErrorCode::DiskFull | ErrorCode::SystemIoFailure
-            )
-        {
-            found.get_or_insert(failure.code);
-        }
+        found |= matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(failure.code, ErrorCode::DiskFull | ErrorCode::SystemIoFailure)
+        );
     }
     found
 }
@@ -127,38 +130,34 @@ mod tests {
         anyhow::Error::from(error).context("Could not record the saved copy")
     }
 
-    #[tokio::test]
-    async fn sqlite_full_names_the_data_folder_and_says_what_to_do() {
-        let folder = tempfile::tempdir().unwrap();
-        let full = check(database_full(), Some(folder.path())).await.unwrap();
-
-        assert_eq!(full.folder, folder.path());
+    #[test]
+    fn the_message_names_the_data_folder_and_says_what_to_do() {
+        let full = DataFolderFull {
+            folder: PathBuf::from("/config"),
+        };
         assert_eq!(
             full.to_string(),
-            format!(
-                "kei's data folder {} is full, so kei could not use its saved progress. Free some space there. Saved progress is kept, and the next sync continues from it.",
-                folder.path().display()
-            )
+            "kei's data folder /config is full, so kei could not use its saved progress. Free some space there. Saved progress is kept, and the next sync continues from it."
         );
     }
 
-    /// The probe needs a full volume, so the storage-fault test covers the
-    /// other side. A folder with space keeps SQLite's own error, and the
-    /// probe leaves nothing behind.
+    /// Finding a full folder needs a full volume, so the storage-fault test
+    /// covers that side. A folder with space keeps SQLite's own error, for
+    /// `SQLITE_FULL` from a full temporary folder as for an I/O error, and
+    /// the probe leaves nothing behind.
     #[tokio::test]
-    async fn io_error_with_space_left_keeps_the_original_error() {
+    async fn a_folder_with_space_left_keeps_the_original_error() {
         let folder = tempfile::tempdir().unwrap();
         // SQLITE_IOERR_SHMSIZE
-        let error = anyhow::Error::from(sqlite_error(4874)).context("Could not open");
-        assert_eq!(
-            classify_state_full_error(&error),
-            Some(ErrorCode::SystemIoFailure)
-        );
+        let io_error = anyhow::Error::from(sqlite_error(4874)).context("Could not open");
+        for error in [database_full(), io_error] {
+            assert!(classify_state_full_error(&error), "{error:#}");
 
-        let error = check(error, Some(folder.path())).await.unwrap_err();
+            let error = check(error, Some(folder.path())).await.unwrap_err();
 
-        assert!(error.downcast_ref::<rusqlite::Error>().is_some());
-        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+            assert!(error.downcast_ref::<rusqlite::Error>().is_some());
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+        }
     }
 
     /// A missing folder, or none known, as for a state database in memory,
@@ -181,7 +180,7 @@ mod tests {
             anyhow::anyhow!("database or disk is full"),
             anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull)),
         ] {
-            assert_eq!(classify_state_full_error(&error), None, "{error:#}");
+            assert!(!classify_state_full_error(&error), "{error:#}");
             assert!(check(error, Some(folder.path())).await.is_err());
         }
     }
@@ -194,7 +193,7 @@ mod tests {
         let error = anyhow::Error::from(StateError::AccountRollbackRecoveryRequired(sqlite_error(
             13,
         )));
-        assert_eq!(classify_state_full_error(&error), None);
+        assert!(!classify_state_full_error(&error));
 
         let error = check(error, Some(folder.path())).await.unwrap_err();
 

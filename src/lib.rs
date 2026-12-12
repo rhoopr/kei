@@ -912,7 +912,9 @@ async fn run(
 /// Replace a state database error caused by a full data folder with a plain
 /// message naming the folder. `data_dir` is `KEI_DATA_DIR` and the config
 /// file's `data_dir`, resolved as the command resolved them. Any other
-/// error, or one kei cannot check, is returned unchanged.
+/// error, or one kei cannot check, is returned unchanged. A sync cycle
+/// checks its own errors while its state is open (`sync_core::run_cycle`);
+/// this covers the rest, such as opening the state.
 async fn explain_full_data_folder(
     error: anyhow::Error,
     data_dir: (Option<String>, Option<String>),
@@ -925,9 +927,7 @@ async fn explain_full_data_folder(
     .await
     .ok()
     .flatten();
-    state::full::check(error, folder.as_deref())
-        .await
-        .map_or_else(|error| error, anyhow::Error::from)
+    state::full::explain(error, folder.as_deref()).await
 }
 
 /// Config discovery facts and the load result, including recoverable doctor errors.

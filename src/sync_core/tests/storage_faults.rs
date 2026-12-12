@@ -112,6 +112,12 @@ async fn storage_full_data_folder_names_the_folder_and_recovers_when_space_retur
         .expect_err("a full data folder stops the cycle");
     let full = crate::state::full::check(error, Some(&data)).await.unwrap();
     assert_eq!(full.folder, data);
+    // SQLite's word alone is not trusted: the probe confirms SQLITE_FULL too.
+    let sqlite_full = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(13), None);
+    let full = crate::state::full::check(sqlite_full.into(), Some(&data))
+        .await
+        .unwrap();
+    assert_eq!(full.folder, data);
     assert!(
         !std::fs::read_dir(&data).unwrap().any(|entry| entry
             .unwrap()

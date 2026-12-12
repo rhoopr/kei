@@ -318,7 +318,25 @@ impl CycleReport {
 }
 
 /// Run one sync cycle over `libraries`.
+///
+/// A cycle that fails because the data folder is full fails with
+/// [`DataFolderFull`](crate::state::full::DataFolderFull). That is checked
+/// here, while the state is still open: closing it removes SQLite's log,
+/// which can free enough space that the folder no longer looks full.
 pub(crate) async fn run_cycle(
+    state: &State,
+    libraries: &[PhotoLibrary],
+    config: &CoreConfig,
+    client: &Client,
+    cancel: &CancellationToken,
+) -> anyhow::Result<CycleReport> {
+    match cycle(state, libraries, config, client, cancel).await {
+        Err(error) => Err(crate::state::full::explain(error, state.folder()).await),
+        report => report,
+    }
+}
+
+async fn cycle(
     state: &State,
     libraries: &[PhotoLibrary],
     config: &CoreConfig,
