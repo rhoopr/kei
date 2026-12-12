@@ -68,7 +68,8 @@ class LocalRunnerTests(unittest.TestCase):
             env.pop("KEI_LIVE_LISTING_CACHE_DIR", None)
             kept = Path(directory) / "root/live-listing-cache"
             def window():
-                return f"window {datetime.date.today() - datetime.timedelta(days=14)} unset"
+                today = datetime.datetime.now(datetime.UTC).astimezone().date()
+                return f"window {today - datetime.timedelta(days=14)} unset"
             def run():
                 return subprocess.run(["bash", str(scripts / "run_local_release.sh")], cwd=root, env=env, capture_output=True, text=True, check=False)
             refused = run()
