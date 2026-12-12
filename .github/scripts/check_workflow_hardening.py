@@ -130,11 +130,9 @@ def check_release(errors: list[str]) -> None:
         if needle not in text:
             errors.append(f"release.yml: Homebrew updater missing checksum guard: {needle}")
 
-    attestation_action = (
-        "actions/attest-build-provenance@"
-        "977bb373ede98d70efdf65b84cb5f73e068dcc2a"
-    )
-    if text.count(attestation_action) != 3:
+    # Any full commit SHA with a release comment, so Dependabot can move it.
+    attestation_pins = re.findall(r"actions/attest-build-provenance@[0-9a-f]{40} # v\d", text)
+    if len(attestation_pins) != 3:
         errors.append(
             "release.yml: the archive and tag-time container jobs must pin the "
             "build-provenance attestation action"

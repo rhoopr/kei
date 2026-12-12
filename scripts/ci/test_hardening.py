@@ -19,7 +19,7 @@ class HardeningTests(unittest.TestCase):
                 return subprocess.run(["python3", str(script)], cwd=work, capture_output=True, text=True, check=False)
             self.assertEqual(check().returncode, 0)
             for name, old, new, expected in [
-                ("pr.yml", "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803", "actions/checkout@main", "not pinned"),
+                ("pr.yml", "uses: actions/checkout@", "uses: actions/checkout@main #", "not pinned"),
                 ("pr.yml", "needs: [route, quality, clippy, no_default, tests]", "needs: [route, quality, clippy, smoke]", "missing qualification guard"),
                 ("pr.yml", "run: python3 scripts/ci/routing.py gate", "run: python3 scripts/ci/gate.py quality", "missing qualification guard"),
                 ("pr.yml", "needs.route.outputs.platform == 'true'", "false", "missing qualification guard"),
@@ -39,7 +39,7 @@ class HardeningTests(unittest.TestCase):
                 ("release.yml", "run-id: ${{ steps.validate.outputs.run_id }}", "run-id: 1", "missing publication-resume guard"),
                 ("release.yml", "verify-loaded-container", "skip-loaded-container", "missing publication-resume guard"),
                 ("release.yml", "needs: qualification", "needs: validate", "missing qualification guard"),
-                ("release.yml", "actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a", "actions/attest-build-provenance@main", "build-provenance attestation action"),
+                ("release.yml", "actions/attest-build-provenance@", "actions/attest-build-provenance@main #", "build-provenance attestation action"),
                 ("release.yml", "id-token: write\n", "", "must grant id-token: write"),
                 ("release.yml", "attestations: write\n", "", "must grant attestations: write"),
                 ("release.yml", "subject-path: |", "subject-path: candidate/*", "archive attestation must use subject-path"),

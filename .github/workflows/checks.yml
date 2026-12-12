@@ -70,7 +70,7 @@ jobs:
           components: clippy
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
       # Caches compiled dependencies to speed up subsequent runs
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --all-targets --all-features
       # Code only debug and test builds use fails a release build under
       # -Dwarnings. The PR baseline runs the same check from this cache.
@@ -91,7 +91,7 @@ jobs:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
           components: clippy
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
       - name: Install just for executable dispatcher tests
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
@@ -119,7 +119,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: bash scripts/test-copies-stress.sh
 
   # Ensures documentation builds without warnings
@@ -135,7 +135,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo doc --no-deps --all-features
 
   # Builds the test lists the focused scenario commands select from.
@@ -148,7 +148,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: bash scripts/test-scenarios/check.sh
 
   # Detects dependencies declared in Cargo.toml but not actually used. Needs
