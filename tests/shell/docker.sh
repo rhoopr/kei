@@ -37,9 +37,15 @@ docker_cleanup() {
     local exit_code=$?
     # Root-owned files can be left behind on bind mounts; hand ownership
     # back before removing scratch dirs so EXIT cleanup never flips the
-    # suite result with Permission denied.
+    # suite result with Permission denied. On rootless Docker the invoking
+    # user is container root, and its own IDs would map to other host users.
+    local owner_ids
+    owner_ids="$(id -u):$(id -g)"
+    if docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+        owner_ids=0:0
+    fi
     docker run --rm -v "$DOCKER_CONFIG:/c" -v "$DOCKER_PHOTOS:/p" "$IMAGE" \
-        chown -R "$(id -u):$(id -g)" /c /p >/dev/null 2>&1 || true
+        chown -R "$owner_ids" /c /p >/dev/null 2>&1 || true
     chmod -R u+rwX "$DOCKER_CONFIG" "$DOCKER_PHOTOS" >/dev/null 2>&1 || true
     rm -rf "$DOCKER_CONFIG" "$DOCKER_PHOTOS" >/dev/null 2>&1 || true
     kei_drop_listed_state >/dev/null 2>&1 || true

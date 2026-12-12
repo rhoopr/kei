@@ -120,7 +120,7 @@ ordinary PR or CI rehearsal does not authorize credential-bearing checks.
    fails before anything downloads. The live dates must
    include an edited photo when the stable pin's config has no version, as
    v0.26.0's did. It does not repeat the hosted offline
-   suite. It requires working credentials and Docker. Retain the finalized
+   suite. It requires working credentials and Docker; rootless Docker works. Retain the finalized
    report and private logs.
 5. Check out the release commit and run
    `python3 scripts/ci/local_release.py record --repo rhoopr/kei --sha COMMIT --report REPORT`.
