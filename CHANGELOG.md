@@ -17,6 +17,7 @@ kei v0.30.1 fixes bugs found since v0.30.0. From v0.30.0, update with no other s
 
 ### Fixed
 
+- Since December 2026, signing in with your password failed with `Apple sign-in failed (HTTP 503)`, even though signing in at iCloud.com worked. kei now signs in the way iCloud.com does. A saved session that still works was not affected.
 - When two photos had the same name and size, `kei sync` and `kei import-existing` could take a file already in the download folder for the wrong one, so the other photo was never downloaded and a later sync could overwrite the file. kei now leaves such a file as it is and downloads both photos under other names ([#1321](https://github.com/rhoopr/kei/issues/1321)).
 - If a first sync with a v0.30 beta or release candidate was stopped early and you then ran v0.26 or earlier on the same data folder, v0.30 refused every later run with `This state database belongs to a different Apple ID`. kei now removes the empty file the stopped sync left and upgrades the older state.
 - A file you changed stayed "locally modified" even after you put back the bytes kei saved, and `kei reconcile --confirm-damage` refused it. Each sync now checks these files again and updates any that match what kei saved ([#1308](https://github.com/rhoopr/kei/issues/1308)).

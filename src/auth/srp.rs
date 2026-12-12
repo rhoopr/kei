@@ -316,6 +316,28 @@ pub(crate) fn get_auth_headers(
         "X-Apple-Widget-Key",
         HeaderValue::from_static(APPLE_WIDGET_KEY),
     );
+    // The headers iCloud.com's sign-in page sends with every request. Since
+    // December 2026 Apple answers a sign-in without them with HTTP 503. The
+    // frame id is the client id without its `auth-` prefix, as on the page.
+    headers.insert(
+        "X-Apple-Frame-Id",
+        HeaderValue::from_str(client_id.strip_prefix("auth-").unwrap_or(client_id))?,
+    );
+    headers.insert("X-Apple-Domain-Id", HeaderValue::from_static("3"));
+    headers.insert("X-Apple-Locale", HeaderValue::from_static("en_US"));
+    headers.insert(
+        "X-Apple-Offer-Security-Upgrade",
+        HeaderValue::from_static("1"),
+    );
+    headers.insert("X-Apple-Privacy-Consent", HeaderValue::from_static("true"));
+    headers.insert(
+        "X-Apple-Privacy-Consent-Accepted",
+        HeaderValue::from_static("true"),
+    );
+    headers.insert(
+        "X-Requested-With",
+        HeaderValue::from_static("XMLHttpRequest"),
+    );
 
     if let Some(scnt) = session_data.get("scnt")
         && let Ok(v) = HeaderValue::from_str(scnt)
@@ -819,6 +841,30 @@ mod tests {
         assert_eq!(
             headers.get("X-Apple-OAuth-Redirect-URI").unwrap(),
             "https://www.icloud.com.cn"
+        );
+    }
+
+    #[test]
+    fn test_get_auth_headers_send_the_sign_in_page_headers() {
+        // Apple answers a sign-in without these with HTTP 503.
+        let headers = get_auth_headers("com", "auth-0ead7930-7ad3", &HashMap::new(), None).unwrap();
+        for (name, value) in [
+            ("X-Apple-Frame-Id", "0ead7930-7ad3"),
+            ("X-Apple-Domain-Id", "3"),
+            ("X-Apple-Locale", "en_US"),
+            ("X-Apple-Offer-Security-Upgrade", "1"),
+            ("X-Apple-Privacy-Consent", "true"),
+            ("X-Apple-Privacy-Consent-Accepted", "true"),
+            ("X-Requested-With", "XMLHttpRequest"),
+        ] {
+            assert_eq!(headers.get(name).unwrap(), value, "{name}");
+        }
+        assert_eq!(
+            get_auth_headers("com", "client123", &HashMap::new(), None)
+                .unwrap()
+                .get("X-Apple-Frame-Id")
+                .unwrap(),
+            "client123"
         );
     }
 
