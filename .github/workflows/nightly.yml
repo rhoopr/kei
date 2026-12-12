@@ -59,9 +59,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@b7d831ec1a6ef0d81d27cf61932d92140b2271d4 # cargo-deny
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          tool: cargo-deny
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: cargo-deny
       - run: cargo deny check
 
   # Dependencies declared in Cargo.toml but never used. cargo-udeps needs the
@@ -80,7 +82,9 @@ jobs:
         with:
           toolchain: "nightly-2026-05-15"
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
-      - uses: taiki-e/install-action@7170fe35ac006b4d8f0bcdfba8168cf5c431a122 # cargo-udeps
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-udeps@0.1.61
       - run: cargo +nightly-2026-05-15 udeps --all-targets
 
   optimized:
@@ -109,14 +113,12 @@ jobs:
         run: bash scripts/ci/apt-install.sh libdbus-1-dev libimage-exiftool-perl
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         if: steps.evidence.outputs.run != 'false'
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         if: steps.evidence.outputs.run != 'false'
         with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            just = "1.50.0"
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: just
       - name: Run optimized library tests
         if: steps.evidence.outputs.run != 'false'
         run: cargo test --locked --release --all-features --lib
@@ -139,13 +141,11 @@ jobs:
           toolchain: "1.94.1"
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            just = "1.50.0"
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: just
       - name: Source package
         run: |
           set -euo pipefail

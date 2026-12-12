@@ -62,19 +62,15 @@ jobs:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
           components: rustfmt
       - run: cargo fmt --all --check
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            actionlint = "1.7.12"
-            ruff = "0.16.3"
-            shellcheck = "0.11.0"
-            shfmt = "3.13.1"
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: aqua:rhysd/actionlint ruff shellcheck shfmt typos
       - name: Workflow and script lint
         run: bash scripts/ci/lint.sh
-      - uses: crate-ci/typos@5374cbf686e897b15713110e233094e2874de7ef # master
+      - name: Spelling
+        run: typos
       - name: Live test selection guard
         run: python3 scripts/fixtures/check_live_selection.py
       - name: Contract traceability
@@ -133,13 +129,11 @@ jobs:
           shared-key: test_no_default
           save-if: false
       - name: Install just for executable dispatcher tests
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            just = "1.50.0"
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: just
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked --no-default-features
 

@@ -9,10 +9,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
-
-import tomllib
 
 ARCHIVES = {
     "kei-linux-x86_64": "x86_64-unknown-linux-gnu",

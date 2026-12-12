@@ -215,7 +215,7 @@ run_suites() {
     fi
     if [ "$name" = ext4-casefold ]; then
         # Case folding applies to empty directories that ask for it.
-        if ! sudo chattr +F "$tmp" || ! lsattr -d "$tmp" | awk '{print $1}' | grep -q F; then
+        if ! sudo chattr +F "$tmp" || ! grep -q F < <(lsattr -d "$tmp" | awk '{print $1}'); then
             record "$name" "case folding could not be enabled"
             return 1
         fi

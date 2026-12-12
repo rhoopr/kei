@@ -43,7 +43,7 @@ class PullRequestTests(unittest.TestCase):
         self.assertIn("needs.route.outputs.platform == 'true' && '[\"ubuntu-latest\", \"macos-latest\", "
                       "\"windows-latest\"]' || '[\"ubuntu-latest\"]'", body["tests"])
         self.assertIn("cargo test --locked --no-default-features", body["no_default"])
-        for step in ("crate-ci/typos@", "scripts/fixtures/check_live_selection.py"):
+        for step in ("run: typos", "scripts/fixtures/check_live_selection.py"):
             self.assertIn(step, body["quality"])
         self.assertIn("run: python3 scripts/ci/routing.py route", body["route"])
         self.assertNotRegex(workflow, r"src/|\.rs\b|Cargo\.(?:toml|lock)|\*\*|\.md\b|hashFiles")

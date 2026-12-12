@@ -48,7 +48,11 @@ must cover interruption, retry, partial completion, and stale configuration.
    Live-provider and real host-service tests belong on an explicitly approved,
    isolated local fixture when the change needs them, not on every PR.
    Read [CI qualification](docs/dev/ci.md) for the PR baseline and release prerequisites.
-   Tool versions are pinned in [.github/workflows/checks.yml](.github/workflows/checks.yml).
+   Lint and helper tool versions are pinned in [mise.toml](mise.toml), which CI
+   installs from. Run `mise install` and activate [mise](https://mise.jdx.dev)
+   so local checks use the same versions; ruff refuses to run at any other
+   version. The Rust toolchain is pinned in the workflows and matches the
+   `rust-version` in [Cargo.toml](Cargo.toml).
 
 4. Open a pull request against `main`.
 

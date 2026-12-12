@@ -1,0 +1,112 @@
+name: Tool version bump
+
+# Dependabot updates the action pins but cannot read mise.toml. Once a week
+# this moves the tool pins in mise.toml (and ruff.toml's required ruff) to
+# the newest releases that are at least seven days old, the same cooldown
+# Dependabot uses, and opens or updates one pull request.
+#
+# The pull request is opened with the TOOL_BUMP_TOKEN secret: a fine-grained
+# token for this repository with Contents and Pull requests read/write. The
+# built-in token cannot open pull requests here, and pull requests it opens
+# would not start CI.
+on:
+  schedule:
+    - cron: "41 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tool-bump
+  cancel-in-progress: false
+
+jobs:
+  # Downloads and runs the new tool releases, so it holds no write token.
+  bump:
+    name: Bump mise.toml
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.bump.outputs.changed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install: false
+          cache: false
+      - id: bump
+        name: Bump tool pins
+        env:
+          MISE_MINIMUM_RELEASE_AGE: 7d
+        run: |
+          set -euo pipefail
+          mise upgrade --bump --yes
+          ruff=$(sed -n 's/^ruff = "\([0-9.]*\)"$/\1/p' mise.toml)
+          test -n "$ruff"
+          sed -i "s/^required-version = .*/required-version = \"==$ruff\"/" ruff.toml
+          git diff --stat
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff -- mise.toml ruff.toml > tool-bump.patch
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.bump.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tool-bump
+          path: tool-bump.patch
+          retention-days: 7
+
+  # Holds the token, so it applies the patch without installing or running
+  # any of the new tools.
+  open_pr:
+    name: Open the pull request
+    needs: bump
+    if: needs.bump.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tool-bump
+          path: ${{ runner.temp }}/tool-bump
+      - name: Push the branch and open or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.TOOL_BUMP_TOKEN }}
+          PATCH: ${{ runner.temp }}/tool-bump/tool-bump.patch
+          BRANCH: deps/mise-tools
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The TOOL_BUMP_TOKEN secret is not set. See the comment at the top of tool-bump.yml."
+            exit 1
+          fi
+          # Only these two files are taken from the patch.
+          git apply --include=mise.toml --include=ruff.toml "$PATCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -q -am "Bump tool versions in mise.toml"
+          gh auth setup-git
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+          body="$RUNNER_TEMP/tool-bump-body.md"
+          {
+            echo "Weekly bump of the tool pins in mise.toml to the newest releases at least seven days old."
+            echo
+            echo "~~~diff"
+            cat "$PATCH"
+            echo "~~~"
+          } > "$body"
+          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" = 0 ]; then
+            gh pr create --base main --head "$BRANCH" --title "Bump tool versions in mise.toml" --body-file "$body"
+          else
+            gh pr edit "$BRANCH" --body-file "$body"
+          fi

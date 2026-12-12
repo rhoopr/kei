@@ -46,13 +46,11 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Install just for executable dispatcher tests
         if: runner.os == 'Linux'
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.8.10
-          sha256: 1f5e8795d24073904ef20ba70c1250ad6389d8c5672226d152e0ed24909ba72f
-          mise_toml: |
-            [tools]
-            just = "1.50.0"
+          version: 2026.12.7
+          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+          install_args: just
       - name: Place Windows test temporaries on the runner data volume
         if: runner.os == 'Windows'
         shell: pwsh

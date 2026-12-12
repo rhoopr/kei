@@ -6,3 +6,15 @@ updates:
       interval: weekly
     allow:
       - dependency-name: debian
+  # Action pins are full commit SHAs with a version comment; Dependabot
+  # updates both. Tool versions in mise.toml are not covered by Dependabot.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"

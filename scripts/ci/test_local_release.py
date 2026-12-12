@@ -1,7 +1,7 @@
 """Release attestation rejects incomplete, stale, and wrong-commit evidence."""
 
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import local_release
 
@@ -54,7 +54,7 @@ class LocalReleaseTests(unittest.TestCase):
                 local_release.validate_record(record, "a" * 40, ["cli-flags"])
 
     def test_latest_owner_attestation_only(self):
-        now = datetime(2026, 10, 16, tzinfo=timezone.utc)
+        now = datetime(2026, 10, 16, tzinfo=UTC)
         success = {"context": local_release.CONTEXT, "state": "success", "creator": {"login": "owner"},
                    "created_at": now.isoformat(), "description": "local qualification sha256:" + "a" * 32}
         local_release.validate_statuses([success], "owner", now)
@@ -69,7 +69,7 @@ class LocalReleaseTests(unittest.TestCase):
             local_release.validate_statuses([{**success, "state": "failure"}, success], "owner", now)
 
     def test_owner_waiver_needs_a_reason(self):
-        now = datetime(2026, 10, 16, tzinfo=timezone.utc)
+        now = datetime(2026, 10, 16, tzinfo=UTC)
         waiver = {"context": local_release.CONTEXT, "state": "success", "creator": {"login": "owner"},
                   "created_at": now.isoformat(), "description": local_release.WAIVER_PREFIX + "live check flaked; rerun passed"}
         self.assertEqual(local_release.validate_statuses([waiver], "owner", now), waiver)

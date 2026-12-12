@@ -9,7 +9,7 @@
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from nightly import api
@@ -72,7 +72,7 @@ def recent_fuzz(repo, now):
     """The URL of a nightly on main whose fuzz step passed in the last 7 days."""
     listing = api(f"repos/{repo}/actions/workflows/nightly.yml/runs?branch=main&per_page=50")["workflow_runs"]
     for run in listing:
-        created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+        created = datetime.fromisoformat(run["created_at"])
         if (not timedelta() <= now - created <= FUZZ_MAX_AGE
                 or not matches(run, repo, run["head_sha"], "nightly.yml", {"schedule", "workflow_dispatch"})):
             continue
@@ -98,7 +98,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["fuzz"]:
         # Release qualification runs on tags and branches; the nightlies it reads run on main.
         try:
-            require_recent_fuzz(repo, datetime.now(timezone.utc))
+            require_recent_fuzz(repo, datetime.now(UTC))
         except ValueError as error:
             sys.exit(str(error))
         sys.exit(0)

@@ -3,7 +3,7 @@
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +12,7 @@ import nightly_evidence as evidence
 REPO = "example/kei"
 SHA = "a" * 40
 SUCCESS = {"status": "completed", "conclusion": "success"}
-NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 
 
 def record(workflow, event):
