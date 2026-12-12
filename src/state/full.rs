@@ -21,99 +21,38 @@ pub(crate) struct DataFolderFull {
     pub(crate) folder: PathBuf,
 }
 
-/// A state database failure that a full volume can cause.
+/// `Ok` with [`DataFolderFull`] when `folder`, the folder holding the state
+/// database, being full explains `error`; otherwise `Err(error)`, unchanged.
+/// SQLite's own text is then logged at DEBUG.
 ///
 /// SQLite reports a write that hit a full volume as `SQLITE_FULL`. Growing
 /// its other files on a full volume, or a write past the user's quota, fails
 /// with an `SQLITE_IOERR` code instead, such as `SQLITE_IOERR_SHMSIZE` (4874),
-/// which reads like failing hardware.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Suspect(ErrorCode);
-
-impl Suspect {
-    /// The failure among `error`'s causes, if any. Reads only `error`, so
-    /// callers can skip the folder lookup and probe for every other error.
-    pub(crate) fn find(error: &anyhow::Error) -> Option<Self> {
-        classify_state_full_error(error).map(Self)
-    }
-
-    /// Whether `folder` being full explains the failure. `SQLITE_FULL` says
-    /// so itself; for an `SQLITE_IOERR`, a small write in `folder` must also
-    /// fail for lack of space.
-    ///
-    /// Blocking: call through the blocking pool from async code.
-    pub(crate) fn confirm(self, folder: &Path) -> bool {
-        self.0 == ErrorCode::DiskFull || out_of_space(folder)
-    }
-}
-
-/// [`DataFolderFull`] for `folder`, in place of SQLite's `error`, which is
-/// logged at DEBUG.
-pub(crate) fn replace(error: &anyhow::Error, folder: PathBuf) -> anyhow::Error {
-    log_sqlite_text(error, &folder);
-    DataFolderFull { folder }.into()
-}
-
-/// An error as a log line or report shows it.
-#[derive(Debug)]
-pub(crate) struct Described {
-    pub(crate) text: String,
-    /// The data folder, when its being full explains the error.
-    pub(crate) full: Option<PathBuf>,
-}
-
-/// Show `error` in a log line or report: the plain [`DataFolderFull`]
-/// message when `folder`, the folder holding the state database, is full
-/// and explains it; otherwise the error with its causes. SQLite's own text
-/// is then logged at DEBUG.
-pub(crate) async fn describe(error: &anyhow::Error, folder: Option<&Path>) -> Described {
-    let full = match (Suspect::find(error), folder) {
-        (Some(suspect), Some(folder)) => {
-            let folder = folder.to_path_buf();
-            crate::fs_util::run_blocking(move || suspect.confirm(&folder).then_some(folder))
-                .await
-                .ok()
-                .flatten()
-        }
-        _ => None,
+/// which reads like failing hardware. For those, a small write in `folder`
+/// must also fail for lack of space; it runs on the blocking pool.
+pub(crate) async fn check(
+    error: anyhow::Error,
+    folder: Option<&Path>,
+) -> Result<DataFolderFull, anyhow::Error> {
+    let (Some(code), Some(folder)) = (classify_state_full_error(&error), folder) else {
+        return Err(error);
     };
-    match full {
-        Some(folder) => {
-            log_sqlite_text(error, &folder);
-            Described {
-                text: DataFolderFull {
-                    folder: folder.clone(),
-                }
-                .to_string(),
-                full: Some(folder),
-            }
-        }
-        None => Described {
-            text: format!("{error:#}"),
-            full: None,
-        },
+    let folder = folder.to_path_buf();
+    let full = code == ErrorCode::DiskFull || {
+        let probed = folder.clone();
+        crate::fs_util::run_blocking(move || out_of_space(&probed))
+            .await
+            .unwrap_or(false)
+    };
+    if !full {
+        return Err(error);
     }
-}
-
-fn log_sqlite_text(error: &anyhow::Error, folder: &Path) {
     tracing::debug!(
         error = %format!("{error:#}"),
         folder = %folder.display(),
         "A state database write failed because the data folder is full"
     );
-}
-
-/// Replace `error` with [`DataFolderFull`] when a state database write failed
-/// because `folder`'s volume is out of space. Any other error is returned
-/// unchanged.
-///
-/// Blocking: call through the blocking pool from async code.
-#[cfg(test)]
-pub(crate) fn explain(error: anyhow::Error, folder: &Path) -> anyhow::Error {
-    match Suspect::find(&error) {
-        Some(suspect) if suspect.confirm(folder) => replace(&error, folder.to_path_buf()),
-        _ => error,
-    }
+    Ok(DataFolderFull { folder })
 }
 
 /// The SQLite failure in `error`'s causes that a full volume can cause:
@@ -143,40 +82,30 @@ fn classify_state_full_error(error: &anyhow::Error) -> Option<ErrorCode> {
 
 /// Whether a small write in `folder` fails because its volume, or the user's
 /// quota on it, has no space left (ENOSPC or EDQUOT). The probe file is new
-/// and removed afterwards; no existing file is touched.
+/// and removed afterwards; no existing file is touched. Its name ends in
+/// `.kei-tmp`, like kei's other temporary files.
 fn out_of_space(folder: &Path) -> bool {
+    use crate::fs_util::is_storage_full;
+
     /// More than one block on any filesystem, and twice the 32 KiB SQLite
     /// adds to its shared-memory file at a time.
     const PROBE_BYTES: usize = 64 * 1024;
-    let path = folder.join(format!(".kei-space-probe-{}", std::process::id()));
+    let path = crate::fs_util::unique_temp_name(folder, ".kei-space-probe-", ".kei-tmp");
     let mut file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
     {
         Ok(file) => file,
-        Err(error) => return is_full(&error),
+        Err(error) => return is_storage_full(&error),
     };
     // Delayed allocation can report a full volume only at the flush.
     let written = file
         .write_all(&[0; PROBE_BYTES])
         .and_then(|()| file.sync_all());
     drop(file);
-    if let Err(error) = std::fs::remove_file(&path) {
-        tracing::debug!(
-            path = %path.display(),
-            %error,
-            "Could not remove the free-space probe file"
-        );
-    }
-    written.is_err_and(|error| is_full(&error))
-}
-
-fn is_full(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
-    )
+    crate::fs_util::log_remove(&path);
+    written.is_err_and(|error| is_storage_full(&error))
 }
 
 #[cfg(test)]
@@ -198,40 +127,14 @@ mod tests {
         anyhow::Error::from(error).context("Could not record the saved copy")
     }
 
-    /// Log lines and reports show the plain message and record the folder,
-    /// and keep the error's own text when it is not about a full folder or
-    /// the folder is unknown, as for a state database in memory.
     #[tokio::test]
-    async fn describe_shows_the_plain_message_only_for_a_full_data_folder() {
+    async fn sqlite_full_names_the_data_folder_and_says_what_to_do() {
         let folder = tempfile::tempdir().unwrap();
-        let full = describe(&database_full(), Some(folder.path())).await;
-        assert_eq!(full.full.as_deref(), Some(folder.path()));
-        assert_eq!(
-            full.text,
-            DataFolderFull {
-                folder: folder.path().to_path_buf()
-            }
-            .to_string()
-        );
+        let full = check(database_full(), Some(folder.path())).await.unwrap();
 
-        let error = database_full();
-        let unknown = describe(&error, None).await;
-        assert_eq!((unknown.text, unknown.full), (format!("{error:#}"), None));
-
-        let error = anyhow::anyhow!("iCloud sent an unreadable list of library changes");
-        let other = describe(&error, Some(folder.path())).await;
-        assert_eq!((other.text, other.full), (format!("{error:#}"), None));
-    }
-
-    #[test]
-    fn sqlite_full_names_the_data_folder_and_says_what_to_do() {
-        let folder = tempfile::tempdir().unwrap();
-        let error = explain(database_full(), folder.path());
-
-        let full = error.downcast_ref::<DataFolderFull>().unwrap();
         assert_eq!(full.folder, folder.path());
         assert_eq!(
-            format!("{error:#}"),
+            full.to_string(),
             format!(
                 "kei's data folder {} is full, so kei could not save its progress. Free some space there, then run kei again. Saved progress is kept.",
                 folder.path().display()
@@ -242,32 +145,35 @@ mod tests {
     /// The probe needs a full volume, so the storage-fault test covers the
     /// other side. A folder with space keeps SQLite's own error, and the
     /// probe leaves nothing behind.
-    #[test]
-    fn io_error_with_space_left_keeps_the_original_error() {
+    #[tokio::test]
+    async fn io_error_with_space_left_keeps_the_original_error() {
         let folder = tempfile::tempdir().unwrap();
         // SQLITE_IOERR_SHMSIZE
         let error = anyhow::Error::from(sqlite_error(4874)).context("Could not open");
+        assert_eq!(
+            classify_state_full_error(&error),
+            Some(ErrorCode::SystemIoFailure)
+        );
 
-        assert!(Suspect::find(&error).is_some());
-        let error = explain(error, folder.path());
+        let error = check(error, Some(folder.path())).await.unwrap_err();
 
-        assert!(error.downcast_ref::<DataFolderFull>().is_none());
         assert!(error.downcast_ref::<rusqlite::Error>().is_some());
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn io_error_in_a_missing_folder_keeps_the_original_error() {
+    /// A missing folder, or none known, as for a state database in memory,
+    /// keeps the original error.
+    #[tokio::test]
+    async fn an_unknown_or_missing_folder_keeps_the_original_error() {
         let folder = tempfile::tempdir().unwrap();
-        let error = anyhow::Error::from(sqlite_error(4874));
-
-        let error = explain(error, &folder.path().join("missing"));
-
-        assert!(error.downcast_ref::<DataFolderFull>().is_none());
+        let missing = folder.path().join("missing");
+        let io_error = anyhow::Error::from(sqlite_error(4874));
+        assert!(check(io_error, Some(&missing)).await.is_err());
+        assert!(check(database_full(), None).await.is_err());
     }
 
-    #[test]
-    fn other_errors_are_not_examined() {
+    #[tokio::test]
+    async fn other_errors_are_not_examined() {
         let folder = tempfile::tempdir().unwrap();
         for error in [
             anyhow::Error::from(sqlite_error(5)),  // SQLITE_BUSY
@@ -275,23 +181,22 @@ mod tests {
             anyhow::anyhow!("database or disk is full"),
             anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull)),
         ] {
-            assert!(Suspect::find(&error).is_none(), "{error:#}");
-            let error = explain(error, folder.path());
-            assert!(error.downcast_ref::<DataFolderFull>().is_none());
+            assert_eq!(classify_state_full_error(&error), None, "{error:#}");
+            assert!(check(error, Some(folder.path())).await.is_err());
         }
     }
 
     /// A state file with an unfinished write keeps its own steps, which say
     /// to keep the SQLite files together.
-    #[test]
-    fn rollback_recovery_keeps_its_own_message() {
+    #[tokio::test]
+    async fn rollback_recovery_keeps_its_own_message() {
         let folder = tempfile::tempdir().unwrap();
         let error = anyhow::Error::from(StateError::AccountRollbackRecoveryRequired(sqlite_error(
             13,
         )));
+        assert_eq!(classify_state_full_error(&error), None);
 
-        assert!(Suspect::find(&error).is_none());
-        let error = explain(error, folder.path());
+        let error = check(error, Some(folder.path())).await.unwrap_err();
 
         assert!(matches!(
             error.downcast_ref::<StateError>(),

@@ -523,13 +523,7 @@ where
     match swapped {
         Ok(()) => sync_folder(&target),
         // A full disk would leave the old file truncated: keep it instead.
-        Err(error)
-            if existing.is_some()
-                && !matches!(
-                    error.kind(),
-                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
-                ) =>
-        {
+        Err(error) if existing.is_some() && !crate::fs_util::is_storage_full(&error) => {
             tracing::debug!(
                 target: "kei::config",
                 path = %target.display(),

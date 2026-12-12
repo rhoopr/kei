@@ -231,12 +231,15 @@ pub(crate) struct ZoneReport {
 /// `error` from a step of a cycle, as its log line and report show it.
 /// Records a full data folder in `full`
 /// ([`CycleReport::data_folder_full`]), which then ends a one-time sync.
-async fn describe(state: &State, error: &anyhow::Error, full: &mut Option<PathBuf>) -> String {
-    let described = crate::state::full::describe(error, state.folder()).await;
-    if described.full.is_some() {
-        *full = described.full;
+async fn describe(state: &State, error: anyhow::Error, full: &mut Option<PathBuf>) -> String {
+    match crate::state::full::check(error, state.folder()).await {
+        Ok(found) => {
+            let text = found.to_string();
+            *full = Some(found.folder);
+            text
+        }
+        Err(error) => format!("{error:#}"),
     }
-    described.text
 }
 
 impl CycleReport {
@@ -427,12 +430,8 @@ pub(crate) async fn run_cycle(
         indexing::before_observe(state, &zone, indexing).await?;
         if let Err(error) = observe(state, library, cancel, &mut zone_report).await {
             report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
-            let error = describe(state, &error, &mut report.data_folder_full).await;
-            if report.data_folder_full.is_some() {
-                tracing::warn!(zone = %zone, %error, "Could not save the changes kei read from iCloud; owed downloads continue");
-            } else {
-                tracing::warn!(zone = %zone, %error, "Could not read iCloud changes; owed downloads continue");
-            }
+            let error = describe(state, error, &mut report.data_folder_full).await;
+            tracing::warn!(zone = %zone, %error, "Could not finish reading iCloud changes; owed downloads continue");
             zone_report.error = Some(error);
         }
         indexing::after_observe(
@@ -609,7 +608,7 @@ pub(crate) async fn run_cycle(
         .await;
         if let Err(error) = drained {
             report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
-            let error = describe(state, &error, &mut report.data_folder_full).await;
+            let error = describe(state, error, &mut report.data_folder_full).await;
             tracing::warn!(zone = %zone_report.zone, %error, "Downloads stopped early; owed copies are retried next cycle");
             zone_report.error.get_or_insert(error);
         }
@@ -653,7 +652,7 @@ pub(crate) async fn run_cycle(
             )
             .await;
             if let Err(error) = result {
-                let error = describe(state, &error, &mut report.data_folder_full).await;
+                let error = describe(state, error, &mut report.data_folder_full).await;
                 tracing::warn!(zone = %zone_report.zone, %error, "Metadata writes stopped early; they are retried next cycle");
                 zone_report.metadata.failed += 1;
                 zone_report.metadata_error = Some(error);
@@ -893,8 +892,11 @@ pub(crate) async fn unmounted_folder_before_start(
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            let error = crate::state::full::describe(&error, data_folder.as_deref()).await;
-            tracing::warn!(error = %error.text, "Could not read the state database before signing in; kei checks the download folder after signing in");
+            let error = match crate::state::full::check(error, data_folder.as_deref()).await {
+                Ok(full) => full.to_string(),
+                Err(error) => format!("{error:#}"),
+            };
+            tracing::warn!(%error, "Could not read the state database before signing in; kei checks the download folder after signing in");
             FolderAtStart::Unknown
         }
         Err(_join) => FolderAtStart::Unknown,

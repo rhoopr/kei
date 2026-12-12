@@ -95,8 +95,6 @@ async fn storage_full_volume_fails_the_copy_and_recovers_when_space_returns() {
 #[tokio::test]
 #[ignore = "needs a volume it may fill; run by scripts/ci/storage-matrix.sh faults"]
 async fn storage_full_data_folder_names_the_folder_and_recovers_when_space_returns() {
-    use crate::state::full::{DataFolderFull, explain};
-
     let data = volume("KEI_TEST_STORAGE_DATA_FULL").join("data");
     std::fs::create_dir(&data).unwrap();
     let mut h = Harness::new().await;
@@ -112,14 +110,8 @@ async fn storage_full_data_folder_names_the_folder_and_recovers_when_space_retur
         .try_run(&CancellationToken::new())
         .await
         .expect_err("a full data folder stops the cycle");
-    let error = explain(error, &data);
-    assert_eq!(
-        format!("{error:#}"),
-        DataFolderFull {
-            folder: data.clone()
-        }
-        .to_string()
-    );
+    let full = crate::state::full::check(error, Some(&data)).await.unwrap();
+    assert_eq!(full.folder, data);
     assert!(
         !std::fs::read_dir(&data).unwrap().any(|entry| entry
             .unwrap()

@@ -74,18 +74,8 @@ const TEMP_SUFFIX: &str = ".tmp";
 /// renaming it; no writer takes this long.
 const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(3600);
 
-/// A temporary name no other writer uses: two processes can share the data
-/// directory, and two containers can both be pid 1.
 fn temp_name(dir: &Path) -> std::path::PathBuf {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dir.join(format!(
-        "{TEMP_PREFIX}{}-{nanos}-{sequence}{TEMP_SUFFIX}",
-        std::process::id()
-    ))
+    crate::fs_util::unique_temp_name(dir, TEMP_PREFIX, TEMP_SUFFIX)
 }
 
 /// Remove temporary files that writers killed before their rename left.

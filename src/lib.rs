@@ -917,19 +917,17 @@ async fn explain_full_data_folder(
     error: anyhow::Error,
     data_dir: (Option<String>, Option<String>),
 ) -> anyhow::Error {
-    let Some(suspect) = state::full::Suspect::find(&error) else {
-        return error;
-    };
     let (cli, configured) = data_dir;
-    let full = fs_util::run_blocking(move || {
-        let folder = config::resolve_data_dir(cli.as_deref(), configured.as_deref()).ok()?;
-        suspect.confirm(&folder).then_some(folder)
+    // Finding the default data folder looks at the disk.
+    let folder = fs_util::run_blocking(move || {
+        config::resolve_data_dir(cli.as_deref(), configured.as_deref()).ok()
     })
-    .await;
-    match full {
-        Ok(Some(folder)) => state::full::replace(&error, folder),
-        Ok(None) | Err(_) => error,
-    }
+    .await
+    .ok()
+    .flatten();
+    state::full::check(error, folder.as_deref())
+        .await
+        .map_or_else(|error| error, anyhow::Error::from)
 }
 
 /// Config discovery facts and the load result, including recoverable doctor errors.
