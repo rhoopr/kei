@@ -105,7 +105,7 @@ The user guarantees in the [contract catalog](../docs/dev/architecture.md#user-g
 Three checks make a change users would notice show up in review. Each can be changed on purpose; [CI: the public surface file](../docs/dev/ci.md#the-public-surface-file) and [the v0.30.0 baseline](../docs/dev/ci.md#the-v0300-baseline) say how.
 
 - `cargo test --lib public_surface` compares `tests/data/public-surface.txt` with the commands, flags, config keys, exit codes, metrics and output fields in the code. A PR that changes the file needs a `CHANGELOG.md` entry.
-- `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for two fixed configs. A changed fingerprint makes every user's next sync plan the whole library again.
+- `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for four fixed configs that between them use every value of each setting it covers. A changed fingerprint makes every user's next sync plan the whole library again.
 - The `baseline` pin in `scripts/ci/upgrade-pins.json` runs the released v0.30.0 binary and then the candidate with `tests/data/baseline-v0300-config.toml`, unchanged (`scripts/qualify-released-upgrade.py`). The `legacy` pin does the same upgrade from v0.26.0, the last release that kept its state in `<account>.db`.
 
 ## Process-kill recovery

@@ -639,6 +639,8 @@ async fn a_photo_only_in_excluded_albums_is_saved_as_unfiled() {
 /// instead of downloading it again (#1150).
 #[tokio::test]
 async fn a_state_planned_under_the_old_album_rule_takes_over_the_file_on_disk() {
+    use sha2::Digest as _;
+
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(no_albums);
     library_with_album(&h).await;
@@ -10697,16 +10699,56 @@ fn every_placement_setting_changed(config: &mut CoreConfig) {
     config.unfiled = false;
 }
 
-/// #1304: the planning fingerprint hashes the `Debug` output of the settings
-/// that decide which copies are wanted and where they go. When it changes,
-/// every user's next sync plans every photo again, which takes minutes on a
-/// large library, so it must change only on purpose.
+/// The other variant of each setting the planning fingerprint covers, with
+/// names that need escaping.
+fn every_other_placement_variant(config: &mut CoreConfig) {
+    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let directory = PathBuf::from("/Fotos/\"Ana's\" Bibliothèque");
+    config.directory.clone_from(&directory);
+    config.paths.directory = Arc::from(directory.as_path());
+    config.paths.media = crate::config::MediaSelection {
+        photos: false,
+        videos: true,
+        live_photos: false,
+    };
+    config.paths.skip_created_before = Some(crate::config::CreatedDateFilter::Instant(
+        jiff::Timestamp::from_second(1_600_000_000).unwrap(),
+    ));
+    config.paths.skip_created_after = Some(crate::config::CreatedDateFilter::CaptureDate(
+        jiff::civil::date(2024, 12, 31),
+    ));
+    config.paths.live_photo_mode = crate::types::LivePhotoMode::VideoOnly;
+    config.paths.album_name = Some("Trip".into());
+    config.paths.library = "SharedSync-0123".into();
+    config.albums = AlbumSelector::None;
+    config.smart_folders = crate::selection::SmartFolderSelector::Named {
+        included: names(&["Favorites", "Tab\there \"quoted\" \\ ü"]),
+        excluded: names(&[]),
+    };
+}
+
+/// The remaining live photo mode, and an album selector that only excludes.
+fn remaining_placement_variants(config: &mut CoreConfig) {
+    config.paths.live_photo_mode = crate::types::LivePhotoMode::Skip;
+    config.albums = AlbumSelector::All {
+        excluded: ["Screenshots".to_owned(), "Work".to_owned()].into(),
+    };
+    config.smart_folders = crate::selection::SmartFolderSelector::All {
+        include_sensitive: false,
+        excluded: std::collections::BTreeSet::new(),
+    };
+}
+
+/// #1304: when the planning fingerprint changes, every user's next sync
+/// plans every photo again, which takes minutes on a large library, so it
+/// must change only on purpose. The texts are the `Debug` text v0.30 hashed;
+/// `plan_fingerprint.rs` now writes it field by field.
 ///
 /// If this fails after a change that leaves placement as it was, such as a
-/// renamed or removed field, keep the hashed text as it is here. If a
-/// placement rule or setting changed, bump `PLAN_RULES` for a rule, update
-/// the text and the hash below, and say in the changelog that the next sync
-/// plans every photo again.
+/// renamed or removed field, change `plan_fingerprint.rs` so the text stays
+/// as it is here. If a placement rule or setting changed, bump `PLAN_RULES`
+/// for a rule, update the text and the hash below, and say in the changelog
+/// that the next sync plans every photo again.
 #[test]
 fn the_planning_fingerprint_changes_only_on_purpose() {
     type Tweak = Option<fn(&mut CoreConfig)>;
@@ -10739,7 +10781,7 @@ fn the_planning_fingerprint_changes_only_on_purpose() {
         }
         config
     };
-    let pinned: [(Tweak, &str, &str); 2] = [
+    let pinned: [(Tweak, &str, &str); 4] = [
         (
             None,
             "2|PathDerivationConfig { directory: \"/photos\", folder_structure: \"%Y/%m/%d\", folder_structure_albums: \"{album}\", folder_structure_smart_folders: \"{smart-folder}\", media: MediaSelection { photos: true, videos: true, live_photos: true }, skip_created_before: None, skip_created_after: None, live_photo_mode: Both, live_photo_mov_filename_policy: Suffix, edited_naming: Suffix, file_match_policy: NameSizeDedupWithSuffix, keep_unicode_in_filenames: false, album_name: None, library: \"PrimarySync\" }|All { excluded: {} }|None|true|/photos",
@@ -10749,6 +10791,16 @@ fn the_planning_fingerprint_changes_only_on_purpose() {
             Some(every_placement_setting_changed),
             "2|PathDerivationConfig { directory: \"/photos\", folder_structure: \"%Y/%m\", folder_structure_albums: \"Albums/{album}\", folder_structure_smart_folders: \"Smart/{smart-folder}\", media: MediaSelection { photos: true, videos: false, live_photos: true }, skip_created_before: Some(CaptureDate(2020-01-02)), skip_created_after: Some(Instant(2023-11-14T22:13:20Z)), live_photo_mode: ImageOnly, live_photo_mov_filename_policy: Original, edited_naming: Primary, file_match_policy: NameId7, keep_unicode_in_filenames: true, album_name: None, library: \"PrimarySync\" }|Named { included: {\"Travel/Paris\", \"Trip\"}, excluded: {\"Work\"} }|All { include_sensitive: true, excluded: {\"Videos\"} }|false|/photos",
             "ee574a8bc3a7c3564d69d640df58662c3a94dd15bc8c7064f21cbadfc28be074",
+        ),
+        (
+            Some(every_other_placement_variant),
+            "2|PathDerivationConfig { directory: \"/Fotos/\\\"Ana's\\\" Bibliothèque\", folder_structure: \"%Y/%m/%d\", folder_structure_albums: \"{album}\", folder_structure_smart_folders: \"{smart-folder}\", media: MediaSelection { photos: false, videos: true, live_photos: false }, skip_created_before: Some(Instant(2020-09-13T12:26:40Z)), skip_created_after: Some(CaptureDate(2024-12-31)), live_photo_mode: VideoOnly, live_photo_mov_filename_policy: Suffix, edited_naming: Suffix, file_match_policy: NameSizeDedupWithSuffix, keep_unicode_in_filenames: false, album_name: Some(\"Trip\"), library: \"SharedSync-0123\" }|None|Named { included: {\"Favorites\", \"Tab\\there \\\"quoted\\\" \\\\ ü\"}, excluded: {} }|true|/Fotos/\"Ana's\" Bibliothèque",
+            "bdb082cd357251922c083a4c1df82b7415c9e2ed2e0ee870365a73fb2f740088",
+        ),
+        (
+            Some(remaining_placement_variants),
+            "2|PathDerivationConfig { directory: \"/photos\", folder_structure: \"%Y/%m/%d\", folder_structure_albums: \"{album}\", folder_structure_smart_folders: \"{smart-folder}\", media: MediaSelection { photos: true, videos: true, live_photos: true }, skip_created_before: None, skip_created_after: None, live_photo_mode: Skip, live_photo_mov_filename_policy: Suffix, edited_naming: Suffix, file_match_policy: NameSizeDedupWithSuffix, keep_unicode_in_filenames: false, album_name: None, library: \"PrimarySync\" }|All { excluded: {\"Screenshots\", \"Work\"} }|All { include_sensitive: false, excluded: {} }|true|/photos",
+            "eca9de5e6ba249aa98e0aa035009fcab861de6f9b669dc0fea8d372747ad9b07",
         ),
     ];
     for (tweak, text, fingerprint) in pinned {

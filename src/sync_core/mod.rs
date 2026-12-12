@@ -9,6 +9,7 @@ pub(crate) mod drain;
 mod indexing;
 pub(crate) mod metadata;
 pub(crate) mod plan;
+mod plan_fingerprint;
 mod progress;
 pub(crate) mod runner;
 pub(crate) mod state;
@@ -21,7 +22,6 @@ use std::path::{Path, PathBuf};
 
 use reqwest::Client;
 use rusqlite::OptionalExtension;
-use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::download::file::FolderPublication;
@@ -95,39 +95,6 @@ pub(crate) enum Transfer {
     AdoptOnly,
     /// Observe and plan only.
     None,
-}
-
-/// Bumped when the planner's placement rules change, so the next cycle
-/// re-plans every asset under the new rules. 2: a photo in an unselected
-/// album gets its unfiled copy (#1150).
-const PLAN_RULES: u32 = 2;
-
-impl CoreConfig {
-    /// Changes to any of these, or to [`PLAN_RULES`], re-plan every asset.
-    /// Paths already chosen stay; only which copies are wanted, and where
-    /// new ones go, changes.
-    ///
-    /// `the_planning_fingerprint_changes_only_on_purpose` pins the text and
-    /// the hash, so a refactor of these types cannot change them unnoticed
-    /// (#1304).
-    fn plan_fingerprint(&self) -> String {
-        format!(
-            "{:x}",
-            Sha256::digest(self.plan_fingerprint_text().as_bytes())
-        )
-    }
-
-    /// The text [`Self::plan_fingerprint`] hashes.
-    fn plan_fingerprint_text(&self) -> String {
-        format!(
-            "{PLAN_RULES}|{:?}|{:?}|{:?}|{:?}|{}",
-            self.paths,
-            self.albums,
-            self.smart_folders,
-            self.unfiled,
-            self.directory.display()
-        )
-    }
 }
 
 /// What one cycle did, per zone and overall.
