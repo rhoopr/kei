@@ -3,7 +3,8 @@ name: Tool version bump
 # Dependabot updates the action pins but cannot read mise.toml. Once a week
 # this moves the tool pins in mise.toml (and ruff.toml's required ruff) to
 # the newest releases that are at least seven days old, the same cooldown
-# Dependabot uses, and opens or updates one pull request.
+# Dependabot uses, and opens or updates one pull request. A pin already newer
+# than that is kept, never moved back.
 #
 # The pull request is opened with the TOOL_BUMP_TOKEN secret: a fine-grained
 # token for this repository with Contents and Pull requests read/write. The
@@ -45,10 +46,10 @@ jobs:
           MISE_MINIMUM_RELEASE_AGE: 7d
         run: |
           set -euo pipefail
+          cp mise.toml "$RUNNER_TEMP/mise.toml.before"
           mise upgrade --bump --yes
-          ruff=$(sed -n 's/^ruff = "\([0-9.]*\)"$/\1/p' mise.toml)
-          test -n "$ruff"
-          sed -i "s/^required-version = .*/required-version = \"==$ruff\"/" ruff.toml
+          # Keeps pins newer than the aged release mise chose, and syncs ruff.toml.
+          python3 scripts/ci/tool_bump.py "$RUNNER_TEMP/mise.toml.before" mise.toml ruff.toml
           git diff --stat
           if git diff --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
