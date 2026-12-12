@@ -40,13 +40,14 @@ class StorageMatrixTests(unittest.TestCase):
     def test_every_fault_is_an_ignored_linux_test(self):
         listed = subprocess.run(["bash", str(SCRIPT), "list"], capture_output=True, text=True, check=True).stdout
         faults = dict(line.split(": ", 1) for line in listed.splitlines())["faults"].split()
-        self.assertEqual(len(faults), 3)
+        self.assertEqual(len(faults), 4)
         source = (ROOT / "src/sync_core/tests/storage_faults.rs").read_text()
         for name in faults:
             with self.subTest(name=name):
                 self.assertRegex(source, rf"#\[ignore = [^\]]*storage-matrix\.sh faults\"\]\nasync fn {name}\(\)")
         self.assertIn('#[cfg(target_os = "linux")]\nmod storage_faults;', (ROOT / "src/sync_core/tests.rs").read_text())
-        for var in ("KEI_TEST_STORAGE_FULL", "KEI_TEST_STORAGE_PERMISSION", "KEI_TEST_STORAGE_UNMOUNT"):
+        for var in ("KEI_TEST_STORAGE_FULL", "KEI_TEST_STORAGE_PERMISSION", "KEI_TEST_STORAGE_UNMOUNT",
+                    "KEI_TEST_STORAGE_DATA_FULL"):
             self.assertIn(var, source)
             self.assertIn(var, SCRIPT.read_text())
 
@@ -91,8 +92,13 @@ class StorageMatrixTests(unittest.TestCase):
                 # Leave a fifth for the filesystem's own overhead.
                 self.assertGreaterEqual(mib << 20, floor * 6 // 5)
         calls = re.findall(r"mount_image (?:\"\$fs\"|ext4) (\S+) ", script)
-        self.assertEqual(len(calls), 4)
-        self.assertTrue(set(calls) <= {'"$VOLUME_MIB"', '"$FULL_VOLUME_MIB"'}, calls)
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(set(calls) <= {'"$VOLUME_MIB"', '"$FULL_VOLUME_MIB"', '"$DATA_VOLUME_MIB"'}, calls)
+        # The full data folder's volume holds only the state file, with the
+        # download folder on the runner's disk, so the floor does not apply.
+        self.assertEqual(calls.count('"$DATA_VOLUME_MIB"'), 1)
+        self.assertIn('mount_image ext4 "$DATA_VOLUME_MIB" "$work/mnt/data"\n'
+                      '    KEI_TEST_STORAGE_DATA_FULL="$work/mnt/data"', script)
 
     def test_host_services_need_actions_or_an_explicit_opt_in(self):
         env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_ACTIONS", "KEI_STORAGE_MATRIX_HOST_SERVICES"}}

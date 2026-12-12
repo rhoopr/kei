@@ -239,6 +239,8 @@ struct Harness {
     root: tempfile::TempDir,
     /// The download folder, when it is not `photos` under `root`.
     photos_at: Option<PathBuf>,
+    /// The state file, when it is not `state.sync.db` under `root`.
+    state_at: Option<PathBuf>,
     bytes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
@@ -262,6 +264,7 @@ impl Harness {
             server,
             root: tempfile::tempdir().unwrap(),
             photos_at: None,
+            state_at: None,
             bytes: Arc::default(),
         }
     }
@@ -326,10 +329,14 @@ impl Harness {
         config
     }
 
+    fn state_path(&self) -> PathBuf {
+        self.state_at
+            .clone()
+            .unwrap_or_else(|| self.root.path().join("state.sync.db"))
+    }
+
     async fn state(&self) -> State {
-        State::open(&self.root.path().join("state.sync.db"))
-            .await
-            .unwrap()
+        State::open(&self.state_path()).await.unwrap()
     }
 
     async fn run(&self) -> CycleReport {
@@ -341,7 +348,7 @@ impl Harness {
     }
 
     async fn try_run(&self, cancel: &CancellationToken) -> anyhow::Result<CycleReport> {
-        let state = self.state().await;
+        let state = State::open(&self.state_path()).await?;
         let config = self.config();
         run_cycle(
             &state,
