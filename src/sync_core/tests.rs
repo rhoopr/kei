@@ -236,7 +236,13 @@ struct Harness {
     indexing_unavailable: Mutex<bool>,
     tweak: Mutex<Option<fn(&mut CoreConfig)>>,
     server: MockServer,
+    /// The data folder: the state file and anything else outside the
+    /// download folder. `KEI_TEST_STATE_ROOT` puts it there instead of the
+    /// temp folder; see `Harness::new`.
     root: tempfile::TempDir,
+    /// Holds the download folder when `KEI_TEST_STATE_ROOT` moves `root`
+    /// away from the temp folder.
+    downloads: Option<tempfile::TempDir>,
     /// The download folder, when it is not `photos` under `root`.
     photos_at: Option<PathBuf>,
     /// The state file, when it is not `state.sync.db` under `root`.
@@ -255,6 +261,11 @@ impl Harness {
             page_size: 3,
             ..World::default()
         };
+        // With KEI_TEST_STATE_ROOT, only the download folder is in the temp
+        // folder; see `state_dir`.
+        let root = crate::test_helpers::state_dir();
+        let downloads =
+            std::env::var_os("KEI_TEST_STATE_ROOT").map(|_| tempfile::tempdir().unwrap());
         Self {
             world: FakeICloud(Arc::new(Mutex::new(world))),
             zones: Mutex::new(vec!["PrimarySync".to_owned()]),
@@ -262,7 +273,8 @@ impl Harness {
             indexing_unavailable: Mutex::new(false),
             tweak: Mutex::new(None),
             server,
-            root: tempfile::tempdir().unwrap(),
+            root,
+            downloads,
             photos_at: None,
             state_at: None,
             bytes: Arc::default(),
@@ -274,9 +286,13 @@ impl Harness {
     }
 
     fn photos(&self) -> PathBuf {
-        self.photos_at
-            .clone()
-            .unwrap_or_else(|| self.root.path().join("photos"))
+        self.photos_at.clone().unwrap_or_else(|| {
+            self.downloads
+                .as_ref()
+                .unwrap_or(&self.root)
+                .path()
+                .join("photos")
+        })
     }
 
     fn libraries(&self) -> Vec<PhotoLibrary> {
@@ -1357,6 +1373,21 @@ async fn primary_naming_hands_the_plain_name_to_the_edit_and_back() {
     h.push(asset("A1", "M1"));
     h.run().await;
     assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+    let mtime = |relative: &str| {
+        std::fs::metadata(h.photos().join(relative))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    let first = mtime("2023/IMG_0001.JPG");
+    assert!(
+        (first - CAPTURED_MS / 1000.0).abs() < 2.0,
+        "the first copy's time is {first}, not the capture time {}",
+        CAPTURED_MS / 1000.0
+    );
 
     // Edited on a device: the plain name takes the edit and the original
     // is kept beside it.
@@ -1374,17 +1405,13 @@ async fn primary_naming_hands_the_plain_name_to_the_edit_and_back() {
         jpeg("original")
     );
     // Scanners see the plain name change; the original keeps its capture time.
-    let mtime = |relative: &str| {
-        std::fs::metadata(h.photos().join(relative))
-            .unwrap()
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64()
-    };
     assert!(mtime("2023/IMG_0001.JPG") > CAPTURED_MS / 1000.0 + 86_400.0);
-    assert!((mtime("2023/IMG_0001_original.JPG") - CAPTURED_MS / 1000.0).abs() < 2.0);
+    let original = mtime("2023/IMG_0001_original.JPG");
+    assert!(
+        (original - CAPTURED_MS / 1000.0).abs() < 2.0,
+        "the original's time is {original}, not the capture time {}",
+        CAPTURED_MS / 1000.0
+    );
 
     // Edited again: only the plain name changes.
     let edited = edited_asset(&h, "A1", "M1", &jpeg("edit two")).await;
@@ -1429,7 +1456,7 @@ async fn a_new_download_folder_gets_every_copy_not_moved_along() {
     library_with_album(&h).await;
     h.run().await;
     // Move one copy along by hand; the other stays behind.
-    let moved = h.root.path().join("moved");
+    let moved = h.photos().with_file_name("moved");
     std::fs::create_dir_all(moved.join("2023")).unwrap();
     std::fs::rename(
         h.photos().join("2023/IMG_0001.JPG"),
@@ -2049,7 +2076,7 @@ async fn the_backup_is_complete_exactly_when_the_run_is_recorded_complete() {
 /// library and with a catalog record. Others are not "retried on its own".
 #[tokio::test]
 async fn the_metadata_backlog_counts_only_copies_the_pass_visits() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_helpers::state_dir();
     let path = root.path().join("state.sync.db");
     let state = State::open(&path).await.unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -2096,15 +2123,16 @@ async fn contract_replace_requires_recorded_bytes_new_versions_replace_only_unto
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;
-    std::fs::write(h.photos().join("Trip/IMG_0002.JPG"), jpeg("edited locally")).unwrap();
+    let edited = h.photos().join("Trip/IMG_0002.JPG");
+    std::fs::write(&edited, jpeg("edited locally")).unwrap();
 
     let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
     h.push(m1);
     let m2 = h.master("M2", "IMG_0002.JPG", &jpeg("two v2")).await;
     h.push(m2);
     let report = h.run().await;
-    assert_eq!(report.zones[0].drain.downloaded, 1);
-    assert_eq!(report.zones[0].drain.modified, 1);
+    assert_eq!(report.zones[0].drain.downloaded, 1, "{report:?}");
+    assert_eq!(report.zones[0].drain.modified, 1, "{report:?}");
     assert_eq!(report.completeness.modified, 1);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
     assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("edited locally"));
@@ -3737,7 +3765,7 @@ async fn contract_upgrade_cleanup_requires_validated_state_reuses_copies_then_re
 
 #[tokio::test]
 async fn an_upgrade_skips_rows_it_cannot_read_and_keeps_the_rest() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_helpers::state_dir();
     let photos = root.path().join("photos");
     std::fs::create_dir_all(&photos).unwrap();
     std::fs::write(photos.join("GOOD.JPG"), jpeg("good")).unwrap();
@@ -4196,7 +4224,7 @@ fn a_destination_path_decodes_from_the_released_beta_encoding() {
 
 #[tokio::test]
 async fn an_upgrade_refuses_another_accounts_state() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_helpers::state_dir();
     let legacy = root.path().join("account.db");
     legacy_state(&legacy, &account("a@example.invalid"), &[]).await;
     let before = std::fs::read(&legacy).unwrap();
@@ -4214,7 +4242,7 @@ async fn an_upgrade_refuses_another_accounts_state() {
 
 #[tokio::test]
 async fn an_upgrade_reads_the_released_v0240_schema_after_ownership_is_bound() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_helpers::state_dir();
     let media = root.path().join("media");
     std::fs::create_dir_all(&media).unwrap();
     let legacy = root.path().join("account.db");
@@ -4300,8 +4328,8 @@ async fn an_upgrade_reads_the_previous_state_without_writing_beside_it() {
     // A dry run upgrades into a scratch file. Reading a WAL-mode file that
     // a previous release closed cleanly must leave its folder as it was,
     // without the `-wal` and `-shm` a read-only connection would create.
-    let data = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let data = crate::test_helpers::state_dir();
+    let elsewhere = crate::test_helpers::state_dir();
     let media = elsewhere.path().join("media");
     std::fs::create_dir_all(&media).unwrap();
     let owner = account("previous@example.invalid");
@@ -4333,8 +4361,8 @@ async fn an_upgrade_reads_the_previous_state_without_writing_beside_it() {
 async fn an_upgrade_reads_the_wal_beside_a_linked_previous_state() {
     // SQLite keeps `-wal` beside the file a link points to, so the check for
     // committed changes there must follow the link too.
-    let data = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let data = crate::test_helpers::state_dir();
+    let elsewhere = crate::test_helpers::state_dir();
     let media = elsewhere.path().join("media");
     let volume = elsewhere.path().join("volume");
     std::fs::create_dir_all(&media).unwrap();
@@ -4376,8 +4404,8 @@ async fn an_upgrade_reads_copies_a_stopped_previous_release_left_in_its_wal() {
     // A previous release that stopped before its WAL was checkpointed left
     // committed rows only there. The upgrade must still read them, and must
     // not write them into the previous release's file.
-    let data = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let data = crate::test_helpers::state_dir();
+    let elsewhere = crate::test_helpers::state_dir();
     let media = elsewhere.path().join("media");
     std::fs::create_dir_all(&media).unwrap();
     let owner = account("stopped@example.invalid");
@@ -8896,7 +8924,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_missing_folder_stops_
     library_with_album(&h).await;
     assert!(h.run().await.complete());
     // The share is unmounted, and its mount point is gone with it.
-    let away = h.root.path().join("unmounted");
+    let away = h.photos().with_file_name("unmounted");
     std::fs::rename(h.photos(), &away).unwrap();
     let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
     h.push(m3);
@@ -8965,7 +8993,7 @@ async fn contract_download_folder_must_hold_saved_copies_an_empty_mount_point_st
     library_with_album(&h).await;
     assert!(h.run().await.complete());
     // The share is unmounted; the empty mount point stays.
-    let share = h.root.path().join("share");
+    let share = h.photos().with_file_name("share");
     std::fs::rename(h.photos(), &share).unwrap();
     std::fs::create_dir(h.photos()).unwrap();
     let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
@@ -9089,7 +9117,7 @@ async fn contract_download_folder_must_publish_without_replacing_stops_the_cycle
     library_with_album(&h).await;
     // A new backup: the folder does not exist yet, so its parent is tested.
     assert!(!h.photos().exists());
-    let refused = crate::download::file::refuse_publication_for_tests(h.root.path());
+    let refused = crate::download::file::refuse_publication_for_tests(h.photos().parent().unwrap());
     let pages = h.pages_served();
     let media = media_requests(&h).await;
     let report = h.run().await;
@@ -9160,7 +9188,7 @@ fn use_new_folder(h: &Harness) -> PathBuf {
         config.directory = moved.clone();
         config.paths.directory = std::sync::Arc::from(moved.as_path());
     });
-    h.root.path().join("new-folder")
+    h.photos().with_file_name("new-folder")
 }
 
 /// The cycle stopped for a changed folder setting before reading iCloud or
@@ -9532,7 +9560,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_
         h.push(record);
         h.push(asset(&format!("A{index:02}"), &format!("M{index:02}")));
     }
-    let away = h.root.path().join("unmounted");
+    let away = h.photos().with_file_name("unmounted");
     let before = media_requests(&h).await;
     let unmount = async {
         // Each download takes 800 ms, so the first is still writing.
@@ -9701,7 +9729,7 @@ async fn the_startup_folder_check_reads_only_its_own_account() {
     library_with_album(&h).await;
     assert!(h.run().await.complete());
     let (location, _owner) = bound_location(&h).await;
-    std::fs::rename(h.photos(), h.root.path().join("unmounted")).unwrap();
+    std::fs::rename(h.photos(), h.photos().with_file_name("unmounted")).unwrap();
     let other = AccountOwner::configured("other@example.invalid", "com");
     assert_eq!(
         super::unmounted_folder_before_start(location.clone(), other, h.photos()).await,
@@ -9756,7 +9784,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_gone_after_eve
     library_with_album(&h).await;
     assert!(h.run().await.complete());
     delayed_photos(&h, 3, 4, 800).await;
-    let away = h.root.path().join("unmounted");
+    let away = h.photos().with_file_name("unmounted");
     let before = media_requests(&h).await;
     let unmount = async {
         // Both downloads have started and each takes 800 ms.
@@ -9827,7 +9855,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_mount_point_on_anothe
     let h = Harness::new().await;
     library_with_album(&h).await;
     assert!(h.run().await.complete());
-    let share = h.root.path().join("share");
+    let share = h.photos().with_file_name("share");
     std::fs::rename(h.photos(), &share).unwrap();
     std::fs::create_dir_all(h.photos().join("Trip")).unwrap();
     let device = crate::fs_util::device_id(&share).unwrap_or(0);
@@ -10223,6 +10251,15 @@ async fn a_reset_keeps_a_file_sync_found_in_place_the_users() {
 fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    // exFAT accepts a mode it cannot keep and leaves the file writable.
+    let kept = std::fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(
+        kept & 0o200,
+        mode & 0o200,
+        "the filesystem did not keep mode {mode:o} on {} (it has {:o}), so it cannot hold a read-only copy",
+        path.display(),
+        kept & 0o777
+    );
 }
 
 /// #1048: a read-only copy is never replaced, even one kei downloaded. It
@@ -10271,7 +10308,7 @@ async fn a_hardlinked_copy_is_replaced_and_its_other_links_keep_their_bytes() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;
-    let link = h.root.path().join("elsewhere.jpg");
+    let link = h.photos().with_file_name("elsewhere.jpg");
     std::fs::hard_link(h.photos().join("2023/IMG_0001.JPG"), &link).unwrap();
 
     new_version_of_the_first_photo(&h).await;

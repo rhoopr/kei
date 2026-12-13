@@ -8,13 +8,13 @@
 #   storage-matrix.sh unverified   exFAT, and NFS and SMB shares from localhost
 #   storage-matrix.sh list         print the filesystems of each tier
 #
-# The unverified tier runs only by hand (storage-unverified.yml). exFAT is there because the
-# suites do not pass on it: run under FUSE exFAT (exfat-fuse), 26 of 162
-# failed. Most failures are test assumptions that exFAT cannot meet: file
-# modes (chmod), symlinked parents, and the replacement tests. The
-# rest are kei refusing, safely, to replace a copy with a new version
-# ("Refusing to replace ... could not be verified after write planning"): the
-# old copy stays and the new version is not saved.
+# The unverified tier runs only by hand (storage-unverified.yml). It puts
+# the download folder on each volume and keeps the sync state on the
+# runner's disk. Some tests cannot pass there, such as those that make
+# symbolic links on exFAT or SMB; a volume passes when its failures match
+# scripts/ci/storage-baseline.toml exactly. Each run also probes what every
+# volume supports (scripts/ci/storage_probe.py) and lists each failure with
+# its message in the step summary; the full logs are a job artifact.
 #
 # Linux only. Needs passwordless sudo for mkfs, mount and the share servers;
 # the nightly workflow installs the tools. `unverified` changes host services:
@@ -39,6 +39,14 @@ SUITES=(
     sync_core::
 )
 SKIPS=(--skip sync_core::tests::copies_stress --skip sync_core::tests::bench_ --skip sync_core::tests::storage_faults::)
+# The unverified tier tests the download folder on each volume. The sync
+# state stays on the runner's own disk (KEI_TEST_STATE_ROOT), because kei
+# does not support its data directory on a network share; the state file's
+# own tests do not run there.
+UNVERIFIED_SKIPS=(--skip sync_core::state::)
+# Tests each unverified volume is expected to fail, and why. A run passes
+# when its failures match these exactly.
+BASELINE=scripts/ci/storage-baseline.toml
 FAULTS=(
     storage_full_volume_fails_the_copy_and_recovers_when_space_returns
     storage_read_only_folder_fails_the_copy_and_recovers_when_writable
@@ -62,6 +70,7 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 uid="$(id -u)"
 gid="$(id -g)"
 results=()
+probes=()
 smb_conf_backup=""
 smb_user_added=""
 nfs_export_added=""
@@ -79,9 +88,16 @@ for line in sys.stdin:
 # scripts/require-tests.sh rejects a run that selected no test. On top of
 # that, require a passing test from every filter and no failures. LOG FILTER...
 require_tests() {
-    local log=$1 passed filter
+    local log=$1
     shift
     grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$log" || return 1
+    filters_passed "$log" "$@"
+}
+
+# A passing test from every filter. LOG FILTER...
+filters_passed() {
+    local log=$1 passed filter
+    shift
     passed="$(grep -E '^test [^ ]+ \.\.\. ok$' "$log" || true)"
     for filter in "$@"; do
         if ! grep -Fq -- "$filter" <<<"$passed"; then
@@ -105,7 +121,16 @@ report() {
         echo "|---|---|"
         printf '%s\n' "${results[@]}"
         echo
+        if [ "${#probes[@]}" -gt 0 ]; then
+            echo "What each volume supports, tried the way kei does it:"
+            echo
+            python3 scripts/ci/storage_probe.py header
+            printf '%s\n' "${probes[@]}"
+            echo
+        fi
+        if [ -s "$work/failures.md" ]; then cat "$work/failures.md" && echo; fi
     } >>"$summary"
+    rm -f "$work/failures.md"
 }
 
 # Fail unless MOUNTPOINT holds a mount of FSTYPE, so a failed mount never
@@ -211,9 +236,26 @@ allow_host_services() {
     fi
 }
 
-# Run the suites with TMPDIR inside MOUNTPOINT. NAME MOUNTPOINT BINARY
+# Record what the volume at MOUNTPOINT supports; informational only. NAME MOUNTPOINT
+probe() {
+    local row
+    if row="$(python3 scripts/ci/storage_probe.py "$1" "$2")"; then
+        probes+=("$row")
+        echo "storage matrix: $row"
+    else
+        echo "storage matrix: could not probe $1" >&2
+    fi
+}
+
+# Run the suites with TMPDIR inside MOUNTPOINT. With STATE_ROOT, the
+# sync_core harness keeps its state there instead. NAME MOUNTPOINT BINARY [STATE_ROOT]
 run_suites() {
-    local name=$1 mnt=$2 bin=$3 log="$work/$1.log" tmp="$2/tmp"
+    local name=$1 mnt=$2 bin=$3 state=${4:-} log="$work/$1.log" tmp="$2/tmp" skips=("${SKIPS[@]}")
+    local vars=(TMPDIR="$tmp")
+    if [ -n "$state" ]; then
+        vars+=(KEI_TEST_STATE_ROOT="$state")
+        skips+=("${UNVERIFIED_SKIPS[@]}")
+    fi
     if ! mkdir -p "$tmp"; then
         record "$name" "could not create $tmp"
         return 1
@@ -225,12 +267,31 @@ run_suites() {
             return 1
         fi
     fi
-    if TMPDIR="$tmp" scripts/require-tests.sh "$bin" "${SUITES[@]}" "${SKIPS[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
-        require_tests "$log" "${SUITES[@]}"; then
+    if env "${vars[@]}" scripts/require-tests.sh "$bin" "${SUITES[@]}" "${skips[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
+        require_tests "$log" "${SUITES[@]}" && [ -z "$state" ]; then
         record "$name" "passed ($(grep -Eo '^test result: ok\. [0-9]+ passed' "$log" | grep -Eo '[0-9]+') tests)"
         return 0
     fi
-    tail -100 "$log" >&2
+    # The unverified tier passes when its failures are exactly the expected ones.
+    if [ -n "$state" ]; then
+        local check="$work/$name.check.md" matches=0
+        : >"$check"
+        if filters_passed "$log" "${SUITES[@]}" &&
+            python3 scripts/ci/storage_failures.py check "$name" "$log" "$BASELINE" | tee "$check" >&2; then
+            matches=1
+        fi
+        cat "$check" >>"$work/failures.md"
+        if [ "$matches" = 1 ]; then
+            # The last result line is the run's own; a test that runs a
+            # child process prints the child's earlier.
+            record "$name" "matches the baseline ($(grep -Eo '^test result: [A-Z]+\. [0-9]+ passed; [0-9]+ failed' "$log" |
+                tail -1 | sed -E 's/^test result: [A-Z]+\. //'))"
+            return 0
+        fi
+    fi
+    # Every failure with its panic message; the full log is a job artifact.
+    python3 scripts/ci/storage_failures.py summary "$name" "$log" | tee -a "$work/failures.md" >&2 ||
+        tail -100 "$log" >&2
     record "$name" "failed"
     return 1
 }
@@ -238,13 +299,21 @@ run_suites() {
 tier() {
     local kind=$1 bin fs failed=0
     shift
+    rm -f "$work/failures.md"
+    probes=()
     bin="$(test_binary)"
     for fs in "$@"; do
         local mnt="$work/mnt/$fs"
         local mount=(mount_image "$fs" "$VOLUME_MIB" "$mnt")
         case $fs in nfs | smb) mount=(mount_share "$fs" "$mnt") ;; esac
+        local state=""
+        if [ "$kind" = unverified ]; then
+            state="$work/state-$fs"
+            rm -rf "$state" && mkdir -p "$state"
+        fi
         if "${mount[@]}"; then
-            run_suites "$fs" "$mnt" "$bin" || failed=1
+            probe "$fs" "$mnt"
+            run_suites "$fs" "$mnt" "$bin" "$state" || failed=1
         else
             record "$fs" "could not be mounted"
             failed=1
@@ -253,7 +322,7 @@ tier() {
     done
     report "$kind"
     if [ "$kind" = unverified ]; then
-        printf '%s\n\n' "Known on exFAT under FUSE: 26 of 162 tests failed. Most are test assumptions (file modes, symlinked parents, the replacement tests); the rest are kei safely refusing to replace a copy with a new version, so the new version is not saved. NFS and SMB have no recorded baseline yet." >>"$summary"
+        printf '%s\n\n' "Each volume passes when its failures match $BASELINE, which says why each test fails there." >>"$summary"
     fi
     return "$failed"
 }

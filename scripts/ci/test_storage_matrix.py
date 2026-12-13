@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,7 +27,17 @@ class StorageMatrixTests(unittest.TestCase):
         script = SCRIPT.read_text()
         self.assertIn("mkfs.ext4 -q -F -m 0 -O casefold", script)
         self.assertIn('sudo chattr +F "$tmp"', script)
-        self.assertIn('TMPDIR="$tmp" scripts/require-tests.sh "$bin" "${SUITES[@]}"', script)
+        self.assertIn('local vars=(TMPDIR="$tmp")', script)
+        self.assertIn('env "${vars[@]}" scripts/require-tests.sh "$bin" "${SUITES[@]}"', script)
+
+    def test_the_unverified_tier_keeps_the_state_on_the_runners_disk(self):
+        # kei does not support its data directory on a network share, so only
+        # the download folder goes on the volume under test.
+        script = SCRIPT.read_text()
+        self.assertIn('vars+=(KEI_TEST_STATE_ROOT="$state")', script)
+        self.assertIn('UNVERIFIED_SKIPS=(--skip sync_core::state::)', script)
+        self.assertIn('state="$work/state-$fs"', script)
+        self.assertIn('std::env::var_os("KEI_TEST_STATE_ROOT")', (ROOT / "src/sync_core/tests.rs").read_text())
 
     def test_runs_the_decided_suites(self):
         script = SCRIPT.read_text()
@@ -156,6 +167,139 @@ class StorageMatrixTests(unittest.TestCase):
         self.assertRegex(result, r"(?m)^    needs: \[fuzz, audit, udeps, optimized, packaging, upgrade, storage\]$")
         self.assertIn("gate.py fuzz audit udeps optimized packaging upgrade storage", result)
         self.assertNotIn("pull_request", workflow)
+
+
+LOG = """\
+running 3 tests
+test fs_util::tests::ok_one ... ok
+test sync_core::tests::replaces ... FAILED
+test fs_util::tests::links ... FAILED
+
+failures:
+
+---- sync_core::tests::replaces stdout ----
+2026-12-02T22:59:09.694116Z  INFO kei::sync_core::drain: Saving copies zone=PrimarySync downloaded=1
+2026-12-02T22:59:09.767251Z  WARN kei::sync_core::drain: Download failed; it will be retried path=2023/IMG_0001.JPG error=Operation not permitted (os error 1)
+
+thread 'sync_core::tests::replaces' (11041) panicked at src/sync_core/tests.rs:1298:5:
+assertion `left == right` failed
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- fs_util::tests::links stdout ----
+
+thread 'fs_util::tests::links' (11214) panicked at src/fs_util.rs:1627:9:
+called `Result::unwrap()` on an `Err` value: Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+
+
+failures:
+    fs_util::tests::links
+    sync_core::tests::replaces
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.20s
+"""
+
+
+class StorageFailuresTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts/ci"))
+        import storage_failures
+        self.module = storage_failures
+
+    def test_every_failure_keeps_its_whole_panic_message_and_warnings(self):
+        failures = self.module.failures(LOG)
+        self.assertEqual(sorted(failures), ["fs_util::tests::links", "sync_core::tests::replaces"])
+        self.assertEqual(failures["sync_core::tests::replaces"],
+                         "assertion `left == right` failed | left: 0 | right: 1 (src/sync_core/tests.rs:1298:5)")
+        summary = self.module.summary("exfat", LOG)
+        self.assertIn("### exfat: 2 failed", summary)
+        self.assertIn("  - WARN Download failed; it will be retried path=2023/IMG_0001.JPG "
+                      "error=Operation not permitted (os error 1)", summary)
+        self.assertIn('`fs_util::tests::links`: called `Result::unwrap()` on an `Err` value: Os { code: 95', summary)
+
+    def test_a_log_without_a_failed_test_exits_1_so_the_script_shows_its_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "log"
+            for text, expected in [(LOG, 0), ("error: could not compile `kei`\n", 1)]:
+                log.write_text(text)
+                result = subprocess.run([sys.executable, str(ROOT / "scripts/ci/storage_failures.py"), "summary",
+                                         "x", str(log)], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, expected, result.stderr)
+        script = SCRIPT.read_text()
+        self.assertIn('python3 scripts/ci/storage_failures.py summary "$name" "$log"', script)
+        self.assertIn("storage-unverified-logs", UNVERIFIED.read_text())
+
+    def test_a_child_process_s_failure_is_not_the_parent_s(self):
+        child = ("---- fs_util::tests::links stdout ----\n"
+                 "test fs_util::tests::child_only ... FAILED\n"
+                 "failures:\n    fs_util::tests::child_only\n\n")
+        log = LOG.replace("---- fs_util::tests::links stdout ----\n", child)
+        self.assertEqual(sorted(self.module.failures(log)), ["fs_util::tests::links", "sync_core::tests::replaces"])
+        # Without the final list, as when the run stops, the FAILED lines count.
+        stopped = LOG[:LOG.index("failures:\n    fs_util")]
+        self.assertEqual(sorted(self.module.failures(stopped)),
+                         ["fs_util::tests::links", "sync_core::tests::replaces"])
+
+    def test_a_test_s_own_panic_wins_over_a_child_process_s(self):
+        log = LOG.replace("---- fs_util::tests::links stdout ----\n",
+                          "---- fs_util::tests::links stdout ----\n"
+                          "thread 'sync_core::tests::replaces' (99) panicked at src/child.rs:1:1:\n"
+                          "the child's message\n\n")
+        self.assertIn("left: 0", self.module.failures(log)["sync_core::tests::replaces"])
+
+    def baseline(self, **group):
+        entry = {"volumes": ["exfat"], "kind": "storage", "message": "Operation not supported",
+                 "why": "no links", "tests": ["fs_util::tests::links"]}
+        entry.update(group)
+        return {"expected": [entry]}
+
+    def test_the_baseline_passes_only_an_exact_match(self):
+        check = self.module.check
+        both = self.baseline(tests=["fs_util::tests::links"])
+        both["expected"].append({"volumes": ["exfat"], "kind": "storage", "message": "left: 0",
+                                 "why": "count", "tests": ["sync_core::tests::replaces"]})
+        self.assertEqual(check("exfat", LOG, both), [])
+        # The list is per volume.
+        self.assertEqual(len(check("smb", LOG, both)), 2)
+        problems = check("exfat", LOG, self.baseline())
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("new failure: `sync_core::tests::replaces`"), problems)
+        problems = check("exfat", LOG, self.baseline(message="Operation not permitted",
+                                                     tests=["fs_util::tests::links", "sync_core::tests::replaces"]))
+        self.assertTrue(all(problem.startswith("fails differently") for problem in problems), problems)
+        passing = self.baseline(tests=["fs_util::tests::links", "sync_core::tests::replaces",
+                                       "fs_util::tests::ok_one", "fs_util::tests::renamed"])
+        problems = check("exfat", LOG, passing)
+        self.assertIn("now passes; remove it from the baseline: `fs_util::tests::ok_one`", problems)
+        self.assertIn("did not run; renamed or removed? `fs_util::tests::renamed`", problems)
+        self.assertEqual(check("exfat", "error: could not compile `kei`\n", self.baseline()),
+                         ["the tests did not finish; see the log"])
+
+    def test_every_baseline_group_says_why_and_a_bug_names_its_issue(self):
+        import tomllib
+        for group, error in [({"kind": "bug"}, "names its issue"), ({"kind": "flaky"}, "kind must be"),
+                             ({"why": ""}, "needs why")]:
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, error):
+                self.module.expected(self.baseline(**group), "exfat")
+        self.module.expected(self.baseline(kind="bug", issue=1), "exfat")
+        baseline = tomllib.loads((ROOT / "scripts/ci/storage-baseline.toml").read_text())
+        for volume in ("exfat", "nfs", "smb"):
+            self.module.expected(baseline, volume)
+        self.assertIn("BASELINE=scripts/ci/storage-baseline.toml", SCRIPT.read_text())
+        self.assertIn('storage_failures.py check "$name" "$log" "$BASELINE"', SCRIPT.read_text())
+
+    def test_the_probe_reports_every_column_and_leaves_nothing_behind(self):
+        probe = ROOT / "scripts/ci/storage_probe.py"
+        header = subprocess.run([sys.executable, str(probe), "header"], capture_output=True, text=True,
+                                check=True).stdout.splitlines()
+        with tempfile.TemporaryDirectory() as directory:
+            row = subprocess.run([sys.executable, str(probe), "local", directory], capture_output=True, text=True,
+                                 check=True).stdout.strip()
+            self.assertEqual(os.listdir(directory), [])
+        self.assertEqual(row.count("|"), header[0].count("|"), row)
+        self.assertTrue(row.startswith("| local | "), row)
+        self.assertIn('probe "$fs" "$mnt"', SCRIPT.read_text())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,94 @@
+# Tests the unverified storage tier (scripts/ci/storage-matrix.sh unverified)
+# expects to fail on each volume, and why. A volume passes when its failures
+# match this list exactly: a new failure, a failure with another message, an
+# expected failure that passes, or one that no longer runs fails the tier, so
+# the list stays current. The step summary's probe table shows what each
+# volume supports.
+#
+# Each group gives:
+#   volumes  where the tests fail: exfat, nfs or smb
+#   kind     storage: the test needs something the volume cannot do
+#            refusal: kei safely refuses, keeps the old copy and saves nothing new
+#            bug:     a kei bug; give its issue number as `issue`
+#   message  text every failure in the group contains
+#   why      the reason, for whoever reads a failure
+#   tests    the full test names
+
+[[expected]]
+volumes = ["exfat"]
+kind = "storage"
+message = "Operation not permitted"
+why = "exFAT has no symbolic or hard links, and each of these tests makes one."
+tests = [
+    "download::file::move_aside::tests::contract_temp_file_delete_requires_durable_ownership_of_a_file_moved_aside",
+    "download::file::move_aside::tests::settle_keeps_the_file_moved_aside_behind_a_link_or_pipe",
+    "download::file::move_aside::tests::settle_removes_a_second_name_of_the_file_in_place",
+    "fs_util::tests::a_trusted_root_may_be_a_link",
+    "fs_util::tests::confined_path_rejects_linked_parent_without_external_write",
+    "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
+    "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
+    "fs_util::tests::nothing_is_created_through_a_linked_folder",
+    "sync_core::tests::a_download_folder_that_is_a_link_is_followed",
+    "sync_core::tests::a_hardlinked_copy_is_replaced_and_its_other_links_keep_their_bytes",
+    "sync_core::tests::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
+    "sync_core::tests::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
+    "sync_core::tests::metadata_pass::contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar",
+]
+
+[[expected]]
+volumes = ["smb"]
+kind = "storage"
+message = "Operation not supported"
+why = "An SMB share mounted without `mfsymlinks` cannot hold symbolic links, and each of these tests makes one."
+tests = [
+    "download::file::move_aside::tests::contract_temp_file_delete_requires_durable_ownership_of_a_file_moved_aside",
+    "download::file::move_aside::tests::settle_keeps_the_file_moved_aside_behind_a_link_or_pipe",
+    "fs_util::tests::a_trusted_root_may_be_a_link",
+    "fs_util::tests::confined_path_rejects_linked_parent_without_external_write",
+    "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
+    "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
+    "fs_util::tests::nothing_is_created_through_a_linked_folder",
+    "sync_core::tests::a_download_folder_that_is_a_link_is_followed",
+    "sync_core::tests::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
+    "sync_core::tests::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
+    "sync_core::tests::metadata_pass::contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar",
+]
+
+[[expected]]
+volumes = ["exfat"]
+kind = "storage"
+message = "did not keep mode 444"
+why = "The exFAT driver accepts chmod 444 and leaves the file writable, so these tests cannot make a read-only copy."
+tests = [
+    "sync_core::tests::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
+    "sync_core::tests::contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_its_download",
+    "sync_core::tests::metadata_pass::contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable",
+]
+
+[[expected]]
+volumes = ["smb"]
+kind = "storage"
+message = "did not keep mode 644"
+why = "On this SMB share chmod 444 sets the read-only attribute, and kei keeps the copy as it is, but chmod 644 cannot clear the attribute again, so the test cannot finish."
+tests = [
+    "sync_core::tests::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
+]
+
+[[expected]]
+volumes = ["exfat", "smb"]
+kind = "storage"
+message = "route=sync_core::tests::contract_replace_requires_recorded_bytes_new_versions_replace_only_untouched_files"
+why = "The test runs a replacement in a child process that refuses no-replace renames, so kei publishes by hard link. exFAT has no hard links. On the SMB share a file published by hard link cannot be written to afterwards. Both volumes take the no-replace rename outside this test."
+tests = [
+    "download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route",
+]
+
+[[expected]]
+volumes = ["nfs"]
+kind = "bug"
+issue = 1348
+message = "not the capture time"
+why = "On NFS, closing the download's write handle after kei sets the capture time resets the file's time to the download time."
+tests = [
+    "sync_core::tests::primary_naming_hands_the_plain_name_to_the_edit_and_back",
+]

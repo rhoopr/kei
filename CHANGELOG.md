@@ -13,12 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `kei manifest` has `created_at` and `added_at` again: when each photo was taken and when it was added to iCloud. v0.26 exported both; v0.30 left them out ([#1314](https://github.com/rhoopr/kei/issues/1314)).
 - `kei manifest` also has `filename`, `download_checksum`, `media_type` and `albums` again, and a new `album_name` with the name of the row's album. They are added as the last CSV columns. No new sync is needed ([#1318](https://github.com/rhoopr/kei/issues/1318)).
-- `kei status` now counts the temporary copy a metadata write can leave beside a photo when kei is stopped during it, and `kei status --leftovers` lists it. These `.kei-metadata-*.kei-tmp` files are safe to delete while kei is not running. See [Temporary metadata files](docs/backup-maintenance.md#temporary-metadata-files) ([#1296](https://github.com/rhoopr/kei/issues/1296)).
+- `kei status` now counts the `.kei-metadata-*.kei-tmp` file a metadata write can leave beside a photo when kei is stopped during it, and `kei status --leftovers` lists it. These files are safe to delete while kei is not running; see [Temporary metadata files](docs/backup-maintenance.md#temporary-metadata-files) ([#1296](https://github.com/rhoopr/kei/issues/1296)).
 - `kei login submit-code` can read the two-factor code from standard input or `KEI_TWO_FACTOR_CODE`, so other programs cannot see it in the process list. For example, `echo 123456 | kei login submit-code` ([#891](https://github.com/rhoopr/kei/issues/891)).
 
 ### Changed
 
-- kei now checks the date codes in folder templates before it starts. A code that would name folders differently from earlier versions, such as `%x`, is refused, and the error gives a code to write instead where there is one. Before, an unknown code stopped a sync partway. See [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+- kei now checks the date codes in folder templates before it starts, instead of stopping a sync partway on an unknown code. A code that would name folders differently from earlier versions, such as `%x`, is refused, and the error suggests a replacement where there is one; see [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - Times in `health.json`, the sync report, `kei manifest` and support bundles now end in `Z` and leave out trailing zeros, such as `2024-01-02T09:31:12.5Z` for `2024-01-02T09:31:12.500+00:00`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - If you change `[download].directory` to a folder that holds none of your saved photos, such as a mistyped path or an unmounted drive, kei now stops instead of downloading the whole library there. To start over in a new, empty folder on purpose, run `kei reconcile`, then sync ([#1260](https://github.com/rhoopr/kei/issues/1260)).
 - After you change `[download].directory`, kei now logs that it is checking the new folder. Before, a large library could take minutes with no output ([#1260](https://github.com/rhoopr/kei/issues/1260)).
@@ -27,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The upgrade guide didn't say that v0.30 changed the `kei manifest` rows and dropped some v0.26 fields. See [changes from v0.26](docs/manifest.md#changes-from-v026) for what changed and what to use instead ([#1318](https://github.com/rhoopr/kei/issues/1318)).
-- Replaced chrono, which is no longer maintained (RUSTSEC-2026-0543), with jiff. Date folders, date limits and saved data read the same as before ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - When the drive holding kei's data folder (`KEI_DATA_DIR`, `/config` in Docker) is full, kei now names the folder and says to free some space, instead of showing `disk I/O error` or `database or disk is full` and asking for a bug report. Saved progress is kept, and a one-time sync that stops for this exits with status 1 ([#1302](https://github.com/rhoopr/kei/issues/1302)).
 
 ## [0.30.1] - 2026-12-12
