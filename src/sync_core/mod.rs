@@ -1092,10 +1092,9 @@ async fn directory_change(
                 }
                 Ok(Some(_)) => look.changed.push(copy.path),
                 Err(error) => {
-                    let io = error.root_cause().downcast_ref::<std::io::Error>();
                     return Ok(stop(
                         &cannot_check(directory, &copy.path, error.root_cause()),
-                        io.and_then(cannot_check_advice).as_deref(),
+                        None,
                     ));
                 }
             }
