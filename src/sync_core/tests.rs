@@ -10665,9 +10665,13 @@ async fn contract_adoption_needs_one_claimant_a_carried_over_copy_is_not_contest
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), a);
 }
 
+/// A set of album or smart folder names.
+fn names(names: &[&str]) -> std::collections::BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
 /// The settings the planning fingerprint covers, each away from its default.
 fn every_placement_setting_changed(config: &mut CoreConfig) {
-    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
     config.paths.folder_structure = "%Y/%m".into();
     config.paths.folder_structure_albums = "Albums/{album}".into();
     config.paths.folder_structure_smart_folders = "Smart/{smart-folder}".into();
@@ -10702,10 +10706,9 @@ fn every_placement_setting_changed(config: &mut CoreConfig) {
 /// The other variant of each setting the planning fingerprint covers, with
 /// names that need escaping.
 fn every_other_placement_variant(config: &mut CoreConfig) {
-    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
     let directory = PathBuf::from("/Fotos/\"Ana's\" Bibliothèque");
-    config.directory.clone_from(&directory);
     config.paths.directory = Arc::from(directory.as_path());
+    config.directory = directory;
     config.paths.media = crate::config::MediaSelection {
         photos: false,
         videos: true,
@@ -10731,11 +10734,11 @@ fn every_other_placement_variant(config: &mut CoreConfig) {
 fn remaining_placement_variants(config: &mut CoreConfig) {
     config.paths.live_photo_mode = crate::types::LivePhotoMode::Skip;
     config.albums = AlbumSelector::All {
-        excluded: ["Screenshots".to_owned(), "Work".to_owned()].into(),
+        excluded: names(&["Screenshots", "Work"]),
     };
     config.smart_folders = crate::selection::SmartFolderSelector::All {
         include_sensitive: false,
-        excluded: std::collections::BTreeSet::new(),
+        excluded: names(&[]),
     };
 }
 

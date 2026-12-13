@@ -2,8 +2,10 @@
 //! are wanted and where they go. When it changes, the next cycle plans every
 //! asset again, which takes minutes on a large library (#1304).
 //!
-//! The text is written field by field rather than from `Debug`, so renaming,
-//! adding or removing a field or variant cannot change it by accident. It
+//! The text is written field by field rather than from kei's derived `Debug`,
+//! so renaming, adding or removing a field or variant cannot change it by
+//! accident. Strings, paths, optional names and name sets use the standard
+//! library's `Debug`, which does not depend on kei's types. It
 //! reproduces the `Debug` text v0.30 hashed, so libraries synced by v0.30
 //! are not planned again. The destructuring below names every field, so a
 //! new field does not compile until it is listed here, either as written or
@@ -16,7 +18,7 @@
 //! every photo again.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use sha2::{Digest, Sha256};
 
@@ -44,6 +46,13 @@ impl CoreConfig {
 
     /// The text [`Self::plan_fingerprint`] hashes.
     pub(super) fn plan_fingerprint_text(&self) -> String {
+        let mut text = String::new();
+        // Writing to a `String` cannot fail.
+        let _ = self.write_plan_fingerprint_text(&mut text);
+        text
+    }
+
+    fn write_plan_fingerprint_text(&self, text: &mut String) -> fmt::Result {
         let Self {
             directory,
             paths,
@@ -58,18 +67,17 @@ impl CoreConfig {
             metadata: _,
             refresh_metadata: _,
         } = self;
-        let mut text = format!("{PLAN_RULES}|");
-        write_paths(&mut text, paths);
+        write!(text, "{PLAN_RULES}|")?;
+        write_paths(text, paths)?;
         text.push('|');
-        write_albums(&mut text, albums);
+        write_albums(text, albums)?;
         text.push('|');
-        write_smart_folders(&mut text, smart_folders);
-        let _ = write!(text, "|{unfiled}|{}", directory.display());
-        text
+        write_smart_folders(text, smart_folders)?;
+        write!(text, "|{unfiled}|{}", directory.display())
     }
 }
 
-fn write_paths(text: &mut String, paths: &PathDerivationConfig) {
+fn write_paths(text: &mut String, paths: &PathDerivationConfig) -> fmt::Result {
     let PathDerivationConfig {
         directory,
         folder_structure,
@@ -109,31 +117,25 @@ fn write_paths(text: &mut String, paths: &PathDerivationConfig) {
         FileMatchPolicy::NameSizeDedupWithSuffix => "NameSizeDedupWithSuffix",
         FileMatchPolicy::NameId7 => "NameId7",
     };
-    let _ = write!(
+    let skip_created_before = date_limit(*skip_created_before);
+    let skip_created_after = date_limit(*skip_created_after);
+    write!(
         text,
         "PathDerivationConfig {{ directory: {directory:?}, \
          folder_structure: {folder_structure:?}, \
-         folder_structure_albums: {:?}, \
-         folder_structure_smart_folders: {:?}, \
+         folder_structure_albums: {folder_structure_albums:?}, \
+         folder_structure_smart_folders: {folder_structure_smart_folders:?}, \
          media: MediaSelection {{ photos: {photos}, videos: {videos}, live_photos: {live_photos} }}, \
-         skip_created_before: {}, \
-         skip_created_after: {}, \
+         skip_created_before: {skip_created_before}, \
+         skip_created_after: {skip_created_after}, \
          live_photo_mode: {live_photo_mode}, \
          live_photo_mov_filename_policy: {live_photo_mov_filename_policy}, \
          edited_naming: {edited_naming}, \
          file_match_policy: {file_match_policy}, \
          keep_unicode_in_filenames: {keep_unicode_in_filenames}, \
-         album_name: {}, \
-         library: {:?} }}",
-        &**folder_structure_albums,
-        &**folder_structure_smart_folders,
-        date_limit(*skip_created_before),
-        date_limit(*skip_created_after),
-        album_name
-            .as_deref()
-            .map_or_else(|| "None".to_owned(), |name| format!("Some({name:?})")),
-        &**library,
-    );
+         album_name: {album_name:?}, \
+         library: {library:?} }}",
+    )
 }
 
 fn date_limit(limit: Option<CreatedDateFilter>) -> String {
@@ -144,49 +146,36 @@ fn date_limit(limit: Option<CreatedDateFilter>) -> String {
     }
 }
 
-fn write_albums(text: &mut String, albums: &AlbumSelector) {
+fn write_albums(text: &mut String, albums: &AlbumSelector) -> fmt::Result {
     match albums {
-        AlbumSelector::None => text.push_str("None"),
-        AlbumSelector::All { excluded } => {
-            let _ = write!(text, "All {{ excluded: {} }}", names(excluded));
-        }
-        AlbumSelector::Named { included, excluded } => {
-            let _ = write!(
-                text,
-                "Named {{ included: {}, excluded: {} }}",
-                names(included),
-                names(excluded)
-            );
-        }
+        AlbumSelector::None => write!(text, "None"),
+        AlbumSelector::All { excluded } => write!(text, "All {{ excluded: {excluded:?} }}"),
+        AlbumSelector::Named { included, excluded } => write_named(text, included, excluded),
     }
 }
 
-fn write_smart_folders(text: &mut String, smart_folders: &SmartFolderSelector) {
+fn write_smart_folders(text: &mut String, smart_folders: &SmartFolderSelector) -> fmt::Result {
     match smart_folders {
-        SmartFolderSelector::None => text.push_str("None"),
+        SmartFolderSelector::None => write!(text, "None"),
         SmartFolderSelector::All {
             include_sensitive,
             excluded,
-        } => {
-            let _ = write!(
-                text,
-                "All {{ include_sensitive: {include_sensitive}, excluded: {} }}",
-                names(excluded)
-            );
-        }
-        SmartFolderSelector::Named { included, excluded } => {
-            let _ = write!(
-                text,
-                "Named {{ included: {}, excluded: {} }}",
-                names(included),
-                names(excluded)
-            );
-        }
+        } => write!(
+            text,
+            "All {{ include_sensitive: {include_sensitive}, excluded: {excluded:?} }}"
+        ),
+        SmartFolderSelector::Named { included, excluded } => write_named(text, included, excluded),
     }
 }
 
-/// `{"a", "b"}`, in sorted order.
-fn names(names: &BTreeSet<String>) -> String {
-    let quoted: Vec<String> = names.iter().map(|name| format!("{name:?}")).collect();
-    format!("{{{}}}", quoted.join(", "))
+/// Name sets print as `{"a", "b"}`, in sorted order.
+fn write_named(
+    text: &mut String,
+    included: &BTreeSet<String>,
+    excluded: &BTreeSet<String>,
+) -> fmt::Result {
+    write!(
+        text,
+        "Named {{ included: {included:?}, excluded: {excluded:?} }}"
+    )
 }
