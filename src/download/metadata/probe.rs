@@ -70,7 +70,8 @@ impl ExifProbe {
 
     /// True when this HEIF file's EXIF metadata could not be read, by kei's
     /// own reader or by little_exif. A capture time kei wrote into it could
-    /// not be read back to check it.
+    /// not be read back to check it. JPEG, TIFF and PNG files have
+    /// `native_exif_unreadable` instead.
     pub(in crate::download) fn heif_exif_unreadable(&self) -> bool {
         #[cfg(feature = "xmp")]
         {

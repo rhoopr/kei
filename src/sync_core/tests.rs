@@ -5631,11 +5631,7 @@ mod metadata_pass {
         };
         let h = Harness::new().await;
         *h.tweak.lock().unwrap() = Some(repair);
-        let original = crate::download::heif::heic_with_short_scene_type();
-        let mut m1 = h.master("M1", "IMG_0001.HEIC", &original).await;
-        m1["fields"]["itemType"] = json!({"value": "public.heic"});
-        m1["fields"]["resOriginalFileType"] = json!({"value": "public.heic"});
-        h.push(m1);
+        let original = push_short_scene_type_heic(&h).await;
         h.push(in_sydney(true));
         let relative = "2023/IMG_0001.HEIC";
 
@@ -5706,11 +5702,7 @@ mod metadata_pass {
         }
         let h = Harness::new().await;
         *h.tweak.lock().unwrap() = Some(repair);
-        let original = crate::download::heif::heic_with_short_scene_type();
-        let mut m1 = h.master("M1", "IMG_0001.HEIC", &original).await;
-        m1["fields"]["itemType"] = json!({"value": "public.heic"});
-        m1["fields"]["resOriginalFileType"] = json!({"value": "public.heic"});
-        h.push(m1);
+        let original = push_short_scene_type_heic(&h).await;
         h.push(with_fields(
             asset("A1", "M1"),
             json!({"timeZoneOffset": {"value": 39_600}}),
@@ -5736,6 +5728,17 @@ mod metadata_pass {
         let quiet = h.run().await;
         assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
         assert_eq!(snapshot(&h.photos()), before);
+    }
+
+    /// Serve `heif::heic_with_short_scene_type` as master `M1`,
+    /// `IMG_0001.HEIC`, and return its bytes.
+    async fn push_short_scene_type_heic(h: &Harness) -> Vec<u8> {
+        let original = crate::download::heif::heic_with_short_scene_type();
+        let mut m1 = h.master("M1", "IMG_0001.HEIC", &original).await;
+        m1["fields"]["itemType"] = json!({"value": "public.heic"});
+        m1["fields"]["resOriginalFileType"] = json!({"value": "public.heic"});
+        h.push(m1);
+        original
     }
 
     fn located(name: &str, master: &str) -> Value {

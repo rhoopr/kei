@@ -302,6 +302,40 @@ fn an_undated_photo_gets_no_capture_date_even_with_repair() {
     }
 }
 
+/// #1352: a HEIC whose EXIF kei cannot read gets no capture repair, since
+/// kei could not read the repaired time back. Its capture time stays and the
+/// other fields are still written.
+#[cfg(feature = "xmp")]
+#[test]
+fn unreadable_heif_exif_gets_no_capture_repair() {
+    let payload = MetadataPayload {
+        timezone_offset: Some(39_600),
+        rating: Some(5),
+        ..MetadataPayload::default()
+    };
+    let flags = MetadataFlags::CAPTURE_DATE | MetadataFlags::RATING;
+    // What the probe reports for HEIC EXIF it cannot read.
+    let unreadable = crate::download::metadata::ExifProbe {
+        datetime_original: Some("unreadable HEIF Exif item".into()),
+        has_gps: true,
+        native_heif_capture_time: crate::download::metadata::HeifNativeCaptureTime::Unreadable,
+        ..Default::default()
+    };
+    let write = plan_metadata_write_with_repair(
+        flags,
+        &payload,
+        Some(&now_local()),
+        CaptureTimestampRepair::ReplaceWithCaptureLocal,
+        &unreadable,
+    );
+    assert!(!write.require_native_heif_capture_time);
+    assert!(write.datetime.is_none());
+    assert!(write.datetime_subseconds.is_none());
+    assert!(write.offset_time_original.is_none());
+    assert!(!write.clear_datetime_offsets);
+    assert_eq!(write.rating, Some(5), "other fields are still written");
+}
+
 /// #1192: a fingerprint saved with the pre-v0.30 switch bits reads as the
 /// fingerprint of the lists those switches translate to, so a saved one can
 /// stay without re-checking any copy. The bits value is what the old encoder
