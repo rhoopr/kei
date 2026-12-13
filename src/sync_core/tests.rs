@@ -5422,6 +5422,174 @@ mod metadata_pass {
         );
     }
 
+    /// #1352: a JPEG whose EXIF stores `SceneType` as a SHORT, which
+    /// little_exif rejects. Pre-seeded state: none; the destination starts
+    /// empty. kei downloads it and writes its rating in the same run,
+    /// keeping the camera's capture date and adding no location or caption,
+    /// which it could never remove from that EXIF. The next run is quiet. A
+    /// later rating change is written; removing the caption in iCloud then
+    /// needs no write, and the photo still gets later changes.
+    #[tokio::test]
+    async fn exif_little_exif_rejects_gets_metadata_without_location_or_caption() {
+        fn embed(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::CAPTURE_DATE
+                    | MetadataFlags::LOCATION
+                    | MetadataFlags::RATING
+                    | MetadataFlags::DESCRIPTION,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let captioned = |on: bool| {
+            with_fields(
+                located("A1", "M1"),
+                json!({
+                    "isFavorite": {"value": i64::from(on)},
+                    "captionEnc": {"value": "Beach day", "type": "STRING"}
+                }),
+            )
+        };
+        let rating = |h: &Harness| {
+            let mut embedded = xmp_toolkit::XmpFile::new().unwrap();
+            embedded
+                .open_file(
+                    h.photos().join("2023/IMG_0001.JPG"),
+                    xmp_toolkit::OpenFileOptions::default().for_read(),
+                )
+                .unwrap();
+            let xmp = embedded.xmp().unwrap();
+            assert!(
+                xmp.property(xmp_toolkit::xmp_ns::EXIF, "GPSLatitude")
+                    .is_none(),
+                "no location kei could not remove later"
+            );
+            assert!(
+                xmp.localized_text(xmp_toolkit::xmp_ns::DC, "description", None, "x-default")
+                    .is_none(),
+                "no caption kei could not remove later"
+            );
+            xmp.property(xmp_toolkit::xmp_ns::XMP, "Rating")
+                .map(|value| value.value)
+        };
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(embed);
+        let original = crate::test_helpers::jpeg_with_short_scene_type();
+        let m1 = h.master("M1", "IMG_0001.JPG", &original).await;
+        h.push(m1);
+        h.push(captioned(true));
+        let relative = "2023/IMG_0001.JPG";
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].drain.downloaded, 1);
+        let m = first.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{first:?}");
+        let written = h.file(relative).unwrap();
+        assert_ne!(written, original);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&written)), FileState::Done)
+        );
+        assert_eq!(rating(&h).as_deref(), Some("5"));
+        let probe = crate::download::metadata::probe_exif(&h.photos().join(relative)).unwrap();
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2019-05-04T03:02:01"),
+            "the camera's capture date stays"
+        );
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(snapshot(&h.photos()), before);
+
+        h.push(captioned(false));
+        let rerated = h.run().await;
+        let m = rerated.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{rerated:?}");
+        let rerated_bytes = h.file(relative).unwrap();
+        assert_ne!(rerated_bytes, written);
+        assert_eq!(rating(&h), None);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&rerated_bytes)), FileState::Done)
+        );
+
+        // kei never added the caption, so removing it changes nothing.
+        let uncaptioned = |on: bool| {
+            with_fields(
+                captioned(on),
+                json!({"captionEnc": {"value": null}, "extendedDescEnc": {"value": null}}),
+            )
+        };
+        h.push(uncaptioned(false));
+        let removed = h.run().await;
+        let m = removed.zones[0].metadata;
+        assert_eq!(
+            (m.written, m.unchanged, m.failed, m.refused),
+            (0, 1, 0, 0),
+            "{removed:?}"
+        );
+        assert_eq!(h.file(relative).unwrap(), rerated_bytes);
+
+        // Later changes still reach the photo.
+        h.push(uncaptioned(true));
+        let favorited = h.run().await;
+        let m = favorited.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{favorited:?}");
+        assert_eq!(rating(&h).as_deref(), Some("5"));
+
+        let before = snapshot(&h.photos());
+        let settled = h.run().await;
+        assert_eq!(settled.zones[0].metadata, Default::default(), "{settled:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
+    /// #1352: when the location is all kei would write into a photo whose
+    /// EXIF little_exif rejects, the photo is left exactly as downloaded,
+    /// not rewritten with nothing new, and the next run is quiet.
+    #[tokio::test]
+    async fn exif_little_exif_rejects_with_only_a_location_is_left_as_downloaded() {
+        fn embed(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::LOCATION,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(embed);
+        let original = crate::test_helpers::jpeg_with_short_scene_type();
+        let m1 = h.master("M1", "IMG_0001.JPG", &original).await;
+        h.push(m1);
+        h.push(located("A1", "M1"));
+        let relative = "2023/IMG_0001.JPG";
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].drain.downloaded, 1);
+        let m = first.zones[0].metadata;
+        assert_eq!(
+            (m.written, m.unchanged, m.failed, m.refused),
+            (0, 1, 0, 0),
+            "{first:?}"
+        );
+        assert_eq!(h.file(relative).unwrap(), original);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&original)), FileState::Done)
+        );
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
     fn located(name: &str, master: &str) -> Value {
         with_fields(
             favorite(name, master, true),

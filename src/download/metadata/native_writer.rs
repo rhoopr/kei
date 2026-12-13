@@ -82,8 +82,15 @@ pub(super) fn prepare_metadata_native<'a>(
     let mut metadata = match Metadata::new_from_vec(&input, file_type) {
         Ok(metadata) => metadata,
         Err(e) if super::is_missing_native_metadata(&e) => Metadata::new(),
+        // The bytes are already in memory, so this is little_exif rejecting
+        // their contents, such as a tag stored in a type the EXIF standard
+        // does not allow (#1352). Rereading the same bytes cannot help.
         Err(e) => {
-            return Err(e).with_context(|| format!("Could not read EXIF from {}", path.display()));
+            return Err(lasting_unless_io(anyhow::anyhow!(
+                "Cannot write metadata into {}: kei cannot read its EXIF metadata ({})",
+                path.display(),
+                e.to_string().replace('\n', " ")
+            )));
         }
     };
     let before = embedded_fields(&metadata);
@@ -390,6 +397,40 @@ mod native_tests {
             Some(99)
         );
         assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), captured);
+    }
+
+    /// #1352: the native writer must read the EXIF block to write into it.
+    /// One little_exif rejects is refused for good, not retried every sync.
+    #[test]
+    fn native_unreadable_exif_is_a_lasting_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.jpg");
+        let original = crate::test_helpers::jpeg_with_short_scene_type();
+        fs::write(&path, &original).unwrap();
+
+        let error = prepare_metadata_native(
+            &path,
+            &MetadataWrite {
+                rating: Some(3),
+                ..MetadataWrite::default()
+            },
+            ".kei-tmp",
+            current_fingerprint(&path),
+        )
+        .err()
+        .expect("unreadable EXIF cannot be rewritten");
+        assert!(
+            super::super::prepared::is_lasting_refusal(&error),
+            "{error:#}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("cannot read its EXIF metadata"),
+            "{message}"
+        );
+        assert!(message.contains("SceneType"), "{message}");
+        assert!(!message.contains('\n'), "{message}");
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 
     #[test]
