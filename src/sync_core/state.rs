@@ -2003,7 +2003,6 @@ impl State {
             path.to_owned(),
         );
         self.with(move |conn| {
-            let want_rendition = rendition.clone();
             let parent_of = |path: &str| -> String {
                 path.rsplit_once('/')
                     .map_or("", |(parent, _)| parent)
@@ -2013,14 +2012,19 @@ impl State {
             let (key, parent_key) = (paths::path_key(&path), paths::path_key(&parent));
             let name = path.rsplit('/').next().unwrap_or_default().to_owned();
             let day_keys: Vec<String> = other_days.iter().map(|dir| paths::path_key(dir)).collect();
+            // Only a copy of this photo and rendition is taken over. The
+            // recorded zone may differ, at the planned path or under an older
+            // name: schemas without a library column recorded every copy
+            // under the primary one, and some releases recorded a Shared
+            // Library copy under the zone it was planned from.
             let mut stmt = conn.prepare(&format!(
                 "SELECT {IMPORTED_COLUMNS} FROM imported i
                  WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
-                   AND i.master IN (?2, ?3) AND i.rendition = ?4
-                 ORDER BY i.path = ?1 DESC, i.path"
+                   AND i.master IN (?1, ?2) AND i.rendition = ?3
+                 ORDER BY i.path"
             ))?;
             let rows = stmt
-                .query_map(params![path, ids[0], ids[1], rendition], imported_from_row)?
+                .query_map(params![ids[0], ids[1], rendition], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             // Best first: the planned path, then its key, then the same
             // folder, then the folder's key, then a folder the date template
@@ -2028,14 +2032,6 @@ impl State {
             // first; ties keep the query's path order.
             let mut ranked: Vec<(u8, ImportedCopy)> = Vec::new();
             for copy in rows {
-                // Only a copy of this photo and rendition is taken over. The
-                // recorded zone may differ, at the planned path or under an
-                // older name: schemas without a library column recorded every
-                // copy under the primary one, and some releases recorded a
-                // Shared Library copy under the zone it was planned from.
-                if !(ids.contains(&copy.master) && copy.rendition == want_rendition) {
-                    continue;
-                }
                 let copy_parent = parent_of(&copy.path);
                 let rank = if copy.path == path {
                     0

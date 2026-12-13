@@ -947,9 +947,9 @@ fn matching_row<'a>(
 
 /// A copy the previous engine recorded for this photo and rendition at the
 /// planned path, in the same folder or in one of `other_days`, if its file is
-/// still there unchanged in size. The best such record whose file qualifies
-/// is taken: the old state may have recorded the photo under another name
-/// too, whose file is gone (#1307).
+/// still there unchanged in size. A record whose file is gone or changed size
+/// is passed over for the next best: the old state may have recorded the
+/// photo under another name too (#1307).
 async fn carried_over(
     state: &State,
     directory: &Path,
@@ -967,7 +967,7 @@ async fn carried_over(
         // The previous engine chose this path; it keeps it even when another
         // path already taken shares its key.
         if taken.paths.contains(&copy.path) {
-            continue;
+            return Ok(None);
         }
         if matches!(
             tokio::fs::symlink_metadata(directory.join(&copy.path)).await,

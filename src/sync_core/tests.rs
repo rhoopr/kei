@@ -6509,6 +6509,35 @@ async fn upgrade_with_a_second_record(
     size_name
 }
 
+/// Run a cycle that must download nothing and leave every file as it was.
+async fn run_changes_nothing(h: &Harness) -> CycleReport {
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(
+        snapshot(&h.photos()),
+        before,
+        "no file was added or changed"
+    );
+    report
+}
+
+/// A copy taken over at `path`, as [`only_row`] gives it.
+fn taken_over(path: &str, wanted: bool) -> (String, String, state::FileState, bool) {
+    (path.into(), String::new(), state::FileState::Done, wanted)
+}
+
+async fn leftover_paths(state: &State) -> Vec<String> {
+    state
+        .list_leftovers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|leftover| leftover.path)
+        .collect()
+}
+
 /// #1307: the old state recorded a photo under two names in its folder and
 /// the file under the first name is gone. The copy under the other name is
 /// taken over, nothing is downloaded, and nothing is left over.
@@ -6516,23 +6545,10 @@ async fn upgrade_with_a_second_record(
 async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_is_gone() {
     let h = Harness::new().await;
     let size_name = upgrade_with_a_second_record(&h, None, false).await;
-    let photos = h.photos();
-    let before = snapshot(&photos);
 
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    assert_eq!(downloads(&first), 0);
+    let first = run_changes_nothing(&h).await;
     assert_eq!(first.completeness.done, 2);
-    assert_eq!(snapshot(&photos), before, "no file was added or changed");
-    assert_eq!(
-        only_row(&h, "A2").await,
-        (
-            HASH_NAME.into(),
-            String::new(),
-            state::FileState::Done,
-            true
-        )
-    );
+    assert_eq!(only_row(&h, "A2").await, taken_over(HASH_NAME, true));
     let state = h.state().await;
     let waiting: Vec<_> = state
         .list_imported()
@@ -6542,23 +6558,12 @@ async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_is_gone(
         .map(|copy| copy.path)
         .collect();
     assert_eq!(waiting, [size_name], "only the record without a file");
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
 
-    let second = h.run().await;
-    assert!(second.complete(), "{second:?}");
-    assert_eq!(downloads(&second), 0);
-    assert_eq!(snapshot(&photos), before);
-    assert_eq!(
-        only_row(&h, "A2").await,
-        (
-            HASH_NAME.into(),
-            String::new(),
-            state::FileState::Done,
-            true
-        )
-    );
+    run_changes_nothing(&h).await;
+    assert_eq!(only_row(&h, "A2").await, taken_over(HASH_NAME, true));
 }
 
 /// #1307: the file under the first recorded name changed size since, so it
@@ -6568,38 +6573,16 @@ async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_is_gone(
 async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_changed_size() {
     let h = Harness::new().await;
     let size_name = upgrade_with_a_second_record(&h, Some(jpeg("rewritten, longer")), false).await;
-    let photos = h.photos();
-    let before = snapshot(&photos);
 
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    assert_eq!(downloads(&first), 0);
-    assert_eq!(snapshot(&photos), before, "no file was added or changed");
-    assert_eq!(
-        only_row(&h, "A2").await,
-        (
-            HASH_NAME.into(),
-            String::new(),
-            state::FileState::Done,
-            true
-        )
-    );
+    run_changes_nothing(&h).await;
+    assert_eq!(only_row(&h, "A2").await, taken_over(HASH_NAME, true));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
     assert_eq!(finished.leftovers, 1);
-    let leftovers: Vec<_> = state
-        .list_leftovers()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|leftover| leftover.path)
-        .collect();
-    assert_eq!(leftovers, [size_name]);
+    assert_eq!(leftover_paths(&state).await, [size_name]);
     drop(state);
 
-    let second = h.run().await;
-    assert_eq!(downloads(&second), 0);
-    assert_eq!(snapshot(&photos), before);
+    run_changes_nothing(&h).await;
 }
 
 /// #1307 with #1166: a photo deleted in iCloud keeps its copy under the
@@ -6608,31 +6591,16 @@ async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_changed_
 async fn an_upgrade_keeps_a_deleted_photos_copy_when_another_name_recorded_for_it_is_gone() {
     let h = Harness::new().await;
     upgrade_with_a_second_record(&h, None, true).await;
-    let photos = h.photos();
-    let before = snapshot(&photos);
 
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    assert_eq!(downloads(&first), 0);
+    let first = run_changes_nothing(&h).await;
     assert_eq!(first.completeness.done, 1, "only the live photo is wanted");
-    assert_eq!(snapshot(&photos), before, "no file was added or changed");
-    assert_eq!(
-        only_row(&h, "A2").await,
-        (
-            HASH_NAME.into(),
-            String::new(),
-            state::FileState::Done,
-            false
-        )
-    );
+    assert_eq!(only_row(&h, "A2").await, taken_over(HASH_NAME, false));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
 
-    let second = h.run().await;
-    assert_eq!(downloads(&second), 0);
-    assert_eq!(snapshot(&photos), before);
+    run_changes_nothing(&h).await;
 }
 
 /// #1307 guard: when both recorded names still hold the photo's bytes, the
@@ -6642,28 +6610,13 @@ async fn an_upgrade_keeps_a_deleted_photos_copy_when_another_name_recorded_for_i
 async fn an_upgrade_takes_over_one_copy_when_two_recorded_names_both_hold_it() {
     let h = Harness::new().await;
     let size_name = upgrade_with_a_second_record(&h, Some(jpeg("hash-suffixed copy")), false).await;
-    let photos = h.photos();
-    let before = snapshot(&photos);
 
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    assert_eq!(downloads(&first), 0);
-    assert_eq!(snapshot(&photos), before, "no file was added or changed");
-    assert_eq!(
-        only_row(&h, "A2").await,
-        (size_name, String::new(), state::FileState::Done, true)
-    );
+    run_changes_nothing(&h).await;
+    assert_eq!(only_row(&h, "A2").await, taken_over(&size_name, true));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
     assert_eq!(finished.leftovers, 1);
-    let leftovers: Vec<_> = state
-        .list_leftovers()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|leftover| leftover.path)
-        .collect();
-    assert_eq!(leftovers, [HASH_NAME]);
+    assert_eq!(leftover_paths(&state).await, [HASH_NAME]);
 }
 
 /// #1074: earlier releases saved selected smart folders from every
