@@ -197,6 +197,50 @@ pub(crate) fn open_read_only(
     Ok(Some(conn))
 }
 
+/// Copy the account's state to `target` for a dry run, leaving the state
+/// file byte-identical: it is read without upgrading or binding it, and
+/// closed without folding the log or changing its journal mode (#1334).
+/// Refuses state bound to another account. Returns `false`, copying
+/// nothing, when the account has no state in the current format.
+///
+/// The caller holds the account lock, so no other kei writes the file: the
+/// read is immutable when no SQLite log is beside it, and creates nothing
+/// there.
+pub(crate) async fn copy_unchanged(
+    location: &Location,
+    owner: &AccountOwner,
+    target: &Path,
+) -> anyhow::Result<bool> {
+    let (location, owner, target) = (location.clone(), owner.clone(), target.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        if !location.current_exists() {
+            return Ok(false);
+        }
+        let conn = crate::state::db::account::open_read_only(&location.current)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        let kv = |key: &str| {
+            rusqlite::OptionalExtension::optional(conn.query_row(
+                "SELECT value FROM kv WHERE key = ?1",
+                [key],
+                |row| row.get::<_, String>(0),
+            ))
+        };
+        if kv(ACCOUNT_KEY)?.as_deref() != Some(owner.key()) {
+            return Err(StateError::AccountOwnerMismatch.into());
+        }
+        // State not yet bound to a provider identity stays unbound: the
+        // next sync binds it.
+        if let (Some(provider), Some(bound)) = (owner.provider_key(), kv(PROVIDER_KEY)?)
+            && bound != provider
+        {
+            return Err(StateError::AccountOwnerMismatch.into());
+        }
+        super::state::copy_database(&conn, &target)?;
+        Ok(true)
+    })
+    .await?
+}
+
 /// Create state for an account that has none. Refuses existing state.
 // CONTRACT: RESTART_RESUMES_OWED_WORK
 // The state is built and bound to the account under its own name, then
@@ -628,5 +672,89 @@ mod tests {
         assert!(format!("{error:#}").contains("belongs to a different Apple ID"));
         assert!(create(&mine, &owner).await.is_err());
         assert!(mine.current.exists());
+    }
+
+    /// Name and bytes of every file in `dir`.
+    fn contents(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// A dry run copies state a sync left in WAL mode without changing a
+    /// byte of it or creating anything beside it, also when a stopped sync
+    /// left its log. The copy holds every committed record, and state bound
+    /// to another account is refused (#1334).
+    #[tokio::test]
+    async fn a_dry_run_copy_leaves_the_state_files_byte_identical() {
+        let root = crate::test_helpers::state_dir();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let owner = signed_in("me@example.invalid", "1");
+        let mine = location(root.path(), "me@example.invalid").await;
+        let state = create(&mine, &owner).await.unwrap();
+        state.set_kv("recorded", "before").await.unwrap();
+        // Closed the way a killed or older sync leaves it: still in WAL mode.
+        drop(state);
+        let before = contents(root.path());
+        let name = mine.current.file_name().unwrap().to_string_lossy();
+        assert_eq!(before[name.as_ref()][18..20], [2, 2], "left in WAL mode");
+
+        for run in 0..2 {
+            let target = elsewhere.path().join(format!("{run}-preview.db"));
+            assert!(copy_unchanged(&mine, &owner, &target).await.unwrap());
+            assert_eq!(contents(root.path()), before, "run {run}");
+            let copy = State::open(&target).await.unwrap();
+            assert_eq!(
+                copy.get_kv("recorded").await.unwrap().as_deref(),
+                Some("before")
+            );
+            copy.close().await.unwrap();
+        }
+
+        // A sync that stopped with its log beside the state: the copy reads
+        // the log and changes neither file.
+        let writer = State::open(&mine.current).await.unwrap();
+        writer.set_kv("recorded", "in the log").await.unwrap();
+        let wal = PathBuf::from(format!("{}-wal", mine.current.display()));
+        assert!(wal.exists());
+        let (main, log) = (
+            std::fs::read(&mine.current).unwrap(),
+            std::fs::read(&wal).unwrap(),
+        );
+        let target = elsewhere.path().join("logged-preview.db");
+        assert!(copy_unchanged(&mine, &owner, &target).await.unwrap());
+        assert_eq!(std::fs::read(&mine.current).unwrap(), main);
+        assert_eq!(std::fs::read(&wal).unwrap(), log);
+        let copy = State::open(&target).await.unwrap();
+        assert_eq!(
+            copy.get_kv("recorded").await.unwrap().as_deref(),
+            Some("in the log")
+        );
+        copy.close().await.unwrap();
+        writer.close().await.unwrap();
+
+        // Another provider identity, or another account, is refused.
+        let refused = elsewhere.path().join("refused-preview.db");
+        for other in [
+            signed_in("me@example.invalid", "2"),
+            AccountOwner::configured("them@example.invalid", "com"),
+        ] {
+            let error = copy_unchanged(&mine, &other, &refused).await.unwrap_err();
+            assert!(format!("{error:#}").contains("belongs to a different Apple ID"));
+            assert!(!refused.exists());
+        }
+
+        // No state in the current format: nothing to copy.
+        let theirs = location(root.path(), "them@example.invalid").await;
+        assert!(!copy_unchanged(&theirs, &owner, &refused).await.unwrap());
+        assert!(!refused.exists());
     }
 }

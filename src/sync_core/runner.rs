@@ -322,13 +322,9 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     let config = run.config;
     let scratch = location.current.with_extension("preview.db");
     super::upgrade::remove_sqlite_files(&scratch).await?;
-    if location.current_exists() {
-        let state = super::access::open(location, run.owner, Some(&config.download.directory))
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Sync state disappeared"))?;
-        state.copy_to(&scratch).await?;
-        state.close().await?;
-    } else if location.legacy.exists() {
+    // The real state is only read: a dry run leaves it byte-identical.
+    let copied = super::access::copy_unchanged(location, run.owner, &scratch).await?;
+    if !copied && location.legacy.exists() {
         super::upgrade::prepare(
             &location.legacy,
             &scratch,

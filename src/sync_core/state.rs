@@ -949,15 +949,7 @@ impl State {
     /// Write a consistent copy of the database to `path`.
     pub(crate) async fn copy_to(&self, path: &Path) -> anyhow::Result<()> {
         let path = path.to_path_buf();
-        self.with(move |conn| {
-            // VACUUM INTO accepts an empty file, so the copy is never
-            // readable by others, even while it is written.
-            owner_only(&path)
-                .with_context(|| format!("Could not restrict access to {}", path.display()))?;
-            conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
-            Ok(())
-        })
-        .await
+        self.with(move |conn| copy_database(conn, &path)).await
     }
 
     /// Check the database file's integrity.
@@ -3333,6 +3325,16 @@ fn apply_one(
     } else if !saved_before && saved_after && stand_in {
         mark_fold_dependents(tx, zone, asset, Dependents::Saved)?;
     }
+    Ok(())
+}
+
+/// Write a consistent copy of the database `conn` reads to `path`. Works on
+/// a read-only connection.
+pub(super) fn copy_database(conn: &Connection, path: &Path) -> anyhow::Result<()> {
+    // VACUUM INTO accepts an empty file, so the copy is never readable by
+    // others, even while it is written.
+    owner_only(path).with_context(|| format!("Could not restrict access to {}", path.display()))?;
+    conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
     Ok(())
 }
 
