@@ -102,9 +102,11 @@ fn out_of_space(folder: &Path) -> bool {
         Ok(file) => file,
         Err(error) => return is_storage_full(&error),
     };
-    // Delayed allocation can report a full volume only at the flush.
+    // Delayed allocation can report a full volume only at the flush. The
+    // bytes are not zeros: with compression on, ZFS stores a block of zeros
+    // as a hole, which needs no space, so a full volume would look free.
     let written = file
-        .write_all(&[0; PROBE_BYTES])
+        .write_all(&[0x5A; PROBE_BYTES])
         .and_then(|()| file.sync_all());
     drop(file);
     crate::fs_util::log_remove(&path);
