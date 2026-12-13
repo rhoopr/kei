@@ -995,13 +995,12 @@ pub(crate) struct FolderLook {
     pub(crate) changed: Vec<String>,
     /// Copies whose file is the one kei saved, by its length or its bytes.
     matched: usize,
-    /// The smallest copies, at most [`HASH_SAMPLE`], with a regular file
-    /// kei has not compared: kei rewrote it or found it in place, so only
-    /// its bytes tell. A max-heap by size, so the largest is dropped first.
-    sample: std::collections::BinaryHeap<Unchecked>,
+    /// Copies with a regular file kei has not compared: kei rewrote it or
+    /// found it in place, so only its bytes tell.
+    unchecked: Vec<Unchecked>,
 }
 
-/// A copy in [`FolderLook::sample`], ordered by size.
+/// A copy in [`FolderLook::unchecked`], ordered by the file's length.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Unchecked {
     size: u64,
@@ -1014,6 +1013,51 @@ struct Unchecked {
 /// differ.
 const HASH_SAMPLE: usize = 8;
 
+/// When the copies in [`HASH_SAMPLE`] neither all match nor all differ,
+/// kei hashes more of them until the folder's files that match are at
+/// least as many as those that differ, or it has hashed this many.
+const HASH_LIMIT_FILES: usize = 256;
+
+/// Or until it has read this many bytes, so a slow share is not read
+/// through.
+const HASH_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What hashing copies kei rewrote or found in place showed.
+#[derive(Debug, Default)]
+struct ByteSample {
+    /// Copies hashed, except those whose file disappeared meanwhile.
+    compared: usize,
+    /// Of those, copies whose file holds the bytes kei recorded.
+    matched: usize,
+    /// Copies left unhashed.
+    rest: usize,
+    /// Bytes read.
+    read: u64,
+}
+
+impl ByteSample {
+    /// How many of the copies left unhashed are expected to match, at the
+    /// rate the hashed ones did.
+    fn expected(&self) -> usize {
+        if self.compared == 0 {
+            return 0;
+        }
+        self.rest.saturating_mul(self.matched) / self.compared
+    }
+
+    /// Whether to stop before hashing another copy, after `hashed` copies.
+    fn enough(&self, hashed: usize, look: &FolderLook) -> bool {
+        if hashed < HASH_SAMPLE {
+            return false;
+        }
+        let unanimous = self.matched == 0 || self.matched == self.compared;
+        unanimous
+            || look.matched >= look.changed.len()
+            || hashed >= HASH_LIMIT_FILES
+            || self.read >= HASH_LIMIT_BYTES
+    }
+}
+
 /// Saved copies are recorded relative to the download folder. When the
 /// folder setting changes, the copies are looked for in the new folder.
 /// When it holds them, the backup was moved: copies that were not moved
@@ -1021,11 +1065,13 @@ const HASH_SAMPLE: usize = 8;
 /// only receiving new photos. Names such as `2023/01/IMG_0001.JPG` are
 /// common, so a file at a copy's path counts only when it is the copy kei
 /// saved: it has the length iCloud gave, or, for a copy kei rewrote or
-/// found in place, the bytes kei recorded. When the folder holds none of
-/// the copies, or more files that differ than files that match, the
-/// setting more likely names the wrong folder, such as a mistyped path,
-/// another photo folder or a drive that is not mounted, and the cycle
-/// stops without owing anything or recording the folder. `kei reconcile`
+/// found in place, the bytes kei recorded. Only a sample of the rewritten
+/// copies is hashed; the rest count as matching at the rate the sample
+/// did. When the folder holds none of the copies, or more files that
+/// differ than files that match, the setting more likely names the wrong
+/// folder, such as a mistyped path, another photo folder or a drive that
+/// is not mounted, and the cycle stops without owing anything or
+/// recording the folder. `kei reconcile`
 /// against the configured folder applies the change as it is, so the next
 /// cycle has nothing to look for.
 async fn directory_change(
@@ -1076,21 +1122,36 @@ async fn directory_change(
     };
     // The lengths alone would stop the cycle, maybe because kei rewrote
     // most copies with embedded metadata or found them in place: compare
-    // the bytes of a few of those, smallest first, so a slow share is not
+    // the bytes of some of those, smallest first, so a slow share is not
     // read through.
+    let mut sample = ByteSample::default();
     if look.matched == 0 || look.changed.len() > look.matched {
-        for copy in std::mem::take(&mut look.sample).into_sorted_vec() {
+        let mut unchecked = std::mem::take(&mut look.unchecked);
+        unchecked.sort_unstable();
+        let total = unchecked.len();
+        let mut hashed = 0;
+        for copy in unchecked {
+            if sample.enough(hashed, &look) {
+                break;
+            }
+            hashed += 1;
+            sample.read = sample.read.saturating_add(copy.size);
             let path = directory.join(&copy.path);
-            let hashed = tokio::select! {
+            let result = tokio::select! {
                 () = cancel.cancelled() => return Ok(FolderChange::Interrupted),
-                hashed = crate::download::core_io::hash_file(&path) => hashed,
+                result = crate::download::core_io::hash_file(&path) => result,
             };
-            match hashed {
+            match result {
                 Ok(None) => look.missing.push(copy.path),
                 Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
                     look.matched += 1;
+                    sample.matched += 1;
+                    sample.compared += 1;
                 }
-                Ok(Some(_)) => look.changed.push(copy.path),
+                Ok(Some(_)) => {
+                    look.changed.push(copy.path);
+                    sample.compared += 1;
+                }
                 Err(error) => {
                     return Ok(stop(
                         &cannot_check(directory, &copy.path, error.root_cause()),
@@ -1099,6 +1160,7 @@ async fn directory_change(
                 }
             }
         }
+        sample.rest = total - hashed;
     }
     let found = count - look.missing.len();
     let changed = look.changed.len();
@@ -1120,17 +1182,28 @@ async fn directory_change(
             Some(&changed_advice),
         ));
     }
-    if changed > look.matched {
+    let expected = sample.expected();
+    if changed > look.matched + expected {
         let matched = look.matched;
         let verb = if matched == 1 { "matches" } else { "match" };
-        return Ok(stop(
-            &format!(
-                "does not look like the same backup. Of the {found} files it has at the saved \
-                 copies' paths, {changed} differ from the copies kei saved and only {matched} \
-                 {verb}"
-            ),
-            Some(&changed_advice),
-        ));
+        let mut problem = format!(
+            "does not look like the same backup. Of the {found} files it has at the saved \
+             copies' paths, {changed} differ from the copies kei saved and only {matched} \
+             {verb}"
+        );
+        if sample.rest > 0 {
+            let rest = sample.rest;
+            let would = if expected == 0 {
+                "none of them would".to_owned()
+            } else {
+                format!("about {expected} of them would")
+            };
+            problem.push_str(&format!(
+                ". kei did not compare the other {rest}. At the rate the files it compared \
+                 match, {would}"
+            ));
+        }
+        return Ok(stop(&problem, Some(&changed_advice)));
     }
     Ok(FolderChange::Follow(look))
 }
@@ -1187,16 +1260,11 @@ fn scan_folder_blocking(
             }
             // Ordered by the file's own length: for a copy kept from an
             // iCloud update, `copy.size` is the newer version's.
-            Ok(meta) => {
-                look.sample.push(Unchecked {
-                    size: meta.len(),
-                    path: copy.path,
-                    sha256: copy.sha256,
-                });
-                if look.sample.len() > HASH_SAMPLE {
-                    look.sample.pop();
-                }
-            }
+            Ok(meta) => look.unchecked.push(Unchecked {
+                size: meta.len(),
+                path: copy.path,
+                sha256: copy.sha256,
+            }),
         }
         if progress.due() {
             tracing::info!(

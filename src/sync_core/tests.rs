@@ -4828,6 +4828,173 @@ mod metadata_pass {
         state.close().await.unwrap();
     }
 
+    /// A library of `rewritten` photos kei embeds a rating into, so only
+    /// their bytes identify them, and `downloaded` photos it keeps as
+    /// downloaded, synced into the photos folder. Returns the downloaded
+    /// copies' paths and their tags.
+    async fn rewritten_and_downloaded(
+        h: &Harness,
+        rewritten: usize,
+        downloaded: usize,
+    ) -> (Vec<String>, Vec<String>) {
+        *h.tweak.lock().unwrap() = Some(rating);
+        for n in 0..rewritten {
+            let (master, name) = (format!("RM{n}"), format!("IMG_1{n:03}.JPG"));
+            let m = h.master(&master, &name, &small_jpeg()).await;
+            h.push(m);
+            h.push(favorite(&format!("RA{n}"), &master, true));
+        }
+        let mut paths = Vec::new();
+        let mut tags = Vec::new();
+        for n in 0..downloaded {
+            let (master, name, tag) = (
+                format!("DM{n}"),
+                format!("IMG_2{n:03}.JPG"),
+                format!("downloaded {n}"),
+            );
+            let m = h.master(&master, &name, &jpeg(&tag)).await;
+            h.push(m);
+            h.push(asset(&format!("DA{n}"), &master));
+            paths.push(format!("2023/{name}"));
+            tags.push(tag);
+        }
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(
+            first.zones[0].metadata.written,
+            u64::try_from(rewritten).unwrap(),
+            "{first:?}"
+        );
+        (paths, tags)
+    }
+
+    /// The paths of the copies [`rewritten_and_downloaded`] rewrote.
+    fn rewritten_paths(rewritten: usize) -> Vec<String> {
+        (0..rewritten)
+            .map(|n| format!("2023/IMG_1{n:03}.JPG"))
+            .collect()
+    }
+
+    /// Moves the photos folder to `new-folder` and points the config at it.
+    fn move_rewritten_backup(h: &Harness) -> PathBuf {
+        *h.tweak.lock().unwrap() = Some(rating_in_new_folder);
+        let moved = h.photos().with_file_name("new-folder");
+        std::fs::rename(h.photos(), &moved).unwrap();
+        moved
+    }
+
+    /// #1325 follow-up: more files that differ by length than the copies
+    /// kei hashes do not stop a moved backup when every hashed copy matches.
+    /// The copies left unhashed count as matching too.
+    #[tokio::test]
+    async fn contract_download_folder_must_hold_saved_copies_counts_unhashed_rewritten_copies_at_the_sampled_rate()
+     {
+        let h = Harness::new().await;
+        let (downloaded, tags) = rewritten_and_downloaded(&h, 12, 10).await;
+        let moved = move_rewritten_backup(&h);
+        for (path, tag) in downloaded.iter().zip(&tags) {
+            std::fs::write(moved.join(path), jpeg(&format!("{tag}, retagged"))).unwrap();
+        }
+        let before = snapshot(&moved);
+
+        let report = h.run().await;
+        assert_eq!(report.stopped, None, "{report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 0);
+        assert_eq!(report.zones[0].metadata.written, 0, "{report:?}");
+        let state = h.state().await;
+        assert_eq!(
+            super::super::recorded_directory(&state).await.unwrap(),
+            Some(moved.clone())
+        );
+        let completeness = state.completeness().await.unwrap();
+        assert_eq!((completeness.done, completeness.modified), (12, 10));
+        state.close().await.unwrap();
+        let after: Vec<_> = snapshot(&moved)
+            .into_iter()
+            .map(|(p, (b, _))| (p, b))
+            .collect();
+        let before: Vec<_> = before.into_iter().map(|(p, (b, _))| (p, b)).collect();
+        assert_eq!(after, before, "no file was written");
+
+        let quiet = h.run().await;
+        assert_eq!(quiet.stopped, None, "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(quiet.completeness.modified, 10);
+    }
+
+    /// #1325 follow-up: when some hashed copies match and some differ, kei
+    /// hashes more until it can tell, instead of deciding on the first few.
+    #[tokio::test]
+    async fn contract_download_folder_must_hold_saved_copies_hashes_more_rewritten_copies_when_the_sample_is_mixed()
+     {
+        let h = Harness::new().await;
+        let (downloaded, tags) = rewritten_and_downloaded(&h, 12, 6).await;
+        let moved = move_rewritten_backup(&h);
+        for (path, tag) in downloaded.iter().zip(&tags) {
+            std::fs::write(moved.join(path), jpeg(&format!("{tag}, retagged"))).unwrap();
+        }
+        // Shorter than the rest, so they are among the first hashed.
+        for path in &rewritten_paths(3) {
+            std::fs::write(moved.join(path), b"short").unwrap();
+        }
+
+        let report = h.run().await;
+        assert_eq!(report.stopped, None, "{report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 0);
+        let state = h.state().await;
+        assert_eq!(
+            super::super::recorded_directory(&state).await.unwrap(),
+            Some(moved.clone())
+        );
+        let completeness = state.completeness().await.unwrap();
+        assert_eq!((completeness.done, completeness.modified), (9, 9));
+        state.close().await.unwrap();
+        for path in &rewritten_paths(3) {
+            assert_eq!(std::fs::read(moved.join(path)).unwrap(), b"short");
+        }
+    }
+
+    /// #1325 follow-up: when every hashed copy differs, the copies left
+    /// unhashed do not count as matching, and the message says kei did not
+    /// compare them.
+    #[tokio::test]
+    async fn contract_download_folder_must_hold_saved_copies_says_which_rewritten_copies_it_did_not_compare()
+     {
+        let h = Harness::new().await;
+        let (downloaded, tags) = rewritten_and_downloaded(&h, 9, 4).await;
+        let moved = move_rewritten_backup(&h);
+        for (path, tag) in downloaded.iter().zip(&tags).skip(1) {
+            std::fs::write(moved.join(path), jpeg(&format!("{tag}, retagged"))).unwrap();
+        }
+        for (n, path) in rewritten_paths(9).iter().enumerate() {
+            // The one left unhashed is the longest.
+            let bytes = if n == 8 {
+                vec![b'x'; 4096]
+            } else {
+                vec![b'x'; n + 1]
+            };
+            std::fs::write(moved.join(path), bytes).unwrap();
+        }
+        let before = snapshot(&moved);
+
+        let report = h.run().await;
+        let error = report.stopped.clone().expect("the cycle stops");
+        assert!(error.contains("11 differ"), "{error}");
+        assert!(error.contains("only 1 matches"), "{error}");
+        assert!(error.contains("did not compare the other 1"), "{error}");
+        assert!(error.contains("none of them would"), "{error}");
+        assert_eq!(report.zones[0].drain.downloaded, 0);
+        assert_eq!(snapshot(&moved), before, "the new folder is left as it was");
+        let state = h.state().await;
+        assert_eq!(
+            super::super::recorded_directory(&state).await.unwrap(),
+            Some(h.photos())
+        );
+        state.close().await.unwrap();
+        let again = h.run().await;
+        assert_eq!(again.stopped, report.stopped);
+    }
+
     #[tokio::test]
     async fn metadata_is_written_after_download_then_stays_quiet_until_icloud_changes() {
         let h = Harness::new().await;
@@ -9999,6 +10166,41 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_with_m
     );
     let again = h.run().await;
     assert_eq!(again.stopped, report.stopped);
+}
+
+/// #1325 follow-up: kei always hashes the sample, keeps hashing while the
+/// sample is mixed and the folder is not yet shown to match, and stops at
+/// the file and byte limits.
+#[test]
+fn hashing_a_changed_folder_stops_when_it_can_tell_or_at_its_limits() {
+    let look = |matched: usize, changed: usize| super::FolderLook {
+        matched,
+        changed: vec![String::new(); changed],
+        ..super::FolderLook::default()
+    };
+    let sample = |compared, matched, read| super::ByteSample {
+        compared,
+        matched,
+        rest: 0,
+        read,
+    };
+    let sample_size = super::HASH_SAMPLE;
+    let mixed = sample(sample_size, 4, 0);
+    // The sample itself is always hashed.
+    assert!(!sample(3, 0, 0).enough(3, &look(0, 9)));
+    // Unanimous samples decide; a mixed one goes on until the folder's
+    // matches reach its differences.
+    assert!(sample(sample_size, sample_size, 0).enough(sample_size, &look(8, 20)));
+    assert!(sample(sample_size, 0, 0).enough(sample_size, &look(1, 20)));
+    assert!(!mixed.enough(sample_size, &look(4, 9)));
+    assert!(mixed.enough(sample_size, &look(9, 9)));
+    // The limits end a mixed sample.
+    assert!(mixed.enough(super::HASH_LIMIT_FILES, &look(4, 9)));
+    assert!(sample(sample_size, 4, super::HASH_LIMIT_BYTES).enough(sample_size, &look(4, 9)));
+    // The copies left unhashed are expected to match at the sample's rate.
+    let rated = super::ByteSample { rest: 100, ..mixed };
+    assert_eq!(rated.expected(), 50);
+    assert_eq!(super::ByteSample::default().expected(), 0);
 }
 
 #[test]
