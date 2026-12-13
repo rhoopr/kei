@@ -49,6 +49,7 @@ tests = [
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
     "fs_util::tests::nothing_is_created_through_a_linked_folder",
     "sync_core::tests::a_download_folder_that_is_a_link_is_followed",
+    "sync_core::tests::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
     "sync_core::tests::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
     "sync_core::tests::metadata_pass::contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar",
 ]

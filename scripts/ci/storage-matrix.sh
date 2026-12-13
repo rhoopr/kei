@@ -282,8 +282,10 @@ run_suites() {
         fi
         cat "$check" >>"$work/failures.md"
         if [ "$matches" = 1 ]; then
+            # The last result line is the run's own; a test that runs a
+            # child process prints the child's earlier.
             record "$name" "matches the baseline ($(grep -Eo '^test result: [A-Z]+\. [0-9]+ passed; [0-9]+ failed' "$log" |
-                sed -E 's/^test result: [A-Z]+\. //'))"
+                tail -1 | sed -E 's/^test result: [A-Z]+\. //'))"
             return 0
         fi
     fi
