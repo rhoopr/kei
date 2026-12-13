@@ -68,6 +68,23 @@ impl ExifProbe {
         capture_timestamp_matches(existing, created_local)
     }
 
+    /// True when this HEIF file's EXIF metadata could not be read, by kei's
+    /// own reader or by little_exif. A capture time kei wrote into it could
+    /// not be read back to check it.
+    pub(in crate::download) fn heif_exif_unreadable(&self) -> bool {
+        #[cfg(feature = "xmp")]
+        {
+            matches!(
+                self.native_heif_capture_time,
+                HeifNativeCaptureTime::Unreadable
+            )
+        }
+        #[cfg(not(feature = "xmp"))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn native_heif_capture_time_repair_required(
         &self,
         created_local: &DateTime<FixedOffset>,

@@ -409,8 +409,28 @@ fn plan_embed_blocking(
         probe.orientation_missing =
             *original_bytes && super::metadata::original_orientation_missing(path).unwrap_or(false);
     }
+    // #1352: a repaired HEIC capture time is checked by reading the photo's
+    // EXIF back. When kei cannot read that EXIF, the repair could never pass
+    // that check, so the photo is planned as if repair were off: its own
+    // capture time stays and the other metadata is still written.
+    let repair_unverifiable = repair_requested
+        && flags.contains(MetadataFlags::CAPTURE_DATE)
+        && created_local.is_some()
+        && probe.heif_exif_unreadable();
+    let repair = if repair_unverifiable {
+        CaptureTimestampRepair::Preserve
+    } else {
+        *repair
+    };
     let mut write =
-        plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
+        plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), repair, &probe);
+    if repair_unverifiable {
+        if write.is_empty() {
+            tracing::info!(path = %path.display(), "--repair-capture-timestamps skipped this photo: kei cannot read its EXIF metadata, so it could not check a fixed capture time. The file is left as it is; no action is needed");
+        } else {
+            tracing::info!(path = %path.display(), "--repair-capture-timestamps skipped this photo: kei cannot read its EXIF metadata, so it could not check a fixed capture time. kei still writes the other metadata; no action is needed");
+        }
+    }
     // Set only when a capture date is known.
     if write.require_native_heif_capture_time
         && let Some(created_local) = created_local
