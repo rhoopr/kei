@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -166,6 +167,68 @@ class StorageMatrixTests(unittest.TestCase):
         self.assertRegex(result, r"(?m)^    needs: \[fuzz, audit, udeps, optimized, packaging, upgrade, storage\]$")
         self.assertIn("gate.py fuzz audit udeps optimized packaging upgrade storage", result)
         self.assertNotIn("pull_request", workflow)
+
+
+LOG = """\
+running 3 tests
+test fs_util::tests::ok_one ... ok
+test sync_core::tests::replaces ... FAILED
+test fs_util::tests::links ... FAILED
+
+failures:
+
+---- sync_core::tests::replaces stdout ----
+2026-12-02T22:59:09.694116Z  INFO kei::sync_core::drain: Saving copies zone=PrimarySync downloaded=1
+2026-12-02T22:59:09.767251Z  WARN kei::sync_core::drain: Download failed; it will be retried path=2023/IMG_0001.JPG error=Operation not permitted (os error 1)
+
+thread 'sync_core::tests::replaces' (11041) panicked at src/sync_core/tests.rs:1298:5:
+assertion `left == right` failed
+  left: 0
+ right: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- fs_util::tests::links stdout ----
+
+thread 'fs_util::tests::links' (11214) panicked at src/fs_util.rs:1627:9:
+called `Result::unwrap()` on an `Err` value: Os { code: 95, kind: Unsupported, message: "Operation not supported" }
+
+
+failures:
+    fs_util::tests::links
+    sync_core::tests::replaces
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.20s
+"""
+
+
+class StorageFailuresTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts/ci"))
+        import storage_failures
+        self.module = storage_failures
+
+    def test_every_failure_keeps_its_whole_panic_message_and_warnings(self):
+        failures = self.module.failures(LOG)
+        self.assertEqual(sorted(failures), ["fs_util::tests::links", "sync_core::tests::replaces"])
+        self.assertEqual(failures["sync_core::tests::replaces"],
+                         "assertion `left == right` failed | left: 0 | right: 1 (src/sync_core/tests.rs:1298:5)")
+        summary = self.module.summary("exfat", LOG)
+        self.assertIn("### exfat: 2 failed", summary)
+        self.assertIn("  - WARN Download failed; it will be retried path=2023/IMG_0001.JPG "
+                      "error=Operation not permitted (os error 1)", summary)
+        self.assertIn('`fs_util::tests::links`: called `Result::unwrap()` on an `Err` value: Os { code: 95', summary)
+
+    def test_a_log_without_a_failed_test_exits_1_so_the_script_shows_its_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "log"
+            for text, expected in [(LOG, 0), ("error: could not compile `kei`\n", 1)]:
+                log.write_text(text)
+                result = subprocess.run([sys.executable, str(ROOT / "scripts/ci/storage_failures.py"), "summary",
+                                         "x", str(log)], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, expected, result.stderr)
+        script = SCRIPT.read_text()
+        self.assertIn('python3 scripts/ci/storage_failures.py summary "$name" "$log"', script)
+        self.assertIn("storage-unverified-logs", UNVERIFIED.read_text())
 
 
 if __name__ == "__main__":

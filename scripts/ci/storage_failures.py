@@ -35,17 +35,45 @@ def failures(text: str) -> dict[str, str]:
             continue
         name = match.group(1) or match.group(3)
         if name in failed and not failed[name]:
-            message = next((later for later in lines[index + 1:index + 4] if later.strip()), "")
+            # The message runs to the next blank line; keep each line short so
+            # an assertion's `left:` and `right:` survive a long first line.
+            message = []
+            for later in lines[index + 1:index + 8]:
+                if not later.strip() or later.startswith("note: run with"):
+                    break
+                message.append(later.strip()[:300])
             where = match.group(2) or match.group(4)
-            failed[name] = f"{message.strip()} ({where})" if message else where
+            failed[name] = f"{' | '.join(message)} ({where})" if message else where
     return failed
+
+
+SECTION = re.compile(r"^---- (\S+) stdout ----$")
+WARNING = re.compile(r"^\S+Z\s+(WARN|ERROR) (\S+): (.*)$")
+
+
+def warnings(text: str) -> dict[str, list[str]]:
+    """kei's WARN and ERROR lines from each failed test's captured output, at most 3 each."""
+    found: dict[str, list[str]] = {}
+    current = None
+    for line in text.splitlines():
+        if match := SECTION.match(line):
+            current = match.group(1)
+        elif line == "failures:" or line.startswith("test result:"):
+            current = None
+        elif current and (match := WARNING.match(line)):
+            lines = found.setdefault(current, [])
+            if len(lines) < 3:
+                lines.append(f"{match.group(1)} {match.group(3)}"[:300])
+    return found
 
 
 def summary(name: str, text: str) -> str:
     failed = failures(text)
+    logged = warnings(text)
     out = [f"### {name}: {len(failed)} failed", ""]
     for test, reason in sorted(failed.items()):
-        out.append(f"- `{test}`: {reason or 'no panic message'}"[:600])
+        out.append(f"- `{test}`: {reason or 'no panic message'}")
+        out.extend(f"  - {line}" for line in logged.get(test, []))
     return "\n".join(out) + "\n"
 
 

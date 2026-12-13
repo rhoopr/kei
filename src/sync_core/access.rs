@@ -363,7 +363,7 @@ mod tests {
 
     #[tokio::test]
     async fn state_opens_only_for_its_own_account() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_helpers::state_dir();
         let mine = location(root.path(), "me@example.invalid").await;
         assert!(
             open(&mine, &signed_in("me@example.invalid", "1"), None)
@@ -411,7 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn reset_replaces_both_state_files_after_checking_them() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_helpers::state_dir();
         let owner = signed_in("me@example.invalid", "1");
         let mine = location(root.path(), "me@example.invalid").await;
         crate::test_helpers::legacy_state_db(&mine.legacy, &owner);
@@ -453,7 +453,7 @@ mod tests {
     #[tokio::test]
     async fn state_a_first_sync_left_before_recording_the_account_is_created_again() {
         for with_tables in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::test_helpers::state_dir();
             let owner = signed_in("me@example.invalid", "1");
             let configured = AccountOwner::configured("me@example.invalid", "com");
             let mine = location(root.path(), "me@example.invalid").await;
@@ -493,7 +493,7 @@ mod tests {
     #[tokio::test]
     async fn state_a_first_sync_left_beside_previous_state_is_upgraded_over() {
         for with_tables in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = crate::test_helpers::state_dir();
             let owner = signed_in("me@example.invalid", "1");
             let mine = location(root.path(), "me@example.invalid").await;
             crate::test_helpers::legacy_state_db(&mine.legacy, &owner);
@@ -545,7 +545,7 @@ mod tests {
     /// it, the command refuses and the file stays for the sync to replace.
     #[tokio::test]
     async fn state_a_first_sync_left_is_removed_only_under_the_account_lock() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_helpers::state_dir();
         let owner = AccountOwner::configured("me@example.invalid", "com");
         let mine = location(root.path(), "me@example.invalid").await;
         crate::test_helpers::legacy_state_db(&mine.legacy, &signed_in("me@example.invalid", "1"));
@@ -589,7 +589,7 @@ mod tests {
     /// ID's.
     #[tokio::test]
     async fn reset_replaces_a_file_a_first_sync_left_beside_previous_state() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_helpers::state_dir();
         let owner = signed_in("me@example.invalid", "1");
         let mine = location(root.path(), "me@example.invalid").await;
         crate::test_helpers::legacy_state_db(&mine.legacy, &owner);
@@ -616,7 +616,7 @@ mod tests {
     /// sync left: it is still refused, and kept.
     #[tokio::test]
     async fn unbound_state_with_a_record_is_still_refused() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_helpers::state_dir();
         let owner = signed_in("me@example.invalid", "1");
         let mine = location(root.path(), "me@example.invalid").await;
         let state = State::open(&mine.current).await.unwrap();

@@ -13,6 +13,19 @@ use serde_json::{Value, json};
 
 use crate::icloud::photos::session::PhotosSession;
 
+/// A temporary data folder for a test's sync state: under
+/// `KEI_TEST_STATE_ROOT` when it is set, otherwise in the temp folder. The
+/// unverified storage tier (scripts/ci/storage-matrix.sh) sets it so the
+/// state stays on a local disk while the temp folder, and so the download
+/// folder, is on the volume under test: kei does not support its data
+/// directory on a network share.
+pub(crate) fn state_dir() -> tempfile::TempDir {
+    match std::env::var_os("KEI_TEST_STATE_ROOT") {
+        Some(root) => tempfile::tempdir_in(root).unwrap(),
+        None => tempfile::tempdir().unwrap(),
+    }
+}
+
 /// A previous-engine state file at `path`: the released v0.24 schema with
 /// its account header bound to `owner`, as `kei migrate-state` leaves it.
 pub(crate) fn legacy_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner) {
