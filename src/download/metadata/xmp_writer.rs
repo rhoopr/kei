@@ -111,9 +111,8 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         .map_err(lasting_unless_io)?
         .unwrap_or(false);
     let native_before = if clearing
-        || write.description.is_some()
+        || adds_native_companions(write)
         || write.prior_embedded.native_description.is_some()
-        || write.has_location()
         || write.clear_embedded.gps.iter().any(Option::is_some)
         || write.prior_embedded.native_gps.iter().any(Option::is_some)
     {
@@ -142,14 +141,12 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             path.display()
         )));
     }
-    // Nor does this write add a location kei could never remove later.
-    let without_location = (native_unreadable && write.has_location()).then(|| {
-        tracing::info!(
-            path = %path.display(),
-            "Not adding the location to this photo: kei cannot read its EXIF metadata, so it could not remove the location later. kei still writes the other metadata"
-        );
+    // Nor does it add a location or caption kei could never remove later.
+    // The metadata pass leaves these out already; this covers other callers.
+    let without_location = (native_unreadable && adds_native_companions(write)).then(|| {
         let mut write = write.clone();
         write.clear_location();
+        write.description = None;
         write
     });
     let write = without_location.as_ref().unwrap_or(write);
@@ -385,6 +382,19 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         expected_output: output,
         temp_identity,
     })
+}
+
+/// Whether `write` sets a location or caption, which the XMP handler also
+/// stores in the native EXIF block.
+fn adds_native_companions(write: &MetadataWrite) -> bool {
+    write.has_location() || write.description.is_some()
+}
+
+/// Whether `path` is a JPEG, TIFF or PNG whose native EXIF block little_exif
+/// rejects (#1352). A file kei cannot read at all counts as readable here;
+/// the writer reports that itself.
+pub(crate) fn native_exif_unreadable(path: &Path) -> bool {
+    matches!(native_gps(path), Ok(Some(NativeCompanions::Unreadable)))
 }
 
 /// The native EXIF values the XMP handler reconciles with kei's XMP: GPS
@@ -1550,10 +1560,11 @@ mod tests {
 
     /// #1352: little_exif rejects a JPEG whose EXIF stores `SceneType` as a
     /// SHORT. kei still writes its XMP and keeps the camera's own capture
-    /// date and the odd tag. It adds no location, which the toolkit would
-    /// move into the EXIF block kei cannot edit, and claims no native values.
+    /// date and the odd tag. It adds no location or caption, which the
+    /// toolkit would also put into the EXIF block kei cannot edit, and
+    /// claims no native values.
     #[test]
-    fn unreadable_native_exif_gets_xmp_without_a_location() {
+    fn unreadable_native_exif_gets_xmp_without_location_or_caption() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scene.jpg");
         let original = crate::test_helpers::jpeg_with_short_scene_type();
@@ -1586,12 +1597,16 @@ mod tests {
         assert_eq!(owned.gps, <[Option<String>; 6]>::default());
         assert_eq!(owned.native_gps, <[Option<String>; 6]>::default());
         assert_eq!(owned.native_description, None);
-        assert_eq!(owned.description.as_deref(), Some("Beach day"));
+        assert_eq!(owned.description, None);
         prepared.publish(&path).unwrap();
 
         let meta = read_meta(&path);
         assert_eq!(meta.property(xmp_ns::XMP, "Rating").unwrap().value, "4");
         assert!(meta.property(xmp_ns::EXIF, "GPSLatitude").is_none());
+        assert!(
+            meta.localized_text(xmp_ns::DC, "description", None, "x-default")
+                .is_none()
+        );
         let probe = probe_exif(&path).unwrap();
         assert!(!probe.has_gps);
         assert_eq!(

@@ -442,6 +442,21 @@ fn plan_embed_blocking(
             "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             "timestamp_planned": write.datetime.is_some()}),
     );
+    // #1352: XMP Toolkit stores a location and caption in the photo's
+    // native EXIF block too. When little_exif cannot read that block, kei
+    // could never remove them later, so it does not add them.
+    #[cfg(feature = "xmp")]
+    if (write.has_location() || write.description.is_some())
+        && super::metadata::native_exif_unreadable(path)
+    {
+        write.clear_location();
+        write.description = None;
+        if write.is_empty() {
+            tracing::info!(path = %path.display(), "Not adding the location or caption to this photo: kei cannot read its EXIF metadata, so it could not remove them later. The file is left as it is; no action is needed");
+        } else {
+            tracing::info!(path = %path.display(), "Not adding the location or caption to this photo: kei cannot read its EXIF metadata, so it could not remove them later. kei still writes the other metadata; no action is needed");
+        }
+    }
     if write.is_empty() {
         return Outcome::Unchanged;
     }

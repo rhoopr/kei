@@ -68,6 +68,8 @@ pub(crate) use source_gps::read_source_gps;
 #[cfg(feature = "xmp")]
 pub(crate) use values::SourceGpsMetadata;
 pub(crate) use values::{GpsCoords, MetadataWrite};
+#[cfg(feature = "xmp")]
+pub(crate) use xmp_writer::native_exif_unreadable;
 #[cfg(all(test, feature = "xmp"))]
 pub(crate) use xmp_writer::{ToolkitWriteHook, after_toolkit_write, take_after_toolkit_write};
 

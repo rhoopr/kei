@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Since v0.30.0, a photo with a malformed EXIF field got no metadata, and every sync warned again with an error such as `Illegal format for known tag! Tag: SceneType`. kei now writes the metadata but adds no location, because it could not remove that location later; builds without XMP support skip such a photo instead of retrying it every sync ([#1352](https://github.com/rhoopr/kei/issues/1352)).
+- Since v0.30.0, a photo with a malformed EXIF field got no metadata, and every sync warned again with an error such as `Illegal format for known tag! Tag: SceneType`. kei now writes the other metadata but adds no location or caption, because it could not remove them later; builds without XMP support skip such a photo instead of retrying it every sync ([#1352](https://github.com/rhoopr/kei/issues/1352)).
 
 ## [0.30.1] - 2026-12-12
 
