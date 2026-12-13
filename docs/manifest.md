@@ -47,7 +47,7 @@ rendition of one photo in one album folder, or its unfiled copy.
     "download_checksum": "downloaded-bytes-sha256",
     "media_type": "photo",
     "album_name": null,
-    "albums": ["Favorites", "Trip, 2024"]
+    "albums": ["Family", "Trip, 2024"]
   }
 ]
 ```
@@ -95,14 +95,14 @@ rendition of one photo in one album folder, or its unfiled copy.
   adds a suffix because two photos share a name.
 - `download_checksum` is the SHA-256 of the bytes kei downloaded from iCloud.
   It matches `local_checksum` until kei writes metadata into the file. It is
-  `null` for a file kei found already in the download folder instead of
-  downloading it.
+  usually `null` for a file kei found already in the download folder instead
+  of downloading it.
 - `media_type` is `photo`, `video`, `live_photo_image` (the still of a Live
   Photo) or `live_photo_video` (its video).
 - `album_name` is the name of the album or smart folder the copy is in, or
   `null` for the unfiled copy.
 - `albums` lists the names of every album the photo is in, including albums
-  kei doesn't save as folders.
+  kei doesn't save as folders. Smart folders such as Favorites are not listed.
 - For a carried-over copy, `filename`, `media_type`, `album_name` and
   `albums` are `null` until a sync takes it over.
 
@@ -133,7 +133,7 @@ library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selec
 
 Any other unknown value is also an empty cell, for example an unknown
 `deleted_at` or `filename`. The `albums` cell is a JSON array, such as
-`["Favorites","Trip, 2024"]`, so album names with commas stay unambiguous.
+`["Family","Trip, 2024"]`, so album names with commas stay unambiguous.
 New columns are added at the end, so scripts that read columns by position
 keep working.
 
@@ -162,3 +162,7 @@ Other differences:
   `1970-01-01T00:00:00Z`.
 - `status` uses the `kei status` words, such as `saved` instead of
   `downloaded`.
+- `filename` is the photo's name in iCloud on every row, including a Live
+  Photo's video. v0.26 gave the name of the saved file.
+- The CSV columns are in a different order. Read them by header name, not
+  by position.

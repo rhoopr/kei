@@ -453,24 +453,37 @@ impl Catalog<'_> {
     }
 }
 
-/// Every file row, ordered by path (the `path` unique index, so no sort).
-/// The importer fields come from the photo record, then its master. The
-/// capture and added dates are the photo record's alone. [`listed_file`]
-/// reads the first 15 columns; [`catalog_file`] reads the rest.
-const FILE_QUERY: &str =
-    "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
-         f.wanted, f.last_error, f.held IS NOT NULL,
-         CAST(COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
-                  json_extract(m.body, '$.fields.importedByDisplayNameEnc')) AS TEXT),
-         CAST(COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
-                  json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT),
-         json_extract(a.body, '$.fields.assetDate.value'),
-         json_extract(a.body, '$.fields.addedDate.value'),
-         f.source_sha, a.body, m.body
-     FROM files f
-     LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
-     LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-     ORDER BY f.path";
+/// Every file row, ordered by path (the `path` unique index, so no sort),
+/// with `$extra` columns after the first 15. The importer fields come from
+/// the photo record, then its master. The capture and added dates are the
+/// photo record's alone. [`listed_file`] reads the first 15 columns.
+macro_rules! file_query {
+    ($extra:literal) => {
+        concat!(
+            "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
+                 f.wanted, f.last_error, f.held IS NOT NULL,
+                 CAST(COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
+                          json_extract(m.body, '$.fields.importedByDisplayNameEnc')) AS TEXT),
+                 CAST(COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
+                          json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT),
+                 json_extract(a.body, '$.fields.assetDate.value'),
+                 json_extract(a.body, '$.fields.addedDate.value')",
+            $extra,
+            "
+             FROM files f
+             LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+             LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+             ORDER BY f.path"
+        )
+    };
+}
+
+/// [`file_query`] for [`ListedFile`] alone.
+const FILE_QUERY: &str = file_query!("");
+/// [`file_query`] with what [`catalog_file`] adds: the downloaded bytes'
+/// checksum and the stored records, which [`FILE_QUERY`] leaves out so
+/// other listings do not read every photo's records.
+const CATALOG_FILE_QUERY: &str = file_query!(", f.source_sha, a.body, m.body");
 
 /// Every file row, ordered by path, handed to `visit` one at a time.
 fn each_file(
@@ -510,7 +523,7 @@ fn each_catalog_file(
     conn: &Connection,
     mut visit: impl FnMut(CatalogFile) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let mut stmt = conn.prepare(FILE_QUERY)?;
+    let mut stmt = conn.prepare(CATALOG_FILE_QUERY)?;
     // As the planner finds a photo's albums: its own memberships and those
     // of the Shared Library stand-ins linked to it.
     let mut albums = conn.prepare(

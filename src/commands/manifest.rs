@@ -501,7 +501,7 @@ pub(crate) fn surface_sample() -> String {
         download_checksum: Some("11".repeat(32)),
         media_type: Some("photo"),
         album_name: Some("Trip, 2024".into()),
-        albums: Some(vec!["Favorites".into(), "Trip, 2024".into()]),
+        albums: Some(vec!["Family".into(), "Trip, 2024".into()]),
     };
     let (mut csv, mut json) = (Vec::new(), Vec::new());
     let mut table = CsvTable::new(&mut csv).unwrap();
@@ -931,7 +931,7 @@ mod tests {
                     "Trip, 2024",
                     a1_albums
                 ]),
-                // An album in another library is named by its record name.
+                // An album in another library is found by its record name alone.
                 serde_json::json!([
                     "a/1b.jpg",
                     "IMG_0001.JPG",
