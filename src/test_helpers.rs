@@ -576,11 +576,9 @@ pub fn minimal_jpeg_with_source_gps() -> Vec<u8> {
     bytes
 }
 
-/// The camera's own capture date in [`jpeg_with_short_scene_type`].
-pub(crate) const SHORT_SCENE_TYPE_DATETIME: &str = "2019:05:04 03:02:01";
-
 /// A JPEG whose EXIF block stores `SceneType` as a SHORT, where the EXIF
-/// standard requires UNDEFINED, next to the camera's own `DateTimeOriginal`.
+/// standard requires UNDEFINED, next to the camera's own `DateTimeOriginal`
+/// of 2019-05-04 03:02:01.
 /// little_exif rejects the whole block; XMP Toolkit reads it (#1352).
 pub(crate) fn jpeg_with_short_scene_type() -> Vec<u8> {
     fn entry(tiff: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32) {
@@ -603,7 +601,7 @@ pub(crate) fn jpeg_with_short_scene_type() -> Vec<u8> {
     entry(&mut tiff, 0x9003, ASCII, 20, 56);
     entry(&mut tiff, 0xa301, SHORT, 1, 1);
     tiff.extend(0u32.to_le_bytes());
-    tiff.extend(SHORT_SCENE_TYPE_DATETIME.as_bytes());
+    tiff.extend(b"2019:05:04 03:02:01");
     tiff.push(0);
     let mut app1 = b"Exif\0\0".to_vec();
     app1.extend(tiff);

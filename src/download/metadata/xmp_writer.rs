@@ -113,7 +113,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let native_before = if clearing
         || write.description.is_some()
         || write.prior_embedded.native_description.is_some()
-        || writes_location(write)
+        || write.has_location()
         || write.clear_embedded.gps.iter().any(Option::is_some)
         || write.prior_embedded.native_gps.iter().any(Option::is_some)
     {
@@ -124,30 +124,9 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     // #1352: a native EXIF block that little_exif cannot read still gets
     // kei's XMP, but kei can neither check nor remove values in that block.
     let native_unreadable = matches!(native_before, Some(NativeCompanions::Unreadable));
-    // The toolkit moves GPS out of the XMP into the native block, where kei
-    // could never remove it, so this write adds no location.
-    let without_location;
-    let write = if native_unreadable && writes_location(write) {
-        tracing::info!(
-            path = %path.display(),
-            "Not adding the location to this photo: kei cannot read its EXIF metadata, so it could not remove the location later. kei still writes the other metadata"
-        );
-        without_location = MetadataWrite {
-            gps: None,
-            gps_datetime: None,
-            gps_speed: None,
-            gps_speed_ref: None,
-            gps_h_positioning_error: None,
-            ..write.clone()
-        };
-        &without_location
-    } else {
-        write
-    };
-    // The toolkit also copies the description into the native block.
-    // Removing a location or description from the XMP alone would leave the
-    // file saying two things, so such a write is refused and the file is
-    // left as it is.
+    // The toolkit copies the description into the native block and moves GPS
+    // there. Removing either from the XMP alone would leave the file saying
+    // two things, so such a write is refused and the file left as it is.
     if native_unreadable
         && (write
             .clear_embedded
@@ -163,6 +142,17 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             path.display()
         )));
     }
+    // Nor does this write add a location kei could never remove later.
+    let without_location = (native_unreadable && write.has_location()).then(|| {
+        tracing::info!(
+            path = %path.display(),
+            "Not adding the location to this photo: kei cannot read its EXIF metadata, so it could not remove the location later. kei still writes the other metadata"
+        );
+        let mut write = write.clone();
+        write.clear_location();
+        write
+    });
+    let write = without_location.as_ref().unwrap_or(write);
     let result: Result<(
         crate::state::types::EmbeddedMetadataFields,
         crate::state::types::EmbeddedMetadataFields,
@@ -383,16 +373,6 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         expected_output: output,
         temp_identity,
     })
-}
-
-/// Whether `write` adds any GPS value, which the XMP handler stores in the
-/// native EXIF block.
-fn writes_location(write: &MetadataWrite) -> bool {
-    write.gps.is_some()
-        || write.gps_datetime.is_some()
-        || write.gps_speed.is_some()
-        || write.gps_speed_ref.is_some()
-        || write.gps_h_positioning_error.is_some()
 }
 
 /// The native EXIF values the XMP handler reconciles with kei's XMP: GPS

@@ -732,11 +732,7 @@ fn limit_sidecar_write(write: &mut super::metadata::MetadataWrite, fields: Metad
         write.offset_time_original = None;
     }
     if !fields.contains(MetadataFlags::LOCATION) {
-        write.gps = None;
-        write.gps_datetime = None;
-        write.gps_speed = None;
-        write.gps_speed_ref = None;
-        write.gps_h_positioning_error = None;
+        write.clear_location();
         write.preserve_source_gps = false;
     }
     if !fields.contains(MetadataFlags::RATING) {

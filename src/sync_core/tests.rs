@@ -5458,15 +5458,6 @@ mod metadata_pass {
         h.push(m1);
         h.push(captioned(true));
         let relative = "2023/IMG_0001.JPG";
-        let read_xmp = |h: &Harness| {
-            let mut file = xmp_toolkit::XmpFile::new().unwrap();
-            file.open_file(
-                h.photos().join(relative),
-                xmp_toolkit::OpenFileOptions::default().for_read(),
-            )
-            .unwrap();
-            file.xmp().unwrap()
-        };
 
         let first = h.run().await;
         assert!(first.complete(), "{first:?}");
@@ -5479,7 +5470,14 @@ mod metadata_pass {
             recorded(&h, relative).await,
             (Some(sha256_hex(&written)), FileState::Done)
         );
-        let xmp = read_xmp(&h);
+        let mut embedded = xmp_toolkit::XmpFile::new().unwrap();
+        embedded
+            .open_file(
+                h.photos().join(relative),
+                xmp_toolkit::OpenFileOptions::default().for_read(),
+            )
+            .unwrap();
+        let xmp = embedded.xmp().unwrap();
         assert_eq!(
             xmp.property(xmp_toolkit::xmp_ns::XMP, "Rating")
                 .unwrap()
