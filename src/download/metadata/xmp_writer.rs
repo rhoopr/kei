@@ -286,8 +286,9 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         }
     }
     // With the native block unreadable, `before` and `after` both leave the
-    // native companions unset, so kei claims none of them and never removes
-    // them later.
+    // native companions unset, so kei claims no new ones. Claims recorded
+    // earlier are carried over below, so a removal is still refused rather
+    // than the value being forgotten.
     #[cfg(test)]
     run_after_toolkit_write(path, &tmp_path);
     let png_output = if png {
@@ -339,7 +340,18 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     } else {
         png_output
     };
-    let embedded_fields = write.ownership_after(&before, &after);
+    let mut embedded_fields = write.ownership_after(&before, &after);
+    if native_unreadable {
+        // kei cannot see whether its earlier native values are still there.
+        // Keep the earlier claims so a later removal in iCloud is refused
+        // instead of silently leaving kei's location or caption in the file.
+        embedded_fields
+            .native_gps
+            .clone_from(&write.prior_embedded.native_gps);
+        embedded_fields
+            .native_description
+            .clone_from(&write.prior_embedded.native_description);
+    }
     // The toolkit replaces the file kei created with its own on close, so
     // the file is opened once more. Its identity and the bytes publication
     // installs both come from this one handle.
