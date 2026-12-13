@@ -107,6 +107,7 @@ Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal
 - `import-existing --strict` and the `[import]` section are refused. Plain `import-existing` adopts files at their planned paths with the expected size.
 - Watch mode no longer runs a periodic reconcile, and `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule if you want that check.
 - Long steps log progress at most every 30 seconds.
+- `kei manifest` has one row per file on disk instead of one per photo version, and some v0.26 fields are gone. If a script reads the manifest, see [changes from v0.26](manifest.md#changes-from-v026).
 - `kei status` no longer starts with a `Service:` line. Ask the supervisor (`systemctl --user status kei`, `launchctl print`, Task Scheduler, `docker compose ps`) whether kei is running.
 - Setup no longer suggests `kei install` or asks for a PID file. It points to [Background sync](background-sync.md) when you choose watch mode.
 

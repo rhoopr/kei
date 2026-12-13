@@ -7,7 +7,9 @@ use serde::Serialize;
 
 use crate::cli;
 use crate::config;
-use crate::sync_core::state::{Catalog, Deletion, ImportedCopy, ListedFile};
+use crate::sync_core::plan::SMART_KEY_PREFIX;
+use crate::sync_core::state::{Catalog, CatalogFile, Deletion, ImportedCopy};
+use crate::types::{AssetItemType, AssetVersionSize};
 
 /// One local copy in the catalog.
 #[derive(Debug, Serialize)]
@@ -38,12 +40,46 @@ struct ManifestRow {
     created_at: Option<crate::dates::Timestamp>,
     /// When the photo was added to the iCloud library.
     added_at: Option<crate::dates::Timestamp>,
+    /// The photo's file name in iCloud, which the local name may differ from.
+    filename: Option<String>,
+    /// SHA-256 of the bytes kei downloaded, before any metadata write.
+    download_checksum: Option<String>,
+    /// `photo`, `video`, `live_photo_image` or `live_photo_video`.
+    media_type: Option<&'static str>,
+    /// The name of the album or smart folder the copy is in.
+    album_name: Option<String>,
+    /// Names of every album the photo is in, or `None` when unknown.
+    albums: Option<Vec<String>>,
 }
 
 impl ManifestRow {
-    fn from_file(file: ListedFile, deletions: &Deletions) -> Self {
+    fn from_file(row: CatalogFile, deletions: &Deletions, names: &AlbumNames) -> Self {
+        let CatalogFile {
+            file,
+            source_sha,
+            asset_body,
+            master_body,
+            albums,
+        } = row;
         let deleted = deletions.of_row(&file.zone, &file.asset);
+        let photo =
+            asset_body
+                .as_deref()
+                .zip(master_body.as_deref())
+                .and_then(|(asset, master)| {
+                    crate::icloud::photos::feed::stored_asset(master, asset).ok()
+                });
+        let album_name = names.of(&file.zone, &file.album);
         Self {
+            filename: photo
+                .as_ref()
+                .and_then(|photo| photo.filename().map(str::to_owned)),
+            media_type: photo
+                .as_ref()
+                .map(|photo| media_type(&file.rendition, photo)),
+            download_checksum: source_sha,
+            album_name,
+            albums: Some(albums),
             library: file.zone,
             asset_id: file.asset,
             version: file.rendition,
@@ -83,7 +119,70 @@ impl ManifestRow {
             imported_by_bundle_id: None,
             created_at: None,
             added_at: None,
+            filename: None,
+            download_checksum: copy.source_sha,
+            media_type: None,
+            album_name: None,
+            albums: None,
         }
+    }
+}
+
+/// The v0.26 media type of one rendition: a Live Photo's video part is
+/// `live_photo_video`, its still `live_photo_image`.
+fn media_type(rendition: &str, photo: &crate::icloud::photos::asset::PhotoAsset) -> &'static str {
+    let live_part = matches!(
+        AssetVersionSize::from_str(rendition),
+        Some(
+            AssetVersionSize::LiveOriginal
+                | AssetVersionSize::LiveMedium
+                | AssetVersionSize::LiveThumb
+                | AssetVersionSize::LiveAdjusted
+        )
+    );
+    let image = photo.item_type() == Some(AssetItemType::Image);
+    match (live_part, image) {
+        (true, true) => "live_photo_video",
+        (_, false) => "video",
+        (false, true) if photo.is_live_photo() => "live_photo_image",
+        (false, true) => "photo",
+    }
+}
+
+/// Album names by the keys copy rows carry.
+#[derive(Default)]
+struct AlbumNames {
+    by_album: HashMap<(String, String), String>,
+    /// By record name alone, for an album in another library than the copy,
+    /// as a Shared Library photo's can be.
+    by_name: HashMap<String, String>,
+}
+
+impl AlbumNames {
+    fn new(titles: Vec<(String, String, String)>) -> Self {
+        let mut out = Self::default();
+        for (zone, name, title) in titles {
+            out.by_name
+                .entry(name.clone())
+                .or_insert_with(|| title.clone());
+            out.by_album.insert((zone, name), title);
+        }
+        out
+    }
+
+    /// The name of a copy row's `album`: an album's title, a smart folder's
+    /// name, or `None` for the unfiled copy or an album iCloud has not named.
+    fn of(&self, zone: &str, album: &str) -> Option<String> {
+        if album.is_empty() {
+            return None;
+        }
+        if let Some(smart) = album.strip_prefix(SMART_KEY_PREFIX) {
+            return Some(smart.to_owned());
+        }
+        self.by_album
+            .get(&(zone.to_owned(), album.to_owned()))
+            .or_else(|| self.by_name.get(album))
+            .cloned()
     }
 }
 
@@ -165,32 +264,41 @@ pub(crate) async fn run_manifest(
 }
 
 /// Writes one row per copy row, then one per carried-over copy no row took
-/// over, each ordered by path, as they are read. Only the deletions are held
-/// in memory. The first failed write stops the export and is returned, so
-/// output that was cut short is never reported as complete.
+/// over, each ordered by path, as they are read. Only the deletions and
+/// album names are held in memory. The first failed write stops the export
+/// and is returned, so output that was cut short is never reported as
+/// complete.
 fn write_manifest(
     catalog: &Catalog<'_>,
     format: cli::ManifestFormat,
     out: impl Write,
 ) -> anyhow::Result<()> {
     let deletions = Deletions::new(catalog.deletions()?);
+    let names = AlbumNames::new(catalog.album_titles()?);
     match format {
-        cli::ManifestFormat::Json => {
-            write_rows(catalog, &deletions, JsonArray::new(out).map_err(output)?)
-        }
-        cli::ManifestFormat::Csv => {
-            write_rows(catalog, &deletions, CsvTable::new(out).map_err(output)?)
-        }
+        cli::ManifestFormat::Json => write_rows(
+            catalog,
+            &deletions,
+            &names,
+            JsonArray::new(out).map_err(output)?,
+        ),
+        cli::ManifestFormat::Csv => write_rows(
+            catalog,
+            &deletions,
+            &names,
+            CsvTable::new(out).map_err(output)?,
+        ),
     }
 }
 
 fn write_rows(
     catalog: &Catalog<'_>,
     deletions: &Deletions,
+    names: &AlbumNames,
     mut rows: impl RowWriter,
 ) -> anyhow::Result<()> {
     catalog.each_file(|file| {
-        rows.row(&ManifestRow::from_file(file, deletions))
+        rows.row(&ManifestRow::from_file(file, deletions, names))
             .map_err(output)
     })?;
     catalog.each_imported(|copy| {
@@ -280,6 +388,11 @@ impl<W: Write> CsvTable<W> {
         "imported_by_bundle_id",
         "created_at",
         "added_at",
+        "filename",
+        "download_checksum",
+        "media_type",
+        "album_name",
+        "albums",
     ];
 
     fn new(mut out: W) -> std::io::Result<Self> {
@@ -299,6 +412,11 @@ impl<W: Write> RowWriter for CsvTable<W> {
         let deleted_at = date(row.deleted_at);
         let created_at = date(row.created_at);
         let added_at = date(row.added_at);
+        // As in v0.26: a JSON array, so names with commas stay unambiguous.
+        let albums = match &row.albums {
+            Some(albums) => serde_json::to_string(albums)?,
+            None => String::new(),
+        };
         write_csv_record(
             &mut self.out,
             &[
@@ -317,6 +435,11 @@ impl<W: Write> RowWriter for CsvTable<W> {
                 row.imported_by_bundle_id.as_deref().unwrap_or(""),
                 &created_at,
                 &added_at,
+                row.filename.as_deref().unwrap_or(""),
+                row.download_checksum.as_deref().unwrap_or(""),
+                row.media_type.unwrap_or(""),
+                row.album_name.as_deref().unwrap_or(""),
+                &albums,
             ],
         )
     }
@@ -374,6 +497,11 @@ pub(crate) fn surface_sample() -> String {
         imported_by_bundle_id: Some("com.apple.camera".into()),
         created_at: Some("2024-03-15T09:30:00Z".parse().unwrap()),
         added_at: Some("2024-03-16T08:00:00Z".parse().unwrap()),
+        filename: Some("IMG_0001.JPG".into()),
+        download_checksum: Some("11".repeat(32)),
+        media_type: Some("photo"),
+        album_name: Some("Trip, 2024".into()),
+        albums: Some(vec!["Favorites".into(), "Trip, 2024".into()]),
     };
     let (mut csv, mut json) = (Vec::new(), Vec::new());
     let mut table = CsvTable::new(&mut csv).unwrap();
@@ -419,6 +547,11 @@ mod tests {
             imported_by_bundle_id: None,
             created_at: None,
             added_at: None,
+            filename: None,
+            download_checksum: None,
+            media_type: None,
+            album_name: None,
+            albums: None,
         }
     }
 
@@ -528,23 +661,24 @@ mod tests {
         let csv = export(&state, cli::ManifestFormat::Csv).await;
         let mut lines = csv.lines();
         assert!(
-            lines.next().unwrap().ends_with(
-                ",deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at"
-            )
+            lines
+                .next()
+                .unwrap()
+                .contains(",deleted_at,imported_by_name,imported_by_bundle_id,created_at,")
         );
         assert!(
             lines
                 .next()
                 .unwrap()
-                .ends_with(",,WhatsApp,net.whatsapp.WhatsApp,,")
+                .contains(",,WhatsApp,net.whatsapp.WhatsApp,,,")
         );
         assert!(
             lines
                 .next()
                 .unwrap()
-                .ends_with(",,\"Camera, \"\"Pro\"\"\",com.apple.camera,,")
+                .contains(",,\"Camera, \"\"Pro\"\"\",com.apple.camera,,,")
         );
-        assert!(lines.next().unwrap().ends_with(",false,,,,,"));
+        assert!(lines.next().unwrap().contains(",false,,,,,,"));
     }
 
     /// A copy row carries when its photo was taken and when it was added to
@@ -628,22 +762,232 @@ mod tests {
             ]
         );
         let csv = export(&state, cli::ManifestFormat::Csv).await;
-        let mut lines = csv.lines();
-        assert!(
-            lines
-                .next()
-                .unwrap()
-                .ends_with(",imported_by_bundle_id,created_at,added_at")
+        assert_eq!(
+            csv.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,true,false,,,,2023-11-14T22:13:20Z,2023-11-15T22:13:20.5Z,,,,,[]",
+                // The master has no file type, so it is a video, as sync
+                // reads it.
+                "PrimarySync,A2,original,2023/a2.jpg,,3,,saved,true,false,,,,,,,,video,,[]",
+                "PrimarySync,A3,original,2023/a3.jpg,,3,,saved,true,false,,,,,,,,,,[]",
+                "PrimarySync,M1,original,2023/old.jpg,,3,,carried_over,true,false,,,,,,,,,,",
+            ]
         );
-        assert!(
-            lines
-                .next()
-                .unwrap()
-                .ends_with(",2023-11-14T22:13:20Z,2023-11-15T22:13:20.5Z")
-        );
-        for line in lines {
-            assert!(line.ends_with(",,"), "{line}");
+    }
+
+    /// #1318: a copy row carries the fields v0.26 had that kei still keeps:
+    /// iCloud's file name, the downloaded bytes' checksum, the media type,
+    /// and the names of its album folder and of every album the photo is in.
+    #[tokio::test]
+    async fn rows_carry_the_restored_v0_26_fields() {
+        use base64::Engine;
+        let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sync.db");
+        let state = crate::sync_core::State::open(&path).await.unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let res = serde_json::json!({"value": {"size": 3, "fileChecksum": "AQID"}});
+        let masters = [
+            (
+                "M-PHOTO",
+                serde_json::json!({
+                    "filenameEnc": {"value": "IMG_0001.JPG", "type": "STRING"},
+                    "itemType": {"value": "public.jpeg"},
+                    "resOriginalRes": res, "resOriginalFileType": {"value": "public.jpeg"},
+                }),
+            ),
+            (
+                "M-LIVE",
+                serde_json::json!({
+                    "filenameEnc": {"value": b64("IMG_0002.HEIC"), "type": "ENCRYPTED_BYTES"},
+                    "itemType": {"value": "public.heic"},
+                    "resOriginalRes": res, "resOriginalFileType": {"value": "public.heic"},
+                    "resOriginalVidComplRes": res,
+                    "resOriginalVidComplFileType": {"value": "com.apple.quicktime-movie"},
+                }),
+            ),
+            (
+                "M-VIDEO",
+                serde_json::json!({
+                    "filenameEnc": {"value": "IMG_0003.MOV", "type": "STRING"},
+                    "itemType": {"value": "com.apple.quicktime-movie"},
+                    "resOriginalRes": res,
+                    "resOriginalFileType": {"value": "com.apple.quicktime-movie"},
+                }),
+            ),
+        ];
+        for (name, fields) in masters {
+            let body = serde_json::json!({"recordName": name, "recordType": "CPLMaster", "fields": fields});
+            db.execute(
+                "INSERT INTO masters (zone, name, body) VALUES ('PrimarySync', ?1, ?2)",
+                [name, &body.to_string()],
+            )
+            .unwrap();
         }
+        // A4's master is not in the catalog.
+        for (zone, name, master, link) in [
+            ("PrimarySync", "A1", "M-PHOTO", None),
+            ("PrimarySync", "A2", "M-LIVE", None),
+            ("PrimarySync", "A3", "M-VIDEO", None),
+            ("PrimarySync", "A4", "M-GONE", None),
+            ("SharedSync", "STAND-IN", "M-X", Some("A1")),
+        ] {
+            let body =
+                serde_json::json!({"recordName": name, "recordType": "CPLAsset", "fields": {}});
+            db.execute(
+                "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty,
+                     link_zone, link_name)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, ?5, ?6)",
+                rusqlite::params![
+                    zone,
+                    name,
+                    master,
+                    body.to_string(),
+                    link.map(|_| "PrimarySync"),
+                    link
+                ],
+            )
+            .unwrap();
+        }
+        for (zone, name, title, deleted) in [
+            ("PrimarySync", "AL-TRIP", Some("Trip, 2024"), 0),
+            ("PrimarySync", "AL-CATS", Some("Cats"), 0),
+            ("PrimarySync", "AL-OLD", Some("Old"), 1),
+            ("PrimarySync", "AL-UNNAMED", None, 0),
+            ("SharedSync", "AL-FAMILY", Some("Family"), 0),
+        ] {
+            db.execute(
+                "INSERT INTO albums (zone, name, title, is_folder, deleted)
+                 VALUES (?1, ?2, ?3, 0, ?4)",
+                rusqlite::params![zone, name, title, deleted],
+            )
+            .unwrap();
+        }
+        for (zone, relation, album, asset, present) in [
+            ("PrimarySync", "R1", "AL-TRIP", "A1", 1),
+            ("PrimarySync", "R2", "AL-CATS", "A1", 1),
+            ("PrimarySync", "R3", "AL-OLD", "A1", 1),
+            ("PrimarySync", "R4", "AL-UNNAMED", "A1", 1),
+            ("PrimarySync", "R5", "AL-CATS", "A2", 0),
+            ("SharedSync", "R6", "AL-FAMILY", "STAND-IN", 1),
+        ] {
+            db.execute(
+                "INSERT INTO memberships (zone, relation, album, asset, present)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![zone, relation, album, asset, present],
+            )
+            .unwrap();
+        }
+        for (asset, rendition, album, path, source_sha) in [
+            ("A1", "original", "AL-TRIP", "a/1.jpg", Some("ab")),
+            ("A1", "original", "AL-FAMILY", "a/1b.jpg", None),
+            ("A1", "original", "AL-OLD", "a/1c.jpg", None),
+            ("A1", "original", "AL-UNNAMED", "a/1d.jpg", None),
+            ("A2", "original", "smart:Favorites", "a/2.heic", None),
+            ("A2", "live_original", "", "a/2.mov", None),
+            ("A3", "original", "", "a/3.mov", None),
+            ("A4", "original", "", "a/4.jpg", None),
+        ] {
+            db.execute(
+                "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state,
+                     source_sha)
+                 VALUES ('PrimarySync', ?1, ?2, ?3, ?4, 3, 'c', 'done', ?5)",
+                rusqlite::params![asset, rendition, album, path, source_sha],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO imported (path, zone, master, rendition, size, checksum, source_sha)
+             VALUES ('old.jpg', 'PrimarySync', 'M-PHOTO', 'original', 3, 'c', 'cd')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&export(&state, cli::ManifestFormat::Json).await).unwrap();
+        let restored: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|row| {
+                serde_json::json!([
+                    row["local_path"],
+                    row["filename"],
+                    row["download_checksum"],
+                    row["media_type"],
+                    row["album_name"],
+                    row["albums"],
+                ])
+            })
+            .collect();
+        let a1_albums = serde_json::json!(["Cats", "Family", "Trip, 2024"]);
+        assert_eq!(
+            restored,
+            [
+                serde_json::json!([
+                    "a/1.jpg",
+                    "IMG_0001.JPG",
+                    "ab",
+                    "photo",
+                    "Trip, 2024",
+                    a1_albums
+                ]),
+                // An album in another library is named by its record name.
+                serde_json::json!([
+                    "a/1b.jpg",
+                    "IMG_0001.JPG",
+                    null,
+                    "photo",
+                    "Family",
+                    a1_albums
+                ]),
+                // A deleted album keeps its name for the copy still in its folder.
+                serde_json::json!(["a/1c.jpg", "IMG_0001.JPG", null, "photo", "Old", a1_albums]),
+                serde_json::json!(["a/1d.jpg", "IMG_0001.JPG", null, "photo", null, a1_albums]),
+                serde_json::json!([
+                    "a/2.heic",
+                    "IMG_0002.HEIC",
+                    null,
+                    "live_photo_image",
+                    "Favorites",
+                    []
+                ]),
+                serde_json::json!([
+                    "a/2.mov",
+                    "IMG_0002.HEIC",
+                    null,
+                    "live_photo_video",
+                    null,
+                    []
+                ]),
+                serde_json::json!(["a/3.mov", "IMG_0003.MOV", null, "video", null, []]),
+                serde_json::json!(["a/4.jpg", null, null, null, null, []]),
+                serde_json::json!(["old.jpg", null, "cd", null, null, null]),
+            ]
+        );
+        let csv = export(&state, cli::ManifestFormat::Csv).await;
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(
+            lines[0].ends_with(",added_at,filename,download_checksum,media_type,album_name,albums"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].ends_with(
+                ",IMG_0001.JPG,ab,photo,\"Trip, 2024\",\"[\"\"Cats\"\",\"\"Family\"\",\"\"Trip, 2024\"\"]\""
+            ),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[6].ends_with(",IMG_0002.HEIC,,live_photo_video,,[]"),
+            "{}",
+            lines[6]
+        );
+        assert!(
+            lines[9].ends_with(",carried_over,true,false,,,,,,,cd,,,"),
+            "{}",
+            lines[9]
+        );
     }
 
     /// A state with `files` copy rows, a tenth as many carried-over copies,
@@ -790,7 +1134,7 @@ mod tests {
         let csv = export(&state, cli::ManifestFormat::Csv).await;
         assert_eq!(
             csv.lines().nth(1).unwrap(),
-            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20Z,,,,"
+            "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,false,true,2023-11-14T22:13:20Z,,,,,,,,,[]"
         );
     }
 
@@ -820,9 +1164,9 @@ mod tests {
         csv.finish().unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at\n\
-             PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,,,,,\n\
-             PrimarySync,A1,original,\"line\r\nbreak/\"\"\"\"\",,3,,saved,true,false,,,,,\n"
+            "library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at,filename,download_checksum,media_type,album_name,albums\n\
+             PrimarySync,A1,original,\"Trip, 2024/IMG \"\"1\"\".JPG\",,3,,saved,true,false,,,,,,,,,,\n\
+             PrimarySync,A1,original,\"line\r\nbreak/\"\"\"\"\",,3,,saved,true,false,,,,,,,,,,\n"
         );
     }
 

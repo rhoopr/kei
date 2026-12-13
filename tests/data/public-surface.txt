@@ -221,8 +221,8 @@ TYPE kei_db_summary_read_failures counter
   kei_db_summary_read_failures_total
 
 == kei manifest: CSV, then JSON ==
-library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at
-PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,0000000000000000000000000000000000000000000000000000000000000000,saved,true,true,2026-04-15T12:00:00Z,Camera,com.apple.camera,2024-03-15T09:30:00Z,2024-03-16T08:00:00Z
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at,filename,download_checksum,media_type,album_name,albums
+PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,0000000000000000000000000000000000000000000000000000000000000000,saved,true,true,2026-04-15T12:00:00Z,Camera,com.apple.camera,2024-03-15T09:30:00Z,2024-03-16T08:00:00Z,IMG_0001.JPG,1111111111111111111111111111111111111111111111111111111111111111,photo,"Trip, 2024","[""Favorites"",""Trip, 2024""]"
 [
   {
     "library": "PrimarySync",
@@ -239,7 +239,15 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
     "imported_by_name": "Camera",
     "imported_by_bundle_id": "com.apple.camera",
     "created_at": "2024-03-15T09:30:00Z",
-    "added_at": "2024-03-16T08:00:00Z"
+    "added_at": "2024-03-16T08:00:00Z",
+    "filename": "IMG_0001.JPG",
+    "download_checksum": "1111111111111111111111111111111111111111111111111111111111111111",
+    "media_type": "photo",
+    "album_name": "Trip, 2024",
+    "albums": [
+      "Favorites",
+      "Trip, 2024"
+    ]
   }
 ]
 
