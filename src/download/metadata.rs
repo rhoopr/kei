@@ -60,18 +60,24 @@ fn is_missing_native_metadata(error: &std::io::Error) -> bool {
 /// For a sub-IFD it nests the inner error's debug form after a line break,
 /// such as `Could not decode SubIFD EXIF:\n Custom { kind: Other, error:
 /// "Illegal format for known tag! …" }`; this keeps the heading and the
-/// quoted message (#1352). Formatted only when a log or message uses it.
+/// quoted message (#1352). An IFD inside a sub-IFD, such as the Interop IFD
+/// inside the Exif IFD, nests one level deeper, so each level is unwrapped
+/// in turn. Formatted only when a log or message uses it.
 struct LittleExifReason<'a>(&'a std::io::Error);
 
 impl std::fmt::Display for LittleExifReason<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let text = self.0.to_string();
-        if let Some((heading, rest)) = text.split_once('\n')
-            && let Some((_, quoted)) = rest.split_once('"')
-            && let Some((quoted, _)) = quoted.rsplit_once('"')
-        {
-            let heading = heading.trim().trim_end_matches(':');
-            return write!(f, "{heading}: {}", quoted.replace("\\\"", "\""));
+        let mut text = self.0.to_string();
+        loop {
+            let Some((heading, quoted)) = text.split_once('\n').and_then(|(heading, rest)| {
+                let (_, quoted) = rest.split_once('"')?;
+                let (quoted, _) = quoted.rsplit_once('"')?;
+                Some((heading, quoted))
+            }) else {
+                break;
+            };
+            write!(f, "{}: ", heading.trim().trim_end_matches(':'))?;
+            text = unescape_debug_str(quoted);
         }
         let mut words = text.split_whitespace();
         if let Some(first) = words.next() {
@@ -80,6 +86,31 @@ impl std::fmt::Display for LittleExifReason<'_> {
         words.try_for_each(|word| write!(f, " {word}"))
     }
 }
+
+/// Undo the escapes `{:?}` adds to a string's contents.
+fn unescape_debug_str(escaped: &str) -> String {
+    let mut out = String::with_capacity(escaped.len());
+    let mut chars = escaped.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(other @ ('\\' | '"' | '\'')) => out.push(other),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 #[cfg(all(test, feature = "xmp"))]
 pub(super) use probe::HeifNativeCaptureTime;
 pub(in crate::download) use probe::original_orientation_missing;
@@ -159,6 +190,18 @@ mod little_exif_reason_tests {
         assert_eq!(
             little_exif_reason(&error),
             "Could not decode SubIFD EXIF: failed to fill whole buffer"
+        );
+    }
+
+    #[test]
+    fn unwraps_an_ifd_nested_inside_a_sub_ifd() {
+        let inner = std::io::Error::other(
+            "Could not decode SubIFD INTEROP:\n Custom { kind: Other, error: \"Illegal format for known tag! Tag: InteroperabilityIndex\" }",
+        );
+        let error = std::io::Error::other(format!("Could not decode SubIFD EXIF:\n {inner:?}"));
+        assert_eq!(
+            little_exif_reason(&error),
+            "Could not decode SubIFD EXIF: Could not decode SubIFD INTEROP: Illegal format for known tag! Tag: InteroperabilityIndex"
         );
     }
 
