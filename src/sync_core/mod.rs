@@ -769,10 +769,7 @@ pub(crate) async fn missing_saved_copies(
     directory: &std::path::Path,
 ) -> anyhow::Result<Vec<String>> {
     let mut missing = Vec::new();
-    for file in state.saved_or_held().await? {
-        if !file.wanted {
-            continue;
-        }
+    for file in state.copies_to_look_for().await? {
         match tokio::fs::symlink_metadata(directory.join(&file.path)).await {
             Err(error) if is_missing(&error) => missing.push(file.path),
             Err(error) => anyhow::bail!("Could not check {}: {error}", file.path),
@@ -997,10 +994,19 @@ pub(crate) struct FolderLook {
     /// other bytes, or is not a regular file.
     pub(crate) changed: Vec<String>,
     /// Copies whose file is the one kei saved, by its length or its bytes.
-    matched: u64,
-    /// Copies with a regular file kei has not compared yet: kei rewrote it
-    /// or found it in place, so only its bytes tell.
-    unchecked: Vec<state::SavedCopy>,
+    matched: usize,
+    /// The smallest copies, at most [`HASH_SAMPLE`], with a regular file
+    /// kei has not compared: kei rewrote it or found it in place, so only
+    /// its bytes tell. A max-heap by size, so the largest is dropped first.
+    sample: std::collections::BinaryHeap<Unchecked>,
+}
+
+/// A copy in [`FolderLook::sample`], ordered by size.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Unchecked {
+    size: u64,
+    path: String,
+    sha256: Option<String>,
 }
 
 /// Copies whose length is unknown hashed in a changed folder that holds
@@ -1036,14 +1042,20 @@ async fn directory_change(
     if copies.is_empty() {
         return Ok(FolderChange::Follow(FolderLook::default()));
     }
-    let saved = u64::try_from(copies.len()).unwrap_or(u64::MAX);
+    let count = copies.len();
+    let saved = u64::try_from(count).unwrap_or(u64::MAX);
     tracing::info!(
         previous = %previous,
         directory = %directory.display(),
         saved,
         "The download folder changed; checking which saved copies are in the new folder"
     );
-    if let Some(problem) = new_folder_problem(directory, &previous, saved) {
+    let problem = {
+        let (directory, previous) = (directory.to_path_buf(), previous.clone());
+        tokio::task::spawn_blocking(move || new_folder_problem(&directory, &previous, saved))
+            .await?
+    };
+    if let Some(problem) = problem {
         return Ok(FolderChange::Stop(problem));
     }
     let stop = |problem: &str, advice: Option<&str>| {
@@ -1064,12 +1076,8 @@ async fn directory_change(
     // The lengths matched nothing, maybe because kei rewrote every copy
     // with embedded metadata: compare the bytes of a few, smallest first,
     // so a slow share is not read through.
-    if look.matched == 0 && !look.unchecked.is_empty() {
-        let mut sample = std::mem::take(&mut look.unchecked);
-        sample.sort_by_key(|copy| copy.size);
-        let rest = sample.split_off(sample.len().min(HASH_SAMPLE));
-        look.unchecked = rest;
-        for copy in sample {
+    if look.matched == 0 {
+        for copy in std::mem::take(&mut look.sample).into_sorted_vec() {
             if cancel.is_cancelled() {
                 return Ok(FolderChange::Interrupted);
             }
@@ -1081,17 +1089,19 @@ async fn directory_change(
                 }
                 Ok(Some(_)) => look.changed.push(copy.path),
                 Err(error) => {
-                    let error = std::io::Error::other(format!("{error:#}"));
-                    return Ok(stop(&cannot_check(directory, &copy.path, &error), None));
+                    return Ok(stop(
+                        &cannot_check(directory, &copy.path, format_args!("{error:#}")),
+                        None,
+                    ));
                 }
             }
         }
     }
-    let found = saved - u64::try_from(look.missing.len()).unwrap_or(u64::MAX);
-    let changed = u64::try_from(look.changed.len()).unwrap_or(u64::MAX);
+    let found = count - look.missing.len();
+    let changed = look.changed.len();
     let changed_advice = changed_folder_advice(directory, &previous);
     if look.matched == 0 {
-        if found == 0 || changed == 0 {
+        if changed == 0 {
             return Ok(stop("holds none of them", None));
         }
         let compared = if changed == found {
@@ -1172,7 +1182,16 @@ fn scan_folder_blocking(
                     look.changed.push(copy.path);
                 }
             }
-            Ok(_) => look.unchecked.push(copy),
+            Ok(_) => {
+                look.sample.push(Unchecked {
+                    size: copy.size,
+                    path: copy.path,
+                    sha256: copy.sha256,
+                });
+                if look.sample.len() > HASH_SAMPLE {
+                    look.sample.pop();
+                }
+            }
         }
         if progress.due() {
             tracing::info!(
@@ -1186,7 +1205,7 @@ fn scan_folder_blocking(
 }
 
 /// The problem for a path in `directory` kei could not look at.
-fn cannot_check(directory: &Path, path: &str, error: &std::io::Error) -> String {
+fn cannot_check(directory: &Path, path: &str, error: impl std::fmt::Display) -> String {
     format!(
         "has a file kei cannot check ({}: {error})",
         directory.join(path).display()
@@ -1315,7 +1334,7 @@ async fn follow_directory_change(
     let moved = state.get_kv(DIRECTORY_KEY).await?.is_some();
     let missing = look.missing.len();
     let changed = look.changed.len();
-    use_folder(state, directory, look).await?;
+    use_folder(state, directory, look.missing, look.changed).await?;
     if moved {
         tracing::info!(
             missing,
@@ -1331,19 +1350,19 @@ async fn follow_directory_change(
     Ok(())
 }
 
-/// Record `directory` as the download folder, owe again the copies
-/// `look` found missing there and count the copies whose file differs as
-/// locally modified, in one transaction. Returns how many copies are owed
-/// again.
+/// Record `directory` as the download folder, owe again the `missing`
+/// copies and count the `changed` ones as locally modified, in one
+/// transaction. Returns how many copies are owed again.
 pub(crate) async fn use_folder(
     state: &State,
     directory: &Path,
-    look: FolderLook,
+    missing: Vec<String>,
+    changed: Vec<String>,
 ) -> anyhow::Result<u64> {
     state
-        .owe_again_at(
-            look.missing,
-            look.changed,
+        .owe_again_or_keep_at(
+            missing,
+            changed,
             vec![
                 // The filesystem the old folder was on says nothing about
                 // the new one.

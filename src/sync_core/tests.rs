@@ -4719,9 +4719,7 @@ mod metadata_pass {
     /// photos.
     fn rating_in_new_folder(config: &mut CoreConfig) {
         rating(config);
-        let moved = config.directory.with_file_name("new-folder");
-        config.directory = moved.clone();
-        config.paths.directory = std::sync::Arc::from(moved.as_path());
+        super::new_folder(config);
     }
 
     /// #1325: a copy kei rewrote with embedded metadata no longer has the
@@ -9464,22 +9462,42 @@ async fn contract_download_folder_must_publish_without_replacing_stops_the_cycle
     }
 }
 
+/// Points `config`'s download folder at `new-folder` beside the photos.
+fn new_folder(config: &mut CoreConfig) {
+    let moved = config.directory.with_file_name("new-folder");
+    config.directory = moved.clone();
+    config.paths.directory = std::sync::Arc::from(moved.as_path());
+}
+
 /// Points the download folder setting at `new-folder` beside the photos.
 fn use_new_folder(h: &Harness) -> PathBuf {
-    *h.tweak.lock().unwrap() = Some(|config| {
-        let moved = config.directory.with_file_name("new-folder");
-        config.directory = moved.clone();
-        config.paths.directory = std::sync::Arc::from(moved.as_path());
-    });
+    *h.tweak.lock().unwrap() = Some(new_folder);
     h.photos().with_file_name("new-folder")
 }
+
+/// The copies [`library_with_album`] saves.
+const SAVED: [&str; 2] = ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"];
 
 /// The cycle stopped for a changed folder setting before reading iCloud or
 /// touching either folder, and kei still records the old folder with its
 /// saved copies.
 async fn assert_change_refused(h: &Harness, report: &CycleReport, pages: usize, media: usize) {
+    assert_change_refused_with(h, report, pages, media, &SAVED).await;
+}
+
+/// [`assert_change_refused`] for a library that saved `saved`.
+async fn assert_change_refused_with(
+    h: &Harness,
+    report: &CycleReport,
+    pages: usize,
+    media: usize,
+    saved: &[&str],
+) {
     let error = report.stopped.clone().expect("the cycle stops");
-    assert!(error.contains("2 saved copies"), "{error}");
+    assert!(
+        error.contains(&format!("{} saved copies", saved.len())),
+        "{error}"
+    );
     assert!(error.contains("kei reconcile"), "{error}");
     assert!(
         error.contains(&h.photos().display().to_string()),
@@ -9490,7 +9508,7 @@ async fn assert_change_refused(h: &Harness, report: &CycleReport, pages: usize, 
     assert_eq!(media_requests(h).await, media, "nothing is downloaded");
     assert_eq!(
         sorted_files(&h.photos()),
-        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"],
+        saved,
         "the old folder is left as it was"
     );
     let state = h.state().await;
@@ -9500,7 +9518,14 @@ async fn assert_change_refused(h: &Harness, report: &CycleReport, pages: usize, 
         "the old folder stays recorded"
     );
     let completeness = state.completeness().await.unwrap();
-    assert_eq!((completeness.done, completeness.pending), (2, 0));
+    assert_eq!(
+        (
+            completeness.done,
+            completeness.modified,
+            completeness.pending
+        ),
+        (u64::try_from(saved.len()).unwrap(), 0, 0)
+    );
     state.close().await.unwrap();
 }
 
@@ -9544,13 +9569,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_that_d
     let state = h.state().await;
     let missing = super::missing_saved_copies(&state, &moved).await.unwrap();
     assert_eq!(missing.len(), 2);
-    assert_eq!(
-        state
-            .owe_again_at(missing, Vec::new(), Vec::new())
-            .await
-            .unwrap(),
-        2
-    );
+    assert_eq!(state.owe_again_at(missing, Vec::new()).await.unwrap(), 2);
     state.close().await.unwrap();
     assert_eq!(
         super::unmounted_folder_before_start(location, owner, moved.clone()).await,
@@ -9788,7 +9807,12 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_with_o
     assert_eq!(previous, h.photos().display().to_string());
     assert_eq!(look.missing, ["Trip/IMG_0002.JPG"]);
     assert_eq!(look.changed, ["2023/IMG_0001.JPG"]);
-    assert_eq!(super::use_folder(&state, &moved, look).await.unwrap(), 1);
+    assert_eq!(
+        super::use_folder(&state, &moved, look.missing, look.changed)
+            .await
+            .unwrap(),
+        1
+    );
     assert_eq!(
         super::recorded_directory(&state).await.unwrap(),
         Some(moved.clone())
@@ -9902,32 +9926,12 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_with_m
     let error = report.stopped.clone().expect("the cycle stops");
     assert!(error.contains("2 differ"), "{error}");
     assert!(error.contains("only 1 matches"), "{error}");
-    assert!(error.contains("3 saved copies"), "{error}");
-    assert!(error.contains("kei reconcile"), "{error}");
-    assert_cycle_failed(&report, &error);
-    assert_eq!(h.pages_served(), pages, "iCloud is not read");
-    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    assert_change_refused_with(&h, &report, pages, media, &saved).await;
     assert_eq!(
         sorted_files(&moved),
         saved,
         "the new folder is left as it was"
     );
-    let state = h.state().await;
-    assert_eq!(
-        super::recorded_directory(&state).await.unwrap(),
-        Some(h.photos()),
-        "the old folder stays recorded"
-    );
-    let completeness = state.completeness().await.unwrap();
-    assert_eq!(
-        (
-            completeness.done,
-            completeness.modified,
-            completeness.pending
-        ),
-        (3, 0, 0)
-    );
-    state.close().await.unwrap();
     let again = h.run().await;
     assert_eq!(again.stopped, report.stopped);
 }

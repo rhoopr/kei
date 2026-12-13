@@ -1867,29 +1867,15 @@ impl State {
         .await
     }
 
-    /// Saved copies, and copies kept as they were for a [`Hold`]: the copies
-    /// whose file kei expects at their path.
-    pub(crate) async fn saved_or_held(&self) -> anyhow::Result<Vec<ListedFile>> {
-        Ok(self
-            .list_files(&[FileState::Done, FileState::Modified])
-            .await?
-            .into_iter()
-            .filter(|file| file.state == FileState::Done.as_str() || file.held)
-            .collect())
-    }
-
-    /// The copies [`State::saved_or_held`] lists, with what a changed
-    /// download folder is checked against, ordered by path.
+    /// Saved copies, and copies kept as they were for a [`Hold`]: the
+    /// wanted copies whose file kei expects at their path, ordered by path.
     pub(crate) async fn copies_to_look_for(&self) -> anyhow::Result<Vec<SavedCopy>> {
         self.with(|conn| {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT path, size, sha256,
-                     state = 'done' AND sha256 IS NOT NULL AND sha256 = source_sha
-                 FROM files
-                 WHERE wanted = 1
-                     AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))
-                 ORDER BY path",
-            )?;
+                     state = 'done' AND sha256 IS NOT NULL AND sha256 IS source_sha
+                 FROM files WHERE {SAVED_OR_HELD} ORDER BY path"
+            ))?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -2693,7 +2679,9 @@ pub(crate) struct ListedFile {
 #[derive(Debug, Clone)]
 pub(crate) struct SavedCopy {
     pub(crate) path: String,
-    /// The size iCloud gave for the version kei saved.
+    /// The size iCloud gives for the copy. For a copy kept from an iCloud
+    /// update it is the newer version's, so only `downloaded` makes it the
+    /// file's length.
     pub(crate) size: u64,
     /// SHA-256 of the file as kei last recorded it.
     pub(crate) sha256: Option<String>,
@@ -3101,11 +3089,20 @@ impl State {
         .await
     }
 
-    /// Owe again the copies at `paths`, as a missing copy is owed, count the
-    /// saved copies at `changed` as locally modified, and set each `kv`
-    /// pair, all in one transaction: a crash leaves none of it or all of
-    /// it. Returns how many copies are owed again.
+    /// Owe again the copies at `paths`, as a missing copy is owed, and set
+    /// each `kv` pair, all in one transaction: a crash leaves none of it or
+    /// all of it. Returns how many copies are owed again.
     pub(crate) async fn owe_again_at(
+        &self,
+        paths: Vec<String>,
+        kv: Vec<(&'static str, String)>,
+    ) -> anyhow::Result<u64> {
+        self.owe_again_or_keep_at(paths, Vec::new(), kv).await
+    }
+
+    /// [`State::owe_again_at`], and count the saved copies at `changed` as
+    /// locally modified in the same transaction.
+    pub(crate) async fn owe_again_or_keep_at(
         &self,
         paths: Vec<String>,
         changed: Vec<String>,
@@ -3380,19 +3377,23 @@ fn owner_only(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The wanted copies kei expects a file for: saved copies, and copies kept
+/// as they were for a [`Hold`].
+const SAVED_OR_HELD: &str =
+    "wanted = 1 AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))";
+
 /// How many wanted copies kei expects a file for, as
-/// [`State::saved_or_held`] lists them. Reads only, so a read-only
+/// [`State::copies_to_look_for`] lists them. Reads only, so a read-only
 /// connection can use it.
 pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
     // State from schema 4 and earlier has no `held` column until it is
     // opened for writing; none of its copies is held.
     let sql = if has_column(conn, "files", "held")? {
-        "SELECT COUNT(*) FROM files WHERE wanted = 1
-             AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))"
+        format!("SELECT COUNT(*) FROM files WHERE {SAVED_OR_HELD}")
     } else {
-        "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'"
+        "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'".to_owned()
     };
-    let count: i64 = conn.query_row(sql, [], |row| row.get(0))?;
+    let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
     Ok(u64::try_from(count)?)
 }
 
@@ -3715,6 +3716,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved_or_held_count(&conn).unwrap(), 2);
+    }
+
+    /// #1325: only a copy that still holds the bytes kei downloaded is
+    /// checked by its length. A copy sync found in place has no recorded
+    /// download, and a copy kept from an iCloud update has the newer
+    /// version's size.
+    #[tokio::test]
+    async fn copies_to_look_for_says_which_lengths_are_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(&dir.path().join("a.sync.db")).await.unwrap();
+        state
+            .with(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO files (zone, asset, rendition, album, path, size, checksum,
+                         sha256, source_sha, state, held)
+                     VALUES
+                         ('Z', 'A', 'o', '', 'downloaded', 4, 'c', 'x', 'x', 'done', NULL),
+                         ('Z', 'B', 'o', '', 'rewritten', 4, 'c', 'y', 'x', 'done', NULL),
+                         ('Z', 'C', 'o', '', 'found', 4, 'c', 'z', NULL, 'done', NULL),
+                         ('Z', 'D', 'o', '', 'kept', 4, 'c', 'w', 'w', 'modified', 'read_only'),
+                         ('Z', 'E', 'o', '', 'changed', 4, 'c', 'v', 'v', 'modified', NULL),
+                         ('Z', 'F', 'o', '', 'owed', 4, 'c', NULL, NULL, 'pending', NULL);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let copies: Vec<(String, bool)> = state
+            .copies_to_look_for()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|copy| (copy.path, copy.downloaded))
+            .collect();
+        assert_eq!(
+            copies,
+            [
+                ("downloaded".to_owned(), true),
+                ("found".to_owned(), false),
+                ("kept".to_owned(), false),
+                ("rewritten".to_owned(), false),
+            ]
+        );
     }
 
     fn asset(name: &str, master: &str) -> Observation {
