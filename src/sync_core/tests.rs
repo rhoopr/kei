@@ -4715,6 +4715,72 @@ mod metadata_pass {
         (row.sha256, row.state)
     }
 
+    /// Embeds metadata, as [`rating`] does, into `new-folder` beside the
+    /// photos.
+    fn rating_in_new_folder(config: &mut CoreConfig) {
+        rating(config);
+        let moved = config.directory.with_file_name("new-folder");
+        config.directory = moved.clone();
+        config.paths.directory = std::sync::Arc::from(moved.as_path());
+    }
+
+    /// #1325: a copy kei rewrote with embedded metadata no longer has the
+    /// length iCloud gave, so a changed folder is checked by the bytes of a
+    /// few copies instead. A file with the length iCloud gave, such as the
+    /// same photo in another backup without metadata, is not kei's copy.
+    #[tokio::test]
+    async fn contract_download_folder_must_hold_saved_copies_checks_copies_kei_rewrote_by_their_bytes()
+     {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+        h.push(m1);
+        h.push(favorite("A1", "M1", true));
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].metadata.written, 1, "{first:?}");
+        let saved = h.file("2023/IMG_0001.JPG").unwrap();
+        assert_ne!(saved, small_jpeg(), "the rating was embedded");
+
+        *h.tweak.lock().unwrap() = Some(rating_in_new_folder);
+        let moved = h.photos().with_file_name("new-folder");
+        std::fs::create_dir_all(moved.join("2023")).unwrap();
+        std::fs::write(moved.join("2023/IMG_0001.JPG"), small_jpeg()).unwrap();
+        let report = h.run().await;
+        let error = report.stopped.clone().expect("the cycle stops");
+        assert!(error.contains("holds none of them"), "{error}");
+        assert_eq!(
+            std::fs::read(moved.join("2023/IMG_0001.JPG")).unwrap(),
+            small_jpeg()
+        );
+        let state = h.state().await;
+        assert_eq!(
+            super::super::recorded_directory(&state).await.unwrap(),
+            Some(h.photos())
+        );
+        state.close().await.unwrap();
+
+        // The backup itself, moved, holds the bytes kei recorded.
+        std::fs::remove_dir_all(&moved).unwrap();
+        std::fs::rename(h.photos(), &moved).unwrap();
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 0);
+        assert_eq!(report.zones[0].metadata.written, 0, "{report:?}");
+        assert_eq!(report.zones[0].metadata.modified, 0, "{report:?}");
+        let state = h.state().await;
+        assert_eq!(
+            super::super::recorded_directory(&state).await.unwrap(),
+            Some(moved.clone())
+        );
+        assert_eq!(state.completeness().await.unwrap().done, 1);
+        state.close().await.unwrap();
+        assert_eq!(
+            std::fs::read(moved.join("2023/IMG_0001.JPG")).unwrap(),
+            saved
+        );
+    }
+
     #[tokio::test]
     async fn metadata_is_written_after_download_then_stays_quiet_until_icloud_changes() {
         let h = Harness::new().await;
@@ -9478,7 +9544,13 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_that_d
     let state = h.state().await;
     let missing = super::missing_saved_copies(&state, &moved).await.unwrap();
     assert_eq!(missing.len(), 2);
-    assert_eq!(state.owe_again_at(missing, Vec::new()).await.unwrap(), 2);
+    assert_eq!(
+        state
+            .owe_again_at(missing, Vec::new(), Vec::new())
+            .await
+            .unwrap(),
+        2
+    );
     state.close().await.unwrap();
     assert_eq!(
         super::unmounted_folder_before_start(location, owner, moved.clone()).await,
@@ -9669,6 +9741,195 @@ async fn contract_download_folder_must_hold_saved_copies_lets_a_moved_backup_syn
         sorted_files(&moved),
         ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
     );
+}
+
+/// #1325: a folder that holds other photos at some of the saved copies'
+/// paths, such as a camera import or another backup with the same layout,
+/// is not a moved backup.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_with_other_photos_at_the_saved_paths_stops()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let moved = use_new_folder(&h);
+    std::fs::create_dir_all(moved.join("2023")).unwrap();
+    let other = jpeg("another camera's photo");
+    std::fs::write(moved.join("2023/IMG_0001.JPG"), &other).unwrap();
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+
+    let report = h.run().await;
+    let error = report.stopped.clone().expect("the cycle stops");
+    assert!(error.contains("holds none of them"), "{error}");
+    assert!(
+        error.contains("different from the copies kei saved"),
+        "{error}"
+    );
+    assert_change_refused(&h, &report, pages, media).await;
+    assert_eq!(sorted_files(&moved), ["2023/IMG_0001.JPG"]);
+    assert_eq!(
+        std::fs::read(moved.join("2023/IMG_0001.JPG")).unwrap(),
+        other
+    );
+    // Nothing was recorded, so the next cycle stops the same way.
+    let again = h.run().await;
+    assert_eq!(again.stopped, report.stopped);
+    assert_change_refused(&h, &again, pages, media).await;
+
+    // `kei reconcile` against the configured folder uses it as it is: the
+    // file that differs is kept and counted as locally modified, and the
+    // missing copy is owed again, with the folder recorded at once.
+    let state = h.state().await;
+    let (previous, look) = super::changed_folder(&state, &moved)
+        .await
+        .unwrap()
+        .expect("the folder setting changed");
+    assert_eq!(previous, h.photos().display().to_string());
+    assert_eq!(look.missing, ["Trip/IMG_0002.JPG"]);
+    assert_eq!(look.changed, ["2023/IMG_0001.JPG"]);
+    assert_eq!(super::use_folder(&state, &moved, look).await.unwrap(), 1);
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(moved.clone())
+    );
+    state.close().await.unwrap();
+
+    let report = h.run().await;
+    assert_eq!(report.stopped, None, "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(report.completeness.modified, 1);
+    assert_eq!(
+        std::fs::read(moved.join("2023/IMG_0001.JPG")).unwrap(),
+        other
+    );
+    assert_eq!(
+        std::fs::read(moved.join("Trip/IMG_0002.JPG")).unwrap(),
+        jpeg("two")
+    );
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"],
+        "the old folder is left as it was"
+    );
+    let quiet = h.run().await;
+    assert_eq!(quiet.stopped, None, "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(quiet.completeness.modified, 1);
+    assert_eq!(
+        std::fs::read(moved.join("2023/IMG_0001.JPG")).unwrap(),
+        other
+    );
+}
+
+/// #1325: in a moved backup, a file whose length is not the length of the
+/// copy kei saved, such as one another program rewrote, is kept as it is
+/// and counted as locally modified instead of as a saved copy.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_moved_backup_keeps_a_changed_file_as_locally_modified()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    assert!(h.run().await.complete());
+    let moved = use_new_folder(&h);
+    std::fs::rename(h.photos(), &moved).unwrap();
+    let edited = jpeg("two, tagged by another program");
+    std::fs::write(moved.join("Trip/IMG_0002.JPG"), &edited).unwrap();
+    let media = media_requests(&h).await;
+
+    let report = h.run().await;
+    assert_eq!(report.stopped, None, "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    let state = h.state().await;
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(moved.clone())
+    );
+    let completeness = state.completeness().await.unwrap();
+    assert_eq!(
+        (
+            completeness.done,
+            completeness.modified,
+            completeness.pending
+        ),
+        (1, 1, 0)
+    );
+    state.close().await.unwrap();
+    assert_eq!(
+        std::fs::read(moved.join("Trip/IMG_0002.JPG")).unwrap(),
+        edited
+    );
+
+    let quiet = h.run().await;
+    assert_eq!(quiet.stopped, None, "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(quiet.completeness.modified, 1);
+    assert_eq!(
+        std::fs::read(moved.join("Trip/IMG_0002.JPG")).unwrap(),
+        edited
+    );
+}
+
+/// #1325: one file that matches by chance does not make a folder full of
+/// other photos a moved backup.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_with_more_files_that_differ_than_match_stops()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    assert!(h.run().await.complete());
+    let saved = [
+        "2023/IMG_0001.JPG",
+        "2023/IMG_0003.JPG",
+        "Trip/IMG_0002.JPG",
+    ];
+    assert_eq!(sorted_files(&h.photos()), saved);
+    let moved = use_new_folder(&h);
+    std::fs::create_dir_all(moved.join("2023")).unwrap();
+    std::fs::create_dir_all(moved.join("Trip")).unwrap();
+    // The same length as the saved copy, so it matches.
+    std::fs::write(moved.join("2023/IMG_0001.JPG"), jpeg("eno")).unwrap();
+    std::fs::write(moved.join("2023/IMG_0003.JPG"), jpeg("someone's three")).unwrap();
+    std::fs::write(moved.join("Trip/IMG_0002.JPG"), jpeg("someone's two")).unwrap();
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+
+    let report = h.run().await;
+    let error = report.stopped.clone().expect("the cycle stops");
+    assert!(error.contains("2 differ"), "{error}");
+    assert!(error.contains("only 1 matches"), "{error}");
+    assert!(error.contains("3 saved copies"), "{error}");
+    assert!(error.contains("kei reconcile"), "{error}");
+    assert_cycle_failed(&report, &error);
+    assert_eq!(h.pages_served(), pages, "iCloud is not read");
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    assert_eq!(
+        sorted_files(&moved),
+        saved,
+        "the new folder is left as it was"
+    );
+    let state = h.state().await;
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(h.photos()),
+        "the old folder stays recorded"
+    );
+    let completeness = state.completeness().await.unwrap();
+    assert_eq!(
+        (
+            completeness.done,
+            completeness.modified,
+            completeness.pending
+        ),
+        (3, 0, 0)
+    );
+    state.close().await.unwrap();
+    let again = h.run().await;
+    assert_eq!(again.stopped, report.stopped);
 }
 
 #[test]

@@ -85,6 +85,8 @@ A hardlinked copy is replaced like any other copy. The new version is a new file
 
 `kei reconcile` lists saved, selected copies whose file is missing and owes them again; the next sync downloads them to the same paths. `--dry-run` only lists them. Copies carried over from an earlier release that nothing has taken over yet are listed too; the next sync downloads those as new copies.
 
+After you change `[download].directory`, `kei reconcile` also makes the new folder the download folder, as it is. Files there that differ from the copies kei saved are listed as `DIFFERENT:`. kei keeps them and counts them as locally modified. See [A changed download folder](storage.md#a-changed-download-folder).
+
 ## Temporary metadata files
 
 With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `.kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync removes it when it can prove the file is the one kei wrote.
@@ -97,7 +99,7 @@ These files are safe to delete while kei is not running. Once you delete one, `k
 
 When `[download].directory` changes, the next sync looks for each saved copy in the new folder and downloads again the ones it cannot find. Move the files first; kei does not move or delete anything in the old folder.
 
-If the new folder is missing, empty or holds none of the saved copies, the sync stops instead, so a mistyped path or an unmounted drive does not start a download of the whole library. Nothing changes until you fix the path or set the old folder back. To start over in an empty folder on purpose, run `kei reconcile` after changing the setting, then `kei sync`. See [A changed download folder](storage.md#a-changed-download-folder).
+If the new folder is missing, empty or holds none of the saved copies, the sync stops instead, so a mistyped path or an unmounted drive does not start a download of the whole library. A file at a saved copy's path counts only when it is the copy kei saved, so another photo folder with the same layout stops the sync too. Nothing changes until you fix the path or set the old folder back. To use the new folder anyway, or to start over in an empty folder on purpose, run `kei reconcile` after changing the setting, then `kei sync`. See [A changed download folder](storage.md#a-changed-download-folder).
 
 Changing `folder_structure`, naming or `edited_as_primary` does not rename existing files. A copy keeps the path it was given, and new copies use the new settings. Copies that stop being selected keep their files.
 

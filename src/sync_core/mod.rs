@@ -976,9 +976,10 @@ fn folder_problem(
 enum FolderChange {
     /// The folder is the one recorded.
     Same,
-    /// Record the folder, and owe again the saved copies missing from it.
-    Follow { missing: Vec<String> },
-    /// The setting changed to a folder that holds none of the saved copies,
+    /// Record the folder, owe again the saved copies missing from it, and
+    /// count the copies whose file there differs as locally modified.
+    Follow(FolderLook),
+    /// The setting changed to a folder that does not hold the saved copies,
     /// or kei could not look for one of them there.
     Stop(String),
     /// Shutdown was asked for while kei looked for the copies. Nothing is
@@ -986,92 +987,192 @@ enum FolderChange {
     Interrupted,
 }
 
+/// What a changed download folder holds of the saved copies, each looked
+/// for at the same path relative to the folder.
+#[derive(Debug, Default)]
+pub(crate) struct FolderLook {
+    /// Copies with no file at their path.
+    pub(crate) missing: Vec<String>,
+    /// Copies whose file is not the one kei saved: it has another length or
+    /// other bytes, or is not a regular file.
+    pub(crate) changed: Vec<String>,
+    /// Copies whose file is the one kei saved, by its length or its bytes.
+    matched: u64,
+    /// Copies with a regular file kei has not compared yet: kei rewrote it
+    /// or found it in place, so only its bytes tell.
+    unchecked: Vec<state::SavedCopy>,
+}
+
+/// Copies whose length is unknown hashed in a changed folder that holds
+/// none of the saved copies by length.
+const HASH_SAMPLE: usize = 8;
+
 /// Saved copies are recorded relative to the download folder. When the
 /// folder setting changes, the copies are looked for in the new folder.
-/// When it holds some of them, the backup was moved: copies that were not
-/// moved along are owed again, so the new folder ends up complete instead
-/// of only receiving new photos. When it holds none of them, the setting
-/// more likely names the wrong folder, such as a mistyped path or a drive
-/// that is not mounted, and the cycle stops without owing anything or
-/// recording the folder. Owing every copy again, as `kei reconcile` does
-/// against the configured folder, leaves no saved copy to look for, so
-/// the next cycle follows the change.
+/// When it holds them, the backup was moved: copies that were not moved
+/// along are owed again, so the new folder ends up complete instead of
+/// only receiving new photos. Names such as `2023/01/IMG_0001.JPG` are
+/// common, so a file at a copy's path counts only when it is the copy kei
+/// saved: it has the length iCloud gave, or, for a copy kei rewrote or
+/// found in place, the bytes kei recorded. When the folder holds none of
+/// the copies, or more files that differ than files that match, the
+/// setting more likely names the wrong folder, such as a mistyped path,
+/// another photo folder or a drive that is not mounted, and the cycle
+/// stops without owing anything or recording the folder. `kei reconcile`
+/// against the configured folder applies the change as it is, so the next
+/// cycle has nothing to look for.
 async fn directory_change(
     state: &State,
     directory: &Path,
     cancel: &CancellationToken,
 ) -> anyhow::Result<FolderChange> {
     let Some(previous) = state.get_kv(DIRECTORY_KEY).await? else {
-        return Ok(FolderChange::Follow {
-            missing: Vec::new(),
-        });
+        return Ok(FolderChange::Follow(FolderLook::default()));
     };
     if same_directory(Some(previous.as_str()), directory) {
         return Ok(FolderChange::Same);
     }
-    let paths: Vec<String> = state
-        .saved_or_held()
-        .await?
-        .into_iter()
-        .filter(|file| file.wanted)
-        .map(|file| file.path)
-        .collect();
-    if paths.is_empty() {
-        return Ok(FolderChange::Follow {
-            missing: Vec::new(),
-        });
+    let copies = state.copies_to_look_for().await?;
+    if copies.is_empty() {
+        return Ok(FolderChange::Follow(FolderLook::default()));
     }
+    let saved = u64::try_from(copies.len()).unwrap_or(u64::MAX);
     tracing::info!(
         previous = %previous,
         directory = %directory.display(),
-        saved = paths.len(),
+        saved,
         "The download folder changed; checking which saved copies are in the new folder"
     );
-    let directory = directory.to_path_buf();
-    let cancel = cancel.clone();
-    tokio::task::spawn_blocking(move || look_in_new_folder(&directory, &previous, paths, &cancel))
-        .await?
-}
-
-/// Look for the saved copies at `paths` in `directory`, the folder the
-/// setting changed to from `previous`.
-fn look_in_new_folder(
-    directory: &Path,
-    previous: &str,
-    paths: Vec<String>,
-    cancel: &CancellationToken,
-) -> anyhow::Result<FolderChange> {
-    let saved = u64::try_from(paths.len()).unwrap_or(u64::MAX);
-    if let Some(problem) = new_folder_problem(directory, previous, saved) {
+    if let Some(problem) = new_folder_problem(directory, &previous, saved) {
         return Ok(FolderChange::Stop(problem));
     }
-    let mut missing = Vec::new();
+    let stop = |problem: &str, advice: Option<&str>| {
+        FolderChange::Stop(new_folder_stop(
+            directory, &previous, saved, problem, advice,
+        ))
+    };
+    let mut look = match scan_folder(directory, copies, cancel).await? {
+        Scan::Looked(look) => look,
+        Scan::Interrupted => return Ok(FolderChange::Interrupted),
+        Scan::CannotCheck(path, error) => {
+            return Ok(stop(
+                &cannot_check(directory, &path, &error),
+                cannot_check_advice(&error).as_deref(),
+            ));
+        }
+    };
+    // The lengths matched nothing, maybe because kei rewrote every copy
+    // with embedded metadata: compare the bytes of a few, smallest first,
+    // so a slow share is not read through.
+    if look.matched == 0 && !look.unchecked.is_empty() {
+        let mut sample = std::mem::take(&mut look.unchecked);
+        sample.sort_by_key(|copy| copy.size);
+        let rest = sample.split_off(sample.len().min(HASH_SAMPLE));
+        look.unchecked = rest;
+        for copy in sample {
+            if cancel.is_cancelled() {
+                return Ok(FolderChange::Interrupted);
+            }
+            let path = directory.join(&copy.path);
+            match crate::download::core_io::hash_file(&path).await {
+                Ok(None) => look.missing.push(copy.path),
+                Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
+                    look.matched += 1;
+                }
+                Ok(Some(_)) => look.changed.push(copy.path),
+                Err(error) => {
+                    let error = std::io::Error::other(format!("{error:#}"));
+                    return Ok(stop(&cannot_check(directory, &copy.path, &error), None));
+                }
+            }
+        }
+    }
+    let found = saved - u64::try_from(look.missing.len()).unwrap_or(u64::MAX);
+    let changed = u64::try_from(look.changed.len()).unwrap_or(u64::MAX);
+    let changed_advice = changed_folder_advice(directory, &previous);
+    if look.matched == 0 {
+        if found == 0 || changed == 0 {
+            return Ok(stop("holds none of them", None));
+        }
+        let compared = if changed == found {
+            "those files are".to_owned()
+        } else {
+            format!("the {changed} kei compared are")
+        };
+        return Ok(stop(
+            &format!(
+                "holds none of them. It has files at {found} of their paths, but {compared} \
+                 different from the copies kei saved"
+            ),
+            Some(&changed_advice),
+        ));
+    }
+    if changed > look.matched {
+        let matched = look.matched;
+        let verb = if matched == 1 { "matches" } else { "match" };
+        return Ok(stop(
+            &format!(
+                "does not look like the same backup. Of the {found} files it has at the saved \
+                 copies' paths, {changed} differ from the copies kei saved and only {matched} \
+                 {verb}"
+            ),
+            Some(&changed_advice),
+        ));
+    }
+    Ok(FolderChange::Follow(look))
+}
+
+/// What a look through a folder found.
+enum Scan {
+    Looked(FolderLook),
+    /// Shutdown was asked for.
+    Interrupted,
+    /// A copy's path that could not be looked at, and why.
+    CannotCheck(String, std::io::Error),
+}
+
+/// Look for each saved copy in `directory`, and compare the length of each
+/// file found with the length of the copy kei saved, where it is known.
+async fn scan_folder(
+    directory: &Path,
+    copies: Vec<state::SavedCopy>,
+    cancel: &CancellationToken,
+) -> anyhow::Result<Scan> {
+    let directory = directory.to_path_buf();
+    let cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || scan_folder_blocking(&directory, copies, &cancel))
+        .await
+        .map_err(Into::into)
+}
+
+fn scan_folder_blocking(
+    directory: &Path,
+    copies: Vec<state::SavedCopy>,
+    cancel: &CancellationToken,
+) -> Scan {
+    let saved = copies.len();
+    let mut look = FolderLook::default();
     let mut progress = progress::Progress::start();
-    for (checked, path) in paths.into_iter().enumerate() {
+    for (checked, copy) in copies.into_iter().enumerate() {
         // A slow share can take minutes to look through: stop as soon as
         // shutdown is asked for.
         if cancel.is_cancelled() {
-            return Ok(FolderChange::Interrupted);
+            return Scan::Interrupted;
         }
-        match std::fs::symlink_metadata(directory.join(&path)) {
-            Err(error) if is_missing(&error) => missing.push(path),
-            // Nothing is owed again or recorded on a guess: stop the cycle
-            // as for a folder that cannot be read, and look again next time.
-            Err(error) => {
-                let advice = (error.kind() == std::io::ErrorKind::PermissionDenied)
-                    .then(|| unreadable_folder(&error).1);
-                return Ok(FolderChange::Stop(new_folder_stop(
-                    directory,
-                    previous,
-                    saved,
-                    &format!(
-                        "has a file kei cannot check ({}: {error})",
-                        directory.join(&path).display()
-                    ),
-                    advice.as_deref(),
-                )));
+        match std::fs::symlink_metadata(directory.join(&copy.path)) {
+            Err(error) if is_missing(&error) => look.missing.push(copy.path),
+            Err(error) => return Scan::CannotCheck(copy.path, error),
+            // kei saves regular files; a folder or a link at the path is
+            // something else.
+            Ok(meta) if !meta.is_file() => look.changed.push(copy.path),
+            Ok(meta) if copy.downloaded => {
+                if meta.len() == copy.size {
+                    look.matched += 1;
+                } else {
+                    look.changed.push(copy.path);
+                }
             }
-            Ok(_) => {}
+            Ok(_) => look.unchecked.push(copy),
         }
         if progress.due() {
             tracing::info!(
@@ -1081,16 +1182,59 @@ fn look_in_new_folder(
             );
         }
     }
-    if u64::try_from(missing.len()).unwrap_or(u64::MAX) == saved {
-        return Ok(FolderChange::Stop(new_folder_stop(
-            directory,
-            previous,
-            saved,
-            "holds none of them",
-            None,
-        )));
+    Scan::Looked(look)
+}
+
+/// The problem for a path in `directory` kei could not look at.
+fn cannot_check(directory: &Path, path: &str, error: &std::io::Error) -> String {
+    format!(
+        "has a file kei cannot check ({}: {error})",
+        directory.join(path).display()
+    )
+}
+
+/// Advice for a path kei could not look at: a permission problem gets its
+/// own; any other error keeps the advice for a wrong or unmounted folder.
+fn cannot_check_advice(error: &std::io::Error) -> Option<String> {
+    (error.kind() == std::io::ErrorKind::PermissionDenied).then(|| unreadable_folder(error).1)
+}
+
+/// Advice for a changed folder with files at the saved copies' paths that
+/// are not the copies kei saved.
+fn changed_folder_advice(directory: &Path, previous: &str) -> String {
+    let folder = directory.display();
+    format!(
+        "Check that [download].directory points to your backup, or set it back to {previous}. \
+         If {folder} is your backup and its files were changed on purpose, run `kei reconcile` \
+         to use it as it is: kei keeps the files that differ, counts them as locally modified, \
+         and downloads the missing copies again. Stop kei's background service first if you \
+         use one."
+    )
+}
+
+/// `kei reconcile` against a download folder setting that changed: the
+/// folder recorded before, and what the configured folder holds of the
+/// saved copies. `None` when the setting did not change or there is nothing
+/// to look for.
+pub(crate) async fn changed_folder(
+    state: &State,
+    directory: &Path,
+) -> anyhow::Result<Option<(String, FolderLook)>> {
+    let Some(previous) = state.get_kv(DIRECTORY_KEY).await? else {
+        return Ok(None);
+    };
+    if same_directory(Some(previous.as_str()), directory) {
+        return Ok(None);
     }
-    Ok(FolderChange::Follow { missing })
+    let copies = state.copies_to_look_for().await?;
+    if copies.is_empty() {
+        return Ok(None);
+    }
+    match scan_folder(directory, copies, &CancellationToken::new()).await? {
+        Scan::Looked(look) => Ok(Some((previous, look))),
+        Scan::Interrupted => anyhow::bail!("The look through the download folder was stopped"),
+        Scan::CannotCheck(path, error) => anyhow::bail!("Could not check {path}: {error}"),
+    }
 }
 
 /// Why the folder the setting changed to from `previous` cannot hold any
@@ -1157,21 +1301,49 @@ fn new_folder_stop(
     )
 }
 
-/// Record the folder a cycle checked, and owe again the copies a moved
-/// backup is missing, in one transaction.
+/// Record the folder a cycle checked, owe again the copies a moved backup
+/// is missing and count the files that differ as locally modified, in one
+/// transaction.
 async fn follow_directory_change(
     state: &State,
     directory: &Path,
     change: FolderChange,
 ) -> anyhow::Result<()> {
-    let FolderChange::Follow { missing } = change else {
+    let FolderChange::Follow(look) = change else {
         return Ok(());
     };
     let moved = state.get_kv(DIRECTORY_KEY).await?.is_some();
-    let count = missing.len();
+    let missing = look.missing.len();
+    let changed = look.changed.len();
+    use_folder(state, directory, look).await?;
+    if moved {
+        tracing::info!(
+            missing,
+            "The download folder changed; saved copies not found in the new folder will be downloaded again"
+        );
+    }
+    if changed > 0 {
+        tracing::warn!(
+            changed,
+            "Some files in the new download folder differ from the copies kei saved; kei keeps them as they are and counts them as locally modified"
+        );
+    }
+    Ok(())
+}
+
+/// Record `directory` as the download folder, owe again the copies
+/// `look` found missing there and count the copies whose file differs as
+/// locally modified, in one transaction. Returns how many copies are owed
+/// again.
+pub(crate) async fn use_folder(
+    state: &State,
+    directory: &Path,
+    look: FolderLook,
+) -> anyhow::Result<u64> {
     state
         .owe_again_at(
-            missing,
+            look.missing,
+            look.changed,
             vec![
                 // The filesystem the old folder was on says nothing about
                 // the new one.
@@ -1179,14 +1351,7 @@ async fn follow_directory_change(
                 (DIRECTORY_KEY, directory.to_string_lossy().into_owned()),
             ],
         )
-        .await?;
-    if moved {
-        tracing::info!(
-            missing = count,
-            "The download folder changed; saved copies not found in the new folder will be downloaded again"
-        );
-    }
-    Ok(())
+        .await
 }
 
 /// Earlier builds did not ask the feed for album fields, so their catalogs

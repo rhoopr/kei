@@ -1,6 +1,6 @@
-//! `kei reconcile`: owe again saved copies whose file is missing, and
-//! confirm damage to one copy so the next sync replaces exactly those bytes.
-//! It never deletes or changes files.
+//! `kei reconcile`: owe again saved copies whose file is missing, confirm a
+//! changed download folder, and confirm damage to one copy so the next sync
+//! replaces exactly those bytes. It never deletes or changes files.
 
 #![allow(
     clippy::print_stdout,
@@ -46,7 +46,16 @@ pub(crate) async fn run_reconcile(
         return inspect(&state, &directory, &path, args.confirm_damage.as_deref()).await;
     }
 
-    let missing = crate::sync_core::missing_saved_copies(&state, &directory).await?;
+    // After a change of the folder setting, reconcile confirms the change:
+    // the configured folder becomes the download folder as it is.
+    let change = crate::sync_core::changed_folder(&state, &directory).await?;
+    let (missing, changed) = match &change {
+        Some((_previous, look)) => (look.missing.clone(), look.changed.clone()),
+        None => (
+            crate::sync_core::missing_saved_copies(&state, &directory).await?,
+            Vec::new(),
+        ),
+    };
     // Carried-over copies with no file are never taken over, so the next
     // sync downloads them as new copies; list them with the rest.
     let mut carried = Vec::new();
@@ -63,13 +72,55 @@ pub(crate) async fn run_reconcile(
         println!("MISSING: {}", directory.join(path).display());
     }
     print_truncation_tail(total, total.min(LISTING_CAP));
+    for path in changed.iter().take(LISTING_CAP) {
+        println!("DIFFERENT: {}", directory.join(path).display());
+    }
+    print_truncation_tail(changed.len(), changed.len().min(LISTING_CAP));
     if args.dry_run {
         println!("Dry run: {total} missing files would be downloaded again by the next sync.");
+        if let Some((previous, _look)) = &change {
+            print_folder_change(
+                &directory,
+                previous,
+                changed.len(),
+                "would keep",
+                "would use",
+            );
+        }
         return Ok(());
     }
-    state.owe_again_at(missing, Vec::new()).await?;
-    println!("{total} missing files will be downloaded again by the next sync.");
+    match change {
+        Some((previous, look)) => {
+            crate::sync_core::use_folder(&state, &directory, look).await?;
+            println!("{total} missing files will be downloaded again by the next sync.");
+            print_folder_change(&directory, &previous, changed.len(), "keeps", "now uses");
+        }
+        None => {
+            state.owe_again_at(missing, Vec::new(), Vec::new()).await?;
+            println!("{total} missing files will be downloaded again by the next sync.");
+        }
+    }
     Ok(())
+}
+
+/// What confirming a changed download folder does, beyond the missing
+/// copies.
+fn print_folder_change(
+    directory: &std::path::Path,
+    previous: &str,
+    changed: usize,
+    keeps: &str,
+    uses: &str,
+) {
+    if changed > 0 {
+        println!(
+            "{changed} files differ from the copies kei saved. kei {keeps} them as they are and counts them as locally modified."
+        );
+    }
+    println!(
+        "kei {uses} {} as the download folder instead of {previous}. The files in {previous} are not changed.",
+        directory.display()
+    );
 }
 
 /// Print one copy's fingerprint and, when confirmed, owe it again so the

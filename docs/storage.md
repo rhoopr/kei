@@ -149,12 +149,24 @@ The message names the folder. Check that the drive or share is mounted. If you m
 
 When `[download].directory` changes while kei has saved copies recorded in the old folder, the next cycle logs that it is checking the new folder and looks for every saved copy there before it reads iCloud. Copies are looked for at the same path relative to the folder.
 
-- When the new folder holds some of the copies, kei treats it as a moved backup. It records the new folder and marks only the missing copies to be downloaded again, in one step.
-- When the new folder is missing, empty, cannot be read, holds none of the copies, or has a file kei cannot check, kei stops the cycle the same way as for an unmounted folder. This catches a mistyped path, a drive that is not mounted, or a new empty folder. Nothing is downloaded, nothing is marked to be downloaded again, and kei keeps the old folder recorded. A missing, empty or unreadable folder already stops a one-time sync at startup, before signing in; a folder with other files in it stops in the cycle.
+Names like `2023/01/IMG_0001.JPG` are common, so a file at a copy's path counts only when it is the copy kei saved:
+
+- For a copy that still holds the bytes kei downloaded, kei compares the file's size with the size iCloud gave. This costs nothing extra.
+- A copy kei wrote embedded metadata into, or found already in place, may have another size. When no copy matched by size, kei reads up to 8 such files, smallest first, and compares their checksums with the ones it recorded.
+- A folder or a link at a copy's path is not the copy.
+
+What happens next:
+
+- When the new folder holds some of the copies, and the files that match are at least as many as the files that differ, kei treats it as a moved backup. In one step, it records the new folder and marks the missing copies to be downloaded again. Files that differ, such as photos another program rewrote, are kept as they are and counted as locally modified, and kei logs a warning.
+- When the new folder is missing, empty, cannot be read, holds none of the copies, holds more files that differ than files that match, or has a file kei cannot check, kei stops the cycle the same way as for an unmounted folder. This catches a mistyped path, a drive that is not mounted, a new empty folder, or another photo folder with the same layout, such as a camera import or another backup. Nothing is downloaded, nothing is marked to be downloaded again, and kei keeps the old folder recorded. A missing, empty or unreadable folder already stops a one-time sync at startup, before signing in; a folder with other files in it stops in the cycle.
 
 Stopping kei while it looks through the new folder ends the look at once. Nothing is recorded, so the next sync looks again.
 
-The message names both folders and says how many saved copies are recorded. Fix the path or mount the drive if you moved the backup, or set `[download].directory` back to the old folder. To start over in the new folder and download everything again, run `kei reconcile` and then sync. Stop a background service before running `kei reconcile`. kei never moves or deletes the files in the old folder.
+The message names both folders and says how many saved copies are recorded. Fix the path or mount the drive if you moved the backup, or set `[download].directory` back to the old folder.
+
+To use the new folder anyway, run `kei reconcile` and then sync. Stop a background service before running `kei reconcile`. Against a changed folder, `kei reconcile` records the new folder, marks the missing copies to be downloaded again, and keeps the files that differ as locally modified, without the checks above. In a folder that holds none of the copies, that starts over and downloads everything again. kei never moves or deletes the files in the old folder.
+
+kei does not read the files it compares by size. A different photo of exactly the same size counts as the copy kei saved. That is unlikely, and a folder where most files differ still stops.
 
 | Tier | What holds |
 |------|------------|

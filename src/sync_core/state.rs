@@ -1878,6 +1878,41 @@ impl State {
             .collect())
     }
 
+    /// The copies [`State::saved_or_held`] lists, with what a changed
+    /// download folder is checked against, ordered by path.
+    pub(crate) async fn copies_to_look_for(&self) -> anyhow::Result<Vec<SavedCopy>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, size, sha256,
+                     state = 'done' AND sha256 IS NOT NULL AND sha256 = source_sha
+                 FROM files
+                 WHERE wanted = 1
+                     AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))
+                 ORDER BY path",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, bool>(3)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (path, size, sha256, downloaded) = row?;
+                out.push(SavedCopy {
+                    path,
+                    size: u64::try_from(size)?,
+                    sha256,
+                    downloaded,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     /// Wanted copies kept as they were, by reason.
     pub(crate) async fn held_copies(&self) -> anyhow::Result<HeldCopies> {
         self.with(|conn| {
@@ -2654,6 +2689,20 @@ pub(crate) struct ListedFile {
     pub(crate) added_at: Option<crate::dates::Timestamp>,
 }
 
+/// A saved copy, as a changed download folder is checked against it.
+#[derive(Debug, Clone)]
+pub(crate) struct SavedCopy {
+    pub(crate) path: String,
+    /// The size iCloud gave for the version kei saved.
+    pub(crate) size: u64,
+    /// SHA-256 of the file as kei last recorded it.
+    pub(crate) sha256: Option<String>,
+    /// The file holds the bytes kei downloaded, unchanged by an embedded
+    /// metadata write, so its length is `size`. A copy sync found in place,
+    /// or one kei rewrote, may have another length.
+    pub(crate) downloaded: bool,
+}
+
 /// A file row with what `kei manifest` adds to it.
 #[derive(Debug)]
 pub(crate) struct CatalogFile {
@@ -3052,12 +3101,14 @@ impl State {
         .await
     }
 
-    /// Owe again the copies at `paths`, as a missing copy is owed, and set
-    /// each `kv` pair, all in one transaction: a crash leaves none of it or
-    /// all of it. Returns how many copies are owed again.
+    /// Owe again the copies at `paths`, as a missing copy is owed, count the
+    /// saved copies at `changed` as locally modified, and set each `kv`
+    /// pair, all in one transaction: a crash leaves none of it or all of
+    /// it. Returns how many copies are owed again.
     pub(crate) async fn owe_again_at(
         &self,
         paths: Vec<String>,
+        changed: Vec<String>,
         kv: Vec<(&'static str, String)>,
     ) -> anyhow::Result<u64> {
         self.with(move |conn| {
@@ -3071,6 +3122,15 @@ impl State {
                 )?;
                 for path in &paths {
                     owed += u64::try_from(owe.execute([path])?)?;
+                }
+                // A copy kept from an iCloud update is locally modified
+                // already; only saved copies change.
+                let mut modified = tx.prepare(
+                    "UPDATE files SET state = 'modified', last_error = NULL, held = NULL
+                     WHERE path = ?1 AND state = 'done'",
+                )?;
+                for path in &changed {
+                    modified.execute([path])?;
                 }
                 let mut set = tx.prepare(
                     "INSERT INTO kv (key, value) VALUES (?1, ?2)

@@ -311,6 +311,8 @@ What it changes: nothing, apart from upgrading an older release's state database
 
 Finds saved files that are missing from the download folder and queues them, so the next sync downloads them again to the same paths. It can also mark one damaged file to be replaced. It never deletes or changes files.
 
+After you change `[download].directory`, it also makes the new folder the download folder, as it is. Files there that differ from the copies kei saved are listed as `DIFFERENT:` and counted as locally modified; kei does not replace them. See [A changed download folder](storage.md#a-changed-download-folder).
+
 ```sh
 kei reconcile --dry-run
 kei reconcile
