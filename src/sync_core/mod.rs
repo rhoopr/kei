@@ -1009,8 +1009,9 @@ struct Unchecked {
     sha256: Option<String>,
 }
 
-/// Copies whose length is unknown hashed in a changed folder that holds
-/// none of the saved copies by length.
+/// Copies whose length is unknown hashed in a changed folder whose
+/// lengths match none of the saved copies, or fewer than they show to
+/// differ.
 const HASH_SAMPLE: usize = 8;
 
 /// Saved copies are recorded relative to the download folder. When the
@@ -1073,25 +1074,28 @@ async fn directory_change(
             ));
         }
     };
-    // The lengths matched nothing, maybe because kei rewrote every copy
-    // with embedded metadata: compare the bytes of a few, smallest first,
-    // so a slow share is not read through.
-    if look.matched == 0 {
+    // The lengths alone would stop the cycle, maybe because kei rewrote
+    // most copies with embedded metadata or found them in place: compare
+    // the bytes of a few of those, smallest first, so a slow share is not
+    // read through.
+    if look.matched == 0 || look.changed.len() > look.matched {
         for copy in std::mem::take(&mut look.sample).into_sorted_vec() {
-            if cancel.is_cancelled() {
-                return Ok(FolderChange::Interrupted);
-            }
             let path = directory.join(&copy.path);
-            match crate::download::core_io::hash_file(&path).await {
+            let hashed = tokio::select! {
+                () = cancel.cancelled() => return Ok(FolderChange::Interrupted),
+                hashed = crate::download::core_io::hash_file(&path) => hashed,
+            };
+            match hashed {
                 Ok(None) => look.missing.push(copy.path),
                 Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
                     look.matched += 1;
                 }
                 Ok(Some(_)) => look.changed.push(copy.path),
                 Err(error) => {
+                    let io = error.root_cause().downcast_ref::<std::io::Error>();
                     return Ok(stop(
-                        &cannot_check(directory, &copy.path, format_args!("{error:#}")),
-                        None,
+                        &cannot_check(directory, &copy.path, error.root_cause()),
+                        io.and_then(cannot_check_advice).as_deref(),
                     ));
                 }
             }
@@ -1182,9 +1186,11 @@ fn scan_folder_blocking(
                     look.changed.push(copy.path);
                 }
             }
-            Ok(_) => {
+            // Ordered by the file's own length: for a copy kept from an
+            // iCloud update, `copy.size` is the newer version's.
+            Ok(meta) => {
                 look.sample.push(Unchecked {
-                    size: copy.size,
+                    size: meta.len(),
                     path: copy.path,
                     sha256: copy.sha256,
                 });

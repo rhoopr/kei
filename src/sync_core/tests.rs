@@ -4779,6 +4779,53 @@ mod metadata_pass {
         );
     }
 
+    /// #1325: copies kei rewrote count too when the lengths alone would
+    /// stop a moved backup: a few files another program changed do not
+    /// outvote the copies only their bytes can confirm.
+    #[tokio::test]
+    async fn contract_download_folder_must_hold_saved_copies_compares_rewritten_copies_before_refusing()
+     {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(rating);
+        for (master, asset_name, name) in
+            [("M1", "A1", "IMG_0001.JPG"), ("M2", "A2", "IMG_0002.JPG")]
+        {
+            let m = h.master(master, name, &small_jpeg()).await;
+            h.push(m);
+            h.push(favorite(asset_name, master, true));
+        }
+        for (master, asset_name, name, tag) in [
+            ("M3", "A3", "IMG_0003.JPG", "three"),
+            ("M4", "A4", "IMG_0004.JPG", "four"),
+            ("M5", "A5", "IMG_0005.JPG", "five"),
+        ] {
+            let m = h.master(master, name, &jpeg(tag)).await;
+            h.push(m);
+            h.push(asset(asset_name, master));
+        }
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].metadata.written, 2, "{first:?}");
+
+        *h.tweak.lock().unwrap() = Some(rating_in_new_folder);
+        let moved = h.photos().with_file_name("new-folder");
+        std::fs::rename(h.photos(), &moved).unwrap();
+        // Two of the three copies kei can check by length were changed.
+        std::fs::write(moved.join("2023/IMG_0003.JPG"), jpeg("three, retagged")).unwrap();
+        std::fs::write(moved.join("2023/IMG_0004.JPG"), jpeg("four, retagged")).unwrap();
+        let report = h.run().await;
+        assert_eq!(report.stopped, None, "{report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 0);
+        let state = h.state().await;
+        assert_eq!(
+            super::super::recorded_directory(&state).await.unwrap(),
+            Some(moved.clone())
+        );
+        let completeness = state.completeness().await.unwrap();
+        assert_eq!((completeness.done, completeness.modified), (3, 2));
+        state.close().await.unwrap();
+    }
+
     #[tokio::test]
     async fn metadata_is_written_after_download_then_stays_quiet_until_icloud_changes() {
         let h = Harness::new().await;
