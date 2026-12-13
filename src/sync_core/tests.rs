@@ -6619,6 +6619,45 @@ async fn an_upgrade_takes_over_one_copy_when_two_recorded_names_both_hold_it() {
     assert_eq!(leftover_paths(&state).await, [HASH_NAME]);
 }
 
+/// #1307: the old state recorded a photo at its planned path, where the
+/// file is gone, and under another name in the same folder, where it is
+/// still there. That copy is taken over instead of a new download.
+#[tokio::test]
+async fn an_upgrade_takes_over_a_copy_when_the_one_at_the_planned_path_is_gone() {
+    let h = Harness::new().await;
+    let bytes = jpeg("one");
+    let master = h.master("M1", "IMG_0001.JPG", &bytes).await;
+    let checksum = checksum_of(&master);
+    h.push(master);
+    h.push(asset("A1", "M1"));
+    let other = "2023/IMG_0001-0c1d2e3f.JPG";
+    write_files(&h, &[(other, bytes.clone())]);
+    let photos = h.photos();
+    upgrade_from(
+        &h,
+        &[
+            (
+                "PrimarySync",
+                "A1",
+                photos.join("2023/IMG_0001.JPG"),
+                bytes.clone(),
+                checksum.clone(),
+            ),
+            ("PrimarySync", "A1", photos.join(other), bytes, checksum),
+        ],
+    )
+    .await;
+
+    run_changes_nothing(&h).await;
+    assert_eq!(only_row(&h, "A1").await, taken_over(other, true));
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+
+    run_changes_nothing(&h).await;
+}
+
 /// #1074: earlier releases saved selected smart folders from every
 /// library, so an upgrade can carry over copies from a library that is not
 /// selected. They are counted, the cleanup lists them as leftovers, and

@@ -964,16 +964,24 @@ async fn carried_over(
         .imported_copies(ids, rendition, relative, other_days)
         .await?;
     for copy in candidates {
-        // The previous engine chose this path; it keeps it even when another
-        // path already taken shares its key.
+        // A path chosen earlier in the batch is not offered again; the next
+        // record may still be free. The previous engine chose each path, so
+        // one is kept even when another path already taken shares its key.
         if taken.paths.contains(&copy.path) {
-            return Ok(None);
+            continue;
         }
-        if matches!(
-            tokio::fs::symlink_metadata(directory.join(&copy.path)).await,
-            Ok(meta) if meta.is_file() && meta.len() == copy.size
-        ) {
-            return Ok(Some(copy));
+        match tokio::fs::symlink_metadata(directory.join(&copy.path)).await {
+            Ok(meta) if meta.is_file() && meta.len() == copy.size => return Ok(Some(copy)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            // A copy kei cannot check now is not passed over for a lesser
+            // one. The photo is planned as if no copy was recorded, which
+            // checks the planned path again and reports a lasting error.
+            Err(_) => return Ok(None),
         }
     }
     Ok(None)
@@ -1800,6 +1808,71 @@ fn selects(selector: &AlbumSelector, components: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1307: the best recorded copy whose file is still there with its size
+    /// is taken over. A path already taken in the batch, a file that is gone
+    /// and a file of another size are each passed over for the next record.
+    #[tokio::test]
+    async fn carried_over_takes_the_best_record_still_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        std::fs::create_dir_all(photos.join("2023")).unwrap();
+        for (relative, bytes) in [
+            ("2023/IMG.JPG", &b"12345"[..]),
+            ("2023/IMG-b.JPG", &b"1234567"[..]),
+            ("2023/IMG-c.JPG", &b"12345"[..]),
+        ] {
+            std::fs::write(photos.join(relative), bytes).unwrap();
+        }
+        let state = State::open(&root.path().join("state.db")).await.unwrap();
+        let copy = |path: &str| ImportedCopy {
+            path: path.to_owned(),
+            zone: "PrimarySync".to_owned(),
+            master: "A1".to_owned(),
+            rendition: "original".to_owned(),
+            size: 5,
+            sha256: None,
+            checksum: "c".to_owned(),
+            source_sha: None,
+            meta_fields: None,
+            meta_hash: None,
+            may_replace: true,
+        };
+        // Gone, then another size, then in place, after the planned path.
+        state
+            .insert_imported(vec![
+                copy("2023/IMG.JPG"),
+                copy("2023/IMG-a.JPG"),
+                copy("2023/IMG-b.JPG"),
+                copy("2023/IMG-c.JPG"),
+            ])
+            .await
+            .unwrap();
+        let found = |taken: Taken| {
+            let (state, photos) = (&state, &photos);
+            async move {
+                carried_over(
+                    state,
+                    photos,
+                    ["A1", "M1"],
+                    "original",
+                    "2023/IMG.JPG",
+                    &[],
+                    &taken,
+                )
+                .await
+                .unwrap()
+                .map(|copy| copy.path)
+            }
+        };
+        assert_eq!(
+            found(Taken::default()).await.as_deref(),
+            Some("2023/IMG.JPG")
+        );
+        let mut taken = Taken::default();
+        taken.insert("2023/IMG.JPG");
+        assert_eq!(found(taken).await.as_deref(), Some("2023/IMG-c.JPG"));
+    }
 
     /// Windows reports a path under a file as not found; this check is what
     /// keeps such a copy saved there, as "not a directory" does on Unix.

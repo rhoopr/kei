@@ -1988,6 +1988,7 @@ impl State {
     /// Every candidate is returned because the old state may have recorded a
     /// photo under several names whose files are not all still there
     /// (#1307); the caller takes the first one it can.
+    ///
     /// The previous engine keyed a copy by the photo's asset record name, or
     /// for older rows its master record name, so `ids` names both.
     pub(crate) async fn imported_copies(

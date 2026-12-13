@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The upgrade guide didn't say that v0.30 changed the `kei manifest` rows and dropped some v0.26 fields. See [changes from v0.26](docs/manifest.md#changes-from-v026) for what changed and what to use instead ([#1318](https://github.com/rhoopr/kei/issues/1318)).
 - When the drive holding kei's data folder (`KEI_DATA_DIR`, `/config` in Docker) is full, kei now names the folder and says to free some space, instead of showing `disk I/O error` or `database or disk is full` and asking for a bug report. Saved progress is kept, and a one-time sync that stops for this exits with status 1 ([#1302](https://github.com/rhoopr/kei/issues/1302)).
-- Upgrading from an older release no longer downloads some photos again under a new name. This happened when the old state recorded a photo under two names and the file under one of them was gone. kei now takes over the copy that is still there. If you already upgraded, the older copies stay on disk and `kei status --leftovers` lists them ([#1307](https://github.com/rhoopr/kei/issues/1307)).
+- Upgrading from an older release no longer downloads some photos again under a new name. This could happen to a photo an older release knew under two file names when one of those files was missing. kei now takes over the copy that is still there. If you already upgraded, the older copies stay on disk and `kei status --leftovers` lists them ([#1307](https://github.com/rhoopr/kei/issues/1307)).
 
 ## [0.30.1] - 2026-12-12
 
