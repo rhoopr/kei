@@ -67,6 +67,7 @@ summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 uid="$(id -u)"
 gid="$(id -g)"
 results=()
+probes=()
 smb_conf_backup=""
 smb_user_added=""
 nfs_export_added=""
@@ -110,6 +111,13 @@ report() {
         echo "|---|---|"
         printf '%s\n' "${results[@]}"
         echo
+        if [ "${#probes[@]}" -gt 0 ]; then
+            echo "What each volume supports, tried the way kei does it:"
+            echo
+            python3 scripts/ci/storage_probe.py header
+            printf '%s\n' "${probes[@]}"
+            echo
+        fi
         if [ -s "$work/failures.md" ]; then cat "$work/failures.md" && echo; fi
     } >>"$summary"
     rm -f "$work/failures.md"
@@ -218,6 +226,17 @@ allow_host_services() {
     fi
 }
 
+# Record what the volume at MOUNTPOINT supports; informational only. NAME MOUNTPOINT
+probe() {
+    local row
+    if row="$(python3 scripts/ci/storage_probe.py "$1" "$2")"; then
+        probes+=("$row")
+        echo "storage matrix: $row"
+    else
+        echo "storage matrix: could not probe $1" >&2
+    fi
+}
+
 # Run the suites with TMPDIR inside MOUNTPOINT. With STATE_ROOT, the
 # sync_core harness keeps its state there instead. NAME MOUNTPOINT BINARY [STATE_ROOT]
 run_suites() {
@@ -254,6 +273,7 @@ tier() {
     local kind=$1 bin fs failed=0
     shift
     rm -f "$work/failures.md"
+    probes=()
     bin="$(test_binary)"
     for fs in "$@"; do
         local mnt="$work/mnt/$fs"
@@ -265,6 +285,7 @@ tier() {
             rm -rf "$state" && mkdir -p "$state"
         fi
         if "${mount[@]}"; then
+            probe "$fs" "$mnt"
             run_suites "$fs" "$mnt" "$bin" "$state" || failed=1
         else
             record "$fs" "could not be mounted"

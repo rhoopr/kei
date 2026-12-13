@@ -35,13 +35,13 @@ def failures(text: str) -> dict[str, str]:
             continue
         name = match.group(1) or match.group(3)
         if name in failed and not failed[name]:
-            # The message runs to the next blank line; keep each line short so
-            # an assertion's `left:` and `right:` survive a long first line.
+            # The message runs to the next blank line. Each line is capped so a
+            # long report cannot hide an assertion's `left:` and `right:`.
             message = []
             for later in lines[index + 1:index + 8]:
                 if not later.strip() or later.startswith("note: run with"):
                     break
-                message.append(later.strip()[:300])
+                message.append(later.strip()[:2000])
             where = match.group(2) or match.group(4)
             failed[name] = f"{' | '.join(message)} ({where})" if message else where
     return failed
