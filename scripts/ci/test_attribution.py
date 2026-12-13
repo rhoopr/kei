@@ -102,6 +102,30 @@ class AttributionTests(unittest.TestCase):
         read = {"tool_name": "mcp__github__pull_request_read", "tool_input": {"body": "Summary" + FOOTER}}
         self.assertEqual(self.hook("pre-tool-use", read).returncode, 0)
 
+    def test_pre_tool_use_blocks_attribution_in_gh_writes(self):
+        for command in [
+            "gh api repos/o/r/pulls -f title=Fix -f body='Summary\n\nhttps://claude.ai/code/session_3'",
+            "gh api -X PATCH repos/o/r/pulls/1 --field body='Fix\n\nClaude-Session: cse_2'",
+            "gh api --method POST repos/o/r/issues/1/comments -F body=@- <<'EOF'\nDone.\n\nClaude-Session: cse_4\nEOF",
+            "gh pr create --title Fix --body 'Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>'",
+            "gh issue comment 5 --body 'https://claude.ai/code/session_5'",
+        ]:
+            with self.subTest(command=command):
+                result = self.hook("pre-tool-use", {"tool_name": "Bash", "tool_input": {"command": command}})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("GitHub write", result.stderr)
+
+    def test_pre_tool_use_allows_gh_reads_and_the_tool_footer(self):
+        for command in [
+            "gh api repos/o/r/pulls/1",
+            "gh api -X GET search/issues -f q='claude.ai/code/session_ in:body'",
+            "gh api repos/o/r/pulls -f title=Fix -f body='Summary" + FOOTER + "'",
+            "gh pr view 1 --json body | grep Claude-Session:",
+        ]:
+            with self.subTest(command=command):
+                result = self.hook("pre-tool-use", {"tool_name": "Bash", "tool_input": {"command": command}})
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_pre_tool_use_still_blocks_the_footer_line_in_commit_messages(self):
         command = "git commit -m 'Fix\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)'"
         result = self.hook("pre-tool-use", {"tool_name": "Bash", "tool_input": {"command": command}})

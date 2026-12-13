@@ -1,14 +1,14 @@
 ---
 name: long-run
-description: Run a long or interactive shell job, such as `just release-local`, a live test, or `kei login`, in its own Rex tab so the user can watch it and either of you can type into it. Use instead of a background Bash call when Rex is available ($REX_BLOCK is set).
+description: Runs a long or interactive shell job, such as `just release-local`, a live test, or `kei login`, in its own Rex tab so the user can watch it and either of you can type into it. Use instead of a background Bash call when Rex is available ($REX_BLOCK is set).
 ---
 
 # Run long jobs in a Rex tab
 
 A job started in a Rex tab runs in the user's Rex session. The user can watch it
 from any Rex app, including a phone, and type into it. You read it with
-`rex capture` and answer prompts with `rex send`. Read the `rex` skill for the
-CLI itself; this skill covers how kei uses it.
+`rex capture` and answer prompts with `rex send`. The `rex` skill, when it is
+installed, covers the CLI itself; this skill covers how kei uses it.
 
 Use it when `$REX_BLOCK` is set and the job runs for minutes, may prompt, or the
 user asked to watch it. Otherwise use Bash as usual.
@@ -28,12 +28,18 @@ main_dir=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 
 Check `git -C "$main_dir" status --porcelain` and its `HEAD` before starting, and
 ask the user if it isn't the commit they mean. Other jobs can run in the current
-directory.
+directory:
+
+```sh
+dir="$main_dir"   # for release-local
+dir="$PWD"        # for other jobs
+```
 
 ## 2. Open a bash tab
 
 ```sh
-out=$(rex window new release-local --focus=false -c "$dir" --json -- bash)
+name=release-local   # the job's name
+out=$(rex window new "$name" --focus=false -c "$dir" --json -- bash)
 block=$(jq -er '.block_ids[0]' <<<"$out")
 window=$(jq -er '.window_id' <<<"$out")
 ```
@@ -56,8 +62,9 @@ A plain bash tab may lack the dev tools (`cargo`, `just`). When the checkout has
 tab keeps only about 64 MiB of scrollback, and end with a marker you can wait for:
 
 ```sh
-log="$HOME/kei-testing/local-release/rex-$(date +%Y%m%d-%H%M%S).log"
-rex send -b "$block" "KEI_RELEASE_LOCAL_AUTHORIZED=1 direnv exec . just release-local 2>&1 | tee '$log'; echo \"__REX_DONE__ exit=\${PIPESTATUS[0]}\""
+logdir="$HOME/kei-testing/local-release"
+log="$logdir/rex-$(date +%Y%m%d-%H%M%S).log"
+rex send -b "$block" "mkdir -p '$logdir' && KEI_RELEASE_LOCAL_AUTHORIZED=1 direnv exec . just release-local 2>&1 | tee '$log'; echo \"__REX_DONE__ exit=\${PIPESTATUS[0]}\""
 rex send-key -b "$block" enter
 ```
 
