@@ -30,7 +30,7 @@ is still written.
 
 `files.meta_fields` lists the embedded fields kei wrote into a copy. A field iCloud explicitly cleared is removed only when kei owns it; camera and third-party values stay. A new download resets ownership, since the new bytes carry none of kei's writes. Copies carried over from a previous release start with no owned fields.
 
-Datetime and GPS are written only when the file has none, except under explicit capture-timestamp repair. Repair is planned only for a HEIF whose EXIF both kei's reader and little_exif accept, since the writer reads the repaired EXIF back with both; any other HEIF is planned as without repair, so its capture time stays and its other fields are written. Rating and description follow iCloud. Orientation is filled only for the untransformed original, proven by the bytes kei downloaded.
+Datetime and GPS are written only when the file has none, except under explicit capture-timestamp repair. The writer reads a repaired HEIF capture time back with both kei's reader and little_exif. A HEIF whose capture time kei's reader finds but whose EXIF little_exif rejects is therefore planned as without repair: its capture time stays and its other fields are written. A HEIF whose EXIF kei's reader cannot read still plans the repair, which fails and stays due. Rating and description follow iCloud. Orientation is filled only for the untransformed original, proven by the bytes kei downloaded.
 
 ## GPS provenance
 

@@ -411,7 +411,7 @@ fn plan_embed_blocking(
     }
     let mut write =
         plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
-    if repair_requested && created_local.is_some() && probe.heif_exif_unreadable() {
+    if repair_requested && created_local.is_some() && probe.heif_exif_rejected_by_little_exif() {
         let next = if write.is_empty() {
             "The file is left as it is"
         } else {

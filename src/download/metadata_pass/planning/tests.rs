@@ -302,38 +302,48 @@ fn an_undated_photo_gets_no_capture_date_even_with_repair() {
     }
 }
 
-/// #1352: a HEIC whose EXIF kei cannot read gets no capture repair, since
-/// kei could not read the repaired time back. Its capture time stays and the
-/// other fields are still written.
+/// #1352: a HEIC whose EXIF little_exif rejects gets no capture repair,
+/// since kei could not read the repaired time back. Its capture time stays
+/// and the other fields are still written. EXIF kei's own reader cannot read
+/// still plans the repair, which the visit then reports as failed.
 #[cfg(feature = "xmp")]
 #[test]
-fn unreadable_heif_exif_gets_no_capture_repair() {
+fn heif_exif_little_exif_rejects_gets_no_capture_repair() {
+    use crate::download::metadata::HeifNativeCaptureTime;
     let payload = MetadataPayload {
         timezone_offset: Some(39_600),
         rating: Some(5),
         ..MetadataPayload::default()
     };
     let flags = MetadataFlags::CAPTURE_DATE | MetadataFlags::RATING;
-    // What the probe reports for HEIC EXIF it cannot read.
-    let unreadable = crate::download::metadata::ExifProbe {
+    // What the probe reports for HEIC EXIF it cannot fully read.
+    let probe = |native_heif_capture_time| crate::download::metadata::ExifProbe {
         datetime_original: Some("unreadable HEIF Exif item".into()),
         has_gps: true,
-        native_heif_capture_time: crate::download::metadata::HeifNativeCaptureTime::Unreadable,
+        native_heif_capture_time,
         ..Default::default()
     };
-    let write = plan_metadata_write_with_repair(
-        flags,
-        &payload,
-        Some(&now_local()),
-        CaptureTimestampRepair::ReplaceWithCaptureLocal,
-        &unreadable,
-    );
+    let plan = |probe| {
+        plan_metadata_write_with_repair(
+            flags,
+            &payload,
+            Some(&now_local()),
+            CaptureTimestampRepair::ReplaceWithCaptureLocal,
+            &probe,
+        )
+    };
+
+    let write = plan(probe(HeifNativeCaptureTime::LittleExifRejected));
     assert!(!write.require_native_heif_capture_time);
     assert!(write.datetime.is_none());
     assert!(write.datetime_subseconds.is_none());
     assert!(write.offset_time_original.is_none());
     assert!(!write.clear_datetime_offsets);
     assert_eq!(write.rating, Some(5), "other fields are still written");
+
+    let write = plan(probe(HeifNativeCaptureTime::Unreadable));
+    assert!(write.require_native_heif_capture_time);
+    assert!(write.datetime.is_some());
 }
 
 /// #1192: a fingerprint saved with the pre-v0.30 switch bits reads as the

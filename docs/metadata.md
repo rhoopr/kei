@@ -149,7 +149,7 @@ A media download can succeed while its metadata write fails and remains pending.
 Inspect metadata failures, not only downloaded/failed counts. This safe writer
 prevents the old corruption path; it does not detect or restore every historically
 damaged container. Capture-timestamp repair is not general HEIF repair. It leaves
-the capture time of a photo whose EXIF kei cannot read as it is, because kei could
+the capture time of a photo with a malformed EXIF field as it is, because kei could
 not check the fixed time, and still writes the photo's other metadata.
 
 ## What kei changes in existing metadata
