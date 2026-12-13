@@ -85,11 +85,11 @@ pub(super) fn prepare_metadata_native<'a>(
         // The bytes are already in memory, so this is little_exif rejecting
         // their contents, such as a tag stored in a type the EXIF standard
         // does not allow (#1352). Rereading the same bytes cannot help.
+        // The log line names the file, so the message leaves its path out.
         Err(e) => {
             return Err(lasting_unless_io(anyhow::anyhow!(
-                "Cannot write metadata into {}: kei cannot read its EXIF metadata ({})",
-                path.display(),
-                e.to_string().replace('\n', " ")
+                "kei cannot read this photo's EXIF metadata ({})",
+                super::LittleExifReason(&e)
             )));
         }
     };
@@ -424,12 +424,11 @@ mod native_tests {
             "{error:#}"
         );
         let message = error.to_string();
-        assert!(
-            message.contains("cannot read its EXIF metadata"),
-            "{message}"
+        assert_eq!(
+            message,
+            "kei cannot read this photo's EXIF metadata (Could not decode SubIFD EXIF: \
+             Illegal format for known tag! Tag: SceneType([]) Expected: UNDEF Got: INT16U)"
         );
-        assert!(message.contains("SceneType"), "{message}");
-        assert!(!message.contains('\n'), "{message}");
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 

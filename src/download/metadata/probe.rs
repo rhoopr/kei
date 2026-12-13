@@ -40,7 +40,18 @@ pub(in crate::download) enum HeifNativeCaptureTime {
     /// kei's own reader found the capture time, but little_exif rejects the
     /// EXIF block, for example for a tag stored with the wrong type (#1352).
     #[cfg(feature = "xmp")]
-    LittleExifRejected,
+    LittleExifRejected(RejectedHeifExif),
+}
+
+/// What a HEIF file whose EXIF little_exif rejects already holds, as far as
+/// kei can read it: the capture time from kei's own EXIF reader or the XMP,
+/// and the location from the XMP. The probe reports both as present to
+/// keep kei from adding them; this keeps what it actually found, so the
+/// metadata pass can say what it leaves out (#1352).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::download) struct RejectedHeifExif {
+    pub(in crate::download) has_capture_date: bool,
+    pub(in crate::download) has_location: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -73,21 +84,23 @@ impl ExifProbe {
         capture_timestamp_matches(existing, created_local)
     }
 
-    /// True when kei's own reader found this HEIF file's capture time but
-    /// little_exif rejects its EXIF block, so a capture time kei wrote into
-    /// it could not be read back to check it. JPEG, TIFF and PNG files have
+    /// Set when kei's own reader read this HEIF file's EXIF but little_exif
+    /// rejects it, so a capture time kei wrote into it could not be read
+    /// back to check it. JPEG, TIFF and PNG files have
     /// `native_exif_unreadable` instead.
-    pub(in crate::download) fn heif_exif_rejected_by_little_exif(&self) -> bool {
+    pub(in crate::download) fn heif_exif_rejected_by_little_exif(
+        &self,
+    ) -> Option<RejectedHeifExif> {
         #[cfg(feature = "xmp")]
         {
-            matches!(
-                self.native_heif_capture_time,
-                HeifNativeCaptureTime::LittleExifRejected
-            )
+            match self.native_heif_capture_time {
+                HeifNativeCaptureTime::LittleExifRejected(found) => Some(found),
+                _ => None,
+            }
         }
         #[cfg(not(feature = "xmp"))]
         {
-            false
+            None
         }
     }
 
@@ -103,7 +116,7 @@ impl ExifProbe {
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Missing => Err("the file has no EXIF metadata"),
             #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Unreadable | HeifNativeCaptureTime::LittleExifRejected => {
+            HeifNativeCaptureTime::Unreadable | HeifNativeCaptureTime::LittleExifRejected(_) => {
                 Err("its EXIF metadata is unreadable")
             }
             #[cfg(feature = "xmp")]
@@ -343,9 +356,26 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
                 merge_probe(&mut probe, exif_probe);
             }
             Err(error) => {
-                tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
+                // The metadata pass says at INFO what this leaves out, and only
+                // when the photo's settings would have written it (#1352).
+                tracing::debug!(target: "kei::download::metadata", path = %path.display(), error = %super::LittleExifReason(&error), "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
                 // kei's own reader got this far, so it read the capture time.
-                mark_heif_exif_unreadable(&mut probe, HeifNativeCaptureTime::LittleExifRejected);
+                // So far `probe` holds only what the XMP and that reader found.
+                let found = RejectedHeifExif {
+                    has_capture_date: probe.datetime_original.is_some()
+                        || matches!(
+                            probe.native_heif_capture_time,
+                            HeifNativeCaptureTime::Present {
+                                datetime_original: Some(_),
+                                ..
+                            }
+                        ),
+                    has_location: probe.has_gps,
+                };
+                mark_heif_exif_unreadable(
+                    &mut probe,
+                    HeifNativeCaptureTime::LittleExifRejected(found),
+                );
             }
         },
         Ok(None) => {}

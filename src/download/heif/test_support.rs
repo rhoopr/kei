@@ -778,6 +778,12 @@ pub(super) fn capture_exif_payload(duplicate_datetime: bool) -> Vec<u8> {
 /// 2019-05-04 03:02:01 at +03:00. little_exif rejects the whole EXIF block;
 /// kei's own EXIF reader reads the capture time (#1352).
 pub(crate) fn heic_with_short_scene_type() -> Vec<u8> {
+    heic_with_short_scene_type_and(true, None)
+}
+
+/// Like [`heic_with_short_scene_type`], with no camera capture time unless
+/// `dated`, and `primary_xmp` bound to the primary image when given.
+pub(crate) fn heic_with_short_scene_type_and(dated: bool, primary_xmp: Option<&[u8]>) -> Vec<u8> {
     const IFD0_OFFSET: u32 = 8;
     const EXIF_IFD_OFFSET: u32 = 26;
     const DATETIME_OFFSET: u32 = 68;
@@ -791,18 +797,29 @@ pub(crate) fn heic_with_short_scene_type() -> Vec<u8> {
     tiff.extend_from_slice(&1_u16.to_le_bytes());
     tiff.extend_from_slice(&little_tiff_entry(0x8769, 4, 1, EXIF_IFD_OFFSET));
     tiff.extend_from_slice(&0_u32.to_le_bytes());
-    tiff.extend_from_slice(&3_u16.to_le_bytes());
-    tiff.extend_from_slice(&little_tiff_entry(0x9003, 2, 20, DATETIME_OFFSET));
-    tiff.extend_from_slice(&little_tiff_entry(0x9011, 2, 7, OFFSET_TIME_OFFSET));
+    if dated {
+        tiff.extend_from_slice(&3_u16.to_le_bytes());
+        tiff.extend_from_slice(&little_tiff_entry(0x9003, 2, 20, DATETIME_OFFSET));
+        tiff.extend_from_slice(&little_tiff_entry(0x9011, 2, 7, OFFSET_TIME_OFFSET));
+    } else {
+        tiff.extend_from_slice(&1_u16.to_le_bytes());
+    }
     tiff.extend_from_slice(&little_tiff_entry(0xa301, SHORT, 1, 1));
     tiff.extend_from_slice(&0_u32.to_le_bytes());
-    assert_eq!(tiff.len(), DATETIME_OFFSET as usize);
-    tiff.extend_from_slice(b"2019:05:04 03:02:01\0");
-    tiff.extend_from_slice(b"+03:00\0");
+    if dated {
+        assert_eq!(tiff.len(), DATETIME_OFFSET as usize);
+        tiff.extend_from_slice(b"2019:05:04 03:02:01\0");
+        tiff.extend_from_slice(b"+03:00\0");
+    }
 
     let mut payload = vec![0_u8; 4];
     payload.extend_from_slice(&tiff);
-    heic_with_exif_items(&[(6, &payload)], vec![ref_box(b"cdsc", 6, &[1])])
+    let mut cdsc = vec![ref_box(b"cdsc", 6, &[1])];
+    let xmp = primary_xmp.map(|packet| {
+        cdsc.push(ref_box(b"cdsc", 7, &[1]));
+        (7, packet)
+    });
+    heic_with_items(&[(6, &payload)], xmp, cdsc)
 }
 
 pub(super) fn capture_exif_payload_with_thumbnail_alias() -> Vec<u8> {
@@ -836,6 +853,14 @@ pub(crate) fn heic_with_exif_items(
     exif_items: &[(u32, &[u8])],
     iref_children: Vec<Vec<u8>>,
 ) -> Vec<u8> {
+    heic_with_items(exif_items, None, iref_children)
+}
+
+fn heic_with_items(
+    exif_items: &[(u32, &[u8])],
+    xmp: Option<(u32, &[u8])>,
+    iref_children: Vec<Vec<u8>>,
+) -> Vec<u8> {
     let mut items = vec![
         ItemSpec {
             item_id: 1,
@@ -865,6 +890,7 @@ pub(crate) fn heic_with_exif_items(
         offset: 0,
         length: 0,
     }));
+    items.extend(xmp.map(|(item_id, packet)| xmp_item(item_id, packet)));
     build_heic(&HeicSpec {
         iloc_version: 0,
         offset_size: 4,

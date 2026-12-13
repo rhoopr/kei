@@ -1671,11 +1671,13 @@ mod exif_selection_tests {
         let path = directory.path().join("short-scene-type.heic");
         std::fs::write(&path, heif::heic_with_short_scene_type()).unwrap();
         let probe = probe_exif(&path).unwrap();
-        assert!(matches!(
-            probe.native_heif_capture_time,
-            HeifNativeCaptureTime::LittleExifRejected
-        ));
-        assert!(probe.heif_exif_rejected_by_little_exif());
+        assert_eq!(
+            probe.heif_exif_rejected_by_little_exif(),
+            Some(crate::download::metadata::probe::RejectedHeifExif {
+                has_capture_date: true,
+                has_location: false,
+            })
+        );
         assert!(
             probe.has_gps,
             "no location is added beside EXIF kei cannot read"

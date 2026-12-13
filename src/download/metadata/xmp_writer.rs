@@ -238,7 +238,10 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
                 Err(error) if super::is_missing_native_metadata(&error) => {
                     little_exif::metadata::Metadata::new()
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    let reason = super::LittleExifReason(&error).to_string();
+                    return Err(std::io::Error::new(error.kind(), reason).into());
+                }
             };
             let mut removed = false;
             for ((tag, prior), actual) in original
@@ -438,7 +441,7 @@ fn native_gps(path: &Path) -> Result<Option<NativeCompanions>> {
         Err(error) => {
             tracing::debug!(target: "kei::download::metadata",
                 path = %path.display(),
-                %error,
+                error = %super::LittleExifReason(&error),
                 "little_exif cannot read this file's EXIF block; kei writes XMP only and claims no native EXIF values"
             );
             return Ok(Some(NativeCompanions::Unreadable));

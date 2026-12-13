@@ -4637,6 +4637,25 @@ mod icloudpd_layout {
     }
 }
 
+fn favorite(name: &str, master: &str, on: bool) -> Value {
+    let mut record = asset(name, master);
+    record["fields"]["isFavorite"] = json!({"value": i64::from(on)});
+    record
+}
+
+fn located(name: &str, master: &str) -> Value {
+    with_fields(
+        favorite(name, master, true),
+        json!({"locationLatitude": {"value": 37.5}, "locationLongitude": {"value": -122.25}}),
+    )
+}
+
+/// The recorded SHA-256 and state of the saved copy at `path`.
+async fn recorded(h: &Harness, path: &str) -> (Option<String>, super::state::FileState) {
+    let row = h.state().await.file_at(path).await.unwrap().unwrap();
+    (row.sha256, row.state)
+}
+
 /// The opt-in metadata pass runs after downloads and only on copies that
 /// still hold the bytes kei recorded.
 #[cfg(feature = "xmp")]
@@ -4660,17 +4679,6 @@ mod metadata_pass {
             repair: CaptureTimestampRepair::Preserve,
             temp_suffix: ".kei-part".into(),
         });
-    }
-
-    fn favorite(name: &str, master: &str, on: bool) -> Value {
-        let mut record = asset(name, master);
-        record["fields"]["isFavorite"] = json!({"value": i64::from(on)});
-        record
-    }
-
-    async fn recorded(h: &Harness, path: &str) -> (Option<String>, FileState) {
-        let row = h.state().await.file_at(path).await.unwrap().unwrap();
-        (row.sha256, row.state)
     }
 
     #[tokio::test]
@@ -5612,17 +5620,6 @@ mod metadata_pass {
                 json!({"timeZoneOffset": {"value": 39_600}}),
             )
         };
-        let xmp = |h: &Harness| {
-            let path = h.photos().join("2023/IMG_0001.HEIC");
-            let mut file = std::fs::File::open(&path).unwrap();
-            let len = file.metadata().unwrap().len();
-            let layout = crate::download::heif::FileLayout::read(&mut file, len).unwrap();
-            let packet = layout.xmp(&mut file).unwrap().unwrap();
-            String::from_utf8(packet)
-                .unwrap()
-                .parse::<xmp_toolkit::XmpMeta>()
-                .unwrap()
-        };
         let camera_capture = b"2019:05:04 03:02:01\0+03:00\0".as_slice();
         let keeps_camera_capture = |bytes: &[u8]| {
             bytes
@@ -5650,7 +5647,7 @@ mod metadata_pass {
             recorded(&h, relative).await,
             (Some(sha256_hex(&written)), FileState::Done)
         );
-        let meta = xmp(&h);
+        let meta = heic_xmp(&h);
         assert_eq!(
             meta.property(xmp_toolkit::xmp_ns::XMP, "Rating")
                 .map(|value| value.value)
@@ -5684,6 +5681,51 @@ mod metadata_pass {
         let before = snapshot(&h.photos());
         let settled = h.run().await;
         assert_eq!(settled.zones[0].metadata, Default::default(), "{settled:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
+    /// #1352: a HEIC whose EXIF little_exif rejects, with a location in
+    /// iCloud and `location` embedded. Pre-seeded state: none. kei cannot
+    /// tell whether the photo already has a location, so it adds none and
+    /// still writes the rating. The next run is quiet.
+    #[tokio::test]
+    async fn heic_exif_little_exif_rejects_adds_no_location_and_writes_the_rest() {
+        fn embed(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::RATING | MetadataFlags::LOCATION,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(embed);
+        let original = push_short_scene_type_heic(&h).await;
+        h.push(located("A1", "M1"));
+        let relative = "2023/IMG_0001.HEIC";
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        let m = first.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{first:?}");
+        let written = h.file(relative).unwrap();
+        assert_ne!(written, original);
+        let meta = heic_xmp(&h);
+        assert_eq!(
+            meta.property(xmp_toolkit::xmp_ns::XMP, "Rating")
+                .map(|value| value.value)
+                .as_deref(),
+            Some("5")
+        );
+        assert!(
+            meta.property(xmp_toolkit::xmp_ns::EXIF, "GPSLatitude")
+                .is_none(),
+            "no location beside one kei cannot read"
+        );
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
         assert_eq!(snapshot(&h.photos()), before);
     }
 
@@ -5730,6 +5772,18 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), before);
     }
 
+    /// The XMP packet in the saved `2023/IMG_0001.HEIC`, read with kei's
+    /// own HEIF reader.
+    fn heic_xmp(h: &Harness) -> xmp_toolkit::XmpMeta {
+        let mut file = std::fs::File::open(h.photos().join("2023/IMG_0001.HEIC")).unwrap();
+        let len = file.metadata().unwrap().len();
+        let layout = crate::download::heif::FileLayout::read(&mut file, len).unwrap();
+        String::from_utf8(layout.xmp(&mut file).unwrap().unwrap())
+            .unwrap()
+            .parse::<xmp_toolkit::XmpMeta>()
+            .unwrap()
+    }
+
     /// Serve `heif::heic_with_short_scene_type` as master `M1`,
     /// `IMG_0001.HEIC`, and return its bytes.
     async fn push_short_scene_type_heic(h: &Harness) -> Vec<u8> {
@@ -5739,13 +5793,6 @@ mod metadata_pass {
         m1["fields"]["resOriginalFileType"] = json!({"value": "public.heic"});
         h.push(m1);
         original
-    }
-
-    fn located(name: &str, master: &str) -> Value {
-        with_fields(
-            favorite(name, master, true),
-            json!({"locationLatitude": {"value": 37.5}, "locationLongitude": {"value": -122.25}}),
-        )
     }
 
     /// Taking `location` out of the sidecar list stops new GPS output and
@@ -10746,5 +10793,96 @@ fn the_planning_fingerprint_changes_only_on_purpose() {
         let config = config(tweak);
         assert_eq!(config.plan_fingerprint_text(), text);
         assert_eq!(config.plan_fingerprint(), fingerprint);
+    }
+}
+
+/// The metadata pass in builds without XMP support, which write embedded
+/// metadata into JPEG and TIFF files with little_exif alone.
+#[cfg(not(feature = "xmp"))]
+mod metadata_pass_without_xmp {
+    use super::*;
+    use crate::download::metadata_pass::{CaptureTimestampRepair, MetadataFlags, Settings};
+    use crate::sync_core::state::{FileState, MetadataBacklog};
+
+    /// #1352: a JPEG whose EXIF stores `SceneType` as a SHORT, which
+    /// little_exif rejects. Pre-seeded state: none; the destination starts
+    /// empty. Without XMP Toolkit kei cannot write into that EXIF, so it
+    /// downloads the photo, refuses the write once and leaves the file
+    /// exactly as downloaded. Later syncs count it as refused and do not
+    /// retry it; a change in iCloud tries once more, with the same result.
+    #[tokio::test]
+    async fn exif_little_exif_rejects_is_refused_once_and_left_as_downloaded() {
+        fn embed(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::CAPTURE_DATE
+                    | MetadataFlags::LOCATION
+                    | MetadataFlags::RATING
+                    | MetadataFlags::DESCRIPTION,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let record = |on: bool| {
+            with_fields(
+                located("A1", "M1"),
+                json!({
+                    "isFavorite": {"value": i64::from(on)},
+                    "extendedDescEnc": {"value": "Beach day", "type": "STRING"}
+                }),
+            )
+        };
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(embed);
+        let original = crate::test_helpers::jpeg_with_short_scene_type();
+        let m1 = h.master("M1", "IMG_0001.JPG", &original).await;
+        h.push(m1);
+        h.push(record(true));
+        let relative = "2023/IMG_0001.JPG";
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].drain.downloaded, 1);
+        let m = first.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (0, 0, 1), "{first:?}");
+        assert_eq!(h.file(relative).unwrap(), original);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&original)), FileState::Done)
+        );
+        assert_eq!(
+            backlog(&h).await,
+            MetadataBacklog {
+                owed: 0,
+                refused: 1
+            }
+        );
+
+        let before = snapshot(&h.photos());
+        for _ in 0..2 {
+            let again = h.run().await;
+            let m = again.zones[0].metadata;
+            assert_eq!((m.written, m.failed, m.refused), (0, 0, 1), "{again:?}");
+            assert_eq!(snapshot(&h.photos()), before);
+        }
+
+        h.push(record(false));
+        let changed = h.run().await;
+        let m = changed.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (0, 0, 1), "{changed:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+        assert_eq!(
+            backlog(&h).await,
+            MetadataBacklog {
+                owed: 0,
+                refused: 1
+            }
+        );
+    }
+
+    async fn backlog(h: &Harness) -> MetadataBacklog {
+        super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
+            .await
+            .unwrap()
     }
 }
