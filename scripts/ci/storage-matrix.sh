@@ -105,7 +105,9 @@ report() {
         echo "|---|---|"
         printf '%s\n' "${results[@]}"
         echo
+        if [ -s "$work/failures.md" ]; then cat "$work/failures.md" && echo; fi
     } >>"$summary"
+    rm -f "$work/failures.md"
 }
 
 # Fail unless MOUNTPOINT holds a mount of FSTYPE, so a failed mount never
@@ -230,7 +232,9 @@ run_suites() {
         record "$name" "passed ($(grep -Eo '^test result: ok\. [0-9]+ passed' "$log" | grep -Eo '[0-9]+') tests)"
         return 0
     fi
-    tail -100 "$log" >&2
+    # Every failure with its panic message; the full log is a job artifact.
+    python3 scripts/ci/storage_failures.py summary "$name" "$log" | tee -a "$work/failures.md" >&2 ||
+        tail -100 "$log" >&2
     record "$name" "failed"
     return 1
 }
@@ -238,6 +242,7 @@ run_suites() {
 tier() {
     local kind=$1 bin fs failed=0
     shift
+    rm -f "$work/failures.md"
     bin="$(test_binary)"
     for fs in "$@"; do
         local mnt="$work/mnt/$fs"

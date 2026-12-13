@@ -27,3 +27,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: exFAT, and NFS and SMB on localhost
         run: bash scripts/ci/storage-matrix.sh unverified
+      - name: Keep each volume's full test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storage-unverified-logs
+          path: ${{ runner.temp }}/kei-storage/*.log
+          if-no-files-found: warn
+          retention-days: 14
