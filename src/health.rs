@@ -82,25 +82,7 @@ fn temp_name(dir: &Path) -> std::path::PathBuf {
 /// Only files older than [`STALE_TEMP`] go, so another process's write in
 /// progress is not touched.
 fn remove_stale_temps(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !(name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX)) {
-            continue;
-        }
-        // symlink_metadata: a link is judged, and removed, as itself.
-        let stale = std::fs::symlink_metadata(entry.path())
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > STALE_TEMP);
-        if stale {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    crate::fs_util::remove_stale_temps(dir, TEMP_PREFIX, TEMP_SUFFIX, STALE_TEMP);
 }
 
 /// Write `bytes` to the new file `temp` and install it at `path` in one

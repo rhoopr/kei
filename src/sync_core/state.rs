@@ -771,6 +771,9 @@ impl State {
                 .with_context(|| format!("Could not restrict access to {}", path.display()))?;
             let conn = Connection::open(&path)
                 .with_context(|| format!("Could not open the state database {}", path.display()))?;
+            if let Some(folder) = path.parent() {
+                crate::state::full::remove_stale_probes(folder);
+            }
             Ok(Self {
                 folder: path.parent().map(Arc::from),
                 ..Self::init(conn)?
@@ -3785,6 +3788,27 @@ mod tests {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
         PathBuf::from(file)
+    }
+
+    /// A probe file a kei killed while checking for a full data folder left
+    /// is removed the next time the state is opened.
+    #[tokio::test]
+    async fn opening_the_state_removes_a_stale_space_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join(".kei-space-probe-1-22-3.kei-tmp");
+        let recent = dir.path().join(".kei-space-probe-4-55-6.kei-tmp");
+        std::fs::write(&stale, b"probe").unwrap();
+        std::fs::write(&recent, b"probe").unwrap();
+        std::fs::File::open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
+
+        let state = State::open(&dir.path().join("a.sync.db")).await.unwrap();
+
+        assert!(!stale.exists());
+        assert!(recent.exists());
+        state.close().await.unwrap();
     }
 
     #[cfg(unix)]

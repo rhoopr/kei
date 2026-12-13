@@ -83,17 +83,35 @@ fn classify_state_full_error(error: &anyhow::Error) -> bool {
     found
 }
 
+/// The probe file's name is `<PROBE_PREFIX><pid>-<nanos>-<n><PROBE_SUFFIX>`.
+/// It ends in `.kei-tmp`, like kei's other temporary files.
+const PROBE_PREFIX: &str = ".kei-space-probe-";
+const PROBE_SUFFIX: &str = ".kei-tmp";
+/// A probe file this old was left by a kei killed before removing it; a
+/// probe takes milliseconds, or seconds on a slow network volume.
+const STALE_PROBE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Remove probe files that a kei killed mid-probe left in `folder`, the
+/// data folder. Only regular files with a probe file's exact name, older
+/// than [`STALE_PROBE`], go, so another kei's probe in progress stays.
+/// Runs before each probe and when the state database is opened for
+/// writing.
+pub(crate) fn remove_stale_probes(folder: &Path) {
+    crate::fs_util::remove_stale_temps(folder, PROBE_PREFIX, PROBE_SUFFIX, STALE_PROBE);
+}
+
 /// Whether a small write in `folder` fails because its volume, or the user's
 /// quota on it, has no space left (ENOSPC or EDQUOT). The probe file is new
-/// and removed afterwards; no existing file is touched. Its name ends in
-/// `.kei-tmp`, like kei's other temporary files.
+/// and removed afterwards; no existing file is touched.
 fn out_of_space(folder: &Path) -> bool {
     use crate::fs_util::is_storage_full;
 
     /// More than one block on any filesystem, and twice the 32 KiB SQLite
     /// adds to its shared-memory file at a time.
     const PROBE_BYTES: usize = 64 * 1024;
-    let path = crate::fs_util::unique_temp_name(folder, ".kei-space-probe-", ".kei-tmp");
+    // On a full folder a leftover probe's space matters most.
+    remove_stale_probes(folder);
+    let path = crate::fs_util::unique_temp_name(folder, PROBE_PREFIX, PROBE_SUFFIX);
     let mut file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -160,6 +178,77 @@ mod tests {
             assert!(error.downcast_ref::<rusqlite::Error>().is_some());
             assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
         }
+    }
+
+    /// Make `path` look last changed two [`STALE_PROBE`]s ago.
+    fn age(path: &Path) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - 2 * STALE_PROBE)
+            .unwrap();
+    }
+
+    /// A probe file a killed kei left is removed once it is old. A recent
+    /// one, maybe another kei's probe in progress, stays, as does anything
+    /// that is not a regular file with a probe file's exact name.
+    #[test]
+    fn only_stale_probe_files_are_removed() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        let stale = path(".kei-space-probe-1-22-3.kei-tmp");
+        let recent = path(".kei-space-probe-4-55-6.kei-tmp");
+        let kept = [
+            ".kei-space-probe-1.kei-tmp",
+            ".kei-space-probe-a-b-c.kei-tmp",
+            ".kei-space-probe-1-22-3.kei-tmp.bak",
+            ".kei-health-1-22-3.tmp",
+            "state.sync.db",
+        ];
+        for name in [&stale, &recent] {
+            std::fs::write(name, [0x5A; 16]).unwrap();
+        }
+        for name in kept {
+            std::fs::write(path(name), b"keep").unwrap();
+            age(&path(name));
+        }
+        age(&stale);
+        let folder_named_like_a_probe = path(".kei-space-probe-7-88-9.kei-tmp");
+        std::fs::create_dir(&folder_named_like_a_probe).unwrap();
+        age(&folder_named_like_a_probe);
+        // A link is judged by its own age, not its target's.
+        #[cfg(unix)]
+        let link = {
+            let target = path("old-target");
+            std::fs::write(&target, b"target").unwrap();
+            age(&target);
+            let link = path(".kei-space-probe-2-33-4.kei-tmp");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            link
+        };
+
+        remove_stale_probes(folder.path());
+
+        assert!(!stale.exists());
+        assert!(recent.is_file());
+        for name in kept {
+            assert!(path(name).is_file(), "{name}");
+        }
+        assert!(folder_named_like_a_probe.is_dir());
+        #[cfg(unix)]
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    /// Checking for space first removes a probe file a killed kei left.
+    #[tokio::test]
+    async fn checking_for_space_removes_a_stale_probe_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let stale = folder.path().join(".kei-space-probe-1-22-3.kei-tmp");
+        std::fs::write(&stale, [0x5A; 16]).unwrap();
+        age(&stale);
+
+        assert!(check(database_full(), Some(folder.path())).await.is_err());
+
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
     }
 
     /// A missing folder, or none known, as for a state database in memory,
