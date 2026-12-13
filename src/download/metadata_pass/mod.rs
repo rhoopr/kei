@@ -411,6 +411,14 @@ fn plan_embed_blocking(
     }
     let mut write =
         plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
+    if repair_requested && created_local.is_some() && probe.heif_exif_rejected_by_little_exif() {
+        let next = if write.is_empty() {
+            "The file is left as it is"
+        } else {
+            "kei still writes the other metadata"
+        };
+        tracing::info!(path = %path.display(), "--repair-capture-timestamps did not fix the capture time of this photo: kei cannot read its EXIF metadata, so it could not check the result. {next}; no action is needed");
+    }
     // Set only when a capture date is known.
     if write.require_native_heif_capture_time
         && let Some(created_local) = created_local

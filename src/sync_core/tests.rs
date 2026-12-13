@@ -5590,6 +5590,157 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), before);
     }
 
+    /// #1352: a HEIC whose EXIF stores `SceneType` as a SHORT, which
+    /// little_exif rejects, with `--repair-capture-timestamps` on. Pre-seeded
+    /// state: none; the destination starts empty. kei cannot check a capture
+    /// time it writes into that EXIF, so it leaves the camera's capture time
+    /// as it is and still writes the rating, in the same run as the
+    /// download. The next run is quiet, and a later rating change is written.
+    #[tokio::test]
+    async fn heic_exif_little_exif_rejects_skips_capture_repair_and_writes_the_rest() {
+        fn repair(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::RATING | MetadataFlags::CAPTURE_DATE,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::ReplaceWithCaptureLocal,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let in_sydney = |on: bool| {
+            with_fields(
+                favorite("A1", "M1", on),
+                json!({"timeZoneOffset": {"value": 39_600}}),
+            )
+        };
+        let xmp = |h: &Harness| {
+            let path = h.photos().join("2023/IMG_0001.HEIC");
+            let mut file = std::fs::File::open(&path).unwrap();
+            let len = file.metadata().unwrap().len();
+            let layout = crate::download::heif::FileLayout::read(&mut file, len).unwrap();
+            let packet = layout.xmp(&mut file).unwrap().unwrap();
+            String::from_utf8(packet)
+                .unwrap()
+                .parse::<xmp_toolkit::XmpMeta>()
+                .unwrap()
+        };
+        let camera_capture = b"2019:05:04 03:02:01\0+03:00\0".as_slice();
+        let keeps_camera_capture = |bytes: &[u8]| {
+            bytes
+                .windows(camera_capture.len())
+                .any(|window| window == camera_capture)
+        };
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(repair);
+        let original = push_short_scene_type_heic(&h).await;
+        h.push(in_sydney(true));
+        let relative = "2023/IMG_0001.HEIC";
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].drain.downloaded, 1);
+        let m = first.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{first:?}");
+        let written = h.file(relative).unwrap();
+        assert_ne!(written, original);
+        assert!(
+            keeps_camera_capture(&written),
+            "the camera's capture time stays as it was"
+        );
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&written)), FileState::Done)
+        );
+        let meta = xmp(&h);
+        assert_eq!(
+            meta.property(xmp_toolkit::xmp_ns::XMP, "Rating")
+                .map(|value| value.value)
+                .as_deref(),
+            Some("5")
+        );
+        assert!(
+            meta.property(xmp_toolkit::xmp_ns::EXIF, "DateTimeOriginal")
+                .is_none(),
+            "no second capture time beside the camera's"
+        );
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(snapshot(&h.photos()), before);
+
+        h.push(in_sydney(false));
+        let rerated = h.run().await;
+        let m = rerated.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{rerated:?}");
+        let rerated_bytes = h.file(relative).unwrap();
+        assert_ne!(rerated_bytes, written);
+        assert!(keeps_camera_capture(&rerated_bytes));
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&rerated_bytes)), FileState::Done)
+        );
+
+        let before = snapshot(&h.photos());
+        let settled = h.run().await;
+        assert_eq!(settled.zones[0].metadata, Default::default(), "{settled:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
+    /// #1352: when the capture time is all kei would fix in a HEIC whose
+    /// EXIF little_exif rejects, the photo is left exactly as downloaded,
+    /// not rewritten with nothing new, and the next run is quiet.
+    #[tokio::test]
+    async fn heic_exif_little_exif_rejects_with_only_capture_repair_is_left_as_downloaded() {
+        fn repair(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::CAPTURE_DATE,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::ReplaceWithCaptureLocal,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(repair);
+        let original = push_short_scene_type_heic(&h).await;
+        h.push(with_fields(
+            asset("A1", "M1"),
+            json!({"timeZoneOffset": {"value": 39_600}}),
+        ));
+        let relative = "2023/IMG_0001.HEIC";
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].drain.downloaded, 1);
+        let m = first.zones[0].metadata;
+        assert_eq!(
+            (m.written, m.unchanged, m.failed, m.refused),
+            (0, 1, 0, 0),
+            "{first:?}"
+        );
+        assert_eq!(h.file(relative).unwrap(), original);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&original)), FileState::Done)
+        );
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
+    /// Serve `heif::heic_with_short_scene_type` as master `M1`,
+    /// `IMG_0001.HEIC`, and return its bytes.
+    async fn push_short_scene_type_heic(h: &Harness) -> Vec<u8> {
+        let original = crate::download::heif::heic_with_short_scene_type();
+        let mut m1 = h.master("M1", "IMG_0001.HEIC", &original).await;
+        m1["fields"]["itemType"] = json!({"value": "public.heic"});
+        m1["fields"]["resOriginalFileType"] = json!({"value": "public.heic"});
+        h.push(m1);
+        original
+    }
+
     fn located(name: &str, master: &str) -> Value {
         with_fields(
             favorite(name, master, true),

@@ -1663,6 +1663,25 @@ mod exif_selection_tests {
         assert!(heap.largest_allocation < 1024 * 1024, "{heap:?}");
     }
 
+    /// #1352: the probe tells EXIF only little_exif rejects, whose capture
+    /// time kei's own reader still finds, from EXIF kei cannot read at all.
+    #[test]
+    fn probe_tells_a_little_exif_rejection_from_unreadable_exif() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("short-scene-type.heic");
+        std::fs::write(&path, heif::heic_with_short_scene_type()).unwrap();
+        let probe = probe_exif(&path).unwrap();
+        assert!(matches!(
+            probe.native_heif_capture_time,
+            HeifNativeCaptureTime::LittleExifRejected
+        ));
+        assert!(probe.heif_exif_rejected_by_little_exif());
+        assert!(
+            probe.has_gps,
+            "no location is added beside EXIF kei cannot read"
+        );
+    }
+
     #[test]
     fn gps_probe_and_writer_refuse_ambiguous_primary_exif() {
         let first = exif_payload("2023:09:03 09:28:14", "+03:00", "2023:09:03", 42);

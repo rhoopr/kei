@@ -773,6 +773,38 @@ pub(super) fn capture_exif_payload(duplicate_datetime: bool) -> Vec<u8> {
     payload
 }
 
+/// A HEIC whose primary image's EXIF stores `SceneType` as a SHORT, where
+/// the EXIF standard requires UNDEFINED, next to a camera capture time of
+/// 2019-05-04 03:02:01 at +03:00. little_exif rejects the whole EXIF block;
+/// kei's own EXIF reader reads the capture time (#1352).
+pub(crate) fn heic_with_short_scene_type() -> Vec<u8> {
+    const IFD0_OFFSET: u32 = 8;
+    const EXIF_IFD_OFFSET: u32 = 26;
+    const DATETIME_OFFSET: u32 = 68;
+    const OFFSET_TIME_OFFSET: u32 = 88;
+    const SHORT: u16 = 3;
+
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42_u16.to_le_bytes());
+    tiff.extend_from_slice(&IFD0_OFFSET.to_le_bytes());
+    tiff.extend_from_slice(&1_u16.to_le_bytes());
+    tiff.extend_from_slice(&little_tiff_entry(0x8769, 4, 1, EXIF_IFD_OFFSET));
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+    tiff.extend_from_slice(&3_u16.to_le_bytes());
+    tiff.extend_from_slice(&little_tiff_entry(0x9003, 2, 20, DATETIME_OFFSET));
+    tiff.extend_from_slice(&little_tiff_entry(0x9011, 2, 7, OFFSET_TIME_OFFSET));
+    tiff.extend_from_slice(&little_tiff_entry(0xa301, SHORT, 1, 1));
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
+    assert_eq!(tiff.len(), DATETIME_OFFSET as usize);
+    tiff.extend_from_slice(b"2019:05:04 03:02:01\0");
+    tiff.extend_from_slice(b"+03:00\0");
+
+    let mut payload = vec![0_u8; 4];
+    payload.extend_from_slice(&tiff);
+    heic_with_exif_items(&[(6, &payload)], vec![ref_box(b"cdsc", 6, &[1])])
+}
+
 pub(super) fn capture_exif_payload_with_thumbnail_alias() -> Vec<u8> {
     const IFD0_OFFSET: u32 = 8;
     const EXIF_IFD_OFFSET: u32 = 50;
