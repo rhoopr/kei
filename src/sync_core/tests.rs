@@ -5422,6 +5422,129 @@ mod metadata_pass {
         );
     }
 
+    /// #1352: a JPEG whose EXIF stores `SceneType` as a SHORT, which
+    /// little_exif rejects. Pre-seeded state: none; the destination starts
+    /// empty. kei downloads it and writes its XMP in the same run, keeping
+    /// the camera's capture date and adding no location, and the next run
+    /// is quiet. A later rating change is written too. Removing the caption
+    /// in iCloud is refused once, leaving the file as it is, and is not
+    /// retried after that.
+    #[tokio::test]
+    async fn exif_little_exif_rejects_gets_metadata_without_location_and_refuses_removals() {
+        fn embed(config: &mut CoreConfig) {
+            config.metadata = Some(Settings {
+                embed: MetadataFlags::CAPTURE_DATE
+                    | MetadataFlags::LOCATION
+                    | MetadataFlags::RATING
+                    | MetadataFlags::DESCRIPTION,
+                sidecar: MetadataFlags::empty(),
+                repair: CaptureTimestampRepair::Preserve,
+                temp_suffix: ".kei-part".into(),
+            });
+        }
+        let captioned = |on: bool| {
+            with_fields(
+                located("A1", "M1"),
+                json!({
+                    "isFavorite": {"value": i64::from(on)},
+                    "captionEnc": {"value": "Beach day", "type": "STRING"}
+                }),
+            )
+        };
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(embed);
+        let original = crate::test_helpers::jpeg_with_short_scene_type();
+        let m1 = h.master("M1", "IMG_0001.JPG", &original).await;
+        h.push(m1);
+        h.push(captioned(true));
+        let relative = "2023/IMG_0001.JPG";
+        let read_xmp = |h: &Harness| {
+            let mut file = xmp_toolkit::XmpFile::new().unwrap();
+            file.open_file(
+                h.photos().join(relative),
+                xmp_toolkit::OpenFileOptions::default().for_read(),
+            )
+            .unwrap();
+            file.xmp().unwrap()
+        };
+
+        let first = h.run().await;
+        assert!(first.complete(), "{first:?}");
+        assert_eq!(first.zones[0].drain.downloaded, 1);
+        let m = first.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{first:?}");
+        let written = h.file(relative).unwrap();
+        assert_ne!(written, original);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&written)), FileState::Done)
+        );
+        let xmp = read_xmp(&h);
+        assert_eq!(
+            xmp.property(xmp_toolkit::xmp_ns::XMP, "Rating")
+                .unwrap()
+                .value,
+            "5"
+        );
+        let (description, _) = xmp
+            .localized_text(xmp_toolkit::xmp_ns::DC, "description", None, "x-default")
+            .unwrap();
+        assert_eq!(description.value, "Beach day");
+        assert!(
+            xmp.property(xmp_toolkit::xmp_ns::EXIF, "GPSLatitude")
+                .is_none(),
+            "no location kei could not remove later"
+        );
+        let probe = crate::download::metadata::probe_exif(&h.photos().join(relative)).unwrap();
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2019-05-04T03:02:01"),
+            "the camera's capture date stays"
+        );
+
+        let before = snapshot(&h.photos());
+        let quiet = h.run().await;
+        assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+        assert_eq!(quiet.zones[0].drain.downloaded, 0);
+        assert_eq!(snapshot(&h.photos()), before);
+
+        // A rating change still reaches the file.
+        h.push(captioned(false));
+        let rerated = h.run().await;
+        let m = rerated.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{rerated:?}");
+        let rerated_bytes = h.file(relative).unwrap();
+        assert_ne!(rerated_bytes, written);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&rerated_bytes)), FileState::Done)
+        );
+
+        // kei cannot remove the caption's copy in EXIF it cannot read, so it
+        // refuses once and leaves the file as it is.
+        h.push(with_fields(
+            captioned(false),
+            json!({"captionEnc": {"value": null}, "extendedDescEnc": {"value": null}}),
+        ));
+        let removed = h.run().await;
+        assert!(removed.complete(), "{removed:?}");
+        let m = removed.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (0, 0, 1), "{removed:?}");
+        assert_eq!(h.file(relative).unwrap(), rerated_bytes);
+        assert_eq!(
+            recorded(&h, relative).await,
+            (Some(sha256_hex(&rerated_bytes)), FileState::Done)
+        );
+
+        let before = snapshot(&h.photos());
+        let settled = h.run().await;
+        // Still counted as refused, but not attempted again and not a failure.
+        let m = settled.zones[0].metadata;
+        assert_eq!((m.written, m.failed, m.refused), (0, 0, 1), "{settled:?}");
+        assert_eq!(super::runner::cycle_status(&settled, false), "success");
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+
     fn located(name: &str, master: &str) -> Value {
         with_fields(
             favorite(name, master, true),
