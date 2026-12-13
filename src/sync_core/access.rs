@@ -186,14 +186,14 @@ pub(crate) fn open_read_only(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
-    check_read_only(&conn, owner)?;
+    check_without_binding(&conn, owner)?;
     Ok(Some(conn))
 }
 
 /// [`check`] for a read-only connection: refuse state bound to another
 /// account, and leave state a sync has not bound to a provider identity
 /// unbound. The next sync binds it.
-fn check_read_only(conn: &rusqlite::Connection, owner: &AccountOwner) -> anyhow::Result<()> {
+fn check_without_binding(conn: &rusqlite::Connection, owner: &AccountOwner) -> anyhow::Result<()> {
     let kv = |key: &str| {
         rusqlite::OptionalExtension::optional(conn.query_row(
             "SELECT value FROM kv WHERE key = ?1",
@@ -214,13 +214,16 @@ fn check_read_only(conn: &rusqlite::Connection, owner: &AccountOwner) -> anyhow:
 
 /// Copy the account's state to `target` for a dry run, leaving the state
 /// file byte-identical: it is read without upgrading or binding it, and
-/// closed without folding the log or changing its journal mode (#1334).
-/// Refuses state bound to another account. Returns `false`, copying
-/// nothing, when the account has no state in the current format.
+/// closed without changing its journal mode (#1334). Refuses state bound to
+/// another account. Returns `false`, copying nothing, when the account has
+/// no state in the current format.
 ///
-/// The caller holds the account lock, so no other kei writes the file: the
-/// read is immutable when no SQLite log is beside it, and creates nothing
-/// there.
+/// The connection keeps SQLite's locks, because `kei status` and other
+/// offline commands write the state without the account lock. It writes
+/// nothing itself, with two exceptions that keep the copy readable: a log
+/// SQLite creates for the read is removed when it closes, and a rollback a
+/// stopped write left pending is completed. A log a stopped sync left is
+/// read and left as found.
 pub(crate) async fn copy_unchanged(
     location: &Location,
     owner: &AccountOwner,
@@ -231,13 +234,43 @@ pub(crate) async fn copy_unchanged(
         if !location.current_exists() {
             return Ok(false);
         }
-        let conn = crate::state::db::account::open_read_only(&location.current)?;
+        let found_log = has_log(&location.current);
+        // Opened read-write without `State::open`'s setup: a read-only
+        // connection could neither remove a log it creates nor complete a
+        // pending rollback.
+        let conn = rusqlite::Connection::open(&location.current).with_context(|| {
+            format!(
+                "Could not open the state database {}",
+                location.current.display()
+            )
+        })?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        check_read_only(&conn, &owner)?;
+        if found_log {
+            conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )?;
+        }
+        check_without_binding(&conn, &owner)?;
         super::state::copy_database(&conn, &target)?;
         Ok(true)
     })
     .await?
+}
+
+/// Whether SQLite's write-ahead log is beside the database at `path`.
+/// SQLite keeps it beside a symlink's target. An entry that cannot be
+/// checked counts as present.
+fn has_log(path: &Path) -> bool {
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return true;
+    };
+    let mut log = path.into_os_string();
+    log.push("-wal");
+    !matches!(
+        std::fs::symlink_metadata(&log),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Create state for an account that has none. Refuses existing state.
@@ -739,5 +772,52 @@ mod tests {
         let theirs = location(root.path(), "them@example.invalid").await;
         assert!(!copy_unchanged(&theirs, &owner, &refused).await.unwrap());
         assert!(!refused.exists());
+    }
+
+    /// A write stopped while the state was in rollback-journal mode leaves
+    /// a journal to roll back. A dry run completes the rollback, which a
+    /// read-only connection cannot, and copies the last committed state.
+    #[tokio::test]
+    async fn a_dry_run_copy_completes_a_rollback_a_stopped_write_left() {
+        let root = crate::test_helpers::state_dir();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let owner = signed_in("me@example.invalid", "1");
+        let mine = location(root.path(), "me@example.invalid").await;
+        let state = create(&mine, &owner).await.unwrap();
+        state.set_kv("recorded", "committed").await.unwrap();
+        state.close().await.unwrap();
+
+        // A copy of the file and its journal taken mid-write is what a
+        // write stopped at that point leaves.
+        let writing = elsewhere.path().join("writing.db");
+        std::fs::copy(&mine.current, &writing).unwrap();
+        let writer = rusqlite::Connection::open(&writing).unwrap();
+        // Unsynced, the journal is valid at once; a small cache spills the
+        // uncommitted pages into the file.
+        writer
+            .execute_batch(
+                "PRAGMA synchronous = OFF;
+                 PRAGMA cache_size = 2;
+                 BEGIN IMMEDIATE;
+                 UPDATE kv SET value = 'not committed' WHERE key = 'recorded';
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+                 INSERT INTO kv (key, value) SELECT 'filler' || i, hex(randomblob(500)) FROM n;",
+            )
+            .unwrap();
+        let journal = |db: &Path| PathBuf::from(format!("{}-journal", db.display()));
+        std::fs::copy(&writing, &mine.current).unwrap();
+        std::fs::copy(journal(&writing), journal(&mine.current)).unwrap();
+        drop(writer);
+
+        let target = elsewhere.path().join("preview.db");
+        assert!(copy_unchanged(&mine, &owner, &target).await.unwrap());
+        let copy = State::open(&target).await.unwrap();
+        assert_eq!(
+            copy.get_kv("recorded").await.unwrap().as_deref(),
+            Some("committed")
+        );
+        assert_eq!(copy.get_kv("filler1").await.unwrap(), None);
+        copy.close().await.unwrap();
+        assert!(!journal(&mine.current).exists(), "rolled back");
     }
 }
