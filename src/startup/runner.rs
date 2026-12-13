@@ -116,7 +116,8 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
 
     let data_dir = config.auth.cookie_directory.clone();
     let dry_run = config.runtime.dry_run;
-    // A check the runtime cancelled at shutdown only skips a warning.
+    // A check the runtime cancelled at shutdown only skips a warning and a
+    // cleanup the next start repeats.
     if let Err(error) = crate::fs_util::run_blocking(move || {
         // A dry run leaves the data folder as it was.
         if !dry_run {

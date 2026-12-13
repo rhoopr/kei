@@ -94,7 +94,7 @@ const STALE_PROBE: std::time::Duration = std::time::Duration::from_secs(3600);
 /// Remove probe files that a kei killed mid-probe left in `folder`, the
 /// data folder. Only regular files with a probe file's exact name, older
 /// than [`STALE_PROBE`], go, so another kei's probe in progress stays.
-/// Runs before each probe and when a sync starts.
+/// Runs after each probe and when a sync starts.
 pub(crate) fn remove_stale_probes(folder: &Path) {
     crate::fs_util::remove_stale_temps(folder, PROBE_PREFIX, PROBE_SUFFIX, STALE_PROBE);
 }
@@ -108,16 +108,20 @@ fn out_of_space(folder: &Path) -> bool {
     /// More than one block on any filesystem, and twice the 32 KiB SQLite
     /// adds to its shared-memory file at a time.
     const PROBE_BYTES: usize = 64 * 1024;
-    // On a full folder a leftover probe's space matters most.
-    remove_stale_probes(folder);
     let path = crate::fs_util::unique_temp_name(folder, PROBE_PREFIX, PROBE_SUFFIX);
-    let mut file = match std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&path)
-    {
+        .open(&path);
+    // A leftover probe's space is freed only after probing, so the answer
+    // describes the folder as SQLite found it. On a full folder that space
+    // still matters for the next attempt.
+    let mut file = match opened {
         Ok(file) => file,
-        Err(error) => return is_storage_full(&error),
+        Err(error) => {
+            remove_stale_probes(folder);
+            return is_storage_full(&error);
+        }
     };
     // Delayed allocation can report a full volume only at the flush. The
     // bytes are not zeros: with compression on, ZFS stores a block of zeros
@@ -127,6 +131,7 @@ fn out_of_space(folder: &Path) -> bool {
         .and_then(|()| file.sync_all());
     drop(file);
     crate::fs_util::log_remove(&path);
+    remove_stale_probes(folder);
     written.is_err_and(|error| is_storage_full(&error))
 }
 
@@ -237,7 +242,7 @@ mod tests {
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
     }
 
-    /// Checking for space first removes a probe file a killed kei left.
+    /// Checking for space also removes a probe file a killed kei left.
     #[tokio::test]
     async fn checking_for_space_removes_a_stale_probe_file() {
         let folder = tempfile::tempdir().unwrap();
