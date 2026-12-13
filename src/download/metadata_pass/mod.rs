@@ -417,7 +417,7 @@ fn plan_embed_blocking(
         } else {
             "kei still writes the other metadata"
         };
-        tracing::info!(path = %path.display(), "--repair-capture-timestamps skipped this photo: kei cannot read its EXIF metadata, so it could not check a fixed capture time. {next}; no action is needed");
+        tracing::info!(path = %path.display(), "--repair-capture-timestamps did not fix the capture time of this photo: kei cannot read its EXIF metadata, so it could not check the result. {next}; no action is needed");
     }
     // Set only when a capture date is known.
     if write.require_native_heif_capture_time
