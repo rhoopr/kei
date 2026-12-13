@@ -3024,3 +3024,58 @@ fn docker_support_export_smoke_tracks_bundle_schema() {
         "run_docker_puid_smoke.sh must assert support bundle schema_version {version}"
     );
 }
+
+// `just dev` writes its own config. Run the recipe body with a `cargo` stub
+// that hands the config to the real kei binary, so the recipe fails here when
+// kei's accepted config version moves on without it.
+#[test]
+fn just_dev_config_is_accepted_by_kei() {
+    let justfile = repo_file("justfile");
+    let body = shell_block(&justfile, "\ndev CMD *ARGS:\n", "    ")
+        .replace("{{CMD}}", "config show")
+        .replace("{{ARGS}}", "");
+    assert!(
+        body.contains("cargo run -- config show --config \"$cfg\""),
+        "dev recipe must pass its config to kei:\n{body}"
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("bin");
+    let work = temp.path().join("work");
+    let data = temp.path().join("data");
+    let photos = temp.path().join("photos");
+    for directory in [&bin, &work, &data, &photos] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    write_executable(
+        &bin.join("cargo"),
+        "#!/bin/bash\nset -euo pipefail\n[[ \"$1\" == run && \"$2\" == -- ]] || exit 24\nshift 2\nexec \"$KEI_BIN\" \"$@\"\n",
+    );
+    let script = temp.path().join("dev-recipe");
+    std::fs::write(&script, body).unwrap();
+
+    let output = Command::new("/bin/bash")
+        .arg(&script)
+        .current_dir(&work)
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("HOME", temp.path())
+        .env("KEI_BIN", env!("CARGO_BIN_EXE_kei"))
+        .env("KEI_DEV_DATA_DIR", &data)
+        .env("KEI_DEV_PHOTOS_DIR", &photos)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "kei refused the just dev config\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains(&photos.display().to_string()),
+        "config show must report the dev download folder\nstdout:\n{stdout}"
+    );
+}

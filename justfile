@@ -292,7 +292,7 @@ dev CMD *ARGS:
     export KEI_DATA_DIR="${KEI_DEV_DATA_DIR:-$HOME/.config/kei}"
     cfg="$(mktemp)"
     trap 'rm -f "$cfg"' EXIT
-    printf 'data_dir = "%s"\n[download]\ndirectory = "%s"\n' "$KEI_DATA_DIR" "${KEI_DEV_PHOTOS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/dev-photos}" > "$cfg"
+    printf 'config_version = 2\ndata_dir = "%s"\n[download]\ndirectory = "%s"\n' "$KEI_DATA_DIR" "${KEI_DEV_PHOTOS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/dev-photos}" > "$cfg"
     cargo run -- {{CMD}} --config "$cfg" {{ARGS}}
 
 # Docker: build | multiarch | shell | health.
