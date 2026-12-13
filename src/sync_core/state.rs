@@ -1977,21 +1977,26 @@ impl State {
         .await
     }
 
-    /// A carried-over copy for a new row: the one at `path`, or else one of
-    /// the same photo and rendition in the same folder. A path or folder
-    /// spelled differently only by case or Unicode form (the same
-    /// [`paths::path_key`]) counts too, after an exact match. Last comes one
-    /// in `other_days`, the folders the date template gives the photo at
-    /// another UTC offset. Paths already owned by a file row are never offered.
+    /// The carried-over copies a new row could take over, best first: the
+    /// one at `path`, then those of the same photo and rendition in the same
+    /// folder. A path or folder spelled differently only by case or Unicode
+    /// form (the same [`paths::path_key`]) counts too, after an exact match.
+    /// Last come those in `other_days`, the folders the date template gives
+    /// the photo at another UTC offset. Ties go to path order. Paths already
+    /// owned by a file row are never offered.
+    ///
+    /// Every candidate is returned because the old state may have recorded a
+    /// photo under several names whose files are not all still there
+    /// (#1307); the caller takes the first one it can.
     /// The previous engine keyed a copy by the photo's asset record name, or
     /// for older rows its master record name, so `ids` names both.
-    pub(crate) async fn imported_copy(
+    pub(crate) async fn imported_copies(
         &self,
         ids: [&str; 2],
         rendition: &str,
         path: &str,
         other_days: Vec<String>,
-    ) -> anyhow::Result<Option<ImportedCopy>> {
+    ) -> anyhow::Result<Vec<ImportedCopy>> {
         let (ids, rendition, path) = (
             ids.map(ToOwned::to_owned),
             rendition.to_owned(),
@@ -2017,11 +2022,11 @@ impl State {
             let rows = stmt
                 .query_map(params![path, ids[0], ids[1], rendition], imported_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
-            // The best match: the planned path, then its key, then the
-            // same folder, then the folder's key, then a folder the date
-            // template gives the photo at another UTC offset, under the
-            // planned name first; ties go to path order.
-            let mut best: Option<(u8, ImportedCopy)> = None;
+            // Best first: the planned path, then its key, then the same
+            // folder, then the folder's key, then a folder the date template
+            // gives the photo at another UTC offset, under the planned name
+            // first; ties keep the query's path order.
+            let mut ranked: Vec<(u8, ImportedCopy)> = Vec::new();
             for copy in rows {
                 // Only a copy of this photo and rendition is taken over. The
                 // recorded zone may differ, at the planned path or under an
@@ -2049,11 +2054,10 @@ impl State {
                 } else {
                     continue;
                 };
-                if best.as_ref().is_none_or(|(held, _)| rank < *held) {
-                    best = Some((rank, copy));
-                }
+                ranked.push((rank, copy));
             }
-            Ok(best.map(|(_, copy)| copy))
+            ranked.sort_by_key(|(rank, _)| *rank);
+            Ok(ranked.into_iter().map(|(_, copy)| copy).collect())
         })
         .await
     }

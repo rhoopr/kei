@@ -947,7 +947,9 @@ fn matching_row<'a>(
 
 /// A copy the previous engine recorded for this photo and rendition at the
 /// planned path, in the same folder or in one of `other_days`, if its file is
-/// still there unchanged in size.
+/// still there unchanged in size. The best such record whose file qualifies
+/// is taken: the old state may have recorded the photo under another name
+/// too, whose file is gone (#1307).
 async fn carried_over(
     state: &State,
     directory: &Path,
@@ -958,23 +960,23 @@ async fn carried_over(
     taken: &Taken,
 ) -> anyhow::Result<Option<ImportedCopy>> {
     let other_days = other_days.to_vec();
-    let Some(copy) = state
-        .imported_copy(ids, rendition, relative, other_days)
-        .await?
-    else {
-        return Ok(None);
-    };
-    // The previous engine chose this path; it keeps it even when another
-    // path already taken shares its key.
-    if taken.paths.contains(&copy.path) {
-        return Ok(None);
+    let candidates = state
+        .imported_copies(ids, rendition, relative, other_days)
+        .await?;
+    for copy in candidates {
+        // The previous engine chose this path; it keeps it even when another
+        // path already taken shares its key.
+        if taken.paths.contains(&copy.path) {
+            continue;
+        }
+        if matches!(
+            tokio::fs::symlink_metadata(directory.join(&copy.path)).await,
+            Ok(meta) if meta.is_file() && meta.len() == copy.size
+        ) {
+            return Ok(Some(copy));
+        }
     }
-    Ok(
-        match tokio::fs::symlink_metadata(directory.join(&copy.path)).await {
-            Ok(meta) if meta.is_file() && meta.len() == copy.size => Some(copy),
-            _ => None,
-        },
-    )
+    Ok(None)
 }
 
 /// The folders, relative to the download folder, where an earlier release

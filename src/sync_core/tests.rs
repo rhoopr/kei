@@ -6441,6 +6441,231 @@ async fn an_upgrade_takes_over_a_copy_recorded_under_another_zone_in_the_same_fo
     assert_eq!(snapshot(&photos), before);
 }
 
+/// The name a release before beta.4 gave A2's copy under
+/// `name-size-dedup-with-suffix`: a content hash after the stem.
+const HASH_NAME: &str = "2023/IMG_9999-9a3eb5f5a4bccb8a.JPG";
+
+/// #1307: two photos named `IMG_9999.JPG`. A1's copy has the plain name;
+/// A2's has [`HASH_NAME`]. The old state also recorded A2 under its size
+/// name, which sorts before [`HASH_NAME`]. `size_name_file` is what is at
+/// the size name now, if anything. Returns the size name.
+async fn upgrade_with_a_second_record(
+    h: &Harness,
+    size_name_file: Option<Vec<u8>>,
+    a2_deleted: bool,
+) -> String {
+    let plain = h.master("M1", "IMG_9999.JPG", &jpeg("plain")).await;
+    let plain_checksum = checksum_of(&plain);
+    h.push(plain);
+    h.push(asset("A1", "M1"));
+    let bytes = jpeg("hash-suffixed copy");
+    let other = h.master("M2", "IMG_9999.JPG", &bytes).await;
+    let other_checksum = checksum_of(&other);
+    h.push(other);
+    let a2 = asset("A2", "M2");
+    h.push(if a2_deleted { deleted(a2) } else { a2 });
+    let size_name = format!("2023/IMG_9999-{}.JPG", bytes.len());
+    assert!(size_name.as_str() < HASH_NAME, "the size name sorts first");
+    write_files(
+        h,
+        &[
+            ("2023/IMG_9999.JPG", jpeg("plain")),
+            (HASH_NAME, bytes.clone()),
+        ],
+    );
+    if let Some(found) = size_name_file {
+        write_files(h, &[(&size_name, found)]);
+    }
+    let photos = h.photos();
+    let import = upgrade_from(
+        h,
+        &[
+            (
+                "PrimarySync",
+                "A1",
+                photos.join("2023/IMG_9999.JPG"),
+                jpeg("plain"),
+                plain_checksum,
+            ),
+            (
+                "PrimarySync",
+                "A2",
+                photos.join(HASH_NAME),
+                bytes.clone(),
+                other_checksum.clone(),
+            ),
+            // An extra path, as `asset_metadata_paths` held it.
+            (
+                "PrimarySync",
+                "A2",
+                photos.join(&size_name),
+                bytes,
+                other_checksum,
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(import.imported, 3);
+    size_name
+}
+
+/// #1307: the old state recorded a photo under two names in its folder and
+/// the file under the first name is gone. The copy under the other name is
+/// taken over, nothing is downloaded, and nothing is left over.
+#[tokio::test]
+async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_is_gone() {
+    let h = Harness::new().await;
+    let size_name = upgrade_with_a_second_record(&h, None, false).await;
+    let photos = h.photos();
+    let before = snapshot(&photos);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(downloads(&first), 0);
+    assert_eq!(first.completeness.done, 2);
+    assert_eq!(snapshot(&photos), before, "no file was added or changed");
+    assert_eq!(
+        only_row(&h, "A2").await,
+        (
+            HASH_NAME.into(),
+            String::new(),
+            state::FileState::Done,
+            true
+        )
+    );
+    let state = h.state().await;
+    let waiting: Vec<_> = state
+        .list_imported()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|copy| copy.path)
+        .collect();
+    assert_eq!(waiting, [size_name], "only the record without a file");
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+
+    let second = h.run().await;
+    assert!(second.complete(), "{second:?}");
+    assert_eq!(downloads(&second), 0);
+    assert_eq!(snapshot(&photos), before);
+    assert_eq!(
+        only_row(&h, "A2").await,
+        (
+            HASH_NAME.into(),
+            String::new(),
+            state::FileState::Done,
+            true
+        )
+    );
+}
+
+/// #1307: the file under the first recorded name changed size since, so it
+/// is not the photo's copy. The copy under the other name is taken over,
+/// and the changed file stays as it is, listed as a leftover.
+#[tokio::test]
+async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_changed_size() {
+    let h = Harness::new().await;
+    let size_name = upgrade_with_a_second_record(&h, Some(jpeg("rewritten, longer")), false).await;
+    let photos = h.photos();
+    let before = snapshot(&photos);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(downloads(&first), 0);
+    assert_eq!(snapshot(&photos), before, "no file was added or changed");
+    assert_eq!(
+        only_row(&h, "A2").await,
+        (
+            HASH_NAME.into(),
+            String::new(),
+            state::FileState::Done,
+            true
+        )
+    );
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 1);
+    let leftovers: Vec<_> = state
+        .list_leftovers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|leftover| leftover.path)
+        .collect();
+    assert_eq!(leftovers, [size_name]);
+    drop(state);
+
+    let second = h.run().await;
+    assert_eq!(downloads(&second), 0);
+    assert_eq!(snapshot(&photos), before);
+}
+
+/// #1307 with #1166: a photo deleted in iCloud keeps its copy under the
+/// other recorded name, not wanted, instead of leaving it over.
+#[tokio::test]
+async fn an_upgrade_keeps_a_deleted_photos_copy_when_another_name_recorded_for_it_is_gone() {
+    let h = Harness::new().await;
+    upgrade_with_a_second_record(&h, None, true).await;
+    let photos = h.photos();
+    let before = snapshot(&photos);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(downloads(&first), 0);
+    assert_eq!(first.completeness.done, 1, "only the live photo is wanted");
+    assert_eq!(snapshot(&photos), before, "no file was added or changed");
+    assert_eq!(
+        only_row(&h, "A2").await,
+        (
+            HASH_NAME.into(),
+            String::new(),
+            state::FileState::Done,
+            false
+        )
+    );
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+
+    let second = h.run().await;
+    assert_eq!(downloads(&second), 0);
+    assert_eq!(snapshot(&photos), before);
+}
+
+/// #1307 guard: when both recorded names still hold the photo's bytes, the
+/// first in path order is taken over and the other is listed as a
+/// leftover, as before. Neither file changes.
+#[tokio::test]
+async fn an_upgrade_takes_over_one_copy_when_two_recorded_names_both_hold_it() {
+    let h = Harness::new().await;
+    let size_name = upgrade_with_a_second_record(&h, Some(jpeg("hash-suffixed copy")), false).await;
+    let photos = h.photos();
+    let before = snapshot(&photos);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(downloads(&first), 0);
+    assert_eq!(snapshot(&photos), before, "no file was added or changed");
+    assert_eq!(
+        only_row(&h, "A2").await,
+        (size_name, String::new(), state::FileState::Done, true)
+    );
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert_eq!(finished.leftovers, 1);
+    let leftovers: Vec<_> = state
+        .list_leftovers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|leftover| leftover.path)
+        .collect();
+    assert_eq!(leftovers, [HASH_NAME]);
+}
+
 /// #1074: earlier releases saved selected smart folders from every
 /// library, so an upgrade can carry over copies from a library that is not
 /// selected. They are counted, the cleanup lists them as leftovers, and
