@@ -309,7 +309,7 @@ fn an_undated_photo_gets_no_capture_date_even_with_repair() {
 #[cfg(feature = "xmp")]
 #[test]
 fn heif_exif_little_exif_rejects_gets_no_capture_repair() {
-    use crate::download::metadata::HeifNativeCaptureTime;
+    use crate::download::metadata::{HeifNativeCaptureTime, RejectedHeifExif};
     let payload = MetadataPayload {
         timezone_offset: Some(39_600),
         rating: Some(5),
@@ -333,7 +333,12 @@ fn heif_exif_little_exif_rejects_gets_no_capture_repair() {
         )
     };
 
-    let write = plan(probe(HeifNativeCaptureTime::LittleExifRejected));
+    let write = plan(probe(HeifNativeCaptureTime::LittleExifRejected(
+        RejectedHeifExif {
+            has_capture_date: true,
+            has_location: false,
+        },
+    )));
     assert!(!write.require_native_heif_capture_time);
     assert!(write.datetime.is_none());
     assert!(write.datetime_subseconds.is_none());

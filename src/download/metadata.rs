@@ -111,10 +111,10 @@ fn unescape_debug_str(escaped: &str) -> String {
     out
 }
 
-#[cfg(all(test, feature = "xmp"))]
-pub(super) use probe::HeifNativeCaptureTime;
 pub(in crate::download) use probe::original_orientation_missing;
 pub(crate) use probe::{ExifProbe, probe_exif};
+#[cfg(all(test, feature = "xmp"))]
+pub(super) use probe::{HeifNativeCaptureTime, RejectedHeifExif};
 #[cfg(feature = "xmp")]
 pub(crate) use sidecar::{SidecarReplacementBlocked, write_sidecar};
 #[cfg(feature = "__fuzz_internals")]

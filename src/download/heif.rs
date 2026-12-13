@@ -46,7 +46,8 @@ pub(crate) use stream::{ExifTiff, FileLayout};
 #[cfg(test)]
 pub(crate) use test_support::{
     apple_multi_exif_heic, apple_multi_xmp_heic, apple_tmap_conflicting_xmp_heic,
-    heic_with_exif_items, heic_with_short_scene_type, ref_box, set_test_file_item_extent,
+    heic_with_exif_items, heic_with_short_scene_type, heic_with_short_scene_type_and, ref_box,
+    set_test_file_item_extent,
 };
 #[cfg(test)]
 pub(crate) use xmp_write::rewrite_xmp;
