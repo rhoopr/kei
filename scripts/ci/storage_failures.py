@@ -28,16 +28,20 @@ SECTION = re.compile(r"^---- (\S+) stdout ----$")
 def failures(text: str) -> dict[str, str]:
     """Each failed test, mapped to the first line of its panic message ('' when none was printed)."""
     lines = text.splitlines()
-    failed = {match.group(1): "" for line in lines if (match := FAILED.match(line))}
-    # The list after the last `failures:` header names every failed test,
-    # including ones whose `... FAILED` line was interleaved with other output.
+    # The list after the last `failures:` header names exactly the failed
+    # tests. A test that runs another in a child process prints the child's
+    # `... FAILED` line too, so those lines count only when the run stopped
+    # before printing the list.
+    failed: dict[str, str] = {}
     for index in range(len(lines) - 1, -1, -1):
-        if lines[index] == "failures:":
+        if lines[index] == "failures:" and index + 1 < len(lines) and lines[index + 1].startswith("    "):
             for line in lines[index + 1:]:
                 if not line.startswith("    "):
                     break
-                failed.setdefault(line.strip(), "")
+                failed[line.strip()] = ""
             break
+    if not failed:
+        failed = {match.group(1): "" for line in lines if (match := FAILED.match(line))}
     # A test's own section wins: a test that runs another in a child process
     # prints the child's panic inside its own section.
     own: set[str] = set()

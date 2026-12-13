@@ -61,7 +61,8 @@ def mtime_kept(path: str) -> str:
 
 
 def probes(folder: str) -> dict[str, str]:
-    path = lambda name: os.path.join(folder, name)  # noqa: E731
+    def path(name: str) -> str:
+        return os.path.join(folder, name)
 
     def no_replace() -> str:
         write(path("a"))

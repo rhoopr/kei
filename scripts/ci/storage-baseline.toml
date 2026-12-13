@@ -72,3 +72,22 @@ why = "On this SMB share chmod 444 sets the read-only attribute, and kei keeps t
 tests = [
     "sync_core::tests::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
 ]
+
+[[expected]]
+volumes = ["exfat", "smb"]
+kind = "storage"
+message = "route=sync_core::tests::contract_replace_requires_recorded_bytes_new_versions_replace_only_untouched_files"
+why = "The test runs a replacement in a child process that refuses no-replace renames, so kei publishes by hard link. exFAT has no hard links. On the SMB share a file published by hard link cannot be written to afterwards. Both volumes take the no-replace rename outside this test."
+tests = [
+    "download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route",
+]
+
+[[expected]]
+volumes = ["nfs"]
+kind = "bug"
+issue = 1348
+message = "not the capture time"
+why = "On NFS, closing the download's write handle after kei sets the capture time resets the file's time to the download time."
+tests = [
+    "sync_core::tests::primary_naming_hands_the_plain_name_to_the_edit_and_back",
+]

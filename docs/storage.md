@@ -5,7 +5,7 @@ kei writes to two places:
 - The **download folder** (`[download].directory`) holds your photos, videos and XMP sidecars.
 - The **data directory** (`data_dir`, `KEI_DATA_DIR`, or `cookies/` under the kei directory) holds the sync state `<account>.sync.db`, the saved session, the per-account lock file and `health.json`.
 
-This page says which filesystems kei supports for each, and what kei does to protect your files on them. It describes the current code. No automated test runs kei on a network or removable filesystem yet.
+This page says which filesystems kei supports for each, and what kei does to protect your files on them. It describes the current code. A CI job, run by hand, tests the download folder on an exFAT drive and on NFS and SMB shares served from the same machine. The tests that cannot pass there, and why, are listed in [`scripts/ci/storage-baseline.toml`](../scripts/ci/storage-baseline.toml). Those filesystems are still unverified: the job uses one server and one set of mount options each.
 
 ## Support tiers
 
@@ -89,7 +89,7 @@ kei does not check link counts. A copy that is hard-linked elsewhere gets a new 
 | Tier | What holds |
 |------|------------|
 | Supported | As described. |
-| Unverified | Filesystems that do not keep Unix permission bits or the Windows read-only attribute, such as some network shares and FUSE layers, may show every copy as writable. exFAT and FAT have no hard links. |
+| Unverified | Filesystems that do not keep Unix permission bits or the Windows read-only attribute, such as some network shares and FUSE layers, may show every copy as writable. On Linux, exFAT ignores `chmod 444`, so a copy there stays writable. exFAT and FAT have no hard links. |
 | Unsupported | Not applicable. |
 
 ### Linked folders

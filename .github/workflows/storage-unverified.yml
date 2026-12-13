@@ -1,8 +1,9 @@
 name: Storage matrix (unverified)
 
 # exFAT, and NFS and SMB shares served from localhost: the unverified tier.
-# Run by hand, for example after changing how kei publishes files. The suites
-# are known not to pass on exFAT; see Nightly operation in docs/dev/ci.md.
+# Run by hand, for example after changing how kei publishes files. Each volume
+# passes when its failures match scripts/ci/storage-baseline.toml; see Nightly
+# operation in docs/dev/ci.md.
 on:
   workflow_dispatch:
 

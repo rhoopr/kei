@@ -8,13 +8,13 @@
 #   storage-matrix.sh unverified   exFAT, and NFS and SMB shares from localhost
 #   storage-matrix.sh list         print the filesystems of each tier
 #
-# The unverified tier runs only by hand (storage-unverified.yml). exFAT is there because the
-# suites do not pass on it: run under FUSE exFAT (exfat-fuse), 26 of 162
-# failed. Most failures are test assumptions that exFAT cannot meet: file
-# modes (chmod), symlinked parents, and the replacement tests. The
-# rest are kei refusing, safely, to replace a copy with a new version
-# ("Refusing to replace ... could not be verified after write planning"): the
-# old copy stays and the new version is not saved.
+# The unverified tier runs only by hand (storage-unverified.yml). It puts
+# the download folder on each volume and keeps the sync state on the
+# runner's disk. Some tests cannot pass there, such as those that make
+# symbolic links on exFAT or SMB; a volume passes when its failures match
+# scripts/ci/storage-baseline.toml exactly. Each run also probes what every
+# volume supports (scripts/ci/storage_probe.py) and lists each failure with
+# its message in the step summary; the full logs are a job artifact.
 #
 # Linux only. Needs passwordless sudo for mkfs, mount and the share servers;
 # the nightly workflow installs the tools. `unverified` changes host services:
@@ -277,7 +277,7 @@ run_suites() {
         local check="$work/$name.check.md" matches=0
         : >"$check"
         if filters_passed "$log" "${SUITES[@]}" &&
-            python3 scripts/ci/storage_failures.py check "$name" "$log" "$BASELINE" >"$check"; then
+            python3 scripts/ci/storage_failures.py check "$name" "$log" "$BASELINE" | tee "$check" >&2; then
             matches=1
         fi
         cat "$check" >>"$work/failures.md"
@@ -320,7 +320,7 @@ tier() {
     done
     report "$kind"
     if [ "$kind" = unverified ]; then
-        printf '%s\n\n' "Known on exFAT under FUSE: 26 of 162 tests failed. Most are test assumptions (file modes, symlinked parents, the replacement tests); the rest are kei safely refusing to replace a copy with a new version, so the new version is not saved. NFS and SMB have no recorded baseline yet." >>"$summary"
+        printf '%s\n\n' "Each volume passes when its failures match $BASELINE, which says why each test fails there." >>"$summary"
     fi
     return "$failed"
 }

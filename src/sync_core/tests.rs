@@ -2124,16 +2124,7 @@ async fn contract_replace_requires_recorded_bytes_new_versions_replace_only_unto
     library_with_album(&h).await;
     h.run().await;
     let edited = h.photos().join("Trip/IMG_0002.JPG");
-    std::fs::write(&edited, jpeg("edited locally")).unwrap_or_else(|error| {
-        // TEMPORARY (#1257): does the same write work a moment later?
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let later = std::fs::write(&edited, jpeg("edited locally"));
-        panic!(
-            "could not edit {}: {error} ({:?}); 2 s later: {later:?}",
-            edited.display(),
-            std::fs::metadata(&edited).map(|meta| meta.permissions())
-        )
-    });
+    std::fs::write(&edited, jpeg("edited locally")).unwrap();
 
     let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
     h.push(m1);
@@ -10262,17 +10253,13 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     // exFAT accepts a mode it cannot keep and leaves the file writable.
     let kept = std::fs::metadata(path).unwrap().permissions().mode();
-    if kept & 0o200 != mode & 0o200 {
-        // TEMPORARY (#1257): a cached mode, or one the storage refused?
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let later = std::fs::metadata(path).unwrap().permissions().mode();
-        panic!(
-            "the filesystem did not keep mode {mode:o} on {} (it has {:o}, {:o} 2 s later), so it cannot hold a read-only copy",
-            path.display(),
-            kept & 0o777,
-            later & 0o777
-        );
-    }
+    assert_eq!(
+        kept & 0o200,
+        mode & 0o200,
+        "the filesystem did not keep mode {mode:o} on {} (it has {:o}), so it cannot hold a read-only copy",
+        path.display(),
+        kept & 0o777
+    );
 }
 
 /// #1048: a read-only copy is never replaced, even one kei downloaded. It
