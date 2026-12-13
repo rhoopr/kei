@@ -411,13 +411,30 @@ fn plan_embed_blocking(
     }
     let mut write =
         plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
-    if repair_requested && created_local.is_some() && probe.heif_exif_rejected_by_little_exif() {
+    #[cfg(feature = "xmp")]
+    if probe.heif_exif_rejected_by_little_exif() {
+        // #1352: one line for what an unreadable HEIC EXIF block leaves out,
+        // and none when the settings would not have written it anyway.
         let next = if write.is_empty() {
             "The file is left as it is"
         } else {
             "kei still writes the other metadata"
         };
-        tracing::info!(path = %path.display(), "--repair-capture-timestamps did not fix the capture time of this photo: kei cannot read its EXIF metadata, so it could not check the result. {next}; no action is needed");
+        let repair_skipped = repair_requested && created_local.is_some();
+        let location_skipped =
+            flags.contains(MetadataFlags::LOCATION) && gps_from_payload(payload).is_some();
+        match (repair_skipped, location_skipped) {
+            (true, true) => {
+                tracing::info!(path = %path.display(), "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its location: kei cannot read its EXIF metadata, so it could not check the capture time or tell whether the photo already has a location. {next}; no action is needed")
+            }
+            (true, false) => {
+                tracing::info!(path = %path.display(), "--repair-capture-timestamps did not fix the capture time of this photo: kei cannot read its EXIF metadata, so it could not check the result. {next}; no action is needed")
+            }
+            (false, true) => {
+                tracing::info!(path = %path.display(), "Not adding the location to this photo: kei cannot read its EXIF metadata, so it cannot tell whether the photo already has one. {next}; no action is needed")
+            }
+            (false, false) => {}
+        }
     }
     // Set only when a capture date is known.
     if write.require_native_heif_capture_time
@@ -975,5 +992,78 @@ mod tests {
                 | MetadataFlags::ALBUMS
         ));
         assert!(!write.untouched.contains(MetadataFlags::RATING));
+    }
+
+    /// #1352: planning an embedded write into a HEIC whose EXIF little_exif
+    /// rejects says in one INFO line what kei leaves out, only what the
+    /// settings would have written, and never warns: kei handles the photo.
+    #[test]
+    fn heic_little_exif_rejection_logs_one_info_line_for_what_it_leaves_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("IMG_0001.HEIC");
+        let bytes = crate::download::heif::heic_with_short_scene_type();
+        std::fs::write(&path, &bytes).unwrap();
+        let expected = ExistingFileFingerprint {
+            size: bytes.len() as u64,
+            sha256: Sha256::digest(&bytes).into(),
+        };
+        let created_local = chrono::FixedOffset::east_opt(39_600)
+            .unwrap()
+            .with_ymd_and_hms(2019, 5, 4, 10, 2, 1)
+            .unwrap();
+        let plan = |flags: MetadataFlags, repair: CaptureTimestampRepair| {
+            let request = EmbedRequest {
+                expected,
+                original_bytes: true,
+                payload: MetadataPayload {
+                    timezone_offset: Some(39_600),
+                    rating: Some(5),
+                    latitude: Some(37.5),
+                    longitude: Some(-122.25),
+                    ..MetadataPayload::default()
+                },
+                created_local: Some(created_local),
+                flags,
+                repair,
+            };
+            let (capture, _guard) = crate::test_helpers::TracingCapture::install();
+            let outcome = plan_embed_blocking(&path, &request);
+            assert!(matches!(outcome, Outcome::Written(_)));
+            let events = capture.events();
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event.level != tracing::Level::WARN),
+                "{events:?}"
+            );
+            events
+                .into_iter()
+                .filter(|event| event.level == tracing::Level::INFO)
+                .filter_map(|event| event.message().map(ToOwned::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let rating = MetadataFlags::RATING | MetadataFlags::CAPTURE_DATE;
+        let preserve = CaptureTimestampRepair::Preserve;
+        let repair = CaptureTimestampRepair::ReplaceWithCaptureLocal;
+
+        assert_eq!(plan(rating, preserve), Vec::<String>::new());
+        assert_eq!(
+            plan(rating | MetadataFlags::LOCATION, preserve),
+            [
+                "Not adding the location to this photo: kei cannot read its EXIF metadata, so it cannot tell whether the photo already has one. kei still writes the other metadata; no action is needed"
+            ]
+        );
+        assert_eq!(
+            plan(rating, repair),
+            [
+                "--repair-capture-timestamps did not fix the capture time of this photo: kei cannot read its EXIF metadata, so it could not check the result. kei still writes the other metadata; no action is needed"
+            ]
+        );
+        assert_eq!(
+            plan(rating | MetadataFlags::LOCATION, repair),
+            [
+                "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its location: kei cannot read its EXIF metadata, so it could not check the capture time or tell whether the photo already has a location. kei still writes the other metadata; no action is needed"
+            ]
+        );
     }
 }

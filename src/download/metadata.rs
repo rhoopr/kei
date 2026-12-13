@@ -55,6 +55,26 @@ fn is_missing_native_metadata(error: &std::io::Error) -> bool {
     let message = error.to_string();
     message.contains("No EXIF data found") || message.contains("No metadata found")
 }
+
+/// little_exif's reason for rejecting an EXIF block, on one line for logs.
+/// For a sub-IFD it nests the inner error's debug form after a line break,
+/// such as `Could not decode SubIFD EXIF:\n Custom { kind: Other, error:
+/// "Illegal format for known tag! …" }`; this keeps the heading and the
+/// quoted message (#1352).
+fn little_exif_reason(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    let quoted = ["error: \"", "message: \""].iter().find_map(|key| {
+        let start = text.rfind(key)? + key.len();
+        let end = text.rfind('"').filter(|end| *end >= start)?;
+        Some(text.get(start..end)?.replace("\\\"", "\""))
+    });
+    match (text.split_once('\n'), quoted) {
+        (Some((heading, _)), Some(quoted)) => {
+            format!("{}: {quoted}", heading.trim().trim_end_matches(':'))
+        }
+        _ => text.split_whitespace().collect::<Vec<_>>().join(" "),
+    }
+}
 #[cfg(all(test, feature = "xmp"))]
 pub(super) use probe::HeifNativeCaptureTime;
 pub(in crate::download) use probe::original_orientation_missing;
@@ -109,4 +129,36 @@ pub(crate) enum CaptureTimestampRepair {
     #[default]
     Preserve,
     ReplaceWithCaptureLocal,
+}
+
+#[cfg(test)]
+mod little_exif_reason_tests {
+    use super::little_exif_reason;
+
+    #[test]
+    fn keeps_the_heading_and_the_quoted_reason_of_a_nested_error() {
+        let error = std::io::Error::other(
+            "Could not decode SubIFD EXIF:\n Custom { kind: Other, error: \"Illegal format for known tag! Tag: SceneType([]) Expected: UNDEF Got: INT16U\" }",
+        );
+        assert_eq!(
+            little_exif_reason(&error),
+            "Could not decode SubIFD EXIF: Illegal format for known tag! Tag: SceneType([]) Expected: UNDEF Got: INT16U"
+        );
+        let error = std::io::Error::other(
+            "Could not decode SubIFD EXIF:\n Error { kind: UnexpectedEof, message: \"failed to fill whole buffer\" }",
+        );
+        assert_eq!(
+            little_exif_reason(&error),
+            "Could not decode SubIFD EXIF: failed to fill whole buffer"
+        );
+    }
+
+    #[test]
+    fn puts_any_other_reason_on_one_line() {
+        let error = std::io::Error::other("Unknown file format\n  for this  file");
+        assert_eq!(
+            little_exif_reason(&error),
+            "Unknown file format for this file"
+        );
+    }
 }
