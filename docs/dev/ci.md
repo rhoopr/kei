@@ -42,7 +42,7 @@ kei is pre-1.0 and may change any of these on purpose. To do that:
 
 The file does not cover help text, log lines, the meaning of a setting, or environment variables kei reads outside the command line, such as `ICLOUD_USERNAME` and `KEI_DATA_DIR`.
 
-Two pins cover what the file cannot. `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for two fixed configs: a change to it makes every user's next sync plan the whole library again, so change the stored values only when that is intended. [The v0.30.0 baseline](#the-v0300-baseline) proves a v0.30.0 config and state still work.
+Two pins cover what the file cannot. `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for four fixed configs: a change to it makes every user's next sync plan the whole library again, so change the stored values only when that is intended. `src/sync_core/plan_fingerprint.rs` writes the fingerprint from a named list of settings, so renaming a field or variant does not change it, and a new field does not compile until it is listed there. [The v0.30.0 baseline](#the-v0300-baseline) proves a v0.30.0 config and state still work.
 
 ## Broader checks
 
