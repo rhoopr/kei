@@ -9545,7 +9545,13 @@ async fn assert_change_refused_with(
         error.contains(&format!("{} saved copies", saved.len())),
         "{error}"
     );
-    assert!(error.contains("kei reconcile"), "{error}");
+    // Every refusal offers `kei reconcile`, except for a file kei cannot
+    // check: reconcile would stop on the same file.
+    assert_eq!(
+        error.contains("kei reconcile"),
+        !error.contains("has a file kei cannot check"),
+        "{error}"
+    );
     assert!(
         error.contains(&h.photos().display().to_string()),
         "names the old folder: {error}"
@@ -9723,6 +9729,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_ca
     let error = report.stopped.clone().expect("the cycle stops");
     assert!(error.contains("has a file kei cannot check"), "{error}");
     assert!(error.contains("2023/IMG_0001.JPG"), "{error}");
+    assert!(error.contains("mounted and responding"), "{error}");
     assert_change_refused(&h, &report, pages, media).await;
     let again = h.run().await;
     assert_eq!(
@@ -9730,6 +9737,15 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_ca
         "the next cycle stops the same way"
     );
     assert_change_refused(&h, &again, pages, media).await;
+    // `kei reconcile` stops on the same file, which is why the message
+    // does not offer it.
+    let state = h.state().await;
+    let error = super::changed_folder(&state, &moved).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("2023/IMG_0001.JPG"),
+        "{error:#}"
+    );
+    state.close().await.unwrap();
 }
 
 #[tokio::test]

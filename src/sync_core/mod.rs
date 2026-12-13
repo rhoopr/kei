@@ -1070,7 +1070,7 @@ async fn directory_change(
         Scan::CannotCheck(path, error) => {
             return Ok(stop(
                 &cannot_check(directory, &path, &error),
-                cannot_check_advice(&error).as_deref(),
+                Some(&cannot_check_advice(&error, &previous)),
             ));
         }
     };
@@ -1094,7 +1094,7 @@ async fn directory_change(
                 Err(error) => {
                     return Ok(stop(
                         &cannot_check(directory, &copy.path, error.root_cause()),
-                        None,
+                        Some(&unreachable_file_advice(&previous)),
                     ));
                 }
             }
@@ -1218,9 +1218,23 @@ fn cannot_check(directory: &Path, path: &str, error: impl std::fmt::Display) -> 
 }
 
 /// Advice for a path kei could not look at: a permission problem gets its
-/// own; any other error keeps the advice for a wrong or unmounted folder.
-fn cannot_check_advice(error: &std::io::Error) -> Option<String> {
-    (error.kind() == std::io::ErrorKind::PermissionDenied).then(|| unreadable_folder(error).1)
+/// own; any other error gets [`unreachable_file_advice`].
+fn cannot_check_advice(error: &std::io::Error, previous: &str) -> String {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        unreadable_folder(error).1
+    } else {
+        unreachable_file_advice(previous)
+    }
+}
+
+/// Advice for a file in a changed folder kei could not check. `kei
+/// reconcile` would stop on the same file, so it is not offered.
+fn unreachable_file_advice(previous: &str) -> String {
+    format!(
+        "Check that the drive or share is mounted and responding, and that \
+         [download].directory points to your backup. To keep using the old folder, set \
+         [download].directory back to {previous}. kei checks the folder again on the next sync."
+    )
 }
 
 /// Advice for a changed folder with files at the saved copies' paths that

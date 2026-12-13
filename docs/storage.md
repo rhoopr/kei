@@ -162,7 +162,7 @@ What happens next:
 
 Stopping kei while it looks through the new folder ends the look at once. Nothing is recorded, so the next sync looks again.
 
-The message names both folders and says how many saved copies are recorded. Fix the path or mount the drive if you moved the backup, or set `[download].directory` back to the old folder.
+The message names both folders and says how many saved copies are recorded. Fix the path or mount the drive if you moved the backup, or set `[download].directory` back to the old folder. When a file in the new folder cannot be checked, the message names it and does not suggest `kei reconcile`, which would stop on the same file.
 
 To use the new folder anyway, run `kei reconcile` and then sync. Stop a background service before running `kei reconcile`. Against a changed folder, `kei reconcile` records the new folder, marks the missing copies to be downloaded again, and keeps the files that differ as locally modified, without the checks above. In a folder that holds none of the copies, that starts over and downloads everything again. kei never moves or deletes the files in the old folder.
 
