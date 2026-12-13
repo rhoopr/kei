@@ -44,6 +44,9 @@ SKIPS=(--skip sync_core::tests::copies_stress --skip sync_core::tests::bench_ --
 # does not support its data directory on a network share; the state file's
 # own tests do not run there.
 UNVERIFIED_SKIPS=(--skip sync_core::state::)
+# Tests each unverified volume is expected to fail, and why. A run passes
+# when its failures match these exactly.
+BASELINE=scripts/ci/storage-baseline.toml
 FAULTS=(
     storage_full_volume_fails_the_copy_and_recovers_when_space_returns
     storage_read_only_folder_fails_the_copy_and_recovers_when_writable
@@ -85,9 +88,16 @@ for line in sys.stdin:
 # scripts/require-tests.sh rejects a run that selected no test. On top of
 # that, require a passing test from every filter and no failures. LOG FILTER...
 require_tests() {
-    local log=$1 passed filter
+    local log=$1
     shift
     grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$log" || return 1
+    filters_passed "$log" "$@"
+}
+
+# A passing test from every filter. LOG FILTER...
+filters_passed() {
+    local log=$1 passed filter
+    shift
     passed="$(grep -E '^test [^ ]+ \.\.\. ok$' "$log" || true)"
     for filter in "$@"; do
         if ! grep -Fq -- "$filter" <<<"$passed"; then
@@ -258,9 +268,24 @@ run_suites() {
         fi
     fi
     if env "${vars[@]}" scripts/require-tests.sh "$bin" "${SUITES[@]}" "${skips[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
-        require_tests "$log" "${SUITES[@]}"; then
+        require_tests "$log" "${SUITES[@]}" && [ -z "$state" ]; then
         record "$name" "passed ($(grep -Eo '^test result: ok\. [0-9]+ passed' "$log" | grep -Eo '[0-9]+') tests)"
         return 0
+    fi
+    # The unverified tier passes when its failures are exactly the expected ones.
+    if [ -n "$state" ]; then
+        local check="$work/$name.check.md" matches=0
+        : >"$check"
+        if filters_passed "$log" "${SUITES[@]}" &&
+            python3 scripts/ci/storage_failures.py check "$name" "$log" "$BASELINE" >"$check"; then
+            matches=1
+        fi
+        cat "$check" >>"$work/failures.md"
+        if [ "$matches" = 1 ]; then
+            record "$name" "matches the baseline ($(grep -Eo '^test result: [A-Z]+\. [0-9]+ passed; [0-9]+ failed' "$log" |
+                sed -E 's/^test result: [A-Z]+\. //'))"
+            return 0
+        fi
     fi
     # Every failure with its panic message; the full log is a job artifact.
     python3 scripts/ci/storage_failures.py summary "$name" "$log" | tee -a "$work/failures.md" >&2 ||

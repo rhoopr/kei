@@ -22,7 +22,7 @@ COLUMNS = [
     "symlink",
     "hard link",
     "chmod 444 kept",
-    "time set while writing kept",
+    "capture time kept, kei's order",
     "time set after writing kept",
     "published file writable",
 ]
@@ -95,18 +95,44 @@ def probes(folder: str) -> dict[str, str]:
         kept = "yes" if mode & 0o222 == 0 else f"no ({mode:o})"
         return kept if restored & 0o200 else f"{kept}; writable again: no ({restored:o})"
 
-    # kei writes the temporary file, flushes it, sets its time through a
-    # read-only handle while the writer is still open, then publishes it.
-    def time_while_writing() -> str:
-        writer = os.open(path("t1.part"), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+    # kei's order (src/download/file/transfer.rs and core_io.rs): write the
+    # temporary file and flush it, keep its write handle open, set the time
+    # through a read-only handle, publish it, read it back, sync the folder,
+    # then close the write handle. Says at which step the time was lost.
+    def time_in_keis_order() -> str:
+        part, final = path("t1.part"), path("t1")
+        lost = []
+
+        def after(step: str, where: str) -> None:
+            seen = os.stat(where).st_mtime
+            if not lost and abs(seen - CAPTURED) >= 2:
+                lost.append(f"no (lost by {step}: {seen:.0f})")
+
+        writer = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         os.write(writer, b"probe" * 1000)
         os.fdatasync(writer)
-        reader = os.open(path("t1.part"), os.O_RDONLY)
+        reader = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         os.utime(reader, (CAPTURED, CAPTURED))
         os.close(reader)
+        after("setting it", part)
+        try:
+            renameat2(part, final, RENAME_NOREPLACE)
+        except OSError:
+            os.link(part, final)
+            os.unlink(part)
+        after("publishing", final)
+        check = os.open(final, os.O_RDONLY)
+        os.read(check, 1 << 16)
+        os.close(check)
+        directory = os.open(folder, os.O_RDONLY)
+        os.fsync(directory)
+        os.close(directory)
+        after("reading it back", final)
         os.close(writer)
+        after("closing the writer", final)
         time.sleep(1)
-        return mtime_kept(path("t1.part"))
+        after("a second later", final)
+        return lost[0] if lost else "yes"
 
     def time_after_writing() -> str:
         writer = os.open(path("t2.part"), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
@@ -133,7 +159,7 @@ def probes(folder: str) -> dict[str, str]:
         "symlink": outcome(symlink),
         "hard link": outcome(hard_link),
         "chmod 444 kept": outcome(read_only),
-        "time set while writing kept": outcome(time_while_writing),
+        "capture time kept, kei's order": outcome(time_in_keis_order),
         "time set after writing kept": outcome(time_after_writing),
         "published file writable": outcome(published_writable),
     }
