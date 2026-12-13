@@ -322,22 +322,31 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     let config = run.config;
     let scratch = location.current.with_extension("preview.db");
     super::upgrade::remove_sqlite_files(&scratch).await?;
-    if location.current_exists() {
-        let state = super::access::open(location, run.owner, Some(&config.download.directory))
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Sync state disappeared"))?;
-        state.copy_to(&scratch).await?;
-        state.close().await?;
-    } else if location.legacy.exists() {
-        super::upgrade::prepare(
-            &location.legacy,
-            &scratch,
-            run.owner,
-            &config.download.directory,
-        )
-        .await?;
+    let prepared = async {
+        // The real state is only read: a dry run leaves it byte-identical.
+        let copied = super::access::copy_unchanged(location, run.owner, &scratch).await?;
+        if !copied && location.legacy.exists() {
+            super::upgrade::prepare(
+                &location.legacy,
+                &scratch,
+                run.owner,
+                &config.download.directory,
+            )
+            .await?;
+        }
+        super::State::open(&scratch).await
     }
-    let state = super::State::open(&scratch).await?;
+    .await;
+    let state = match prepared {
+        Ok(state) => state,
+        Err(error) => {
+            // A copy that failed partway is not left in the data folder.
+            if let Err(cleanup) = super::upgrade::remove_sqlite_files(&scratch).await {
+                tracing::debug!(error = %format!("{cleanup:#}"), "Could not remove the dry run's scratch copy of the state");
+            }
+            return Err(error);
+        }
+    };
     let mut core = core_config(config, run.retry);
     core.transfer = super::Transfer::None;
     let client = run.session.read().await.download_client().clone();
