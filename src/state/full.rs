@@ -94,8 +94,7 @@ const STALE_PROBE: std::time::Duration = std::time::Duration::from_secs(3600);
 /// Remove probe files that a kei killed mid-probe left in `folder`, the
 /// data folder. Only regular files with a probe file's exact name, older
 /// than [`STALE_PROBE`], go, so another kei's probe in progress stays.
-/// Runs before each probe and when the state database is opened for
-/// writing.
+/// Runs before each probe and when a sync starts.
 pub(crate) fn remove_stale_probes(folder: &Path) {
     crate::fs_util::remove_stale_temps(folder, PROBE_PREFIX, PROBE_SUFFIX, STALE_PROBE);
 }

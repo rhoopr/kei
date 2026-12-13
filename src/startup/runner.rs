@@ -115,9 +115,16 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
 
     let data_dir = config.auth.cookie_directory.clone();
+    let dry_run = config.runtime.dry_run;
     // A check the runtime cancelled at shutdown only skips a warning.
-    if let Err(error) =
-        crate::fs_util::run_blocking(move || warn_if_network_data_directory(&data_dir)).await
+    if let Err(error) = crate::fs_util::run_blocking(move || {
+        // A dry run leaves the data folder as it was.
+        if !dry_run {
+            crate::state::full::remove_stale_probes(&data_dir);
+        }
+        warn_if_network_data_directory(&data_dir);
+    })
+    .await
     {
         tracing::debug!(%error, "Skipped the data directory filesystem check");
     }

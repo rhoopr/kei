@@ -264,18 +264,10 @@ async fn remove_stale_probes(parent: &Path) {
 }
 
 fn is_probe_name(name: &str) -> bool {
-    let Some(id) = name
-        .strip_prefix(PROBE_PREFIX)
-        .and_then(|rest| rest.strip_suffix(crate::download::PARTIAL_SUFFIX))
-    else {
-        return false;
-    };
-    let id = id.strip_suffix(PROBE_SOURCE).unwrap_or(id);
-    let parts: Vec<&str> = id.split('-').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    use crate::fs_util::is_unique_temp_name;
+    let suffix = crate::download::PARTIAL_SUFFIX;
+    is_unique_temp_name(name, PROBE_PREFIX, suffix)
+        || is_unique_temp_name(name, PROBE_PREFIX, &format!("{PROBE_SOURCE}{suffix}"))
 }
 
 async fn probe_publish(part: &Path, target: &Path) -> std::io::Result<PublishResult> {

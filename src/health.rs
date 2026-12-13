@@ -55,7 +55,9 @@ impl HealthStatus {
         let written = tokio::task::spawn_blocking({
             let (dir, path) = (dir.to_path_buf(), path.clone());
             move || {
-                remove_stale_temps(&dir);
+                // Only files older than STALE_TEMP go, so another
+                // process's write in progress is not touched.
+                crate::fs_util::remove_stale_temps(&dir, TEMP_PREFIX, TEMP_SUFFIX, STALE_TEMP);
                 install(&temp_name(&dir), &path, json.as_bytes())
             }
         })
@@ -76,13 +78,6 @@ const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(3600);
 
 fn temp_name(dir: &Path) -> std::path::PathBuf {
     crate::fs_util::unique_temp_name(dir, TEMP_PREFIX, TEMP_SUFFIX)
-}
-
-/// Remove temporary files that writers killed before their rename left.
-/// Only files older than [`STALE_TEMP`] go, so another process's write in
-/// progress is not touched.
-fn remove_stale_temps(dir: &Path) {
-    crate::fs_util::remove_stale_temps(dir, TEMP_PREFIX, TEMP_SUFFIX, STALE_TEMP);
 }
 
 /// Write `bytes` to the new file `temp` and install it at `path` in one
