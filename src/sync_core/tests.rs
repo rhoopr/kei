@@ -1373,6 +1373,21 @@ async fn primary_naming_hands_the_plain_name_to_the_edit_and_back() {
     h.push(asset("A1", "M1"));
     h.run().await;
     assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+    let mtime = |relative: &str| {
+        std::fs::metadata(h.photos().join(relative))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+    };
+    let first = mtime("2023/IMG_0001.JPG");
+    assert!(
+        (first - CAPTURED_MS / 1000.0).abs() < 2.0,
+        "the first copy's time is {first}, not the capture time {}",
+        CAPTURED_MS / 1000.0
+    );
 
     // Edited on a device: the plain name takes the edit and the original
     // is kept beside it.
@@ -1390,15 +1405,6 @@ async fn primary_naming_hands_the_plain_name_to_the_edit_and_back() {
         jpeg("original")
     );
     // Scanners see the plain name change; the original keeps its capture time.
-    let mtime = |relative: &str| {
-        std::fs::metadata(h.photos().join(relative))
-            .unwrap()
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64()
-    };
     assert!(mtime("2023/IMG_0001.JPG") > CAPTURED_MS / 1000.0 + 86_400.0);
     let original = mtime("2023/IMG_0001_original.JPG");
     assert!(
@@ -2119,8 +2125,11 @@ async fn contract_replace_requires_recorded_bytes_new_versions_replace_only_unto
     h.run().await;
     let edited = h.photos().join("Trip/IMG_0002.JPG");
     std::fs::write(&edited, jpeg("edited locally")).unwrap_or_else(|error| {
+        // TEMPORARY (#1257): does the same write work a moment later?
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let later = std::fs::write(&edited, jpeg("edited locally"));
         panic!(
-            "could not edit {}: {error} ({:?})",
+            "could not edit {}: {error} ({:?}); 2 s later: {later:?}",
             edited.display(),
             std::fs::metadata(&edited).map(|meta| meta.permissions())
         )
@@ -2131,8 +2140,8 @@ async fn contract_replace_requires_recorded_bytes_new_versions_replace_only_unto
     let m2 = h.master("M2", "IMG_0002.JPG", &jpeg("two v2")).await;
     h.push(m2);
     let report = h.run().await;
-    assert_eq!(report.zones[0].drain.downloaded, 1);
-    assert_eq!(report.zones[0].drain.modified, 1);
+    assert_eq!(report.zones[0].drain.downloaded, 1, "{report:?}");
+    assert_eq!(report.zones[0].drain.modified, 1, "{report:?}");
     assert_eq!(report.completeness.modified, 1);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
     assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("edited locally"));
@@ -4329,7 +4338,7 @@ async fn an_upgrade_reads_the_previous_state_without_writing_beside_it() {
     // a previous release closed cleanly must leave its folder as it was,
     // without the `-wal` and `-shm` a read-only connection would create.
     let data = crate::test_helpers::state_dir();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = crate::test_helpers::state_dir();
     let media = elsewhere.path().join("media");
     std::fs::create_dir_all(&media).unwrap();
     let owner = account("previous@example.invalid");
@@ -4362,7 +4371,7 @@ async fn an_upgrade_reads_the_wal_beside_a_linked_previous_state() {
     // SQLite keeps `-wal` beside the file a link points to, so the check for
     // committed changes there must follow the link too.
     let data = crate::test_helpers::state_dir();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = crate::test_helpers::state_dir();
     let media = elsewhere.path().join("media");
     let volume = elsewhere.path().join("volume");
     std::fs::create_dir_all(&media).unwrap();
@@ -4405,7 +4414,7 @@ async fn an_upgrade_reads_copies_a_stopped_previous_release_left_in_its_wal() {
     // committed rows only there. The upgrade must still read them, and must
     // not write them into the previous release's file.
     let data = crate::test_helpers::state_dir();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = crate::test_helpers::state_dir();
     let media = elsewhere.path().join("media");
     std::fs::create_dir_all(&media).unwrap();
     let owner = account("stopped@example.invalid");
@@ -10253,13 +10262,17 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     // exFAT accepts a mode it cannot keep and leaves the file writable.
     let kept = std::fs::metadata(path).unwrap().permissions().mode();
-    assert_eq!(
-        kept & 0o200,
-        mode & 0o200,
-        "the filesystem did not keep mode {mode:o} on {} (it has {:o}), so it cannot hold a read-only copy",
-        path.display(),
-        kept & 0o777
-    );
+    if kept & 0o200 != mode & 0o200 {
+        // TEMPORARY (#1257): a cached mode, or one the storage refused?
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let later = std::fs::metadata(path).unwrap().permissions().mode();
+        panic!(
+            "the filesystem did not keep mode {mode:o} on {} (it has {:o}, {:o} 2 s later), so it cannot hold a read-only copy",
+            path.display(),
+            kept & 0o777,
+            later & 0o777
+        );
+    }
 }
 
 /// #1048: a read-only copy is never replaced, even one kei downloaded. It

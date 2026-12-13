@@ -75,7 +75,20 @@ pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
         .create_new(true)
         .open(&probe)
         .unwrap();
-    let apart = !dir.join(b).exists();
+    // Creating `b` asks the storage itself. A lookup can be answered from a
+    // cache: an SMB client remembers that `b` was missing a moment ago.
+    let apart = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(b))
+    {
+        Ok(_) => {
+            std::fs::remove_file(dir.join(b)).unwrap();
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(error) => panic!("could not probe {b:?} in {}: {error}", dir.display()),
+    };
     std::fs::remove_file(&probe).unwrap();
     if !apart {
         eprintln!("{} folds {a:?} and {b:?} into one name", dir.display());
