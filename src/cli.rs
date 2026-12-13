@@ -615,6 +615,10 @@ pub enum Command {
 
     /// Find missing files and queue them to download again on the next sync.
     ///
+    /// After [download].directory changes, it also makes the new folder the
+    /// download folder. Files there that differ from what kei saved are kept
+    /// and counted as locally modified.
+    ///
     /// Also inspects one file (--inspect-path) and, once you confirm it is
     /// damaged (--confirm-damage), queues it to be replaced on the next sync.
     #[command(

@@ -606,6 +606,87 @@ fn reconcile_owes_missing_copies_again_and_dry_run_changes_nothing() {
     assert_eq!(file_state(&state, "present.jpg").0, "done");
 }
 
+/// #1325: after `[download].directory` changes, `kei reconcile` uses the
+/// configured folder as it is: missing copies are owed again, a file that
+/// differs from the copy kei saved is kept and counted as locally modified,
+/// and the folder is recorded. No file is changed.
+#[test]
+fn reconcile_confirms_a_changed_download_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    std::fs::write(dir.path().join("same.jpg"), b"here").unwrap();
+    std::fs::write(dir.path().join("edited.jpg"), b"edited!").unwrap();
+    {
+        let conn = rusqlite::Connection::open(&state).unwrap();
+        for (path, sha) in [
+            ("same.jpg", sha256_hex(b"here")),
+            ("edited.jpg", sha256_hex(b"good")),
+            ("gone.jpg", sha256_hex(b"gone")),
+        ] {
+            conn.execute(
+                "INSERT INTO files (zone, asset, rendition, album, path, size, checksum,
+                     sha256, source_sha, state)
+                 VALUES ('PrimarySync', ?1, 'original', '', ?1, 4, 'AQID', ?2, ?2, 'done')",
+                rusqlite::params![path, sha],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES ('download_directory', '/old/photos')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+    let recorded = || -> String {
+        rusqlite::Connection::open(&state)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM kv WHERE key = 'download_directory'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    let out = stdout(&mut kei(dir.path(), &["reconcile", "--dry-run"]));
+    assert!(
+        out.contains("MISSING:") && out.contains("gone.jpg"),
+        "{out}"
+    );
+    assert!(
+        out.contains("DIFFERENT:") && out.contains("edited.jpg"),
+        "{out}"
+    );
+    assert!(!out.contains("same.jpg"), "{out}");
+    assert!(out.contains("Dry run: 1 missing files"), "{out}");
+    assert!(out.contains("instead of /old/photos"), "{out}");
+    assert_eq!(file_state(&state, "gone.jpg").0, "done");
+    assert_eq!(file_state(&state, "edited.jpg").0, "done");
+    assert_eq!(recorded(), "/old/photos");
+
+    let out = stdout(&mut kei(dir.path(), &["reconcile"]));
+    assert!(
+        out.contains("1 missing files will be downloaded again"),
+        "{out}"
+    );
+    assert!(out.contains("counts them as locally modified"), "{out}");
+    assert_eq!(file_state(&state, "gone.jpg"), ("pending".to_owned(), None));
+    assert_eq!(file_state(&state, "edited.jpg").0, "modified");
+    assert_eq!(file_state(&state, "same.jpg").0, "done");
+    assert_eq!(recorded(), dir.path().to_str().unwrap());
+    assert_eq!(
+        std::fs::read(dir.path().join("edited.jpg")).unwrap(),
+        b"edited!"
+    );
+
+    // The folder is recorded now, so reconcile is back to listing missing
+    // copies only.
+    let out = stdout(&mut kei(dir.path(), &["reconcile", "--dry-run"]));
+    assert!(!out.contains("DIFFERENT:"), "{out}");
+    assert!(!out.contains("instead of"), "{out}");
+}
+
 #[test]
 fn reconcile_confirms_damage_only_for_the_inspected_bytes() {
     let dir = tempfile::tempdir().unwrap();
