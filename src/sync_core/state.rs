@@ -418,9 +418,21 @@ impl Catalog<'_> {
     /// error from `visit` stops the scan and is returned.
     pub(crate) fn each_file(
         &self,
-        visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
+        visit: impl FnMut(CatalogFile) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        each_file(self.conn, visit)
+        each_catalog_file(self.conn, visit)
+    }
+
+    /// Every album's name, deleted albums included, as `(zone, record name,
+    /// title)`. An album iCloud has not named yet is left out.
+    pub(crate) fn album_titles(&self) -> anyhow::Result<Vec<(String, String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT zone, name, title FROM albums WHERE title IS NOT NULL")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// Every carried-over copy no row has taken over, ordered by path,
@@ -442,48 +454,110 @@ impl Catalog<'_> {
 }
 
 /// Every file row, ordered by path (the `path` unique index, so no sort),
-/// handed to `visit` one at a time.
+/// with `$extra` columns after the first 15. The importer fields come from
+/// the photo record, then its master. The capture and added dates are the
+/// photo record's alone. [`listed_file`] reads the first 15 columns.
+macro_rules! file_query {
+    ($extra:literal) => {
+        concat!(
+            "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
+                 f.wanted, f.last_error, f.held IS NOT NULL,
+                 CAST(COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
+                          json_extract(m.body, '$.fields.importedByDisplayNameEnc')) AS TEXT),
+                 CAST(COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
+                          json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT),
+                 json_extract(a.body, '$.fields.assetDate.value'),
+                 json_extract(a.body, '$.fields.addedDate.value')",
+            $extra,
+            "
+             FROM files f
+             LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+             LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+             ORDER BY f.path"
+        )
+    };
+}
+
+/// [`file_query`] for [`ListedFile`] alone.
+const FILE_QUERY: &str = file_query!("");
+/// [`file_query`] with what [`catalog_file`] adds: the downloaded bytes'
+/// checksum and the stored records, which [`FILE_QUERY`] leaves out so
+/// other listings do not read every photo's records.
+const CATALOG_FILE_QUERY: &str = file_query!(", f.source_sha, a.body, m.body");
+
+/// Every file row, ordered by path, handed to `visit` one at a time.
 fn each_file(
     conn: &Connection,
     mut visit: impl FnMut(ListedFile) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    // The importer fields come from the photo record, then its master. The
-    // capture and added dates are the photo record's alone.
-    let mut stmt = conn.prepare(
-        "SELECT f.path, f.zone, f.asset, f.rendition, f.album, f.size, f.sha256, f.state,
-             f.wanted, f.last_error, f.held IS NOT NULL,
-             CAST(COALESCE(json_extract(a.body, '$.fields.importedByDisplayNameEnc'),
-                      json_extract(m.body, '$.fields.importedByDisplayNameEnc')) AS TEXT),
-             CAST(COALESCE(json_extract(a.body, '$.fields.importedByBundleIdentifierEnc'),
-                      json_extract(m.body, '$.fields.importedByBundleIdentifierEnc')) AS TEXT),
-             json_extract(a.body, '$.fields.assetDate.value'),
-             json_extract(a.body, '$.fields.addedDate.value')
-         FROM files f
-         LEFT JOIN assets a ON a.zone = f.zone AND a.name = f.asset
-         LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-         ORDER BY f.path",
+    let mut stmt = conn.prepare(FILE_QUERY)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        visit(listed_file(row)?)?;
+    }
+    Ok(())
+}
+
+fn listed_file(row: &rusqlite::Row<'_>) -> anyhow::Result<ListedFile> {
+    Ok(ListedFile {
+        path: row.get(0)?,
+        zone: row.get(1)?,
+        asset: row.get(2)?,
+        rendition: row.get(3)?,
+        album: row.get(4)?,
+        size: u64::try_from(row.get::<_, i64>(5)?)?,
+        sha256: row.get(6)?,
+        state: FileState::parse(&row.get::<_, String>(7)?)?.as_str(),
+        wanted: row.get::<_, i64>(8)? != 0,
+        last_error: row.get(9)?,
+        held: row.get(10)?,
+        imported_by_name: decode_stored_entry(row.get(11)?),
+        imported_by_bundle_id: decode_stored_entry(row.get(12)?),
+        created_at: stored_date(row, 13),
+        added_at: stored_date(row, 14),
+    })
+}
+
+/// Every file row with what `kei manifest` adds to it, ordered by path.
+fn each_catalog_file(
+    conn: &Connection,
+    mut visit: impl FnMut(CatalogFile) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut stmt = conn.prepare(CATALOG_FILE_QUERY)?;
+    // As the planner finds a photo's albums: its own memberships and those
+    // of the Shared Library stand-ins linked to it.
+    let mut albums = conn.prepare(
+        "SELECT DISTINCT al.title FROM memberships ms
+         JOIN albums al ON al.zone = ms.zone AND al.name = ms.album
+         WHERE ms.present = 1 AND al.deleted = 0 AND al.is_folder = 0
+           AND al.title IS NOT NULL AND (
+             (ms.zone = ?1 AND ms.asset = ?2)
+             OR (ms.zone, ms.asset) IN
+                 (SELECT zone, name FROM assets WHERE link_zone = ?1 AND link_name = ?2))
+         ORDER BY al.title",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        visit(ListedFile {
-            path: row.get(0)?,
-            zone: row.get(1)?,
-            asset: row.get(2)?,
-            rendition: row.get(3)?,
-            album: row.get(4)?,
-            size: u64::try_from(row.get::<_, i64>(5)?)?,
-            sha256: row.get(6)?,
-            state: FileState::parse(&row.get::<_, String>(7)?)?.as_str(),
-            wanted: row.get::<_, i64>(8)? != 0,
-            last_error: row.get(9)?,
-            held: row.get(10)?,
-            imported_by_name: decode_stored_entry(row.get(11)?),
-            imported_by_bundle_id: decode_stored_entry(row.get(12)?),
-            created_at: stored_date(row, 13),
-            added_at: stored_date(row, 14),
-        })?;
+        visit(catalog_file(row, &mut albums)?)?;
     }
     Ok(())
+}
+
+fn catalog_file(
+    row: &rusqlite::Row<'_>,
+    albums: &mut rusqlite::Statement<'_>,
+) -> anyhow::Result<CatalogFile> {
+    let file = listed_file(row)?;
+    let albums = albums
+        .query_map(params![file.zone, file.asset], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(CatalogFile {
+        source_sha: row.get(15)?,
+        asset_body: row.get(16)?,
+        master_body: row.get(17)?,
+        albums,
+        file,
+    })
 }
 
 /// A date iCloud stores in milliseconds, read from column `idx` of a query.
@@ -2577,6 +2651,20 @@ pub(crate) struct ListedFile {
     pub(crate) created_at: Option<crate::dates::Timestamp>,
     /// When the photo was added to the iCloud library, from `addedDate`.
     pub(crate) added_at: Option<crate::dates::Timestamp>,
+}
+
+/// A file row with what `kei manifest` adds to it.
+#[derive(Debug)]
+pub(crate) struct CatalogFile {
+    pub(crate) file: ListedFile,
+    /// SHA-256 of the bytes kei downloaded, before any metadata write, or
+    /// `None` when kei found the file in place instead of downloading it.
+    pub(crate) source_sha: Option<String>,
+    /// The photo's stored record and its master's, when the catalog has them.
+    pub(crate) asset_body: Option<String>,
+    pub(crate) master_body: Option<String>,
+    /// Names of the albums the photo is in, sorted.
+    pub(crate) albums: Vec<String>,
 }
 
 /// The most recent cycle.
