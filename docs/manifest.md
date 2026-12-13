@@ -42,7 +42,12 @@ rendition of one photo in one album folder, or its unfiled copy.
     "imported_by_name": "WhatsApp",
     "imported_by_bundle_id": "net.whatsapp.WhatsApp",
     "created_at": "2024-01-02T09:30:00Z",
-    "added_at": "2024-01-02T09:31:12.5Z"
+    "added_at": "2024-01-02T09:31:12.5Z",
+    "filename": "IMG_0001.JPG",
+    "download_checksum": "downloaded-bytes-sha256",
+    "media_type": "photo",
+    "album_name": null,
+    "albums": ["Family", "Trip, 2024"]
   }
 ]
 ```
@@ -85,6 +90,21 @@ rendition of one photo in one album folder, or its unfiled copy.
   to the iCloud library, as iCloud records them, in RFC 3339 UTC. Each is
   `null` when iCloud did not send it, and for a carried-over copy until a
   sync takes it over.
+- `filename` is the photo's file name in iCloud, such as `IMG_0001.JPG`. The
+  local file name at the end of `local_path` can differ, for example when kei
+  adds a suffix because two photos share a name.
+- `download_checksum` is the SHA-256 of the bytes kei downloaded from iCloud.
+  It matches `local_checksum` until kei writes metadata into the file. It is
+  usually `null` for a file kei found already in the download folder instead
+  of downloading it.
+- `media_type` is `photo`, `video`, `live_photo_image` (the still of a Live
+  Photo) or `live_photo_video` (its video).
+- `album_name` is the name of the album or smart folder the copy is in, or
+  `null` for the unfiled copy.
+- `albums` lists the names of every album the photo is in, including albums
+  kei doesn't save as folders. Smart folders such as Favorites are not listed.
+- For a carried-over copy, `filename`, `media_type`, `album_name` and
+  `albums` are `null` until a sync takes it over.
 
 Manifest output describes what kei recorded. It is not proof of backup
 completeness; run `kei verify --checksums` to check the files. See
@@ -108,7 +128,41 @@ is an empty cell.
 Columns:
 
 ```text
-library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at,filename,download_checksum,media_type,album_name,albums
 ```
 
-An unknown `deleted_at`, `imported_by_name`, `imported_by_bundle_id`, `created_at` or `added_at` is an empty cell.
+Any other unknown value is also an empty cell, for example an unknown
+`deleted_at` or `filename`. The `albums` cell is a JSON array, such as
+`["Family","Trip, 2024"]`, so album names with commas stay unambiguous.
+New columns are added at the end, so scripts that read columns by position
+keep working.
+
+## Changes from v0.26
+
+v0.30 changed the manifest from one row per photo version to one row per file
+on disk. A photo saved in two album folders now has two rows, one for each
+file.
+
+These v0.26 fields are no longer exported:
+
+| v0.26 field | What to use instead |
+| --- | --- |
+| `checksum` | This was iCloud's internal value for the file, not a hash you can check. Use `local_checksum` to check a file. |
+| `downloaded_at` | kei no longer records when it saved a file. |
+| `last_seen_at` | kei now asks iCloud only for changes, so there is no "last seen" time. Use `is_deleted` to find photos deleted in iCloud. |
+| `preserved_files` | Removed with the edit history. kei no longer writes `.kei-history`; an existing one stays on disk. See [edited photos](edited-primary.md). |
+
+Other differences:
+
+- `album` is iCloud's ID for the row's album, not its name. `album_name` and
+  `albums` have the names.
+- `local_path` is relative to the download directory. v0.26 gave the full
+  path.
+- `created_at` is `null` for a photo without a capture date. v0.26 showed
+  `1970-01-01T00:00:00Z`.
+- `status` uses the `kei status` words, such as `saved` instead of
+  `downloaded`.
+- `filename` is the photo's name in iCloud on every row, including a Live
+  Photo's video. v0.26 gave the name of the saved file.
+- The CSV columns are in a different order. Read them by header name, not
+  by position.
