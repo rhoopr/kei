@@ -184,9 +184,26 @@ mod tests {
         }
     }
 
-    /// Make `path` look last changed two [`STALE_PROBE`]s ago.
+    /// Make `path`, a file or a folder, look last changed two
+    /// [`STALE_PROBE`]s ago.
     fn age(path: &Path) {
-        std::fs::File::open(path)
+        let mut options = std::fs::OpenOptions::new();
+        // Windows changes the time only through a handle that may write
+        // attributes, and opens a folder only with backup semantics.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            options
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options
+            .open(path)
             .unwrap()
             .set_modified(std::time::SystemTime::now() - 2 * STALE_PROBE)
             .unwrap();
