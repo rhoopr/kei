@@ -345,7 +345,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
             Err(error) => {
                 // The metadata pass says at INFO what this leaves out, and only
                 // when the photo's settings would have written it (#1352).
-                tracing::debug!(target: "kei::download::metadata", path = %path.display(), error = %super::little_exif_reason(&error), "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
+                tracing::debug!(target: "kei::download::metadata", path = %path.display(), error = %super::LittleExifReason(&error), "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
                 // kei's own reader got this far, so it read the capture time.
                 mark_heif_exif_unreadable(&mut probe, HeifNativeCaptureTime::LittleExifRejected);
             }

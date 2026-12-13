@@ -4637,6 +4637,25 @@ mod icloudpd_layout {
     }
 }
 
+fn favorite(name: &str, master: &str, on: bool) -> Value {
+    let mut record = asset(name, master);
+    record["fields"]["isFavorite"] = json!({"value": i64::from(on)});
+    record
+}
+
+fn located(name: &str, master: &str) -> Value {
+    with_fields(
+        favorite(name, master, true),
+        json!({"locationLatitude": {"value": 37.5}, "locationLongitude": {"value": -122.25}}),
+    )
+}
+
+/// The recorded SHA-256 and state of the saved copy at `path`.
+async fn recorded(h: &Harness, path: &str) -> (Option<String>, super::state::FileState) {
+    let row = h.state().await.file_at(path).await.unwrap().unwrap();
+    (row.sha256, row.state)
+}
+
 /// The opt-in metadata pass runs after downloads and only on copies that
 /// still hold the bytes kei recorded.
 #[cfg(feature = "xmp")]
@@ -4660,17 +4679,6 @@ mod metadata_pass {
             repair: CaptureTimestampRepair::Preserve,
             temp_suffix: ".kei-part".into(),
         });
-    }
-
-    fn favorite(name: &str, master: &str, on: bool) -> Value {
-        let mut record = asset(name, master);
-        record["fields"]["isFavorite"] = json!({"value": i64::from(on)});
-        record
-    }
-
-    async fn recorded(h: &Harness, path: &str) -> (Option<String>, FileState) {
-        let row = h.state().await.file_at(path).await.unwrap().unwrap();
-        (row.sha256, row.state)
     }
 
     #[tokio::test]
@@ -5612,17 +5620,6 @@ mod metadata_pass {
                 json!({"timeZoneOffset": {"value": 39_600}}),
             )
         };
-        let xmp = |h: &Harness| {
-            let path = h.photos().join("2023/IMG_0001.HEIC");
-            let mut file = std::fs::File::open(&path).unwrap();
-            let len = file.metadata().unwrap().len();
-            let layout = crate::download::heif::FileLayout::read(&mut file, len).unwrap();
-            let packet = layout.xmp(&mut file).unwrap().unwrap();
-            String::from_utf8(packet)
-                .unwrap()
-                .parse::<xmp_toolkit::XmpMeta>()
-                .unwrap()
-        };
         let camera_capture = b"2019:05:04 03:02:01\0+03:00\0".as_slice();
         let keeps_camera_capture = |bytes: &[u8]| {
             bytes
@@ -5650,7 +5647,7 @@ mod metadata_pass {
             recorded(&h, relative).await,
             (Some(sha256_hex(&written)), FileState::Done)
         );
-        let meta = xmp(&h);
+        let meta = heic_xmp(&h);
         assert_eq!(
             meta.property(xmp_toolkit::xmp_ns::XMP, "Rating")
                 .map(|value| value.value)
@@ -5713,13 +5710,7 @@ mod metadata_pass {
         assert_eq!((m.written, m.failed, m.refused), (1, 0, 0), "{first:?}");
         let written = h.file(relative).unwrap();
         assert_ne!(written, original);
-        let mut file = std::fs::File::open(h.photos().join(relative)).unwrap();
-        let len = file.metadata().unwrap().len();
-        let layout = crate::download::heif::FileLayout::read(&mut file, len).unwrap();
-        let meta = String::from_utf8(layout.xmp(&mut file).unwrap().unwrap())
-            .unwrap()
-            .parse::<xmp_toolkit::XmpMeta>()
-            .unwrap();
+        let meta = heic_xmp(&h);
         assert_eq!(
             meta.property(xmp_toolkit::xmp_ns::XMP, "Rating")
                 .map(|value| value.value)
@@ -5781,6 +5772,18 @@ mod metadata_pass {
         assert_eq!(snapshot(&h.photos()), before);
     }
 
+    /// The XMP packet in the saved `2023/IMG_0001.HEIC`, read with kei's
+    /// own HEIF reader.
+    fn heic_xmp(h: &Harness) -> xmp_toolkit::XmpMeta {
+        let mut file = std::fs::File::open(h.photos().join("2023/IMG_0001.HEIC")).unwrap();
+        let len = file.metadata().unwrap().len();
+        let layout = crate::download::heif::FileLayout::read(&mut file, len).unwrap();
+        String::from_utf8(layout.xmp(&mut file).unwrap().unwrap())
+            .unwrap()
+            .parse::<xmp_toolkit::XmpMeta>()
+            .unwrap()
+    }
+
     /// Serve `heif::heic_with_short_scene_type` as master `M1`,
     /// `IMG_0001.HEIC`, and return its bytes.
     async fn push_short_scene_type_heic(h: &Harness) -> Vec<u8> {
@@ -5790,13 +5793,6 @@ mod metadata_pass {
         m1["fields"]["resOriginalFileType"] = json!({"value": "public.heic"});
         h.push(m1);
         original
-    }
-
-    fn located(name: &str, master: &str) -> Value {
-        with_fields(
-            favorite(name, master, true),
-            json!({"locationLatitude": {"value": 37.5}, "locationLongitude": {"value": -122.25}}),
-        )
     }
 
     /// Taking `location` out of the sidecar list stops new GPS output and
@@ -10827,14 +10823,12 @@ mod metadata_pass_without_xmp {
                 temp_suffix: ".kei-part".into(),
             });
         }
-        let record = |favorite: bool| {
+        let record = |on: bool| {
             with_fields(
-                asset("A1", "M1"),
+                located("A1", "M1"),
                 json!({
-                    "isFavorite": {"value": i64::from(favorite)},
-                    "extendedDescEnc": {"value": "Beach day", "type": "STRING"},
-                    "locationLatitude": {"value": 37.5},
-                    "locationLongitude": {"value": -122.25}
+                    "isFavorite": {"value": i64::from(on)},
+                    "extendedDescEnc": {"value": "Beach day", "type": "STRING"}
                 }),
             )
         };
@@ -10852,9 +10846,8 @@ mod metadata_pass_without_xmp {
         let m = first.zones[0].metadata;
         assert_eq!((m.written, m.failed, m.refused), (0, 0, 1), "{first:?}");
         assert_eq!(h.file(relative).unwrap(), original);
-        let row = h.state().await.file_at(relative).await.unwrap().unwrap();
         assert_eq!(
-            (row.sha256, row.state),
+            recorded(&h, relative).await,
             (Some(sha256_hex(&original)), FileState::Done)
         );
         assert_eq!(

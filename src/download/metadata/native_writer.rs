@@ -89,7 +89,7 @@ pub(super) fn prepare_metadata_native<'a>(
         Err(e) => {
             return Err(lasting_unless_io(anyhow::anyhow!(
                 "kei cannot read this photo's EXIF metadata ({})",
-                super::little_exif_reason(&e)
+                super::LittleExifReason(&e)
             )));
         }
     };
@@ -423,8 +423,6 @@ mod native_tests {
             super::super::prepared::is_lasting_refusal(&error),
             "{error:#}"
         );
-        // One line, with little_exif's reason and no debug wrapper; the log
-        // line already names the file.
         let message = error.to_string();
         assert_eq!(
             message,

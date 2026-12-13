@@ -21,7 +21,6 @@ use crate::icloud::photos::PhotoAsset;
 use crate::state::types::EmbeddedMetadataFields;
 use crate::types::AssetVersionSize;
 
-#[cfg(feature = "xmp")]
 use planning::gps_from_payload;
 pub(crate) use planning::{CaptureTimestampRepair, MetadataFlags, current_fingerprint};
 use planning::{offset_time_original, plan_metadata_write_with_repair};
@@ -411,29 +410,33 @@ fn plan_embed_blocking(
     }
     let mut write =
         plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
-    #[cfg(feature = "xmp")]
     if probe.heif_exif_rejected_by_little_exif() {
         // #1352: one line for what an unreadable HEIC EXIF block leaves out,
         // and none when the settings would not have written it anyway.
-        let next = if write.is_empty() {
-            "The file is left as it is"
-        } else {
-            "kei still writes the other metadata"
-        };
-        let repair_skipped = repair_requested && created_local.is_some();
+        let repair_skipped = repair_requested
+            && flags.contains(MetadataFlags::CAPTURE_DATE)
+            && created_local.is_some();
         let location_skipped =
             flags.contains(MetadataFlags::LOCATION) && gps_from_payload(payload).is_some();
-        match (repair_skipped, location_skipped) {
-            (true, true) => {
-                tracing::info!(path = %path.display(), "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its location: kei cannot read its EXIF metadata, so it could not check the capture time or tell whether the photo already has a location. {next}; no action is needed")
-            }
-            (true, false) => {
-                tracing::info!(path = %path.display(), "--repair-capture-timestamps did not fix the capture time of this photo: kei cannot read its EXIF metadata, so it could not check the result. {next}; no action is needed")
-            }
-            (false, true) => {
-                tracing::info!(path = %path.display(), "Not adding the location to this photo: kei cannot read its EXIF metadata, so it cannot tell whether the photo already has one. {next}; no action is needed")
-            }
-            (false, false) => {}
+        let skipped = match (repair_skipped, location_skipped) {
+            (true, true) => Some(
+                "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its location: kei cannot read its EXIF metadata, so it could not check the capture time or tell whether the photo already has a location.",
+            ),
+            (true, false) => Some(
+                "--repair-capture-timestamps did not fix the capture time of this photo: kei cannot read its EXIF metadata, so it could not check the result.",
+            ),
+            (false, true) => Some(
+                "Not adding the location to this photo: kei cannot read its EXIF metadata, so it cannot tell whether the photo already has one.",
+            ),
+            (false, false) => None,
+        };
+        if let Some(skipped) = skipped {
+            let next = if write.is_empty() {
+                "The file is left as it is"
+            } else {
+                "kei still writes the other metadata"
+            };
+            tracing::info!(path = %path.display(), "{skipped} {next}; no action is needed");
         }
     }
     // Set only when a capture date is known.
@@ -1047,6 +1050,8 @@ mod tests {
         let repair = CaptureTimestampRepair::ReplaceWithCaptureLocal;
 
         assert_eq!(plan(rating, preserve), Vec::<String>::new());
+        // Without `capture-date` there is no repair to skip.
+        assert_eq!(plan(MetadataFlags::RATING, repair), Vec::<String>::new());
         assert_eq!(
             plan(rating | MetadataFlags::LOCATION, preserve),
             [

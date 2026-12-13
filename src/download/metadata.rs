@@ -60,19 +60,24 @@ fn is_missing_native_metadata(error: &std::io::Error) -> bool {
 /// For a sub-IFD it nests the inner error's debug form after a line break,
 /// such as `Could not decode SubIFD EXIF:\n Custom { kind: Other, error:
 /// "Illegal format for known tag! …" }`; this keeps the heading and the
-/// quoted message (#1352).
-fn little_exif_reason(error: &std::io::Error) -> String {
-    let text = error.to_string();
-    let quoted = ["error: \"", "message: \""].iter().find_map(|key| {
-        let start = text.rfind(key)? + key.len();
-        let end = text.rfind('"').filter(|end| *end >= start)?;
-        Some(text.get(start..end)?.replace("\\\"", "\""))
-    });
-    match (text.split_once('\n'), quoted) {
-        (Some((heading, _)), Some(quoted)) => {
-            format!("{}: {quoted}", heading.trim().trim_end_matches(':'))
+/// quoted message (#1352). Formatted only when a log or message uses it.
+struct LittleExifReason<'a>(&'a std::io::Error);
+
+impl std::fmt::Display for LittleExifReason<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = self.0.to_string();
+        if let Some((heading, rest)) = text.split_once('\n')
+            && let Some((_, quoted)) = rest.split_once('"')
+            && let Some((quoted, _)) = quoted.rsplit_once('"')
+        {
+            let heading = heading.trim().trim_end_matches(':');
+            return write!(f, "{heading}: {}", quoted.replace("\\\"", "\""));
         }
-        _ => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        let mut words = text.split_whitespace();
+        if let Some(first) = words.next() {
+            f.write_str(first)?;
+        }
+        words.try_for_each(|word| write!(f, " {word}"))
     }
 }
 #[cfg(all(test, feature = "xmp"))]
@@ -133,7 +138,11 @@ pub(crate) enum CaptureTimestampRepair {
 
 #[cfg(test)]
 mod little_exif_reason_tests {
-    use super::little_exif_reason;
+    use super::LittleExifReason;
+
+    fn little_exif_reason(error: &std::io::Error) -> String {
+        LittleExifReason(error).to_string()
+    }
 
     #[test]
     fn keeps_the_heading_and_the_quoted_reason_of_a_nested_error() {
