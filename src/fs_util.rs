@@ -1517,10 +1517,10 @@ mod tests {
     }
 
     #[test]
-    fn a_local_temp_folder_is_not_a_network_filesystem() {
-        // CI runners keep temp folders on local disks.
-        let root = tempfile::tempdir().unwrap();
-        let canonical = std::fs::canonicalize(root.path()).unwrap();
+    fn a_local_folder_is_not_a_network_filesystem() {
+        // CI runners check the source out on local disks. The temp folder
+        // may not be local: the storage matrix puts it on an NFS share.
+        let canonical = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
         assert_eq!(network_filesystem(&canonical), None);
     }
 

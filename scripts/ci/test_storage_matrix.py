@@ -26,7 +26,17 @@ class StorageMatrixTests(unittest.TestCase):
         script = SCRIPT.read_text()
         self.assertIn("mkfs.ext4 -q -F -m 0 -O casefold", script)
         self.assertIn('sudo chattr +F "$tmp"', script)
-        self.assertIn('TMPDIR="$tmp" scripts/require-tests.sh "$bin" "${SUITES[@]}"', script)
+        self.assertIn('local vars=(TMPDIR="$tmp")', script)
+        self.assertIn('env "${vars[@]}" scripts/require-tests.sh "$bin" "${SUITES[@]}"', script)
+
+    def test_the_unverified_tier_keeps_the_state_on_the_runners_disk(self):
+        # kei does not support its data directory on a network share, so only
+        # the download folder goes on the volume under test.
+        script = SCRIPT.read_text()
+        self.assertIn('vars+=(KEI_TEST_STATE_ROOT="$state")', script)
+        self.assertIn('UNVERIFIED_SKIPS=(--skip sync_core::state::)', script)
+        self.assertIn('state="$work/state-$fs"', script)
+        self.assertIn('std::env::var_os("KEI_TEST_STATE_ROOT")', (ROOT / "src/sync_core/tests.rs").read_text())
 
     def test_runs_the_decided_suites(self):
         script = SCRIPT.read_text()

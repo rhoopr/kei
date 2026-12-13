@@ -39,6 +39,11 @@ SUITES=(
     sync_core::
 )
 SKIPS=(--skip sync_core::tests::copies_stress --skip sync_core::tests::bench_ --skip sync_core::tests::storage_faults::)
+# The unverified tier tests the download folder on each volume. The sync
+# state stays on the runner's own disk (KEI_TEST_STATE_ROOT), because kei
+# does not support its data directory on a network share; the state file's
+# own tests do not run there.
+UNVERIFIED_SKIPS=(--skip sync_core::state::)
 FAULTS=(
     storage_full_volume_fails_the_copy_and_recovers_when_space_returns
     storage_read_only_folder_fails_the_copy_and_recovers_when_writable
@@ -213,9 +218,15 @@ allow_host_services() {
     fi
 }
 
-# Run the suites with TMPDIR inside MOUNTPOINT. NAME MOUNTPOINT BINARY
+# Run the suites with TMPDIR inside MOUNTPOINT. With STATE_ROOT, the
+# sync_core harness keeps its state there instead. NAME MOUNTPOINT BINARY [STATE_ROOT]
 run_suites() {
-    local name=$1 mnt=$2 bin=$3 log="$work/$1.log" tmp="$2/tmp"
+    local name=$1 mnt=$2 bin=$3 state=${4:-} log="$work/$1.log" tmp="$2/tmp" skips=("${SKIPS[@]}")
+    local vars=(TMPDIR="$tmp")
+    if [ -n "$state" ]; then
+        vars+=(KEI_TEST_STATE_ROOT="$state")
+        skips+=("${UNVERIFIED_SKIPS[@]}")
+    fi
     if ! mkdir -p "$tmp"; then
         record "$name" "could not create $tmp"
         return 1
@@ -227,7 +238,7 @@ run_suites() {
             return 1
         fi
     fi
-    if TMPDIR="$tmp" scripts/require-tests.sh "$bin" "${SUITES[@]}" "${SKIPS[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
+    if env "${vars[@]}" scripts/require-tests.sh "$bin" "${SUITES[@]}" "${skips[@]}" --test-threads=2 --color never >"$log" 2>&1 &&
         require_tests "$log" "${SUITES[@]}"; then
         record "$name" "passed ($(grep -Eo '^test result: ok\. [0-9]+ passed' "$log" | grep -Eo '[0-9]+') tests)"
         return 0
@@ -248,8 +259,13 @@ tier() {
         local mnt="$work/mnt/$fs"
         local mount=(mount_image "$fs" "$VOLUME_MIB" "$mnt")
         case $fs in nfs | smb) mount=(mount_share "$fs" "$mnt") ;; esac
+        local state=""
+        if [ "$kind" = unverified ]; then
+            state="$work/state-$fs"
+            rm -rf "$state" && mkdir -p "$state"
+        fi
         if "${mount[@]}"; then
-            run_suites "$fs" "$mnt" "$bin" || failed=1
+            run_suites "$fs" "$mnt" "$bin" "$state" || failed=1
         else
             record "$fs" "could not be mounted"
             failed=1

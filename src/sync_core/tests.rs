@@ -236,7 +236,13 @@ struct Harness {
     indexing_unavailable: Mutex<bool>,
     tweak: Mutex<Option<fn(&mut CoreConfig)>>,
     server: MockServer,
+    /// The data folder: the state file and anything else outside the
+    /// download folder. `KEI_TEST_STATE_ROOT` puts it there instead of the
+    /// temp folder; see `Harness::new`.
     root: tempfile::TempDir,
+    /// Holds the download folder when `KEI_TEST_STATE_ROOT` moves `root`
+    /// away from the temp folder.
+    downloads: Option<tempfile::TempDir>,
     /// The download folder, when it is not `photos` under `root`.
     photos_at: Option<PathBuf>,
     /// The state file, when it is not `state.sync.db` under `root`.
@@ -255,6 +261,17 @@ impl Harness {
             page_size: 3,
             ..World::default()
         };
+        // The unverified storage tier (scripts/ci/storage-matrix.sh) puts the
+        // temp folder on the volume under test and this on a local disk, so
+        // only the download folder is on that volume: kei does not support
+        // its state on a network share.
+        let (root, downloads) = match std::env::var_os("KEI_TEST_STATE_ROOT") {
+            Some(state_root) => (
+                tempfile::tempdir_in(state_root).unwrap(),
+                Some(tempfile::tempdir().unwrap()),
+            ),
+            None => (tempfile::tempdir().unwrap(), None),
+        };
         Self {
             world: FakeICloud(Arc::new(Mutex::new(world))),
             zones: Mutex::new(vec!["PrimarySync".to_owned()]),
@@ -262,7 +279,8 @@ impl Harness {
             indexing_unavailable: Mutex::new(false),
             tweak: Mutex::new(None),
             server,
-            root: tempfile::tempdir().unwrap(),
+            root,
+            downloads,
             photos_at: None,
             state_at: None,
             bytes: Arc::default(),
@@ -274,9 +292,13 @@ impl Harness {
     }
 
     fn photos(&self) -> PathBuf {
-        self.photos_at
-            .clone()
-            .unwrap_or_else(|| self.root.path().join("photos"))
+        self.photos_at.clone().unwrap_or_else(|| {
+            self.downloads
+                .as_ref()
+                .unwrap_or(&self.root)
+                .path()
+                .join("photos")
+        })
     }
 
     fn libraries(&self) -> Vec<PhotoLibrary> {
@@ -1429,7 +1451,7 @@ async fn a_new_download_folder_gets_every_copy_not_moved_along() {
     library_with_album(&h).await;
     h.run().await;
     // Move one copy along by hand; the other stays behind.
-    let moved = h.root.path().join("moved");
+    let moved = h.photos().with_file_name("moved");
     std::fs::create_dir_all(moved.join("2023")).unwrap();
     std::fs::rename(
         h.photos().join("2023/IMG_0001.JPG"),
@@ -9089,7 +9111,7 @@ async fn contract_download_folder_must_publish_without_replacing_stops_the_cycle
     library_with_album(&h).await;
     // A new backup: the folder does not exist yet, so its parent is tested.
     assert!(!h.photos().exists());
-    let refused = crate::download::file::refuse_publication_for_tests(h.root.path());
+    let refused = crate::download::file::refuse_publication_for_tests(h.photos().parent().unwrap());
     let pages = h.pages_served();
     let media = media_requests(&h).await;
     let report = h.run().await;
@@ -9160,7 +9182,7 @@ fn use_new_folder(h: &Harness) -> PathBuf {
         config.directory = moved.clone();
         config.paths.directory = std::sync::Arc::from(moved.as_path());
     });
-    h.root.path().join("new-folder")
+    h.photos().with_file_name("new-folder")
 }
 
 /// The cycle stopped for a changed folder setting before reading iCloud or
