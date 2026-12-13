@@ -149,7 +149,10 @@ fn date_limit(limit: Option<CreatedDateFilter>) -> String {
 fn write_albums(text: &mut String, albums: &AlbumSelector) -> fmt::Result {
     match albums {
         AlbumSelector::None => write!(text, "None"),
-        AlbumSelector::All { excluded } => write!(text, "All {{ excluded: {excluded:?} }}"),
+        AlbumSelector::All { excluded } => {
+            let excluded = name_set(excluded);
+            write!(text, "All {{ excluded: {excluded:?} }}")
+        }
         AlbumSelector::Named { included, excluded } => write_named(text, included, excluded),
     }
 }
@@ -160,12 +163,21 @@ fn write_smart_folders(text: &mut String, smart_folders: &SmartFolderSelector) -
         SmartFolderSelector::All {
             include_sensitive,
             excluded,
-        } => write!(
-            text,
-            "All {{ include_sensitive: {include_sensitive}, excluded: {excluded:?} }}"
-        ),
+        } => {
+            let excluded = name_set(excluded);
+            write!(
+                text,
+                "All {{ include_sensitive: {include_sensitive}, excluded: {excluded:?} }}"
+            )
+        }
         SmartFolderSelector::Named { included, excluded } => write_named(text, included, excluded),
     }
+}
+
+/// Pins an excluded-name set to `BTreeSet<String>`, so a change to the
+/// selectors' set type fails to compile instead of changing the text.
+fn name_set(names: &BTreeSet<String>) -> &BTreeSet<String> {
+    names
 }
 
 /// Name sets print as `{"a", "b"}`, in sorted order.
