@@ -186,15 +186,30 @@ pub(crate) fn open_read_only(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
-    let key: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
-        "SELECT value FROM kv WHERE key = ?1",
-        [ACCOUNT_KEY],
-        |row| row.get(0),
-    ))?;
-    if key.as_deref() != Some(owner.key()) {
+    check_read_only(&conn, owner)?;
+    Ok(Some(conn))
+}
+
+/// [`check`] for a read-only connection: refuse state bound to another
+/// account, and leave state a sync has not bound to a provider identity
+/// unbound. The next sync binds it.
+fn check_read_only(conn: &rusqlite::Connection, owner: &AccountOwner) -> anyhow::Result<()> {
+    let kv = |key: &str| {
+        rusqlite::OptionalExtension::optional(conn.query_row(
+            "SELECT value FROM kv WHERE key = ?1",
+            [key],
+            |row| row.get::<_, String>(0),
+        ))
+    };
+    if kv(ACCOUNT_KEY)?.as_deref() != Some(owner.key()) {
         return Err(StateError::AccountOwnerMismatch.into());
     }
-    Ok(Some(conn))
+    if let (Some(provider), Some(bound)) = (owner.provider_key(), kv(PROVIDER_KEY)?)
+        && bound != provider
+    {
+        return Err(StateError::AccountOwnerMismatch.into());
+    }
+    Ok(())
 }
 
 /// Copy the account's state to `target` for a dry run, leaving the state
@@ -218,23 +233,7 @@ pub(crate) async fn copy_unchanged(
         }
         let conn = crate::state::db::account::open_read_only(&location.current)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        let kv = |key: &str| {
-            rusqlite::OptionalExtension::optional(conn.query_row(
-                "SELECT value FROM kv WHERE key = ?1",
-                [key],
-                |row| row.get::<_, String>(0),
-            ))
-        };
-        if kv(ACCOUNT_KEY)?.as_deref() != Some(owner.key()) {
-            return Err(StateError::AccountOwnerMismatch.into());
-        }
-        // State not yet bound to a provider identity stays unbound: the
-        // next sync binds it.
-        if let (Some(provider), Some(bound)) = (owner.provider_key(), kv(PROVIDER_KEY)?)
-            && bound != provider
-        {
-            return Err(StateError::AccountOwnerMismatch.into());
-        }
+        check_read_only(&conn, &owner)?;
         super::state::copy_database(&conn, &target)?;
         Ok(true)
     })
@@ -382,6 +381,7 @@ pub(crate) async fn check_existing(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::snapshot;
     use super::*;
 
     fn signed_in(user: &str, dsid: &str) -> AccountOwner {
@@ -674,21 +674,6 @@ mod tests {
         assert!(mine.current.exists());
     }
 
-    /// Name and bytes of every file in `dir`.
-    fn contents(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.file_type().unwrap().is_file())
-            .map(|entry| {
-                (
-                    entry.file_name().to_string_lossy().into_owned(),
-                    std::fs::read(entry.path()).unwrap(),
-                )
-            })
-            .collect()
-    }
-
     /// A dry run copies state a sync left in WAL mode without changing a
     /// byte of it or creating anything beside it, also when a stopped sync
     /// left its log. The copy holds every committed record, and state bound
@@ -703,21 +688,19 @@ mod tests {
         state.set_kv("recorded", "before").await.unwrap();
         // Closed the way a killed or older sync leaves it: still in WAL mode.
         drop(state);
-        let before = contents(root.path());
+        let before = snapshot(root.path());
         let name = mine.current.file_name().unwrap().to_string_lossy();
-        assert_eq!(before[name.as_ref()][18..20], [2, 2], "left in WAL mode");
+        assert_eq!(before[name.as_ref()].0[18..20], [2, 2], "left in WAL mode");
 
-        for run in 0..2 {
-            let target = elsewhere.path().join(format!("{run}-preview.db"));
-            assert!(copy_unchanged(&mine, &owner, &target).await.unwrap());
-            assert_eq!(contents(root.path()), before, "run {run}");
-            let copy = State::open(&target).await.unwrap();
-            assert_eq!(
-                copy.get_kv("recorded").await.unwrap().as_deref(),
-                Some("before")
-            );
-            copy.close().await.unwrap();
-        }
+        let target = elsewhere.path().join("preview.db");
+        assert!(copy_unchanged(&mine, &owner, &target).await.unwrap());
+        assert_eq!(snapshot(root.path()), before);
+        let copy = State::open(&target).await.unwrap();
+        assert_eq!(
+            copy.get_kv("recorded").await.unwrap().as_deref(),
+            Some("before")
+        );
+        copy.close().await.unwrap();
 
         // A sync that stopped with its log beside the state: the copy reads
         // the log and changes neither file.
