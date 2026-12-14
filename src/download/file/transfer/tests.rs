@@ -2007,12 +2007,18 @@ async fn fetch_never_overwrites_a_different_file_at_the_destination() {
 async fn fetch_accepts_identical_bytes_already_at_the_destination() {
     let case = FetchCase::new("photo.jpg", JPEG.len() as u64);
     std::fs::write(&case.path, JPEG).unwrap();
+    let theirs = modified_time(&case.path);
     let client = StubDownloadClient::ok(&JPEG);
 
     let fetched = case.fetch(&client).await.unwrap();
 
     assert_eq!(fetched.sha256, sha256_hex(&JPEG));
     assert_eq!(std::fs::read(&case.path).unwrap(), JPEG);
+    assert_eq!(
+        modified_time(&case.path),
+        theirs,
+        "the file already there keeps its own time"
+    );
     assert!(!case.part().exists(), "the redundant download is removed");
     assert!(case.replaced_with().is_empty());
 }

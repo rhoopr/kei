@@ -82,13 +82,3 @@ why = "The test runs a replacement in a child process that refuses no-replace re
 tests = [
     "download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route",
 ]
-
-[[expected]]
-volumes = ["nfs"]
-kind = "bug"
-issue = 1348
-message = "not the capture time"
-why = "On NFS, closing the download's write handle after kei sets the capture time resets the file's time to the download time."
-tests = [
-    "sync_core::tests::primary_naming_hands_the_plain_name_to_the_edit_and_back",
-]
