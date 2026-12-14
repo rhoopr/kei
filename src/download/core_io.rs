@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::error::DownloadError;
 use super::file::{
     DownloadClient, DownloadLimits, DownloadOpts, ExistingFileFingerprint, FinalPublication,
-    download_file,
+    PublicationOutcome, download_file,
 };
 use super::filter::{PathDerivationConfig, derive_expected_paths, is_asset_filtered};
 use crate::icloud::photos::PhotoAsset;
@@ -147,10 +147,23 @@ pub(crate) async fn fetch<C: DownloadClient>(
     }
     // Installed and identical-existing bytes both leave exactly the verified
     // content at the path; the recorded hash is the same either way.
-    let _installed_or_identical = downloaded
+    let outcome = downloaded
         .publish(request.path, publication)
         .await
         .map_err(FetchError::Failed)?;
+    if matches!(outcome, PublicationOutcome::Installed) {
+        // Publication closed the write handle, which on NFS resets the file's
+        // time to the current time (#1348). Set the capture time again on the
+        // published file, still checked to be the one kei wrote. An identical
+        // file that was already at the path keeps its own time.
+        if let Err(error) = downloaded.set_times(file_times(request.modified)).await {
+            tracing::warn!(target: "kei::download::file",
+                path = %request.path.display(),
+                error = %format_args!("{error:#}"),
+                "Saved the file, but could not set its file date to the time it was taken. The file is complete; only its date may show the download time"
+            );
+        }
+    }
     crate::fs_util::fsync_parent_dir_async(request.path)
         .await
         .map_err(|error| FetchError::Failed(error.into()))?;

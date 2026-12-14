@@ -98,8 +98,10 @@ def probes(folder: str) -> dict[str, str]:
 
     # kei's order (src/download/file/transfer.rs and core_io.rs): write the
     # temporary file and flush it, keep its write handle open, set the time
-    # through a read-only handle, publish it, read it back, sync the folder,
-    # then close the write handle. Says at which step the time was lost.
+    # through a read-only handle, publish it, read it back, close the write
+    # handle, set the time again through a read-only handle, then sync the
+    # folder. When the time is not kept at the end, says at which step it was
+    # first lost.
     def time_in_keis_order() -> str:
         part, final = path("t1.part"), path("t1")
         lost = []
@@ -124,16 +126,21 @@ def probes(folder: str) -> dict[str, str]:
         after("publishing", final)
         check = os.open(final, os.O_RDONLY)
         os.read(check, 1 << 16)
-        os.close(check)
+        after("reading it back", final)
+        os.close(writer)
+        reader = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        os.utime(reader, (CAPTURED, CAPTURED))
+        os.close(reader)
+        after("closing the writer and setting it again", final)
         directory = os.open(folder, os.O_RDONLY)
         os.fsync(directory)
         os.close(directory)
-        after("reading it back", final)
-        os.close(writer)
-        after("closing the writer", final)
+        os.close(check)
+        after("syncing the folder", final)
         time.sleep(1)
         after("a second later", final)
-        return lost[0] if lost else "yes"
+        kept = abs(os.stat(final).st_mtime - CAPTURED) < 2
+        return "yes" if kept else (lost[0] if lost else "no")
 
     def time_after_writing() -> str:
         writer = os.open(path("t2.part"), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)

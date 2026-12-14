@@ -32,6 +32,7 @@ pub(crate) use fingerprint::full_reads;
 pub(crate) use reconciliation::RecordedTemp;
 pub(super) use reconciliation::{remove_displaced_copies_blocking, remove_recorded_temp_blocking};
 
+pub(super) use publication::PublicationOutcome;
 #[cfg(test)]
 pub(crate) use publication::refuse_publication_for_tests;
 pub(crate) use publication::{FolderPublication, folder_publication};
