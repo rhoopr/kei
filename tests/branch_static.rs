@@ -2942,12 +2942,13 @@ fn sync_core_tables_match_the_documented_state() {
         .map(|(name, _)| name.to_owned())
         .collect();
 
-    // The schema constants are in the code above the unit tests, which
-    // create older schemas of their own.
-    let source = repo_file("src/sync_core/state.rs");
-    let (code, _) = source
-        .split_once("\n#[cfg(test)]\nmod tests {")
-        .unwrap_or_else(|| panic!("src/sync_core/state.rs has no unit test module"));
+    // The schema constants are in state.rs. Its unit tests, which create
+    // older schemas of their own, are in state/tests.rs.
+    let code = repo_file("src/sync_core/state.rs");
+    assert!(
+        code.contains("\n#[cfg(test)]\nmod tests;"),
+        "src/sync_core/state.rs keeps its unit tests in src/sync_core/state/tests.rs"
+    );
     let created: BTreeSet<String> = code
         .split("CREATE TABLE ")
         .skip(1)
