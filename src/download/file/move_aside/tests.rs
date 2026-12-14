@@ -280,8 +280,8 @@ fn unsupported_rename_flags_take_the_move_aside_route() {
         + FLAGS_ARGUMENT * std::mem::size_of::<u64>()
         + if cfg!(target_endian = "big") { 4 } else { 0 };
     let routes = [
-        "sync_core::tests::contract_replace_requires_recorded_bytes_new_versions_replace_only_untouched_files",
-        "sync_core::tests::confirmed_damage_is_replaced_by_the_next_sync_only_while_unchanged",
+        "sync_core::tests::replacement::contract_replace_requires_recorded_bytes_new_versions_replace_only_untouched_files",
+        "sync_core::tests::replacement::confirmed_damage_is_replaced_by_the_next_sync_only_while_unchanged",
         #[cfg(feature = "xmp")]
         "download::metadata::sidecar::tests::write_sidecar_creates_xmp_file_next_to_media",
         #[cfg(feature = "xmp")]

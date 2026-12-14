@@ -17,7 +17,7 @@ bytes. The enforced budget for all 17 files is 8 MiB.
 | `media/metadata.jpg`, `media/pattern.png`, `media/pattern.heic`, `media/pattern.avif`, `media/icloud-still.heic` | Controlled metadata and extra formats | Integrity checks in `tests/media_fixtures.rs`, and the end-to-end sync below |
 
 `the_media_corpus_is_saved_byte_for_byte_then_stays_quiet` in
-`src/sync_core/tests.rs` runs a full sync cycle over all 13 media files, with
+`src/sync_core/tests/cycle.rs` runs a full sync cycle over all 13 media files, with
 `media/apple-live.mov` served as the Live Photo video of `media/apple-live.heic`.
 It checks each saved file's SHA-256 against the manifest and its row, then
 checks that a repeat run downloads nothing. The four `heif-rewrite/` seeds are

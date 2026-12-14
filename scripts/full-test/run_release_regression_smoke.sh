@@ -25,18 +25,18 @@ run_lib_test() {
 }
 
 echo "--- a listed library reads only new changes ---"
-run_lib_test sync_core::tests::contract_repeat_cycle_is_quiet_after_a_full_listing_saves_unfiled_and_album_copies
-run_lib_test sync_core::tests::a_new_photo_needs_only_its_own_work
+run_lib_test sync_core::tests::cycle::contract_repeat_cycle_is_quiet_after_a_full_listing_saves_unfiled_and_album_copies
+run_lib_test sync_core::tests::cycle::a_new_photo_needs_only_its_own_work
 
 echo "--- failed copies are retried with backoff ---"
 run_lib_test sync_core::state::tests::failed_copies_retry_every_cycle_at_first_then_up_to_daily
 
 echo "--- files already at their planned paths are adopted ---"
-run_lib_test sync_core::tests::an_existing_file_with_the_same_size_is_adopted
+run_lib_test sync_core::tests::adoption::an_existing_file_with_the_same_size_is_adopted
 
 echo "--- interrupted and rejected listings recover ---"
-run_lib_test sync_core::tests::an_interrupted_listing_resumes_from_its_last_saved_page
-run_lib_test sync_core::tests::a_rejected_position_relists_without_downloading_again
+run_lib_test sync_core::tests::cycle::an_interrupted_listing_resumes_from_its_last_saved_page
+run_lib_test sync_core::tests::cycle::a_rejected_position_relists_without_downloading_again
 
 echo "--- valid JPEG bytes under .PNG are saved ---"
 run_lib_test download::file::transfer::tests::attempt_download_promotes_valid_jpeg_with_png_extension_issue_507

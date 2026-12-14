@@ -38,7 +38,7 @@ SUITES=(
     fs_util::
     sync_core::
 )
-SKIPS=(--skip sync_core::tests::copies_stress --skip sync_core::tests::bench_ --skip sync_core::tests::storage_faults::)
+SKIPS=(--skip sync_core::tests::stress::copies_stress --skip sync_core::tests::stress::bench_ --skip sync_core::tests::storage_faults::)
 # The unverified tier tests the download folder on each volume. The sync
 # state stays on the runner's own disk (KEI_TEST_STATE_ROOT), because kei
 # does not support its data directory on a network share; the state file's
