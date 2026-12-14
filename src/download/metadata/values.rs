@@ -156,6 +156,27 @@ impl MetadataWrite {
         }
         owned
     }
+    #[cfg(feature = "xmp")]
+    /// Whether this write sets any GPS value.
+    pub(crate) fn has_location(&self) -> bool {
+        self.gps.is_some()
+            || self.gps_datetime.is_some()
+            || self.gps_speed.is_some()
+            || self.gps_speed_ref.is_some()
+            || self.gps_h_positioning_error.is_some()
+    }
+
+    #[cfg(feature = "xmp")]
+    /// Stop this write from setting any GPS value. Clearing kei's earlier
+    /// GPS is unaffected.
+    pub(crate) fn clear_location(&mut self) {
+        self.gps = None;
+        self.gps_datetime = None;
+        self.gps_speed = None;
+        self.gps_speed_ref = None;
+        self.gps_h_positioning_error = None;
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.clear_embedded == crate::state::types::EmbeddedMetadataFields::default()
             && self.orientation.is_none()

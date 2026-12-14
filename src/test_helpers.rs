@@ -602,6 +602,42 @@ pub fn minimal_jpeg_with_source_gps() -> Vec<u8> {
     bytes
 }
 
+/// A JPEG whose EXIF block stores `SceneType` as a SHORT, where the EXIF
+/// standard requires UNDEFINED, next to the camera's own `DateTimeOriginal`
+/// of 2019-05-04 03:02:01.
+/// little_exif rejects the whole block; XMP Toolkit reads it (#1352).
+pub(crate) fn jpeg_with_short_scene_type() -> Vec<u8> {
+    fn entry(tiff: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32) {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(count.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    const LONG: u16 = 4;
+    const ASCII: u16 = 2;
+    const SHORT: u16 = 3;
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(8u32.to_le_bytes());
+    // IFD0 at 8: one entry pointing at the Exif IFD.
+    tiff.extend(1u16.to_le_bytes());
+    entry(&mut tiff, 0x8769, LONG, 1, 26);
+    tiff.extend(0u32.to_le_bytes());
+    // Exif IFD at 26: DateTimeOriginal (data at 56), then SceneType.
+    tiff.extend(2u16.to_le_bytes());
+    entry(&mut tiff, 0x9003, ASCII, 20, 56);
+    entry(&mut tiff, 0xa301, SHORT, 1, 1);
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(b"2019:05:04 03:02:01");
+    tiff.push(0);
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend(tiff);
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg.extend(u16::try_from(app1.len() + 2).unwrap().to_be_bytes());
+    jpeg.extend(app1);
+    jpeg.extend([0xFF, 0xD9]);
+    jpeg
+}
+
 /// Minimal little-endian TIFF carrying the standard source GPS EXIF.
 #[cfg(feature = "xmp")]
 pub fn minimal_tiff_with_source_gps() -> Vec<u8> {

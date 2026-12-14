@@ -1,5 +1,7 @@
 # AGENTS.md
 
+<!-- Claude Code reads this file only while no CLAUDE.md exists here or in a parent folder. If you add a CLAUDE.md, make its first line `@AGENTS.md` so this file keeps loading. -->
+
 kei syncs iCloud Photos media and metadata to local storage.
 
 ## Protect the photo library
@@ -34,9 +36,22 @@ Log lines at INFO and above, error messages, prompts, command output and `--help
 - DEBUG and TRACE lines, and errors only a bug in kei can cause, may use internal names.
 - When you change a message, update the tests that match its text. Add a changelog entry only when users would notice, for example a message they may search for or alert on.
 
-## Verification and permissions
+## Build and test
 
-- Choose [focused tests](tests/README.md#running). For durable behavior, follow the [state-transition proof](tests/README.md#state-transition-proof). Finish code changes with `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings`.
+- Iterate with focused tests: `just test fast`, `just test PATTERN` or `just test scenario NAME`. `just gate` runs the full offline gate. The [test guide](tests/README.md#running) lists every command.
+- `cargo test FILTER` passes when FILTER matches nothing. Use `just test PATTERN`, which fails when no test ran.
+- For durable behavior, follow the [state-transition proof](tests/README.md#state-transition-proof).
+- Finish code changes with `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings`.
+- Lint and helper tools are pinned in `mise.toml`. Run `mise install` first: ruff refuses to run at any other version.
+
+## Code and docs
+
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) for engineering expectations and Rust style. In short: typed errors and `?`, no `unwrap` in production code, and `pub(crate)` unless a public surface needs `pub`.
+- A change to a command, flag, config key, exit code, metric or output field changes `tests/data/public-surface.txt`. Regenerate it with `KEI_UPDATE_PUBLIC_SURFACE=1 cargo test --lib public_surface` and add a `CHANGELOG.md` entry, or CI fails. See [the public surface file](docs/dev/ci.md#the-public-surface-file).
+- In docs, use direct language and no em dashes.
+
+## Permissions
+
 - Live-provider and real host-service checks need explicit authorization and an isolated fixture.
 - Confirm scope before removing supported behavior, weakening safety coverage, changing a public contract, or adding a dependency. An explicit request for that change is sufficient.
 - Commit and push to your working branch without asking. Changes to `main` go through pull requests.
