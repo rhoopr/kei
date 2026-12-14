@@ -6,7 +6,18 @@
   },
   "permissions": {
     "allow": [
-      "Bash(rex:*)"
+      "Bash(rex:*)",
+      "Bash(just test fast)",
+      "Bash(just test offline)",
+      "Bash(just test scenario:*)",
+      "Bash(just gate)",
+      "Bash(just static-checks)",
+      "Bash(just check-contracts)",
+      "Bash(scripts/check-contracts)",
+      "Bash(cargo fmt:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo check:*)",
+      "Bash(python3 -m unittest:*)"
     ]
   },
   "hooks": {

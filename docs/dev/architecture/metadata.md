@@ -90,7 +90,8 @@ itself.
 ## Movie preparation
 
 `src/download/metadata/movie_layout.rs` checks MP4 and MOV files on both sides of
-the XMP Toolkit write, with bounded reads and box counts. A file counts as a movie
+the XMP Toolkit write, with bounded reads and box counts. The toolkit is a patched
+build pinned by `[patch.crates-io]` in `Cargo.toml`. A file counts as a movie
 when the toolkit would open it as one: an `ftyp` first box, or QuickTime top-level
 boxes up to `moov`, including `pnot` previews and other boxes with printable names.
 
