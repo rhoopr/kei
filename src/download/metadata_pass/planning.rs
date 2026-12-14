@@ -190,20 +190,23 @@ pub(super) fn plan_metadata_write_with_repair(
         && let Some(created_local) = created_local
     {
         let offset_time_original = offset_time_original(payload);
-        write.require_native_heif_capture_time = matches!(
+        // #1352: a repaired HEIC capture time is read back with little_exif,
+        // so EXIF little_exif rejects is never repaired. Its capture time
+        // stays and the other fields are still written. EXIF kei's own reader
+        // cannot read still plans the repair, which then fails and stays due.
+        let repair = matches!(
             capture_timestamp_repair,
             CaptureTimestampRepair::ReplaceWithCaptureLocal
-        ) && offset_time_original.is_some();
-        let replace_existing = matches!(
-            capture_timestamp_repair,
-            CaptureTimestampRepair::ReplaceWithCaptureLocal
-        ) && offset_time_original.as_deref().is_some_and(
-            |expected_offset| {
-                probe.datetime_original.is_some()
-                    && (!probe.denotes_capture_time(created_local)
-                        || probe.offset_time_original.as_deref() != Some(expected_offset))
-            },
-        );
+        ) && probe.heif_exif_rejected_by_little_exif().is_none();
+        write.require_native_heif_capture_time = repair && offset_time_original.is_some();
+        let replace_existing = repair
+            && offset_time_original
+                .as_deref()
+                .is_some_and(|expected_offset| {
+                    probe.datetime_original.is_some()
+                        && (!probe.denotes_capture_time(created_local)
+                            || probe.offset_time_original.as_deref() != Some(expected_offset))
+                });
         if probe.datetime_original.is_none() || replace_existing {
             write.datetime = Some(created_local.exif_date_time());
             let millis = created_local.subsec_millis();
