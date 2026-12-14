@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.30.2] - 2026-12-13
+
+kei v0.30.2 fixes metadata for photos with a malformed EXIF field. From v0.30.0 or v0.30.1, update with no other step. From v0.26 or earlier, read the [upgrade checklist](docs/upgrade.md) first.
 
 ### Fixed
 
