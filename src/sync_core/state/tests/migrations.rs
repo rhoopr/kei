@@ -82,7 +82,7 @@ fn dump(path: &Path) -> String {
         ("kv", "key"),
     ] {
         writeln!(out, "\n== {table} ==").unwrap();
-        if !super::super::open::has_column(&conn, table, order).unwrap() {
+        if !super::super::migrate::has_column(&conn, table, order).unwrap() {
             writeln!(out, "(no table)").unwrap();
             continue;
         }
@@ -188,4 +188,85 @@ snapshots! {
     schema_snapshot_v7_d12f04e: "v7-d12f04e" => Some("v7-d12f04e"), false;
     schema_snapshot_v7_beta4_then_d12f04e: "v7-beta4-then-d12f04e" => Some("v7-beta4-then-d12f04e"), false;
     schema_snapshot_newer_schema: "newer-schema" => Some("v7-d12f04e"), true;
+}
+
+/// `PRAGMA user_version` lives in the database header, which SQLite writes
+/// as part of the open write transaction, so the bundled SQLite rolls it
+/// back with the step it belongs to. The migration steps rely on this.
+#[test]
+fn user_version_rolls_back_with_its_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.sync.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    let version = |conn: &Connection| -> i64 {
+        conn.pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    };
+
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.execute_batch("CREATE TABLE t (x INTEGER)").unwrap();
+    tx.pragma_update(None, "user_version", 5).unwrap();
+    assert_eq!(version(&tx), 5);
+    drop(tx);
+    assert_eq!(version(&conn), 0);
+    assert!(!super::super::migrate::has_column(&conn, "t", "x").unwrap());
+    assert_eq!(version(&Connection::open(&path).unwrap()), 0);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    tx.pragma_update(None, "user_version", 5).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(version(&Connection::open(&path).unwrap()), 5);
+}
+
+/// An upgrade that fails in any step, before or after the step commits,
+/// leaves the file at the last step that committed. The next open finishes
+/// the upgrade, with the same result as an upgrade that never stopped.
+#[tokio::test]
+async fn an_upgrade_stopped_at_any_step_finishes_on_the_next_open() {
+    use super::super::migrate::FAIL_STEP;
+
+    // A file at schema 1 runs every step, one at schema 4 the steps after
+    // the tables are created, and one whose first open stopped runs those
+    // from version 0.
+    for (fixture, from, first) in [
+        ("v1-d9cb9e9", 1, 2),
+        ("v4-beta4", 4, 5),
+        ("v0-stopped-first-open", 0, 5),
+    ] {
+        let want = std::fs::read_to_string(fixture_dir().join(format!("{fixture}.txt"))).unwrap();
+        for step in first..=SCHEMA_VERSION {
+            for before_commit in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("a.sync.db");
+                std::fs::copy(fixture_dir().join(format!("{fixture}.db")), &path).unwrap();
+
+                FAIL_STEP.set(Some((step, before_commit)));
+                let stopped = State::init(Connection::open(&path).unwrap());
+                FAIL_STEP.set(None);
+                let error = stopped.expect_err("the injected failure stops the open");
+                assert_eq!(
+                    format!("{error:#}"),
+                    format!("Injected failure at schema {step}")
+                );
+                let left: i64 = Connection::open(&path)
+                    .unwrap()
+                    .pragma_query_value(None, "user_version", |row| row.get(0))
+                    .unwrap();
+                let finished = if before_commit { step - 1 } else { step };
+                let expected = if finished < first { from } else { finished };
+                assert_eq!(
+                    left, expected,
+                    "{fixture} stopped at {step}, {before_commit}"
+                );
+
+                State::open(&path).await.unwrap().close().await.unwrap();
+                assert_eq!(
+                    format!("open: ok\n{}", dump(&path)),
+                    want,
+                    "{fixture} stopped at {step}, before commit: {before_commit}"
+                );
+            }
+        }
+    }
 }

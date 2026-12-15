@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 mod carried_over;
 mod metadata;
+mod migrate;
 mod observations;
 mod open;
 mod plans;

@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::icloud::photos::enc::decode_stored_entry;
 
 use super::carried_over::{IMPORTED_COLUMNS, ImportedCopy, imported_from_row};
-use super::open::has_column;
+use super::migrate::has_column;
 use super::{FileState, State};
 
 /// Read access to the catalog during [`State::read_catalog`].
