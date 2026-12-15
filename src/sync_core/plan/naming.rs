@@ -1,0 +1,259 @@
+//! Choosing a new copy's path: collision names, folded-name clashes and
+//! files two photos could claim.
+
+use super::super::CoreConfig;
+use super::super::state::State;
+use super::MAX_ORDINAL;
+use super::albums::listed_as_written;
+use crate::download::paths;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+/// Paths chosen earlier in a planning batch, which the state does not hold
+/// yet: as chosen, and by [`paths::path_key`].
+#[derive(Default)]
+pub(super) struct Taken {
+    pub(super) paths: HashSet<String>,
+    keys: HashSet<String>,
+    /// Files this batch adopts by name and size, by path.
+    pub(super) adopted: HashMap<String, Claim>,
+    /// Paths whose file more than one photo could own, with the size the
+    /// photos share. No photo adopts them.
+    pub(super) contested: HashMap<String, u64>,
+    pub(super) given_up: Vec<GivenUp>,
+}
+
+/// A photo's claim, made earlier in the batch, to a file found at its
+/// planned name with its size.
+pub(super) struct Claim {
+    pub(super) asset: String,
+    /// The photo's id, for the name its copy takes if the claim is given up.
+    pub(super) asset_id: String,
+    pub(super) size: u64,
+    pub(super) checksum: String,
+}
+
+/// A claim another photo contested. The copy moves from the file's path to
+/// a name of its own, where it is downloaded.
+pub(super) struct GivenUp {
+    pub(super) from: String,
+    pub(super) to: String,
+    /// The copy's row, or `None` for one planned earlier in the batch.
+    pub(super) row: Option<i64>,
+}
+
+impl Taken {
+    pub(super) fn insert(&mut self, path: &str) {
+        self.keys.insert(paths::path_key(path));
+        self.paths.insert(path.to_owned());
+    }
+}
+
+/// What a planned file needs when its preferred path is taken.
+pub(super) struct Collision<'a> {
+    pub(super) zone: &'a str,
+    /// The photo's asset record name.
+    pub(super) asset: &'a str,
+    pub(super) size: u64,
+    /// iCloud's checksum of the version to save.
+    pub(super) checksum: &'a str,
+    pub(super) asset_id: &'a str,
+    /// Try `<stem>-<size><ext>` first, as icloudpd and earlier kei did.
+    pub(super) size_suffix: bool,
+}
+
+/// Under the default file-match policy a colliding photo or video gets its
+/// size appended first, matching icloudpd and earlier kei. Live Photo
+/// videos, and the `name-id7` policy, go straight to the asset ID.
+pub(super) fn size_suffix_first(config: &CoreConfig, rendition: &str) -> bool {
+    config.paths.file_match_policy == crate::types::FileMatchPolicy::NameSizeDedupWithSuffix
+        && !rendition.starts_with("live_")
+}
+
+/// Pick a free path for a new copy: the derived path, then the collision
+/// suffixes in [`Collision`]'s order. A candidate is free only when no path
+/// taken in this batch, no copy row and no carried-over copy shares its key,
+/// whatever the platform: case- or normalisation-insensitive storage would
+/// give both one file. A file already at a free candidate with the expected
+/// size is adopted; anything else there is left alone.
+///
+/// A photo adopts nothing once a candidate on its way turned out to be a
+/// file it could own as much as another photo: one that adopted it (see
+/// [`contests_claim`]), or one that left it alone earlier and has a copy
+/// with the same size at one of the candidate's collision names.
+pub(super) async fn choose_path(
+    state: &State,
+    directory: &Path,
+    relative: &str,
+    collision: Collision<'_>,
+    taken: &mut Taken,
+) -> anyhow::Result<(String, bool)> {
+    let Collision {
+        zone,
+        asset,
+        size,
+        checksum,
+        asset_id,
+        size_suffix,
+    } = collision;
+    let mut contests = false;
+    let candidates = std::iter::once(relative.to_owned())
+        .chain(size_suffix.then(|| paths::insert_suffix(relative, &size.to_string())))
+        .chain(std::iter::once(paths::insert_asset_identity_suffix(
+            relative, asset_id,
+        )))
+        .chain((2..=MAX_ORDINAL).map(|ordinal| {
+            paths::insert_asset_identity_ordinal_suffix(relative, asset_id, ordinal)
+        }));
+    for candidate in candidates {
+        // CONTRACT: NEW_PATHS_NEVER_SHARE_A_FOLDED_NAME
+        // Paths already chosen keep their names even when two share a key;
+        // only a new choice must not. A path a carried-over copy still holds
+        // is that copy's, even when a file of this size is there: its own
+        // photo takes it over.
+        let key = paths::path_key(&candidate);
+        if taken.keys.contains(&key) || state.path_key_taken(&key).await? {
+            contests |= contests_claim(state, directory, &candidate, &collision, taken).await?;
+            continue;
+        }
+        match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((candidate, false));
+            }
+            Err(error) => return Err(error.into()),
+            // A file found under another spelling is another path's file on
+            // storage that ignores case or Unicode form, such as a leftover:
+            // it is not adopted, and the next candidate is tried.
+            Ok(meta) if meta.is_file() && meta.len() == size => {
+                // CONTRACT: ADOPTION_NEEDS_ONE_CLAIMANT
+                // A file two photos left alone has no row, so its path is
+                // free again. The photos' own rows, at the path's collision
+                // names, still say the file could be theirs.
+                if !contests
+                    && state
+                        .same_size_copy_beside(&candidate, size, checksum, zone, asset)
+                        .await?
+                {
+                    contests = true;
+                    taken.contested.insert(candidate.clone(), size);
+                }
+                let components: Vec<&str> = candidate.split('/').collect();
+                if !contests && listed_as_written(directory, &components).await? {
+                    return Ok((candidate, true));
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    anyhow::bail!("Could not find a free file name for {relative} in the download folder")
+}
+
+/// Whether the file at `candidate`, a path another photo's copy holds, could
+/// be this photo's just as well: the other photo holds the path only
+/// because sync or `kei import-existing` found a file with its name and
+/// size there, this photo has the same planned path and size, and iCloud's
+/// checksums say the two are different versions. If so, the other photo
+/// gives up its claim and its copy takes a name of its own.
+// CONTRACT: ADOPTION_NEEDS_ONE_CLAIMANT
+// Name and size cannot tell two such photos apart, and iCloud's checksum is
+// not a content hash, so neither photo adopts the file. It stays as it is,
+// no copy row holds it, and both photos are downloaded under other names.
+// Only a claim nothing has confirmed since is given up: a copy kei
+// downloaded, carried over from an earlier release or was handed by the
+// user keeps its path. Two records of one version (the same checksum) hold
+// the same bytes, so the first still adopts the file.
+async fn contests_claim(
+    state: &State,
+    directory: &Path,
+    candidate: &str,
+    collision: &Collision<'_>,
+    taken: &mut Taken,
+) -> anyhow::Result<bool> {
+    let Collision {
+        zone,
+        asset,
+        size,
+        checksum,
+        ..
+    } = *collision;
+    if taken.contested.get(candidate) == Some(&size) {
+        return Ok(true);
+    }
+    let holder = match taken.adopted.get(candidate) {
+        Some(claim) if claim.size == size && claim.checksum != checksum && claim.asset != asset => {
+            Some((None, claim.asset_id.clone()))
+        }
+        // Planned in this batch, so no row holds the path yet.
+        Some(_) => None,
+        None => state
+            .found_file_claim(candidate, size, checksum, zone, asset)
+            .await?
+            .map(|(id, asset_id)| (Some(id), asset_id)),
+    };
+    let Some((row, asset_id)) = holder else {
+        return Ok(false);
+    };
+    let to = own_name(state, directory, candidate, &asset_id, taken).await?;
+    taken.insert(&to);
+    taken.adopted.remove(candidate);
+    taken.contested.insert(candidate.to_owned(), size);
+    taken.given_up.push(GivenUp {
+        from: candidate.to_owned(),
+        to,
+        row,
+    });
+    Ok(true)
+}
+
+/// A name of its own for a copy that gives up `path`: the photo's id is
+/// added, then a number, until no path taken in this batch, no copy row, no
+/// carried-over copy and nothing in the download folder has the name.
+/// Nothing is adopted there; the copy is downloaded.
+async fn own_name(
+    state: &State,
+    directory: &Path,
+    path: &str,
+    asset_id: &str,
+    taken: &Taken,
+) -> anyhow::Result<String> {
+    let candidates = std::iter::once(paths::insert_asset_identity_suffix(path, asset_id)).chain(
+        (2..=MAX_ORDINAL)
+            .map(|ordinal| paths::insert_asset_identity_ordinal_suffix(path, asset_id, ordinal)),
+    );
+    for candidate in candidates {
+        let key = paths::path_key(&candidate);
+        if taken.keys.contains(&key) || state.path_key_taken(&key).await? {
+            continue;
+        }
+        match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+    }
+    anyhow::bail!("Could not find a free file name for {path} in the download folder")
+}
+
+pub(super) fn relative_path(directory: &Path, path: &Path) -> anyhow::Result<String> {
+    let relative = path.strip_prefix(directory).map_err(|_outside| {
+        anyhow::anyhow!(
+            "Planned path {} is outside the download directory",
+            path.display()
+        )
+    })?;
+    let parts = relative
+        .components()
+        .map(|part| match part {
+            std::path::Component::Normal(part) => part
+                .to_str()
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| anyhow::anyhow!("Planned path is not valid UTF-8")),
+            _ => Err(anyhow::anyhow!(
+                "Planned path {} is not a plain relative path",
+                path.display()
+            )),
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!parts.is_empty(), "Planned path is empty");
+    Ok(parts.join("/"))
+}
