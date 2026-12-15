@@ -8,8 +8,7 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::photo_metadata::AssetMetadata;
-use crate::photo_metadata::embedded_absence;
+use crate::photo_metadata::{AssetMetadata, embedded_absence};
 use crate::types::AssetVersionSize;
 
 use super::asset::f64_to_millis_datetime;

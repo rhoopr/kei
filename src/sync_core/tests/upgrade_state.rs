@@ -6,7 +6,7 @@ use super::*;
 /// `(master, absolute path, size, sha256, iCloud checksum)`.
 async fn legacy_state(
     path: &Path,
-    owner: &crate::account::AccountOwner,
+    owner: &AccountOwner,
     copies: &[(&str, PathBuf, u64, String, String)],
 ) {
     crate::test_helpers::legacy_state_db(path, owner);

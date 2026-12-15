@@ -44,7 +44,7 @@ impl AccountOwner {
     #[must_use]
     pub(crate) fn configured(username: &str, realm: &str) -> Self {
         Self {
-            key: crate::account::namespace(username, realm),
+            key: namespace(username, realm),
             provider: None,
         }
     }
@@ -71,8 +71,8 @@ impl AccountOwner {
             .filter(|value| !value.trim().is_empty())
             .ok_or(StateError::AccountIdentityUnavailable)?;
         Ok(Self {
-            key: crate::account::namespace(username, realm),
-            provider: Some(crate::account::provider_fingerprint(realm, dsid)),
+            key: namespace(username, realm),
+            provider: Some(provider_fingerprint(realm, dsid)),
         })
     }
 }

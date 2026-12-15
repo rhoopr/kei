@@ -1,5 +1,7 @@
 //! Free disk space checks, and the message for a full data folder.
 
+pub(crate) mod full;
+
 use std::path::Path;
 
 use crate::{config, fs_util};
@@ -142,8 +144,6 @@ pub(super) async fn explain_full_data_folder(
     .flatten();
     full::explain(error, folder.as_deref()).await
 }
-
-pub(crate) mod full;
 
 #[cfg(test)]
 mod tests;
