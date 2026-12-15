@@ -452,7 +452,7 @@ kei no longer installs or queries services; supervisors own that (see
   state or log file is created. `kei service run --help` keeps the runtime
   sync flags, `kei status` prints no `Service:` line, and a
   `[watch].pid_file` setting stops `kei service run` before it starts.
-- `src/cli.rs` unit tests: the same refusals through `parse_cli_with_sources`,
+- `src/cli/tests/` unit tests: the same refusals through `parse_cli_with_sources`,
   unrelated unknown subcommands keep clap's message, and
   `kei service run --config` still parses.
 - Docker packaging defaults to `kei service run` so containers keep the
