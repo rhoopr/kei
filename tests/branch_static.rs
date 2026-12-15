@@ -1450,7 +1450,6 @@ fn typed_error_downcasts_stay_in_named_classifier_boundaries() {
         "classify_exit_error",
         "classify_heif_layout_refusal",
         "classify_heif_metadata_limit",
-        "classify_srp_post_error",
         "classify_state_full_error",
         "classify_support_error",
         "is_lasting_refusal",

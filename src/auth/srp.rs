@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::AUTH_RETRY_CONFIG;
 use super::endpoints::Endpoints;
 use super::responses::AppleServiceError;
-use super::session::Session;
+use super::session::{RequestError, Session};
 use super::twofa::{check_rscd_from_headers, rscd_service_error};
 use crate::auth::error::{AuthError, is_terminal_apple_auth_code};
 use crate::retry::{RetryAction, parse_retry_after_header};
@@ -102,7 +102,7 @@ pub(crate) trait SrpTransport {
         url: &str,
         body: Option<&str>,
         headers: Option<HeaderMap>,
-    ) -> Result<SrpResponse>;
+    ) -> Result<SrpResponse, RequestError>;
     fn session_data(&self) -> &HashMap<String, String>;
 }
 
@@ -113,7 +113,7 @@ impl SrpTransport for Session {
         url: &str,
         body: Option<&str>,
         headers: Option<HeaderMap>,
-    ) -> Result<SrpResponse> {
+    ) -> Result<SrpResponse, RequestError> {
         let response = Self::post(self, url, body, headers).await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
@@ -678,14 +678,10 @@ enum SrpPostErrorClass {
     Other,
 }
 
-fn classify_srp_post_error(error: &anyhow::Error) -> SrpPostErrorClass {
-    let Some(reqwest_error) = error.downcast_ref::<reqwest::Error>() else {
-        return SrpPostErrorClass::Other;
-    };
-    if reqwest_error.status().is_none() {
-        SrpPostErrorClass::Network
-    } else {
-        SrpPostErrorClass::Other
+fn classify_srp_post_error(error: &RequestError) -> SrpPostErrorClass {
+    match error {
+        RequestError::Transport(error) if error.status().is_none() => SrpPostErrorClass::Network,
+        RequestError::Transport(_) | RequestError::Other(_) => SrpPostErrorClass::Other,
     }
 }
 
@@ -743,7 +739,7 @@ where
                     SrpPostErrorClass::Other => RetryAction::Abort,
                 };
                 let Some(delay) = backoff.after_failure(action) else {
-                    return Err(e);
+                    return Err(e.into());
                 };
                 tracing::warn!(
                     attempt = backoff.failed_attempts(),
@@ -927,7 +923,7 @@ mod tests {
             _url: &str,
             _body: Option<&str>,
             _headers: Option<HeaderMap>,
-        ) -> Result<SrpResponse> {
+        ) -> Result<SrpResponse, RequestError> {
             Ok(self
                 .responses
                 .pop_front()
@@ -960,7 +956,7 @@ mod tests {
             .expect("typed AuthError")
     }
 
-    fn reqwest_status_error(status: u16) -> anyhow::Error {
+    fn reqwest_status_error(status: u16) -> reqwest::Error {
         let response = http::Response::builder()
             .status(status)
             .body(Vec::<u8>::new())
@@ -968,43 +964,52 @@ mod tests {
         reqwest::Response::from(response)
             .error_for_status()
             .expect_err("status should be an error")
-            .into()
     }
 
     #[tokio::test]
     async fn classify_srp_post_error_detects_statusless_reqwest_error() {
-        let err: anyhow::Error = reqwest::Client::new()
-            .get("http://")
-            .send()
-            .await
-            .expect_err("invalid URL should produce a statusless reqwest error")
-            .into();
+        let err = RequestError::Transport(
+            reqwest::Client::new()
+                .get("http://")
+                .send()
+                .await
+                .expect_err("invalid URL should produce a statusless reqwest error"),
+        );
 
         assert_eq!(classify_srp_post_error(&err), SrpPostErrorClass::Network);
     }
 
     #[test]
     fn classify_srp_post_error_treats_status_and_plain_errors_as_other() {
-        let status = reqwest_status_error(503);
+        let status = RequestError::Transport(reqwest_status_error(503));
         assert_eq!(classify_srp_post_error(&status), SrpPostErrorClass::Other);
 
-        let plain = anyhow::anyhow!("plain failure");
+        let plain = RequestError::Other(anyhow::anyhow!("plain failure"));
         assert_eq!(classify_srp_post_error(&plain), SrpPostErrorClass::Other);
     }
 
-    #[test]
-    fn classify_srp_post_error_detects_context_wrapped_network_error() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let err: anyhow::Error = rt
-            .block_on(reqwest::Client::new().get("http://").send())
-            .expect_err("invalid URL should produce a statusless reqwest error")
-            .into();
-        let err = err.context("SRP init");
-
+    /// A network error stays a network error however the transport's caller
+    /// wraps it. The real session transport returns it typed, so there is no
+    /// wrapping to see through. The downcast this replaced missed one that
+    /// crossed a boxed-error boundary, and gave up instead of retrying.
+    #[tokio::test]
+    async fn classify_srp_post_error_reads_the_typed_error_a_downcast_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(dir.path(), "u@test.com", "https://example.com", None)
+            .await
+            .unwrap();
+        let err = SrpTransport::post(&mut session, "http://", Some("{}"), None)
+            .await
+            .expect_err("invalid URL should fail before any reply");
         assert_eq!(classify_srp_post_error(&err), SrpPostErrorClass::Network);
+
+        let network = reqwest::Client::new()
+            .get("http://")
+            .send()
+            .await
+            .expect_err("invalid URL should produce a statusless reqwest error");
+        let boxed = anyhow::Error::from_boxed(Box::new(network)).context("SRP init");
+        assert!(boxed.downcast_ref::<reqwest::Error>().is_none());
     }
 
     /// 401 at /signin/init is not a bad-password signal — Apple hasn't yet

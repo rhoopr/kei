@@ -434,9 +434,13 @@ pub async fn trust_session(
     let headers = get_auth_headers(domain, client_id, &session.session_data, None)?;
     let url = format!("{}/2sv/trust", endpoints.auth);
 
-    session.get(&url, Some(headers)).await.context(
-        "Could not finish two-factor sign-in: Apple did not confirm this device as trusted",
-    )?;
+    session
+        .get(&url, Some(headers))
+        .await
+        .map_err(anyhow::Error::from)
+        .context(
+            "Could not finish two-factor sign-in: Apple did not confirm this device as trusted",
+        )?;
     tracing::debug!("Session trusted successfully");
     Ok(true)
 }

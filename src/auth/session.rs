@@ -37,6 +37,54 @@ const HEADER_DATA: &[(&str, &str)] = &[
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
 
+/// Why a request to Apple's sign-in service failed before kei had a reply to
+/// read. The sign-in retries match on it.
+///
+/// It converts into the `anyhow::Error` of the error it holds, so messages
+/// and error reports see the same error as before it existed.
+pub(crate) enum RequestError {
+    /// The request or its reply did not arrive.
+    Transport(reqwest::Error),
+    /// kei could not save the session state Apple sent back. Only reported.
+    Other(anyhow::Error),
+}
+
+impl From<reqwest::Error> for RequestError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Transport(error)
+    }
+}
+
+impl From<RequestError> for anyhow::Error {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Transport(error) => error.into(),
+            RequestError::Other(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(error) => crate::error_chain::fmt_chain(f, &[], error),
+            Self::Other(error) => crate::error_chain::fmt_anyhow(f, error),
+        }
+    }
+}
+
+/// Shows the variant and the message chain, as the `anyhow::Error` this
+/// stands for would, and no request details.
+impl std::fmt::Debug for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::Transport(_) => "Transport",
+            Self::Other(_) => "Other",
+        };
+        write!(f, "{variant}({self:#})")
+    }
+}
+
 /// Thread-safe shared session handle for use across the download layer.
 /// The `Arc` enables cheap cloning; the `RwLock` allows concurrent reads
 /// (HTTP requests) with exclusive writes (session refresh / re-auth).
@@ -743,7 +791,7 @@ impl Session {
         url: &str,
         body: Option<&str>,
         extra_headers: Option<HeaderMap>,
-    ) -> Result<Response> {
+    ) -> Result<Response, RequestError> {
         let mut builder = self.client.post(url);
         if let Some(h) = extra_headers {
             builder = builder.headers(h);
@@ -756,11 +804,17 @@ impl Session {
 
         tracing::debug!(endpoint = %crate::redact::endpoint(url), "POST");
         let response = builder.send().await.map_err(reqwest::Error::without_url)?;
-        self.extract_and_save(&response).await?;
+        self.extract_and_save(&response)
+            .await
+            .map_err(RequestError::Other)?;
         Ok(response)
     }
 
-    pub async fn put(&mut self, url: &str, extra_headers: Option<HeaderMap>) -> Result<Response> {
+    pub async fn put(
+        &mut self,
+        url: &str,
+        extra_headers: Option<HeaderMap>,
+    ) -> Result<Response, RequestError> {
         let mut builder = self.client.put(url);
         if let Some(h) = extra_headers {
             builder = builder.headers(h);
@@ -768,11 +822,17 @@ impl Session {
 
         tracing::debug!(endpoint = %crate::redact::endpoint(url), "PUT");
         let response = builder.send().await.map_err(reqwest::Error::without_url)?;
-        self.extract_and_save(&response).await?;
+        self.extract_and_save(&response)
+            .await
+            .map_err(RequestError::Other)?;
         Ok(response)
     }
 
-    pub async fn get(&mut self, url: &str, extra_headers: Option<HeaderMap>) -> Result<Response> {
+    pub async fn get(
+        &mut self,
+        url: &str,
+        extra_headers: Option<HeaderMap>,
+    ) -> Result<Response, RequestError> {
         let mut builder = self.client.get(url);
         if let Some(h) = extra_headers {
             builder = builder.headers(h);
@@ -780,7 +840,9 @@ impl Session {
 
         tracing::debug!(endpoint = %crate::redact::endpoint(url), "GET");
         let response = builder.send().await.map_err(reqwest::Error::without_url)?;
-        self.extract_and_save(&response).await?;
+        self.extract_and_save(&response)
+            .await
+            .map_err(RequestError::Other)?;
         Ok(response)
     }
 
