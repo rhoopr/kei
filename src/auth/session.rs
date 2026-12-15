@@ -8,6 +8,8 @@ use anyhow::{Context, Result};
 use fs4::fs_std::FileExt;
 use reqwest::header::{HeaderMap, HeaderValue, ORIGIN, REFERER, USER_AGENT};
 use reqwest::{Client, Response};
+
+use super::error::{AuthError, SignInError};
 use serde_json::Value;
 use tokio::fs;
 
@@ -36,6 +38,54 @@ const HEADER_DATA: &[(&str, &str)] = &[
 ];
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+
+/// Why a request to Apple's sign-in service failed before kei had a reply to
+/// read. The sign-in retries match on it.
+///
+/// It converts into the `anyhow::Error` of the error it holds, so messages
+/// and error reports see the same error as before it existed.
+pub(crate) enum RequestError {
+    /// The request or its reply did not arrive.
+    Transport(reqwest::Error),
+    /// kei could not save the session state Apple sent back. Only reported.
+    Other(anyhow::Error),
+}
+
+impl From<reqwest::Error> for RequestError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Transport(error)
+    }
+}
+
+impl From<RequestError> for anyhow::Error {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Transport(error) => error.into(),
+            RequestError::Other(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(error) => crate::error_chain::fmt_chain(f, &[], error),
+            Self::Other(error) => crate::error_chain::fmt_anyhow(f, error),
+        }
+    }
+}
+
+/// Shows the variant and the message chain, as the `anyhow::Error` this
+/// stands for would, and no request details.
+impl std::fmt::Debug for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::Transport(_) => "Transport",
+            Self::Other(_) => "Other",
+        };
+        write!(f, "{variant}({self:#})")
+    }
+}
 
 /// Thread-safe shared session handle for use across the download layer.
 /// The `Arc` enables cheap cloning; the `RwLock` allows concurrent reads
@@ -110,7 +160,7 @@ impl SessionStateGuard {
         cookie_dir: &Path,
         username: &str,
         realm: &str,
-    ) -> Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, SignInError> {
         Self::acquire_with_generation(cookie_dir, username, realm, None).await
     }
 
@@ -119,14 +169,17 @@ impl SessionStateGuard {
         username: &str,
         realm: &str,
         expected_generation: Option<SessionGeneration>,
-    ) -> Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, SignInError> {
         let cookie_dir = cookie_dir.to_path_buf();
-        fs::create_dir_all(&cookie_dir).await.with_context(|| {
-            format!(
-                "Could not create kei's data folder {}",
-                cookie_dir.display()
-            )
-        })?;
+        fs::create_dir_all(&cookie_dir)
+            .await
+            .with_context(|| {
+                format!(
+                    "Could not create kei's data folder {}",
+                    cookie_dir.display()
+                )
+            })
+            .map_err(SignInError::other)?;
         let sanitized_username = crate::account::namespace(username, realm);
         let lock_path = cookie_dir.join(format!("{sanitized_username}.lock"));
         tokio::task::spawn_blocking(move || {
@@ -138,12 +191,14 @@ impl SessionStateGuard {
                 .open(&lock_path)
                 .with_context(|| {
                     format!("Could not create session lock file {}", lock_path.display())
-                })?;
-            let acquired = file.try_lock_exclusive().with_context(|| {
-                format!("Could not acquire session lock {}", lock_path.display())
-            })?;
+                })
+                .map_err(SignInError::other)?;
+            let acquired = file
+                .try_lock_exclusive()
+                .with_context(|| format!("Could not acquire session lock {}", lock_path.display()))
+                .map_err(SignInError::other)?;
             if !acquired {
-                return Err(crate::auth::error::AuthError::LockContention(format!(
+                return Err(AuthError::LockContention(format!(
                     "Another kei instance is running for this account (lock: {}). If running in Docker, check for orphaned containers with `docker ps` and stop them with `docker stop <name>`.",
                     lock_path.display()
                 ))
@@ -158,14 +213,15 @@ impl SessionStateGuard {
                 generation: AtomicU64::new(0),
                 locked: AtomicBool::new(true),
             };
-            let generation = read_lock_generation(&guard.lock_file)?;
+            let generation = read_lock_generation(&guard.lock_file).map_err(SignInError::other)?;
             if expected_generation.is_some_and(|expected| expected.0 != generation) {
-                return Err(crate::auth::error::AuthError::SessionReset.into());
+                return Err(AuthError::SessionReset.into());
             }
             guard.generation.store(generation, Ordering::Release);
-            Ok::<_, anyhow::Error>(Arc::new(guard))
+            Ok::<_, SignInError>(Arc::new(guard))
         })
-        .await?
+        .await
+        .map_err(SignInError::other)?
     }
 
     pub(crate) fn files(&self) -> [PathBuf; 3] {
@@ -234,16 +290,17 @@ impl SessionStateGuard {
         Ok(())
     }
 
-    fn reacquire(&self) -> Result<()> {
+    fn reacquire(&self) -> Result<(), SignInError> {
         if self.locked.load(Ordering::Acquire) {
             return Ok(());
         }
         let acquired = self
             .lock_file
             .try_lock_exclusive()
-            .context("Could not reacquire the session lock")?;
+            .context("Could not reacquire the session lock")
+            .map_err(SignInError::other)?;
         if !acquired {
-            return Err(crate::auth::error::AuthError::LockContention(
+            return Err(AuthError::LockContention(
                 "Another kei command started using the saved iCloud session while this one was waiting."
                     .into(),
             )
@@ -253,12 +310,12 @@ impl SessionStateGuard {
             Ok(generation) => generation,
             Err(error) => {
                 let _ = FileExt::unlock(&self.lock_file);
-                return Err(error);
+                return Err(SignInError::other(error));
             }
         };
         if generation != self.generation.load(Ordering::Acquire) {
-            FileExt::unlock(&self.lock_file)?;
-            return Err(crate::auth::error::AuthError::SessionReset.into());
+            FileExt::unlock(&self.lock_file).map_err(SignInError::other)?;
+            return Err(AuthError::SessionReset.into());
         }
         self.locked.store(true, Ordering::Release);
         Ok(())
@@ -353,7 +410,7 @@ impl Session {
         username: &str,
         home_endpoint: &str,
         timeout_secs: Option<u64>,
-    ) -> Result<Self> {
+    ) -> Result<Self, SignInError> {
         Self::new_with_generation(cookie_dir, username, home_endpoint, timeout_secs, None).await
     }
 
@@ -363,10 +420,10 @@ impl Session {
         cookie_dir: &Path,
         username: &str,
         home_endpoint: &str,
-    ) -> Result<Self> {
-        let realm = realm_for_home(home_endpoint)?;
+    ) -> Result<Self, SignInError> {
+        let realm = realm_for_home(home_endpoint).map_err(SignInError::other)?;
         let guard = SessionStateGuard::acquire(cookie_dir, username, realm).await?;
-        guard.discard().await?;
+        guard.discard().await.map_err(SignInError::other)?;
         Self::build(
             cookie_dir.to_path_buf(),
             &crate::account::namespace(username, realm),
@@ -376,6 +433,7 @@ impl Session {
             false,
         )
         .await
+        .map_err(SignInError::other)
     }
 
     pub(crate) async fn new_after_release(
@@ -384,7 +442,7 @@ impl Session {
         home_endpoint: &str,
         timeout_secs: Option<u64>,
         generation: SessionGeneration,
-    ) -> Result<Self> {
+    ) -> Result<Self, SignInError> {
         Self::new_with_generation(
             cookie_dir,
             username,
@@ -401,8 +459,8 @@ impl Session {
         home_endpoint: &str,
         timeout_secs: Option<u64>,
         expected_generation: Option<SessionGeneration>,
-    ) -> Result<Self> {
-        let realm = realm_for_home(home_endpoint)?;
+    ) -> Result<Self, SignInError> {
+        let realm = realm_for_home(home_endpoint).map_err(SignInError::other)?;
         let sanitized = crate::account::namespace(username, realm);
         let cookie_dir = cookie_dir.to_path_buf();
 
@@ -413,7 +471,10 @@ impl Session {
             expected_generation,
         )
         .await?;
-        let loaded_persisted_auth = state_guard.has_replayable_auth().await?;
+        let loaded_persisted_auth = state_guard
+            .has_replayable_auth()
+            .await
+            .map_err(SignInError::other)?;
 
         Self::build(
             cookie_dir,
@@ -424,6 +485,7 @@ impl Session {
             loaded_persisted_auth,
         )
         .await
+        .map_err(SignInError::other)
     }
 
     /// Load authentication for a preview without acquiring a writable lock or persisting responses.
@@ -432,11 +494,13 @@ impl Session {
         username: &str,
         home_endpoint: &str,
         timeout_secs: Option<u64>,
-    ) -> Result<Self> {
-        let realm = realm_for_home(home_endpoint)?;
+    ) -> Result<Self, SignInError> {
+        let realm = realm_for_home(home_endpoint).map_err(SignInError::other)?;
         let sanitized = crate::account::namespace(username, realm);
         let [cookies, session, _] = persisted_auth_files(cookie_dir, username, realm);
-        let loaded = any_exists(vec![cookies, session]).await?;
+        let loaded = any_exists(vec![cookies, session])
+            .await
+            .map_err(SignInError::other)?;
         Self::build(
             cookie_dir.to_path_buf(),
             &sanitized,
@@ -446,6 +510,7 @@ impl Session {
             loaded,
         )
         .await
+        .map_err(SignInError::other)
     }
 
     /// Shared constructor body: loads cookies/session from disk, builds HTTP
@@ -587,8 +652,8 @@ impl Session {
         &mut self,
         data: &super::AccountLoginResponse,
         expected: Option<&str>,
-    ) -> Result<()> {
-        let realm = realm_for_home(&self.home_endpoint)?;
+    ) -> Result<(), SignInError> {
+        let realm = realm_for_home(&self.home_endpoint).map_err(SignInError::other)?;
         let observed = data
             .ds_info
             .as_ref()
@@ -601,7 +666,7 @@ impl Session {
                 .as_ref()
                 .is_some_and(|pin| observed.as_ref() != Some(pin))
         {
-            return Err(super::error::AuthError::AccountIdentityChanged.into());
+            return Err(AuthError::AccountIdentityChanged.into());
         }
         self.principal = observed;
         Ok(())
@@ -697,7 +762,7 @@ impl Session {
     ///
     /// Returns `Err(AuthError::LockContention)` if another process acquired
     /// the lock in the interim (e.g. a concurrent `get-code` or `submit-code`).
-    pub(crate) fn reacquire_lock(&self) -> Result<()> {
+    pub(crate) fn reacquire_lock(&self) -> Result<(), SignInError> {
         self.state_guard
             .as_ref()
             .map_or(Ok(()), |guard| guard.reacquire())
@@ -743,7 +808,7 @@ impl Session {
         url: &str,
         body: Option<&str>,
         extra_headers: Option<HeaderMap>,
-    ) -> Result<Response> {
+    ) -> Result<Response, RequestError> {
         let mut builder = self.client.post(url);
         if let Some(h) = extra_headers {
             builder = builder.headers(h);
@@ -756,11 +821,17 @@ impl Session {
 
         tracing::debug!(endpoint = %crate::redact::endpoint(url), "POST");
         let response = builder.send().await.map_err(reqwest::Error::without_url)?;
-        self.extract_and_save(&response).await?;
+        self.extract_and_save(&response)
+            .await
+            .map_err(RequestError::Other)?;
         Ok(response)
     }
 
-    pub async fn put(&mut self, url: &str, extra_headers: Option<HeaderMap>) -> Result<Response> {
+    pub async fn put(
+        &mut self,
+        url: &str,
+        extra_headers: Option<HeaderMap>,
+    ) -> Result<Response, RequestError> {
         let mut builder = self.client.put(url);
         if let Some(h) = extra_headers {
             builder = builder.headers(h);
@@ -768,11 +839,17 @@ impl Session {
 
         tracing::debug!(endpoint = %crate::redact::endpoint(url), "PUT");
         let response = builder.send().await.map_err(reqwest::Error::without_url)?;
-        self.extract_and_save(&response).await?;
+        self.extract_and_save(&response)
+            .await
+            .map_err(RequestError::Other)?;
         Ok(response)
     }
 
-    pub async fn get(&mut self, url: &str, extra_headers: Option<HeaderMap>) -> Result<Response> {
+    pub async fn get(
+        &mut self,
+        url: &str,
+        extra_headers: Option<HeaderMap>,
+    ) -> Result<Response, RequestError> {
         let mut builder = self.client.get(url);
         if let Some(h) = extra_headers {
             builder = builder.headers(h);
@@ -780,7 +857,9 @@ impl Session {
 
         tracing::debug!(endpoint = %crate::redact::endpoint(url), "GET");
         let response = builder.send().await.map_err(reqwest::Error::without_url)?;
-        self.extract_and_save(&response).await?;
+        self.extract_and_save(&response)
+            .await
+            .map_err(RequestError::Other)?;
         Ok(response)
     }
 

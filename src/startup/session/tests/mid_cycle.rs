@@ -144,7 +144,7 @@ async fn mid_cycle_expiry_recovers_through_the_startup_path_without_resetting_st
             .expect_err("the recovered session must hold the account lock");
     assert!(
         lock_error
-            .downcast_ref::<auth::error::AuthError>()
+            .auth_error()
             .is_some_and(auth::error::AuthError::is_lock_contention)
     );
     drop(recovered);
@@ -248,7 +248,7 @@ async fn mid_cycle_expiry_falls_back_to_srp_after_stripping_routing_state() {
     .expect_err("recovery without a password must fail");
     assert!(
         error
-            .downcast_ref::<auth::error::AuthError>()
+            .auth_error()
             .is_some_and(|error| matches!(error, auth::error::AuthError::FailedLogin(_))),
         "expected FailedLogin, got: {error:#}"
     );
@@ -379,7 +379,7 @@ async fn mid_cycle_reauth_after_a_clean_retry_reports_its_error() {
 
     assert!(
         matches!(
-            error.downcast_ref::<auth::error::AuthError>(),
+            error.auth_error(),
             Some(auth::error::AuthError::TerminalAppleAuth { .. })
         ),
         "expected the wrong-password error, got: {error:#}"
@@ -584,7 +584,7 @@ async fn mid_cycle_reauth_sends_a_rejected_password_once() {
 
     assert!(
         matches!(
-            error.downcast_ref::<auth::error::AuthError>(),
+            error.auth_error(),
             Some(auth::error::AuthError::TerminalAppleAuth { .. })
         ),
         "expected the wrong-password error, got: {error:#}"

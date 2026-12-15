@@ -18,12 +18,12 @@ async fn two_factor_required_carries_session_generation() {
     .expect("session");
     let generation = session.generation();
     let error =
-        anyhow::Error::new(AuthError::TwoFactorRequiredAt(generation)).context("while syncing");
+        SignInError::from(AuthError::TwoFactorRequiredAt(generation)).context("while syncing");
 
     assert_eq!(two_factor_generation(&error), Some(generation));
     assert!(
         error
-            .downcast_ref::<AuthError>()
+            .auth_error()
             .is_some_and(AuthError::is_two_factor_required)
     );
     assert_eq!(
@@ -91,7 +91,7 @@ async fn two_factor_required_error_reads_once() {
     )
     .await
     .expect("session");
-    let error = anyhow::Error::from(AuthError::TwoFactorRequiredAt(session.generation()));
+    let error = SignInError::from(AuthError::TwoFactorRequiredAt(session.generation()));
 
     assert_eq!(
         format!("{error:#}"),

@@ -16,7 +16,7 @@ async fn test_lock_file_prevents_concurrent_sessions() {
     match result {
         Ok(_) => panic!("Second session should have failed"),
         Err(e) => assert!(
-            e.downcast_ref::<crate::auth::error::AuthError>()
+            e.auth_error()
                 .is_some_and(crate::auth::error::AuthError::is_lock_contention),
             "Expected LockContention, got: {e}",
         ),
@@ -146,7 +146,7 @@ async fn inherited_session_lock_reset_preserves_generation_invalidation() {
     assert!(child.probe());
     let error = session.reacquire_lock().unwrap_err();
     assert!(matches!(
-        error.downcast_ref::<auth::error::AuthError>(),
+        error.auth_error(),
         Some(auth::error::AuthError::SessionReset)
     ));
     let error = Session::new_after_release(
@@ -159,7 +159,7 @@ async fn inherited_session_lock_reset_preserves_generation_invalidation() {
     .await
     .unwrap_err();
     assert!(matches!(
-        error.downcast_ref::<auth::error::AuthError>(),
+        error.auth_error(),
         Some(auth::error::AuthError::SessionReset)
     ));
     assert!(
@@ -252,7 +252,7 @@ async fn test_release_and_reacquire_lock() {
     match result {
         Ok(_) => panic!("Lock should be held after reacquire"),
         Err(e) => assert!(
-            e.downcast_ref::<crate::auth::error::AuthError>()
+            e.auth_error()
                 .is_some_and(crate::auth::error::AuthError::is_lock_contention),
             "Expected LockContention, got: {e}",
         ),
@@ -282,7 +282,7 @@ async fn session_reset_invalidates_a_released_session() {
         .reacquire_lock()
         .expect_err("released session must observe the reset");
     assert!(matches!(
-        err.downcast_ref::<crate::auth::error::AuthError>(),
+        err.auth_error(),
         Some(crate::auth::error::AuthError::SessionReset)
     ));
     let _replacement = Session::new(&dir, username, "https://example.com", None)
@@ -311,7 +311,7 @@ async fn session_reset_invalidates_a_replacement_session() {
         .await
         .expect_err("replacement must not adopt a reset generation");
     assert!(matches!(
-        err.downcast_ref::<crate::auth::error::AuthError>(),
+        err.auth_error(),
         Some(crate::auth::error::AuthError::SessionReset)
     ));
 }
@@ -353,7 +353,7 @@ async fn session_reacquire_lock_contention_error_is_actionable() {
     let result = s1.reacquire_lock();
     let err = result.expect_err("Should fail to reacquire while held");
     assert!(
-        err.downcast_ref::<crate::auth::error::AuthError>()
+        err.auth_error()
             .is_some_and(crate::auth::error::AuthError::is_lock_contention),
         "Expected LockContention, got: {err:#}",
     );
@@ -378,7 +378,7 @@ async fn discard_persisted_auth_refuses_lock_contention() {
         .unwrap_err();
 
     assert!(
-        err.downcast_ref::<crate::auth::error::AuthError>()
+        err.auth_error()
             .is_some_and(crate::auth::error::AuthError::is_lock_contention)
     );
     assert!(files[0].exists());

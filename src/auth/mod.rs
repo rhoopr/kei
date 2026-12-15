@@ -29,7 +29,7 @@ use secrecy::ExposeSecret;
 use uuid::Uuid;
 
 use self::endpoints::Endpoints;
-use self::error::AuthError;
+use self::error::{AuthError, RetryWithCleanAuth, SignInError, SignInFailure};
 pub use self::responses::AccountLoginResponse;
 use self::session::Session;
 pub use self::session::SharedSession;
@@ -92,21 +92,14 @@ enum AuthFlowErrorClass {
     Other,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("iCloud rejected the saved session")]
-struct RetryWithCleanAuth {
-    removed_files: usize,
-    generation: session::SessionGeneration,
-}
-
-pub(crate) fn two_factor_generation(error: &anyhow::Error) -> Option<session::SessionGeneration> {
+pub(crate) fn two_factor_generation(error: &SignInError) -> Option<session::SessionGeneration> {
     match classify_auth_flow_error(error) {
         AuthFlowErrorClass::TwoFactorAtGeneration(generation) => Some(generation),
         _ => None,
     }
 }
 
-fn is_forbidden(error: &anyhow::Error) -> bool {
+fn is_forbidden(error: &SignInError) -> bool {
     classify_auth_flow_error(error) == AuthFlowErrorClass::PushForbidden
 }
 
@@ -115,12 +108,14 @@ fn is_forbidden(error: &anyhow::Error) -> bool {
 const APPLE_SIGN_IN_BUSY: &str =
     "Apple's sign-in service is busy or down. Wait a few minutes, then try again";
 
-async fn map_push_error(session: &Session, error: anyhow::Error) -> Result<anyhow::Error> {
+async fn map_push_error(session: &Session, error: SignInError) -> Result<SignInError, SignInError> {
     if session.loaded_persisted_auth() && is_forbidden(&error) {
         let removed_files = session
             .discard_persisted_auth()
             .await
-            .map_err(|error| error.context("Could not remove the old saved iCloud session"))?
+            .map_err(|error| {
+                SignInError::other(error.context("Could not remove the old saved iCloud session"))
+            })?
             .len();
         return Ok(RetryWithCleanAuth {
             removed_files,
@@ -135,14 +130,16 @@ async fn map_push_error(session: &Session, error: anyhow::Error) -> Result<anyho
 /// been refused because of that session's old cookies, session headers or
 /// trust token, not the password (#1262). Discard the saved session so the
 /// caller signs in once more from a clean state.
-async fn map_srp_error(session: &Session, error: anyhow::Error) -> Result<anyhow::Error> {
+async fn map_srp_error(session: &Session, error: SignInError) -> Result<SignInError, SignInError> {
     let stale = classify_auth_flow_error(&error) == AuthFlowErrorClass::StaleSessionState;
     if stale && session.loaded_persisted_auth() && session.can_discard_persisted_auth() {
         tracing::debug!(error = %error, "Password sign-in failed after a saved session was loaded");
         let removed_files = session
             .discard_persisted_auth()
             .await
-            .map_err(|error| error.context("Could not remove the old saved iCloud session"))?
+            .map_err(|error| {
+                SignInError::other(error.context("Could not remove the old saved iCloud session"))
+            })?
             .len();
         return Ok(RetryWithCleanAuth {
             removed_files,
@@ -178,10 +175,10 @@ fn ask_password_once(
 async fn retry_once_after_stale_auth<T, F, Fut>(
     initial_generation: Option<session::SessionGeneration>,
     mut attempt: F,
-) -> Result<T>
+) -> Result<T, SignInError>
 where
     F: FnMut(Option<session::SessionGeneration>) -> Fut,
-    Fut: Future<Output = Result<T>>,
+    Fut: Future<Output = Result<T, SignInError>>,
 {
     match attempt(initial_generation).await {
         Err(error) => match classify_auth_flow_error(&error) {
@@ -203,31 +200,30 @@ where
 
 /// Classify errors that change auth orchestration behavior.
 ///
-/// `anyhow::Error` remains the return type so the original error chain is
-/// preserved. This helper only owns local branch decisions for transient auth
-/// guidance and bounded 421 HTTP-pool recovery.
-fn classify_auth_flow_error(err: &anyhow::Error) -> AuthFlowErrorClass {
-    if let Some(error) = err.downcast_ref::<RetryWithCleanAuth>() {
-        return AuthFlowErrorClass::RetryWithCleanAuth {
+/// Callers still return the original error; this only owns local branch
+/// decisions for transient auth guidance and bounded 421 HTTP-pool recovery.
+fn classify_auth_flow_error(err: &SignInError) -> AuthFlowErrorClass {
+    match err.failure() {
+        SignInFailure::RetryWithCleanAuth(error) => AuthFlowErrorClass::RetryWithCleanAuth {
             removed_files: error.removed_files,
             generation: error.generation,
-        };
-    }
-    let Some(auth_err) = err.downcast_ref::<AuthError>() else {
-        return AuthFlowErrorClass::Other;
-    };
-    if let AuthError::TwoFactorRequiredAt(generation) = auth_err {
-        AuthFlowErrorClass::TwoFactorAtGeneration(*generation)
-    } else if auth_err.is_transient_apple_failure() {
-        AuthFlowErrorClass::TransientAppleFailure
-    } else if auth_err.is_misdirected_request() {
-        AuthFlowErrorClass::MisdirectedRequest
-    } else if matches!(auth_err, AuthError::ApiError { code: 403, .. }) {
-        AuthFlowErrorClass::PushForbidden
-    } else if auth_err.may_come_from_stale_session() {
-        AuthFlowErrorClass::StaleSessionState
-    } else {
-        AuthFlowErrorClass::Other
+        },
+        SignInFailure::Auth(AuthError::TwoFactorRequiredAt(generation)) => {
+            AuthFlowErrorClass::TwoFactorAtGeneration(*generation)
+        }
+        SignInFailure::Auth(error) if error.is_transient_apple_failure() => {
+            AuthFlowErrorClass::TransientAppleFailure
+        }
+        SignInFailure::Auth(error) if error.is_misdirected_request() => {
+            AuthFlowErrorClass::MisdirectedRequest
+        }
+        SignInFailure::Auth(AuthError::ApiError { code: 403, .. }) => {
+            AuthFlowErrorClass::PushForbidden
+        }
+        SignInFailure::Auth(error) if error.may_come_from_stale_session() => {
+            AuthFlowErrorClass::StaleSessionState
+        }
+        SignInFailure::Auth(_) | SignInFailure::Other(_) => AuthFlowErrorClass::Other,
     }
 }
 
@@ -252,7 +248,7 @@ pub(crate) async fn authenticate_in_input_mode(
     timeout_secs: Option<u64>,
     code: Option<&str>,
     input_mode: crate::InputMode,
-) -> Result<AuthResult> {
+) -> Result<AuthResult, SignInError> {
     authenticate_with_modes(
         cookie_dir,
         apple_id,
@@ -278,8 +274,8 @@ pub(crate) async fn authenticate_fresh_for_adoption(
     domain: &str,
     code: Option<&str>,
     input_mode: crate::InputMode,
-) -> Result<AuthResult> {
-    let endpoints = Endpoints::for_domain(domain)?;
+) -> Result<AuthResult, SignInError> {
+    let endpoints = Endpoints::for_domain(domain).map_err(SignInError::other)?;
     let session = Session::new_fresh(directory, username, endpoints.home).await?;
     authenticate_inner(
         session,
@@ -318,14 +314,14 @@ pub(crate) async fn authenticate_with_modes(
     input_mode: crate::InputMode,
     expected_generation: Option<session::SessionGeneration>,
     persistence: AuthPersistence,
-) -> Result<AuthResult> {
+) -> Result<AuthResult, SignInError> {
     #[cfg(debug_assertions)]
     if std::env::var("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS").as_deref() == Ok("1") {
         tracing::warn!("Offline 2FA-required test seam enabled; skipping Apple authentication");
         return Err(AuthError::TwoFactorRequired.into());
     }
 
-    let endpoints = Endpoints::for_domain(domain)?;
+    let endpoints = Endpoints::for_domain(domain).map_err(SignInError::other)?;
     if matches!(persistence, AuthPersistence::ReadOnly) {
         let session =
             Session::new_read_only(cookie_dir, apple_id, endpoints.home, timeout_secs).await?;
@@ -391,7 +387,7 @@ async fn authenticate_inner(
     code: Option<&str>,
     mode: crate::personality::Mode,
     input_mode: crate::InputMode,
-) -> Result<AuthResult> {
+) -> Result<AuthResult, SignInError> {
     // Prefer persisted client_id to maintain session continuity across runs
     let client_id = session
         .client_id()
@@ -464,7 +460,9 @@ async fn authenticate_inner(
             let mut wrong_codes = 0u32;
             let mut verified = false;
             loop {
-                let input = twofa::prompt_2fa_code(mode).await?;
+                let input = twofa::prompt_2fa_code(mode)
+                    .await
+                    .map_err(SignInError::other)?;
                 if input.is_empty() {
                     // User didn't receive a code - trigger explicit push.
                     request_new_code(&mut session, endpoints, &client_id, domain).await;
@@ -532,8 +530,8 @@ pub async fn send_2fa_push(
     apple_id: &str,
     password_provider: &crate::password::PasswordProvider,
     domain: &str,
-) -> Result<()> {
-    let endpoints = Endpoints::for_domain(domain)?;
+) -> Result<(), SignInError> {
+    let endpoints = Endpoints::for_domain(domain).map_err(SignInError::other)?;
     let password_provider = &ask_password_once(password_provider);
     retry_once_after_stale_auth(None, |generation| {
         send_2fa_push_inner(
@@ -555,7 +553,7 @@ async fn send_2fa_push_inner(
     domain: &str,
     endpoints: &Endpoints,
     expected_generation: Option<session::SessionGeneration>,
-) -> Result<()> {
+) -> Result<(), SignInError> {
     let mut session = match expected_generation {
         Some(generation) => {
             Session::new_after_release(cookie_dir, apple_id, endpoints.home, None, generation)
@@ -622,8 +620,10 @@ async fn request_new_code(
     }
 }
 
-fn already_authenticated() -> Result<()> {
-    anyhow::bail!("kei is already signed in to iCloud; no two-factor code is needed.")
+fn already_authenticated() -> Result<(), SignInError> {
+    Err(SignInError::other(anyhow::anyhow!(
+        "kei is already signed in to iCloud; no two-factor code is needed."
+    )))
 }
 
 /// Check whether the saved session still works, without the password.
@@ -632,8 +632,8 @@ fn already_authenticated() -> Result<()> {
 /// if both refuse it, Apple wants a two-factor code, or iCloud moved the
 /// account to another server. A busy Apple (HTTP 429 or 5xx) is an error:
 /// the session may still be good.
-pub async fn validate_session(session: &mut Session, domain: &str) -> Result<bool> {
-    let endpoints = Endpoints::for_domain(domain)?;
+pub async fn validate_session(session: &mut Session, domain: &str) -> Result<bool, SignInError> {
+    let endpoints = Endpoints::for_domain(domain).map_err(SignInError::other)?;
     if let Some(cached) = cached_validation(session).await {
         session.bind_principal(&cached, None)?;
         tracing::debug!("Session validated recently, skipping idle re-validation");
@@ -690,7 +690,7 @@ async fn sign_in(
     password_provider: &crate::password::PasswordProvider,
     client_id: &str,
     domain: &str,
-) -> Result<(AccountLoginResponse, bool)> {
+) -> Result<(AccountLoginResponse, bool), SignInError> {
     match use_saved_session(session, endpoints, true).await? {
         SavedSession::Validated(data) => Ok((data, true)),
         SavedSession::LoggedIn(data) => Ok((data, false)),
@@ -746,7 +746,7 @@ async fn use_saved_session(
     session: &mut Session,
     endpoints: &Endpoints,
     password_follows: bool,
-) -> Result<SavedSession> {
+) -> Result<SavedSession, SignInError> {
     if !session.session_data.contains_key("session_token") {
         return Ok(SavedSession::Refused);
     }
@@ -767,7 +767,7 @@ async fn use_saved_session(
                     "validate returned 421 Misdirected Request; resetting HTTP pool \
                      before accountLogin"
                 );
-                session.reset_http_clients()?;
+                session.reset_http_clients().map_err(SignInError::other)?;
                 pool_reset = true;
             }
             _ => {
@@ -800,7 +800,7 @@ async fn use_saved_session(
                         "accountLogin returned 421 Misdirected Request; resetting HTTP pool \
                          before SRP"
                     );
-                    session.reset_http_clients()?;
+                    session.reset_http_clients().map_err(SignInError::other)?;
                 }
                 _ => {
                     tracing::debug!(error = %e, "accountLogin refused the session token");
@@ -819,7 +819,7 @@ async fn sign_in_with_password(
     password_provider: &crate::password::PasswordProvider,
     client_id: &str,
     domain: &str,
-) -> Result<AccountLoginResponse> {
+) -> Result<AccountLoginResponse, SignInError> {
     // SRP re-mints the session cookies. The trust token is kept across it
     // (see `strip_session_routing_state`), so 2FA is skipped in the common
     // case.
@@ -857,7 +857,7 @@ async fn sign_in_with_password(
                 "accountLogin returned 421 Misdirected Request after SRP; \
                  resetting HTTP pool and retrying once"
             );
-            session.reset_http_clients()?;
+            session.reset_http_clients().map_err(SignInError::other)?;
             twofa::authenticate_with_token(session, endpoints).await?
         }
         Err(e) => return Err(e),

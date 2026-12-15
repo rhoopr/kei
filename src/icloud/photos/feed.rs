@@ -106,6 +106,12 @@ pub(crate) enum FeedError {
     Other(#[from] anyhow::Error),
 }
 
+impl From<super::session::PhotosRequestError> for FeedError {
+    fn from(error: super::session::PhotosRequestError) -> Self {
+        Self::Other(error.into())
+    }
+}
+
 impl PhotoLibrary {
     /// Read one page of the zone change feed from `position`, or from the
     /// start of the zone when `position` is `None`.
@@ -832,9 +838,9 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl super::super::session::PhotosSession for FakeIndex {
-        async fn post(
+    impl FakeIndex {
+        /// The reply to one request, as `post` gives it.
+        async fn answer(
             &self,
             url: &str,
             body: String,
@@ -886,6 +892,20 @@ mod tests {
                 })
                 .collect();
             Ok(json!({"records": records}))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::session::PhotosSession for FakeIndex {
+        async fn post(
+            &self,
+            url: &str,
+            body: String,
+            _headers: &[(&str, &str)],
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
+            self.answer(url, body, _headers)
+                .await
+                .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
         }
 
         fn clone_box(&self) -> Box<dyn super::super::session::PhotosSession> {

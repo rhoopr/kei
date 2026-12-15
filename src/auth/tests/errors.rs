@@ -6,8 +6,11 @@
 use super::*;
 
 fn classify_auth_flow_error_for(err: AuthError) -> AuthFlowErrorClass {
-    let err = anyhow::Error::new(err);
-    classify_auth_flow_error(&err)
+    classify_auth_flow_error(&err.into())
+}
+
+fn is_retry_with_clean_auth(err: &SignInError) -> bool {
+    matches!(err.failure(), SignInFailure::RetryWithCleanAuth(_))
 }
 
 #[test]
@@ -41,13 +44,13 @@ fn classify_auth_flow_error_detects_429_and_503_transients() {
 
 #[test]
 fn classify_auth_flow_error_treats_non_auth_errors_as_other() {
-    let err = anyhow::anyhow!("plain failure");
+    let err = SignInError::other(anyhow::anyhow!("plain failure"));
     assert_eq!(classify_auth_flow_error(&err), AuthFlowErrorClass::Other);
 }
 
 #[test]
 fn classify_auth_flow_error_detects_context_wrapped_auth_errors() {
-    let misdirected = anyhow::Error::new(AuthError::ApiError {
+    let misdirected = SignInError::from(AuthError::ApiError {
         code: 421,
         message: "misdirected".into(),
     })
@@ -57,7 +60,7 @@ fn classify_auth_flow_error_detects_context_wrapped_auth_errors() {
         AuthFlowErrorClass::MisdirectedRequest
     );
 
-    let transient = anyhow::Error::new(AuthError::ServiceError {
+    let transient = SignInError::from(AuthError::ServiceError {
         code: "http_503".into(),
         message: "unavailable".into(),
     })
@@ -66,6 +69,61 @@ fn classify_auth_flow_error_detects_context_wrapped_auth_errors() {
         classify_auth_flow_error(&transient),
         AuthFlowErrorClass::TransientAppleFailure
     );
+}
+
+/// The sign-in flow classifies its own typed failure, so how an error is
+/// wrapped cannot hide Apple's 421. A downcast cannot see an `AuthError`
+/// behind a boxed-error boundary; no production path boxes one today.
+#[test]
+fn classify_auth_flow_error_reads_the_typed_failure_a_downcast_missed() {
+    let misdirected = || AuthError::ApiError {
+        code: 421,
+        message: "misdirected".into(),
+    };
+    let boxed = anyhow::Error::from_boxed(Box::new(misdirected()));
+    assert!(boxed.downcast_ref::<AuthError>().is_none());
+    assert_eq!(
+        classify_auth_flow_error_for(misdirected()),
+        AuthFlowErrorClass::MisdirectedRequest
+    );
+}
+
+/// A sign-in failure becomes the same `anyhow::Error` the sign-in returned
+/// before the typed error existed, context included, so exit codes and
+/// messages do not change.
+#[tokio::test]
+async fn sign_in_errors_convert_into_the_error_they_hold() {
+    let typed = SignInError::from(AuthError::ApiError {
+        code: 503,
+        message: "unavailable".into(),
+    })
+    .context(APPLE_SIGN_IN_BUSY);
+    let shown = (format!("{typed}"), format!("{typed:#}"));
+    let converted = anyhow::Error::from(typed);
+    assert_eq!((format!("{converted}"), format!("{converted:#}")), shown);
+    assert!(matches!(
+        converted.downcast_ref::<AuthError>(),
+        Some(AuthError::ApiError { code: 503, .. })
+    ));
+
+    let other = SignInError::other(anyhow::anyhow!("root")).context("outer");
+    assert_eq!(format!("{other:#}"), "outer: root");
+    assert_eq!(format!("{:#}", anyhow::Error::from(other)), "outer: root");
+
+    let cookies = tempfile::tempdir().expect("tempdir");
+    let session = Session::new(
+        cookies.path(),
+        "convert@example.com",
+        "https://example.com",
+        None,
+    )
+    .await
+    .expect("session");
+    let retry = anyhow::Error::from(SignInError::from(RetryWithCleanAuth {
+        removed_files: 1,
+        generation: session.generation(),
+    }));
+    assert!(retry.is::<RetryWithCleanAuth>());
 }
 
 #[tokio::test]
@@ -91,7 +149,7 @@ async fn map_push_error_only_cleans_persisted_403() {
     .await
     .expect("map persisted 403");
 
-    assert!(retry.downcast_ref::<RetryWithCleanAuth>().is_some());
+    assert!(is_retry_with_clean_auth(&retry));
     assert!(files.iter().all(|path| !path.exists()));
     drop(persisted);
 
@@ -120,7 +178,7 @@ async fn map_push_error_only_cleans_persisted_403() {
     )
     .await
     .expect("map non-403");
-    assert!(unavailable.downcast_ref::<RetryWithCleanAuth>().is_none());
+    assert!(!is_retry_with_clean_auth(&unavailable));
 }
 
 /// The path from #1262: a saved session rejected with 421 by `/validate`
@@ -270,7 +328,7 @@ async fn get_code_maps_persisted_push_403_to_clean_retry() {
         .await
         .expect_err("persisted push 403");
 
-    assert!(err.downcast_ref::<RetryWithCleanAuth>().is_some());
+    assert!(is_retry_with_clean_auth(&err));
 }
 
 #[tokio::test]
@@ -306,7 +364,7 @@ async fn interactive_login_maps_persisted_push_403_to_clean_retry() {
     .await
     .expect_err("persisted push 403");
 
-    assert!(err.downcast_ref::<RetryWithCleanAuth>().is_some());
+    assert!(is_retry_with_clean_auth(&err));
 }
 
 #[tokio::test]

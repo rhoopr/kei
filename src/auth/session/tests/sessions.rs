@@ -94,7 +94,7 @@ async fn failed_reset_still_invalidates_a_released_session() {
         .reacquire_lock()
         .expect_err("failed reset must still invalidate released sessions");
     assert!(matches!(
-        err.downcast_ref::<crate::auth::error::AuthError>(),
+        err.auth_error(),
         Some(crate::auth::error::AuthError::SessionReset)
     ));
 }

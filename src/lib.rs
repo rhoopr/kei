@@ -35,6 +35,7 @@ mod credential;
 mod dates;
 mod disk_space;
 mod download;
+mod error_chain;
 mod exit_code;
 mod fs_util;
 mod hardening;

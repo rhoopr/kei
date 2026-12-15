@@ -86,9 +86,9 @@ const LIBRARY_VIEW: &str = "CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted";
 #[derive(Clone)]
 struct FakeICloud(Arc<Mutex<World>>);
 
-#[async_trait::async_trait]
-impl PhotosSession for FakeICloud {
-    async fn post(
+impl FakeICloud {
+    /// The reply to one request, as `post` gives it.
+    async fn answer(
         &self,
         url: &str,
         body: String,
@@ -247,6 +247,20 @@ impl PhotosSession for FakeICloud {
             return Ok(json!({"records": records}));
         }
         anyhow::bail!("unexpected request {url}")
+    }
+}
+
+#[async_trait::async_trait]
+impl PhotosSession for FakeICloud {
+    async fn post(
+        &self,
+        url: &str,
+        body: String,
+        _headers: &[(&str, &str)],
+    ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
+        self.answer(url, body, _headers)
+            .await
+            .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
     }
 
     fn clone_box(&self) -> Box<dyn PhotosSession> {

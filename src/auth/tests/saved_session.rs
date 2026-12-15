@@ -92,7 +92,7 @@ async fn stale_auth_retry_surfaces_second_failure() {
         async move {
             if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                 assert_eq!(expected_generation, None);
-                Err::<(), anyhow::Error>(
+                Err::<(), SignInError>(
                     RetryWithCleanAuth {
                         removed_files: 1,
                         generation,
@@ -247,7 +247,7 @@ fn srp_init_body() -> String {
 async fn sign_in_after_rejected_saved_session(
     complete_error: &str,
 ) -> (
-    Result<AuthResult>,
+    Result<AuthResult, SignInError>,
     usize,
     wiremock::MockServer,
     tempfile::TempDir,
@@ -315,7 +315,7 @@ async fn sign_in(
     server: &wiremock::MockServer,
     cookies: &Path,
     provider: &crate::password::PasswordProvider,
-) -> Result<AuthResult> {
+) -> Result<AuthResult, SignInError> {
     endpoints::with_test_endpoint(
         &server.uri(),
         authenticate_with_modes(
@@ -424,10 +424,7 @@ async fn wrong_password_after_rejected_saved_session_is_not_retried() {
 
     let err = result.expect_err("wrong password");
     assert!(
-        matches!(
-            err.downcast_ref::<AuthError>(),
-            Some(AuthError::TerminalAppleAuth { .. })
-        ),
+        matches!(err.auth_error(), Some(AuthError::TerminalAppleAuth { .. })),
         "{err:#}"
     );
     assert_eq!(password_calls, 1);
@@ -521,9 +518,12 @@ async fn read_only_session_keeps_saved_files_on_stale_sign_in_error() {
     assert!(session.loaded_persisted_auth());
     assert!(!session.can_discard_persisted_auth());
 
-    let error = anyhow::Error::new(AuthError::service_error("-20283", "Check"));
+    let error = SignInError::from(AuthError::service_error("-20283", "Check"));
     let mapped = map_srp_error(&session, error).await.expect("no discard");
-    assert!(mapped.downcast_ref::<RetryWithCleanAuth>().is_none());
+    assert!(!matches!(
+        mapped.failure(),
+        SignInFailure::RetryWithCleanAuth(_)
+    ));
     assert!(file.exists());
 }
 
