@@ -10,6 +10,8 @@ use super::*;
 use crate::download::paths;
 use crate::icloud::photos::feed::Observation;
 
+mod migrations;
+
 /// Startup counts saved copies on a read-only connection, before state
 /// from schema 4 or earlier gets its `held` column.
 #[test]
