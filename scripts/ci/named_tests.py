@@ -16,7 +16,7 @@ import sys
 LIBRARY = (
     "download::file::publication::tests::contract_file_publish_no_overwrite_destination_already_exists",
     "sync_core::tests::cycle::an_interrupted_listing_resumes_from_its_last_saved_page",
-    "download::file::transfer::tests::attempt_download_happy_path_writes_and_renames",
+    "download::file::transfer::tests::publication::attempt_download_happy_path_writes_and_renames",
     # Pins that make a change users would notice show up in review.
     "public_surface::the_public_surface_changes_only_on_purpose",
     "sync_core::tests::paths::the_planning_fingerprint_changes_only_on_purpose",

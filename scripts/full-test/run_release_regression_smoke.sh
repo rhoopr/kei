@@ -39,7 +39,7 @@ run_lib_test sync_core::tests::cycle::an_interrupted_listing_resumes_from_its_la
 run_lib_test sync_core::tests::cycle::a_rejected_position_relists_without_downloading_again
 
 echo "--- valid JPEG bytes under .PNG are saved ---"
-run_lib_test download::file::transfer::tests::attempt_download_promotes_valid_jpeg_with_png_extension_issue_507
+run_lib_test download::file::transfer::tests::validation::attempt_download_promotes_valid_jpeg_with_png_extension_issue_507
 
 echo "--- dotted config path handling ---"
 run_lib_test config::paths::tests::test_expand_tilde_with_injected_home_uses_path_join
