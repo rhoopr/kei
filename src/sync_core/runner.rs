@@ -524,7 +524,7 @@ pub(super) fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
     }
     // Ends like a full data folder found outside a cycle: one plain message.
     if let Some(folder) = &report.data_folder_full {
-        return Err(super::data_folder_full::DataFolderFull {
+        return Err(crate::disk_space::full::DataFolderFull {
             folder: folder.clone(),
         }
         .into());
@@ -715,7 +715,7 @@ mod tests {
         assert!(error.downcast_ref::<crate::PartialSyncError>().is_none());
         assert_eq!(
             error.to_string(),
-            crate::sync_core::data_folder_full::DataFolderFull { folder }.to_string()
+            crate::disk_space::full::DataFolderFull { folder }.to_string()
         );
     }
 

@@ -484,7 +484,7 @@ impl PhotosSession for MockPhotosSession {
         url: &str,
         body: String,
         _headers: &[(&str, &str)],
-    ) -> anyhow::Result<Value> {
+    ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
         self.calls.lock().expect("poisoned").push(RecordedCall {
             url: url.to_string(),
             _body: body,
@@ -507,7 +507,9 @@ impl PhotosSession for MockPhotosSession {
 
         match response {
             Some(MockResponse::Ok(v)) => Ok(v),
-            Some(MockResponse::Err(msg)) => Err(anyhow::anyhow!("{msg}")),
+            Some(MockResponse::Err(msg)) => Err(
+                crate::icloud::photos::session::PhotosRequestError::Other(anyhow::anyhow!("{msg}")),
+            ),
             None if url.contains("/internal/records/query/batch") => Ok(json!({
                 "batch": [{"records": [{"fields": {"itemCount": {"value": 0}}}]}]
             })),

@@ -5,7 +5,6 @@
 //! `docs/dev/sync-core.md`.
 
 pub(crate) mod access;
-pub(crate) mod data_folder_full;
 pub(crate) mod drain;
 mod indexing;
 pub(crate) mod legacy;
@@ -201,7 +200,7 @@ pub(crate) struct ZoneReport {
 /// Records a full data folder in `full`
 /// ([`CycleReport::data_folder_full`]), which then ends a one-time sync.
 async fn describe(state: &State, error: anyhow::Error, full: &mut Option<PathBuf>) -> String {
-    match data_folder_full::check(error, state.folder()).await {
+    match crate::disk_space::full::check(error, state.folder()).await {
         Ok(found) => {
             let text = found.to_string();
             *full = Some(found.folder);
@@ -289,7 +288,7 @@ impl CycleReport {
 /// Run one sync cycle over `libraries`.
 ///
 /// A cycle that fails because the data folder is full fails with
-/// [`DataFolderFull`](data_folder_full::DataFolderFull). That is checked
+/// [`DataFolderFull`](crate::disk_space::full::DataFolderFull). That is checked
 /// here, while the state is still open: closing it removes SQLite's log,
 /// which can free enough space that the folder no longer looks full.
 pub(crate) async fn run_cycle(
@@ -300,7 +299,7 @@ pub(crate) async fn run_cycle(
     cancel: &CancellationToken,
 ) -> anyhow::Result<CycleReport> {
     match cycle(state, libraries, config, client, cancel).await {
-        Err(error) => Err(data_folder_full::explain(error, state.folder()).await),
+        Err(error) => Err(crate::disk_space::full::explain(error, state.folder()).await),
         report => report,
     }
 }
@@ -876,7 +875,7 @@ pub(crate) async fn unmounted_folder_before_start(
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            let error = match data_folder_full::check(error, data_folder.as_deref()).await {
+            let error = match crate::disk_space::full::check(error, data_folder.as_deref()).await {
                 Ok(full) => full.to_string(),
                 Err(error) => format!("{error:#}"),
             };

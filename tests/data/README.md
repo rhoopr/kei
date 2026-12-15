@@ -17,7 +17,7 @@ bytes. The enforced budget for all 17 files is 8 MiB.
 | `media/metadata.jpg`, `media/pattern.png`, `media/pattern.heic`, `media/pattern.avif`, `media/icloud-still.heic` | Controlled metadata and extra formats | Integrity checks in `tests/media_fixtures.rs`, and the end-to-end sync below |
 
 `the_media_corpus_is_saved_byte_for_byte_then_stays_quiet` in
-`src/sync_core/tests.rs` runs a full sync cycle over all 13 media files, with
+`src/sync_core/tests/cycle.rs` runs a full sync cycle over all 13 media files, with
 `media/apple-live.mov` served as the Live Photo video of `media/apple-live.heic`.
 It checks each saved file's SHA-256 against the manifest and its row, then
 checks that a repeat run downloads nothing. The four `heif-rewrite/` seeds are
@@ -139,3 +139,49 @@ Media is loaded only by test code. It is not embedded in the production
 executable. The runtime image receives the compiled executable, not this
 corpus. A package check uses committed fixture bytes and never fetches media
 or runs an encoder.
+
+## State database fixtures
+
+`state-schema/` holds one SQLite file for every form of the sync state
+database kei has written, and the snapshot of opening it with this build.
+`src/sync_core/state/tests/migrations.rs` opens a copy of each, compares the
+result with its `.txt` snapshot, and checks that a second open changes
+nothing. The snapshot holds the schema version, `sqlite_master`, and every
+row of `files`, `imported`, `leftovers` and `kv`. When a file cannot be opened,
+it holds the error instead.
+
+Each file was written by the `State::init` of the commit in its name, with rows
+in the columns that build wrote:
+
+| Fixture | Written by |
+| --- | --- |
+| `v0-stopped-first-open` | A first open that stopped after creating schema 7's catalog tables, before `files` and the version |
+| `v1-ee79181` | Schema 1 as first written, before linked assets. Current kei cannot open it (`no such column: link_zone`) |
+| `v1-b556a9c-no-imported` | Schema 1 with linked assets and smart folders, before the `imported` table |
+| `v1-d9cb9e9`, `v2-a29d646`, `v3-d5af0a2` | Schemas 1, 2 and 3 with `imported` |
+| `v3-d5af0a2-no-imported` | Schema 3 without `imported`, which the schema 4 step skips |
+| `v3-d5af0a2-stopped-at-four` | Schema 3 after a schema 4 build added `imported.source_sha` and stopped before writing the version |
+| `v4-d1516aa`, `v4-beta4` | Schema 4 as first written and as v0.30.0-beta.4 wrote it |
+| `v4-b17802f` | Schema 4 with `leftovers`, before `imported.meta_fields` and `imported.meta_hash` |
+| `v4-d25195b` | Schema 4 with every table and column added without a version bump |
+| `v4-beta4-then-d25195b` | beta.4's file opened by `d25195b`, which added those columns to the existing table |
+| `v4-beta4-stopped-at-five` | beta.4's file after a schema 5 build added `files.may_replace` and `files.held` and stopped before writing the version |
+| `v5-b331a65`, `v6-e94bba5`, `v7-d12f04e` | Schemas 5, 6 and 7 |
+| `v7-beta4-then-d12f04e` | beta.4's file upgraded by schema 7, as v0.30.0 upgraded most users' files |
+
+Two snapshots need no file: `v0-new` is a new file, and `newer-schema` is
+`v7-d12f04e` marked with the next schema version, which kei refuses.
+
+Schemas 1 to 3 only exist on the branch of pull request #1141. To build the
+files again into a new directory:
+
+```sh
+git fetch origin refs/pull/1141/head
+python3 scripts/fixtures/state_schema.py /tmp/kei-new-state-schema
+```
+
+The script copies each commit's `State::init`, schema constants and helpers
+from git into a scratch crate, unchanged apart from the return type, and runs
+them. To change a snapshot on purpose, run
+`KEI_UPDATE_STATE_SNAPSHOTS=1 cargo test --lib schema_snapshot` and review the
+diff.

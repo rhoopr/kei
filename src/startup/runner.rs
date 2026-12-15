@@ -119,7 +119,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     if let Err(error) = crate::fs_util::run_blocking(move || {
         // A dry run leaves the data folder as it was.
         if !dry_run {
-            crate::sync_core::data_folder_full::remove_stale_probes(&data_dir);
+            crate::disk_space::full::remove_stale_probes(&data_dir);
         }
         warn_if_network_data_directory(&data_dir);
     })
