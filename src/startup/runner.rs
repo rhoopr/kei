@@ -5,9 +5,7 @@ use crate::password::{ExposeSecret, SecretString};
 use crate::startup::watch::{refresh_metadata_forces_one_shot, validate_capture_timestamp_repair};
 use crate::startup::{SyncArgs, service_mode_default_interval};
 use crate::systemd::SystemdNotifier;
-use crate::{
-    config, credential, download, make_password_provider, password, retry, shutdown, state,
-};
+use crate::{config, credential, download, make_password_provider, password, retry, shutdown};
 
 /// Run the sync command: authenticate, enumerate photos, download, and
 /// optionally loop in watch mode.
@@ -121,7 +119,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     if let Err(error) = crate::fs_util::run_blocking(move || {
         // A dry run leaves the data folder as it was.
         if !dry_run {
-            crate::state::full::remove_stale_probes(&data_dir);
+            crate::sync_core::data_folder_full::remove_stale_probes(&data_dir);
         }
         warn_if_network_data_directory(&data_dir);
     })
@@ -150,7 +148,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
             Ok(location) => {
                 crate::sync_core::unmounted_folder_before_start(
                     location,
-                    state::db::account::AccountOwner::configured(
+                    crate::account::AccountOwner::configured(
                         &config.auth.username,
                         config.auth.domain.as_str(),
                     ),
@@ -209,7 +207,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
 
     if !config.runtime.dry_run {
-        state::db::account::state_path(
+        crate::sync_core::legacy::state_path(
             &config.auth.cookie_directory,
             &config.auth.username,
             config.auth.domain.as_str(),
@@ -241,7 +239,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         input_mode,
     )
     .await?;
-    let account_owner = state::db::account::AccountOwner::authenticated(
+    let account_owner = crate::account::AccountOwner::authenticated(
         &config.auth.username,
         config.auth.domain.as_str(),
         &auth_result.data,

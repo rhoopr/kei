@@ -1,58 +1,17 @@
-//! Independent account ownership, checked before schema migration or state use.
+//! Previous-release state files: finding an account's file, checking its
+//! account owner and opening it read-only for the upgrade, and adopting an
+//! unowned file from v0.24 or earlier (`kei migrate-state`).
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::state::error::StateError;
+use crate::account::AccountOwner;
+use crate::account::error::StateError;
 
 /// The newest previous-engine schema version the upgrade reads.
 const LAST_LEGACY_SCHEMA_VERSION: i32 = 49;
 
 const ACCOUNT_OWNER_FORMAT_VERSION: i64 = 1;
-
-/// Configured scope plus an optional independently authenticated provider pin.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct AccountOwner {
-    key: String,
-    provider: Option<String>,
-}
-
-impl AccountOwner {
-    #[must_use]
-    pub(crate) fn configured(username: &str, realm: &str) -> Self {
-        Self {
-            key: crate::account::namespace(username, realm),
-            provider: None,
-        }
-    }
-
-    /// The configured account namespace.
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
-
-    /// The authenticated provider fingerprint, if this owner was authenticated.
-    pub(crate) fn provider_key(&self) -> Option<&str> {
-        self.provider.as_deref()
-    }
-
-    pub(crate) fn authenticated(
-        username: &str,
-        realm: &str,
-        data: &crate::auth::AccountLoginResponse,
-    ) -> Result<Self, StateError> {
-        let dsid = data
-            .ds_info
-            .as_ref()
-            .and_then(|info| info.dsid.as_deref())
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(StateError::AccountIdentityUnavailable)?;
-        Ok(Self {
-            key: crate::account::namespace(username, realm),
-            provider: Some(crate::account::provider_fingerprint(realm, dsid)),
-        })
-    }
-}
 
 fn owner_row(conn: &Connection) -> Result<Option<(i64, String, String)>, StateError> {
     let exists: bool = conn.query_row(
@@ -76,7 +35,7 @@ fn owner_row(conn: &Connection) -> Result<Option<(i64, String, String)>, StateEr
     .map_err(StateError::Migration)
 }
 
-pub(super) fn validate(conn: &Connection, owner: &AccountOwner) -> Result<(), StateError> {
+fn validate(conn: &Connection, owner: &AccountOwner) -> Result<(), StateError> {
     let row = owner_row(conn).map_err(|error| match error {
         StateError::Migration(source)
             if source.sqlite_error().is_some_and(|error| {
@@ -91,12 +50,11 @@ pub(super) fn validate(conn: &Connection, owner: &AccountOwner) -> Result<(), St
     })?;
     let (version, key, provider) = row.ok_or(StateError::AccountOwnerMissing)?;
     if version != ACCOUNT_OWNER_FORMAT_VERSION
-        || key != owner.key
+        || key != owner.key()
         || (provider.len() != 64 || !provider.bytes().all(|byte| byte.is_ascii_hexdigit()))
         || owner
-            .provider
-            .as_ref()
-            .is_some_and(|expected| expected != &provider)
+            .provider_key()
+            .is_some_and(|expected| expected != provider)
     {
         return Err(StateError::AccountOwnerMismatch);
     }
@@ -105,13 +63,12 @@ pub(super) fn validate(conn: &Connection, owner: &AccountOwner) -> Result<(), St
 
 fn bind(conn: &Connection, owner: &AccountOwner) -> Result<(), StateError> {
     let provider = owner
-        .provider
-        .as_ref()
+        .provider_key()
         .ok_or(StateError::AccountIdentityUnavailable)?;
     conn.execute_batch("BEGIN IMMEDIATE; CREATE TABLE account_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL, account_key TEXT NOT NULL, provider_key TEXT NOT NULL);")?;
     conn.execute(
         "INSERT INTO account_owner VALUES (1, ?1, ?2, ?3)",
-        (ACCOUNT_OWNER_FORMAT_VERSION, &owner.key, provider),
+        (ACCOUNT_OWNER_FORMAT_VERSION, owner.key(), provider),
     )?;
     conn.execute_batch("COMMIT")?;
     Ok(())
@@ -265,7 +222,7 @@ pub(crate) async fn adopt_legacy(
     username: &str,
     realm: &str,
 ) -> Result<(), StateError> {
-    if owner.provider.is_none() {
+    if owner.provider_key().is_none() {
         return Err(StateError::AccountIdentityUnavailable);
     }
     let source = source.to_path_buf();
@@ -487,9 +444,7 @@ mod tests {
     fn unowned_legacy(path: &Path) {
         rusqlite::Connection::open(path)
             .unwrap()
-            .execute_batch(include_str!(
-                "../../../tests/data/released-v0240-schema.sql"
-            ))
+            .execute_batch(include_str!("../../tests/data/released-v0240-schema.sql"))
             .unwrap();
     }
 

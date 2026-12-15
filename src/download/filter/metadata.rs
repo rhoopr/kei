@@ -10,7 +10,7 @@
 #[cfg_attr(not(feature = "xmp"), allow(dead_code))]
 pub(in crate::download) struct MetadataPayload {
     #[serde(skip)]
-    pub(in crate::download) prior_embedded: crate::state::types::EmbeddedMetadataFields,
+    pub(in crate::download) prior_embedded: crate::photo_metadata::EmbeddedMetadataFields,
     #[serde(skip_serializing_if = "is_zero")]
     pub(in crate::download) observed_absent: u8,
     /// Provider-qualified orientation for these exact untransformed original bytes.
@@ -40,7 +40,7 @@ impl MetadataPayload {
     /// Build from `AssetMetadata`. Description falls back to title when
     /// `description` is unset. Keywords are parsed from the JSON array blob
     /// leniently — a malformed blob yields an empty list rather than an error.
-    pub(in crate::download) fn from_metadata(meta: &crate::state::AssetMetadata) -> Self {
+    pub(in crate::download) fn from_metadata(meta: &crate::photo_metadata::AssetMetadata) -> Self {
         let description = meta.description.as_ref().or(meta.title.as_ref()).cloned();
         let keywords = meta
             .keywords

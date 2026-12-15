@@ -42,6 +42,7 @@ mod metrics;
 mod notifications;
 mod password;
 mod personality;
+mod photo_metadata;
 mod redact;
 mod report;
 mod retry;
@@ -50,7 +51,6 @@ mod service;
 mod setup;
 mod shutdown;
 mod startup;
-mod state;
 mod support;
 mod sync_core;
 mod sync_stats;
@@ -461,7 +461,10 @@ fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
         ExitClassification::Partial
     } else if e.downcast_ref::<auth::error::AuthError>().is_some() {
         ExitClassification::Auth
-    } else if e.downcast_ref::<state::full::DataFolderFull>().is_some() {
+    } else if e
+        .downcast_ref::<crate::sync_core::data_folder_full::DataFolderFull>()
+        .is_some()
+    {
         ExitClassification::DataFolderFull
     } else {
         ExitClassification::Other
@@ -927,7 +930,7 @@ async fn explain_full_data_folder(
     .await
     .ok()
     .flatten();
-    state::full::explain(error, folder.as_deref()).await
+    crate::sync_core::data_folder_full::explain(error, folder.as_deref()).await
 }
 
 /// Config discovery facts and the load result, including recoverable doctor errors.
@@ -2018,7 +2021,7 @@ mod tests {
     /// footer.
     #[test]
     fn classify_exit_error_full_data_folder_skips_the_bug_report_footer() {
-        let e: anyhow::Error = state::full::DataFolderFull {
+        let e: anyhow::Error = crate::sync_core::data_folder_full::DataFolderFull {
             folder: PathBuf::from("/config"),
         }
         .into();

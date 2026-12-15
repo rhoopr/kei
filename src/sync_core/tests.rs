@@ -3604,8 +3604,8 @@ async fn stand_ins_for_an_unselected_shared_library_are_counted() {
     );
 }
 
-fn account(user: &str) -> crate::state::db::account::AccountOwner {
-    crate::state::db::account::AccountOwner::authenticated(
+fn account(user: &str) -> crate::account::AccountOwner {
+    crate::account::AccountOwner::authenticated(
         user,
         "com",
         &serde_json::from_value(json!({"dsInfo": {"dsid": format!("dsid-{user}")}})).unwrap(),
@@ -3617,7 +3617,7 @@ fn account(user: &str) -> crate::state::db::account::AccountOwner {
 /// `(master, absolute path, size, sha256, iCloud checksum)`.
 async fn legacy_state(
     path: &Path,
-    owner: &crate::state::db::account::AccountOwner,
+    owner: &crate::account::AccountOwner,
     copies: &[(&str, PathBuf, u64, String, String)],
 ) {
     crate::test_helpers::legacy_state_db(path, owner);
@@ -6934,7 +6934,7 @@ async fn long_steps_report_progress_with_what_is_saved_and_what_remains() {
 /// photo's second copy is recorded as an extra path, as album copies were.
 fn legacy_copies(
     path: &Path,
-    owner: &crate::state::db::account::AccountOwner,
+    owner: &crate::account::AccountOwner,
     copies: &[(&str, &str, PathBuf, Vec<u8>, String)],
 ) {
     crate::test_helpers::legacy_state_db(path, owner);
@@ -9015,7 +9015,7 @@ fn harness_location(h: &Harness) -> access::Location {
 }
 
 /// Bind the harness's state to `owner`, as a signed-in sync does.
-async fn bind_harness(h: &Harness, owner: &crate::state::db::account::AccountOwner) {
+async fn bind_harness(h: &Harness, owner: &crate::account::AccountOwner) {
     let state = h.state().await;
     access::bind(&state, owner.key(), owner.provider_key())
         .await
@@ -9361,7 +9361,7 @@ fn metadata_record(h: &Harness, path: &str) -> (Option<String>, Option<String>) 
 }
 
 /// A one-photo library, saved once, with its state bound to `owner`.
-async fn saved_photo(h: &Harness, owner: &crate::state::db::account::AccountOwner) {
+async fn saved_photo(h: &Harness, owner: &crate::account::AccountOwner) {
     bind_harness(h, owner).await;
     let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
     h.push(record);
@@ -9400,7 +9400,7 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_th
 /// preparing a metadata rewrite left for `2023/.kei-metadata-999-0.kei-part`.
 async fn reset_ready_with_a_temp_receipt(
     h: &Harness,
-    owner: &crate::state::db::account::AccountOwner,
+    owner: &crate::account::AccountOwner,
 ) -> PathBuf {
     saved_photo(h, owner).await;
     let temp_rel = "2023/.kei-metadata-999-0.kei-part";

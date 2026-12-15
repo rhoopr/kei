@@ -83,19 +83,19 @@ pub(super) fn bind_synthetic_owner(conn: &rusqlite::Connection, username: &str) 
 }
 
 /// Schema version mirrored by `create_state_db` below. Must equal
-/// `crate::state::schema::SCHEMA_VERSION` (the production constant). The
+/// `LAST_LEGACY_SCHEMA_VERSION` in `src/sync_core/legacy.rs`. The
 /// `state::behavioral_helper_schema_matches_production` test pins this so
-/// any schema bump in `src/state/schema.rs` fails the suite until this
+/// a change to that constant fails the suite until this
 /// helper is updated to match, preventing silent drift between the
 /// helper's "fresh DB" shape and what the binary expects.
 pub(super) const HELPER_SCHEMA_VERSION: i32 = 49;
 
 /// Create a state DB at the expected path for the given username inside
-/// `data_dir`. Mirrors the current schema from `src/state/schema.rs`
+/// `data_dir`. Mirrors the last schema the previous engine wrote
 /// so the binary's migrate() loop is a no-op when it opens these DBs,
 /// i.e. tests run against the same shape
 /// production code writes on a fresh install. Bump `HELPER_SCHEMA_VERSION`
-/// and the DDL below together whenever schema.rs changes; the
+/// and the DDL below together whenever that schema changes; the
 /// `state::behavioral_helper_schema_matches_production` meta test enforces it.
 pub(super) fn create_state_db(data_dir: &std::path::Path, username: &str) -> rusqlite::Connection {
     let db_name = format!("{}.db", sanitize_username(username));

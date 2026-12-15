@@ -768,7 +768,7 @@ mod tests {
     async fn core_state(
         directory: &std::path::Path,
         username: &str,
-        owner: &crate::state::db::account::AccountOwner,
+        owner: &crate::account::AccountOwner,
     ) -> crate::sync_core::State {
         let location = crate::sync_core::access::Location::resolve(directory, username, "com")
             .await
@@ -798,8 +798,7 @@ mod tests {
                 .session_data
                 .insert("session_token".into(), "synthetic-session".into());
         }
-        let owner =
-            crate::state::db::account::AccountOwner::authenticated(username, "com", &data).unwrap();
+        let owner = crate::account::AccountOwner::authenticated(username, "com", &data).unwrap();
         let db = core_state(directory.path(), username, &owner).await;
         db.set_kv("sync_token:PrimarySync", "retained-cursor")
             .await
@@ -1445,9 +1444,8 @@ mod tests {
         .await
         .expect("stale validation cache");
 
-        let owner =
-            crate::state::db::account::AccountOwner::authenticated(username, "com", &account_data)
-                .expect("account owner");
+        let owner = crate::account::AccountOwner::authenticated(username, "com", &account_data)
+            .expect("account owner");
         let db = core_state(directory.path(), username, &owner).await;
         db.set_kv("sync_token:PrimarySync", "seeded-cursor")
             .await
@@ -1645,9 +1643,8 @@ mod tests {
         .await
         .expect("stale validation cache");
 
-        let owner =
-            crate::state::db::account::AccountOwner::authenticated(username, "com", &account_data)
-                .expect("account owner");
+        let owner = crate::account::AccountOwner::authenticated(username, "com", &account_data)
+            .expect("account owner");
         let db = core_state(directory.path(), username, &owner).await;
         db.set_kv("sync_token:PrimarySync", "seeded-cursor")
             .await

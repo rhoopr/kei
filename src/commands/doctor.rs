@@ -13,7 +13,6 @@ use crate::auth;
 use crate::cli;
 use crate::config;
 use crate::redact;
-use crate::state;
 
 /// Name of the check that reports the config file's parse error.
 const CONFIG_PARSE: &str = "config_parse";
@@ -306,7 +305,7 @@ async fn check_state_db(
             ),
         };
     }
-    let owner = state::db::account::AccountOwner::configured(username, realm);
+    let owner = crate::account::AccountOwner::configured(username, realm);
     let lock = crate::sync_core::access::AccountLock {
         cookie_dir,
         username,
@@ -571,7 +570,7 @@ mod tests {
         let path = state_db_path(username, dir.path(), "com").expect("state db path");
         crate::test_helpers::legacy_state_db(
             &path,
-            &state::db::account::AccountOwner::authenticated(
+            &crate::account::AccountOwner::authenticated(
                 username,
                 "com",
                 &serde_json::from_value(serde_json::json!({"dsInfo":{"dsid":"synthetic-doctor"}}))

@@ -8,8 +8,8 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::state::AssetMetadata;
-use crate::state::types::embedded_absence;
+use crate::photo_metadata::AssetMetadata;
+use crate::photo_metadata::embedded_absence;
 use crate::types::AssetVersionSize;
 
 use super::asset::f64_to_millis_datetime;
@@ -198,7 +198,7 @@ fn i64_field(fields: &Value, key: &str) -> Option<i64> {
 mod tests {
     #[test]
     fn explicit_field_absence_survives_roundtrip_without_treating_missing_as_removed() {
-        use crate::state::types::embedded_absence;
+        use crate::photo_metadata::embedded_absence;
         let unknown = super::extract(&serde_json::json!({}), &serde_json::json!({}));
         assert_eq!(super::explicit_metadata_absence(&unknown), 0);
         let invalid = super::extract(
