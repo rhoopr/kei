@@ -443,7 +443,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, session::PhotosRequestError> {
             panic!("PanicSession::post should not be called");
         }
 
@@ -508,7 +508,7 @@ mod tests {
             url: &str,
             body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, session::PhotosRequestError> {
             if url.ends_with("/zones/list") {
                 self.listings.lock().unwrap().push(url.to_owned());
                 let bytes = if url.contains("/private/") {
@@ -516,9 +516,11 @@ mod tests {
                 } else {
                     self.shared.clone()
                 };
-                return Ok(serde_json::from_slice(&bytes)?);
+                return serde_json::from_slice(&bytes)
+                    .map_err(|error| session::PhotosRequestError::Other(error.into()));
             }
-            let request: Value = serde_json::from_str(&body)?;
+            let request: Value = serde_json::from_str(&body)
+                .map_err(|error| session::PhotosRequestError::Other(error.into()))?;
             assert_eq!(request["query"]["recordType"], "CheckIndexingState");
             Ok(json!({"records":[{"fields":{"state":{"value":"FINISHED"}}}]}))
         }
@@ -570,7 +572,7 @@ mod tests {
             _url: &str,
             body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, session::PhotosRequestError> {
             if body.contains("CheckIndexingState") {
                 return Ok(json!({
                     "records": [{
@@ -601,7 +603,7 @@ mod tests {
             _url: &str,
             body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, session::PhotosRequestError> {
             if body.contains("CheckIndexingState") {
                 return Ok(json!({"records": "not a list"}));
             }
@@ -788,9 +790,9 @@ mod tests {
         shared_response: Value,
     }
 
-    #[async_trait::async_trait]
-    impl session::PhotosSession for RoutingSession {
-        async fn post(
+    impl RoutingSession {
+        /// The reply to one request, as `post` gives it.
+        async fn answer(
             &self,
             url: &str,
             body: String,
@@ -810,6 +812,20 @@ mod tests {
             } else {
                 anyhow::bail!("unexpected URL: {url}")
             }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl session::PhotosSession for RoutingSession {
+        async fn post(
+            &self,
+            url: &str,
+            body: String,
+            _headers: &[(&str, &str)],
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
+            self.answer(url, body, _headers)
+                .await
+                .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
         }
 
         fn clone_box(&self) -> Box<dyn session::PhotosSession> {

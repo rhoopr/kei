@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::queries::encode_params;
-use super::session::PhotosSession;
+use super::session::{PhotosRequestError, PhotosSession};
 use crate::icloud::error::ICloudError;
 
 /// CloudKit zone name for the user's own (non-shared) library. Used as the
@@ -27,21 +27,18 @@ use crate::retry::RetryConfig;
 
 /// Map typed CloudKit initialization failures to the library-level iCloud
 /// contract consumed by sync orchestration.
-fn map_library_init_error(error: &anyhow::Error) -> ICloudError {
-    if let Some(ck) = error.downcast_ref::<crate::icloud::photos::session::CloudKitServerError>()
-        && ck.service_not_activated
-    {
-        return ICloudError::ServiceNotActivated {
-            code: ck.code.to_string(),
-            reason: ck.reason.to_string(),
-        };
-    }
-    if let Some(http_err) = error.downcast_ref::<crate::icloud::photos::session::HttpStatusError>()
-    {
+fn map_library_init_error(error: &PhotosRequestError) -> ICloudError {
+    match error {
+        PhotosRequestError::CloudKit(ck) if ck.service_not_activated => {
+            ICloudError::ServiceNotActivated {
+                code: ck.code.to_string(),
+                reason: ck.reason.to_string(),
+            }
+        }
         // HTTP 421: HTTP/2 connection routed to the wrong CloudKit
         // partition. Caller resets the pool and retries.
-        if http_err.status == 421 {
-            return ICloudError::MisdirectedRequest;
+        PhotosRequestError::Status(http_err) if http_err.status == 421 => {
+            ICloudError::MisdirectedRequest
         }
         // HTTP 401 / 403 both route through SessionExpired so the sync loop
         // re-auths. 401 is the classic stale-session signal; 403 has many
@@ -49,14 +46,19 @@ fn map_library_init_error(error: &anyhow::Error) -> ICloudError {
         // caught by `i_cdp_enabled` or by CloudKit body errors handled above).
         // If the 403 truly is persistent ADP, AUTH_ERROR_THRESHOLD in the
         // download pipeline stops the sync rather than spamming retries.
-        if http_err.status == 401 || http_err.status == 403 {
+        PhotosRequestError::Status(http_err)
+            if http_err.status == 401 || http_err.status == 403 =>
+        {
             log_cloudkit_auth_hint(http_err);
-            return ICloudError::SessionExpired {
+            ICloudError::SessionExpired {
                 status: http_err.status,
-            };
+            }
         }
+        PhotosRequestError::CloudKit(_)
+        | PhotosRequestError::Status(_)
+        | PhotosRequestError::Transport(_)
+        | PhotosRequestError::Other(_) => ICloudError::Connection(error.to_string()),
     }
-    ICloudError::Connection(error.to_string())
 }
 
 fn log_cloudkit_auth_hint(http_err: &crate::icloud::photos::session::HttpStatusError) {
@@ -301,25 +303,28 @@ mod tests {
 
     use super::*;
 
-    fn http_status_error(status: u16) -> anyhow::Error {
+    fn http_status(status: u16) -> crate::icloud::photos::session::HttpStatusError {
         crate::icloud::photos::session::HttpStatusError {
             status,
             url: "https://p60-ckdatabasews.icloud.com/database".into(),
             retry_after: None,
             body: None,
         }
-        .into()
+    }
+
+    fn http_status_error(status: u16) -> PhotosRequestError {
+        PhotosRequestError::Status(http_status(status))
     }
 
     #[test]
     fn map_library_init_error_maps_service_not_activated_body() {
-        let err: anyhow::Error = crate::icloud::photos::session::CloudKitServerError {
-            code: "ACCESS_DENIED".into(),
-            reason: "private db access disabled".into(),
-            retryable: false,
-            service_not_activated: true,
-        }
-        .into();
+        let err =
+            PhotosRequestError::CloudKit(crate::icloud::photos::session::CloudKitServerError {
+                code: "ACCESS_DENIED".into(),
+                reason: "private db access disabled".into(),
+                retryable: false,
+                service_not_activated: true,
+            });
 
         assert!(
             matches!(
@@ -355,16 +360,23 @@ mod tests {
         );
     }
 
+    /// The mapping reads the request's own typed error, so how an error is
+    /// wrapped on its way cannot hide the status. The downcast it replaced
+    /// missed a status that crossed a boxed-error boundary, and fell back
+    /// to a plain connection error that does not sign in again.
     #[test]
-    fn map_library_init_error_peers_through_context_wrappers() {
-        let err = http_status_error(421).context("initializing photos library");
+    fn map_library_init_error_reads_the_typed_status_a_downcast_missed() {
+        let boxed = anyhow::Error::from_boxed(Box::new(http_status(421)));
         assert!(
-            matches!(
-                map_library_init_error(&err),
-                ICloudError::MisdirectedRequest
-            ),
-            "context-wrapped 421 should keep the typed mapping"
+            boxed
+                .downcast_ref::<crate::icloud::photos::session::HttpStatusError>()
+                .is_none(),
+            "a boxed status is invisible to a downcast"
         );
+        assert!(matches!(
+            map_library_init_error(&http_status_error(421)),
+            ICloudError::MisdirectedRequest
+        ));
     }
 
     /// Minimal stub that satisfies `PhotosSession` for unit tests.
@@ -377,7 +389,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             panic!("StubSession::post should not be called in zone_name tests");
         }
 
@@ -397,7 +409,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Ok(self.response.clone())
         }
 
@@ -530,7 +542,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Err(crate::icloud::photos::session::HttpStatusError {
                 status: 403,
                 url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
@@ -587,7 +599,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Ok(json!({
                 "serverErrorCode": "ACCESS_DENIED",
                 "reason": "private db access disabled for this account",
@@ -637,7 +649,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Err(crate::icloud::photos::session::HttpStatusError {
                 status: 401,
                 url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
@@ -683,7 +695,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Err(crate::icloud::photos::session::HttpStatusError {
                 status: self.0,
                 url: "https://example.com/private-url-marker".into(),
@@ -786,7 +798,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Err(crate::icloud::photos::session::HttpStatusError {
                 status: 421,
                 url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
