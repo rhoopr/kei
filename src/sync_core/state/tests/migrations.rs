@@ -133,6 +133,15 @@ async fn upgrade(fixture: Option<&str>, newer: bool) -> String {
     format!("open: ok\n{first}")
 }
 
+/// The checked-in snapshot `name`. A Windows checkout may turn its line
+/// endings into CRLF; the dump always uses LF.
+fn snapshot(name: &str) -> String {
+    let file = fixture_dir().join(format!("{name}.txt"));
+    std::fs::read_to_string(&file)
+        .unwrap_or_else(|error| panic!("{}: {error}", file.display()))
+        .replace("\r\n", "\n")
+}
+
 async fn check(name: &str, fixture: Option<&str>, newer: bool) {
     let got = upgrade(fixture, newer).await;
     let file = fixture_dir().join(format!("{name}.txt"));
@@ -141,8 +150,7 @@ async fn check(name: &str, fixture: Option<&str>, newer: bool) {
         eprintln!("updated {}", file.display());
         return;
     }
-    let want = std::fs::read_to_string(&file)
-        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    let want = snapshot(name);
     if got != want {
         let line = got
             .lines()
@@ -234,7 +242,7 @@ async fn an_upgrade_stopped_at_any_step_finishes_on_the_next_open() {
         ("v4-beta4", 4, 5),
         ("v0-stopped-first-open", 0, 5),
     ] {
-        let want = std::fs::read_to_string(fixture_dir().join(format!("{fixture}.txt"))).unwrap();
+        let want = snapshot(fixture);
         for step in first..=SCHEMA_VERSION {
             for before_commit in [true, false] {
                 let dir = tempfile::tempdir().unwrap();
@@ -285,6 +293,6 @@ async fn a_negative_schema_version_opens_like_version_zero() {
         .unwrap();
 
     State::open(&path).await.unwrap().close().await.unwrap();
-    let want = std::fs::read_to_string(fixture_dir().join("v7-d12f04e.txt")).unwrap();
+    let want = snapshot("v7-d12f04e");
     assert_eq!(format!("open: ok\n{}", dump(&path)), want);
 }
