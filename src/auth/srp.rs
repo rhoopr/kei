@@ -1006,8 +1006,8 @@ mod tests {
 
     /// A network error stays a network error however the transport's caller
     /// wraps it. The real session transport returns it typed, so there is no
-    /// wrapping to see through. The downcast this replaced missed one that
-    /// crossed a boxed-error boundary, and gave up instead of retrying.
+    /// wrapping to see through. A downcast cannot see one behind a
+    /// boxed-error boundary; no production path boxes one today.
     #[tokio::test]
     async fn classify_srp_post_error_reads_the_typed_error_a_downcast_missed() {
         let dir = tempfile::tempdir().unwrap();

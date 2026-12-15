@@ -318,13 +318,14 @@ fn error_reason(status: u16, body: &str) -> &'static str {
 #[must_use]
 pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
     use crate::icloud::error::ICloudError;
-    if let Some(http) = error.downcast_ref::<HttpStatusError>() {
-        return matches!(http.status, 401 | 403 | 421);
-    }
-    matches!(
-        error.downcast_ref::<ICloudError>(),
-        Some(ICloudError::SessionExpired { .. } | ICloudError::MisdirectedRequest)
-    )
+    let refused_request = error
+        .downcast_ref::<HttpStatusError>()
+        .is_some_and(|http| matches!(http.status, 401 | 403 | 421));
+    refused_request
+        || matches!(
+            error.downcast_ref::<ICloudError>(),
+            Some(ICloudError::SessionExpired { .. } | ICloudError::MisdirectedRequest)
+        )
 }
 
 /// Maximum number of bytes preserved from an HTTP error body. Apple's
@@ -1366,9 +1367,9 @@ mod tests {
         }
     }
 
-    /// The retry decision reads the request's typed error. The downcast it
-    /// replaced could not see a status that crossed a boxed-error boundary,
-    /// and gave up on a 503 it should have retried.
+    /// The retry decision reads the request's typed error, so it does not
+    /// depend on how an error is wrapped. A downcast cannot see a status
+    /// behind a boxed-error boundary; no production path boxes one today.
     #[test]
     fn classify_reads_the_typed_status_a_downcast_missed() {
         let boxed = anyhow::Error::from_boxed(Box::new(http_503()));

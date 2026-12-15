@@ -361,9 +361,9 @@ mod tests {
     }
 
     /// The mapping reads the request's own typed error, so how an error is
-    /// wrapped on its way cannot hide the status. The downcast it replaced
-    /// missed a status that crossed a boxed-error boundary, and fell back
-    /// to a plain connection error that does not sign in again.
+    /// wrapped on its way cannot hide the status. A downcast cannot see a
+    /// status behind a boxed-error boundary; no production path boxes one
+    /// today.
     #[test]
     fn map_library_init_error_reads_the_typed_status_a_downcast_missed() {
         let boxed = anyhow::Error::from_boxed(Box::new(http_status(421)));

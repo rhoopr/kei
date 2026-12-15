@@ -108,11 +108,10 @@ fn classify_auth_error_detects_context_wrapped_auth_errors() {
     assert_eq!(classify_auth_error(&lock), AuthErrorClass::LockContention);
 }
 
-/// Session recovery classifies the sign-in's own typed failure. The
-/// downcast it replaced could not see an `AuthError` that crossed a
-/// boxed-error boundary: a wrong password then looked like an error a
-/// password sign-in might fix, and kei tried the password again, which
-/// counts toward Apple's lockout.
+/// Session recovery classifies the sign-in's own typed failure, so how an
+/// error is wrapped cannot make a wrong password look like an error another
+/// password sign-in might fix. A downcast cannot see an `AuthError` behind a
+/// boxed-error boundary; no production path boxes one today.
 #[test]
 fn classify_auth_error_reads_the_typed_failure_a_downcast_missed() {
     let wrong_password = || auth::error::AuthError::TerminalAppleAuth {

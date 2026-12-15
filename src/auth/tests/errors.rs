@@ -71,10 +71,9 @@ fn classify_auth_flow_error_detects_context_wrapped_auth_errors() {
     );
 }
 
-/// The sign-in flow classifies its own typed failure. The downcast it
-/// replaced could not see an `AuthError` that crossed a boxed-error
-/// boundary, and treated Apple's 421 as an error that ends the sign-in
-/// instead of resetting the connection pool.
+/// The sign-in flow classifies its own typed failure, so how an error is
+/// wrapped cannot hide Apple's 421. A downcast cannot see an `AuthError`
+/// behind a boxed-error boundary; no production path boxes one today.
 #[test]
 fn classify_auth_flow_error_reads_the_typed_failure_a_downcast_missed() {
     let misdirected = || AuthError::ApiError {
