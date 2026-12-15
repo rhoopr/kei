@@ -92,9 +92,9 @@ enum AuthFlowErrorClass {
     Other,
 }
 
-pub(crate) fn two_factor_generation(error: &anyhow::Error) -> Option<session::SessionGeneration> {
-    match error.downcast_ref::<AuthError>() {
-        Some(AuthError::TwoFactorRequiredAt(generation)) => Some(*generation),
+pub(crate) fn two_factor_generation(error: &SignInError) -> Option<session::SessionGeneration> {
+    match classify_auth_flow_error(error) {
+        AuthFlowErrorClass::TwoFactorAtGeneration(generation) => Some(generation),
         _ => None,
     }
 }

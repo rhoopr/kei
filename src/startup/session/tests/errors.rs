@@ -4,10 +4,10 @@
 //! How sign-in errors are classified and when kei signs in again or waits for a code.
 
 use super::*;
+use crate::auth::error::SignInError;
 
 fn classify_auth_error_for(err: auth::error::AuthError) -> AuthErrorClass {
-    let err = anyhow::Error::new(err);
-    classify_auth_error(&err)
+    classify_auth_error(&err.into())
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn classify_auth_error_treats_failed_login_and_plain_anyhow_as_other() {
         AuthErrorClass::Other
     );
 
-    let err = anyhow::anyhow!("plain failure");
+    let err = SignInError::other(anyhow::anyhow!("plain failure"));
     assert_eq!(classify_auth_error(&err), AuthErrorClass::Other);
 }
 
@@ -75,7 +75,7 @@ fn classify_auth_error_detects_errors_another_sign_in_cannot_fix() {
     ] {
         assert_eq!(classify_auth_error_for(busy), AuthErrorClass::AppleBusy);
     }
-    let wrapped = anyhow::Error::new(auth::error::AuthError::ApiError {
+    let wrapped = SignInError::from(auth::error::AuthError::ApiError {
         code: 503,
         message: "unavailable".into(),
     })
@@ -95,17 +95,36 @@ fn classify_auth_error_detects_errors_another_sign_in_cannot_fix() {
 #[test]
 fn classify_auth_error_detects_context_wrapped_auth_errors() {
     let two_factor =
-        anyhow::Error::new(auth::error::AuthError::TwoFactorRequired).context("initial auth");
+        SignInError::from(auth::error::AuthError::TwoFactorRequired).context("initial auth");
     assert_eq!(
         classify_auth_error(&two_factor),
         AuthErrorClass::TwoFactorRequired
     );
 
-    let lock = anyhow::Error::new(auth::error::AuthError::LockContention(
+    let lock = SignInError::from(auth::error::AuthError::LockContention(
         "session.lock".into(),
     ))
     .context("watch idle reacquire");
     assert_eq!(classify_auth_error(&lock), AuthErrorClass::LockContention);
+}
+
+/// Session recovery classifies the sign-in's own typed failure. The
+/// downcast it replaced could not see an `AuthError` that crossed a
+/// boxed-error boundary: a wrong password then looked like an error a
+/// password sign-in might fix, and kei tried the password again, which
+/// counts toward Apple's lockout.
+#[test]
+fn classify_auth_error_reads_the_typed_failure_a_downcast_missed() {
+    let wrong_password = || auth::error::AuthError::TerminalAppleAuth {
+        code: auth::error::APPLE_INVALID_CREDENTIALS_CODE.into(),
+        message: "rejected".into(),
+    };
+    let boxed = anyhow::Error::from_boxed(Box::new(wrong_password()));
+    assert!(boxed.downcast_ref::<auth::error::AuthError>().is_none());
+    assert_eq!(
+        classify_auth_error_for(wrong_password()),
+        AuthErrorClass::NeedsUser
+    );
 }
 
 // ── should_retry_session_init ──────────────────────────────────────
@@ -250,7 +269,7 @@ fn take_pending_auth_empty_state_returns_error() {
 /// 2FA prompt that no one is watching.
 #[test]
 fn run_sync_2fa_required_in_one_shot_returns_error() {
-    let err: anyhow::Error = auth::error::AuthError::TwoFactorRequired.into();
+    let err: SignInError = auth::error::AuthError::TwoFactorRequired.into();
     assert!(
         !should_wait_for_2fa(false, &err),
         "one-shot + 2FA-required must surface the error, not park on a prompt"
@@ -261,7 +280,7 @@ fn run_sync_2fa_required_in_one_shot_returns_error() {
 /// the helper returns `true` so the loop can park.
 #[test]
 fn run_sync_2fa_required_in_watch_mode_waits() {
-    let err: anyhow::Error = auth::error::AuthError::TwoFactorRequired.into();
+    let err: SignInError = auth::error::AuthError::TwoFactorRequired.into();
     assert!(
         should_wait_for_2fa(true, &err),
         "watch + 2FA-required must wait on a code"
@@ -273,7 +292,7 @@ fn run_sync_2fa_required_in_watch_mode_waits() {
 /// `FailedLogin`) by treating it as "wait for a code that won't come".
 #[test]
 fn run_sync_non_2fa_error_never_waits() {
-    let err: anyhow::Error = auth::error::AuthError::FailedLogin("bad password".into()).into();
+    let err: SignInError = auth::error::AuthError::FailedLogin("bad password".into()).into();
     assert!(
         !should_wait_for_2fa(false, &err),
         "one-shot + non-2FA must surface"
@@ -289,7 +308,7 @@ fn run_sync_non_2fa_error_never_waits() {
 /// guard the predicate could mis-park on transport errors.
 #[test]
 fn run_sync_non_auth_error_never_waits() {
-    let err: anyhow::Error = anyhow::anyhow!("network unreachable");
+    let err = SignInError::other(anyhow::anyhow!("network unreachable"));
     assert!(!should_wait_for_2fa(false, &err));
     assert!(!should_wait_for_2fa(true, &err));
 }

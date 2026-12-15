@@ -170,7 +170,7 @@ async fn watch_reacquire_lock_failure_stops_before_next_cycle() {
     );
     let err = result.expect_err("lock contention should stop watch mode");
     assert!(
-        err.downcast_ref::<auth::error::AuthError>()
+        err.auth_error()
             .is_some_and(auth::error::AuthError::is_lock_contention),
         "expected LockContention, got: {err:#}"
     );

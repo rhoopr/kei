@@ -127,16 +127,16 @@ impl AuthError {
     }
 
     /// Check if this error indicates lock contention with another kei instance.
+    /// Session recovery matches the variants itself, in
+    /// `startup::session::classify_auth_error`; tests use these checks.
+    #[cfg(test)]
     pub const fn is_lock_contention(&self) -> bool {
         matches!(self, Self::LockContention(_))
     }
 
+    #[cfg(test)]
     pub(crate) const fn is_account_identity_changed(&self) -> bool {
         matches!(self, Self::AccountIdentityChanged)
-    }
-
-    pub(crate) const fn is_session_reset(&self) -> bool {
-        matches!(self, Self::SessionReset)
     }
 
     /// True when Apple returned a terminal authentication state that should

@@ -7,6 +7,7 @@
 
 use super::photos::{init_photos_service, resolve_libraries};
 use super::two_factor::wait_and_retry_2fa;
+use crate::auth::error::{AuthError, SignInError, SignInFailure};
 use crate::icloud::photos::session::is_session_error;
 use crate::notifications::Notifier;
 use crate::{auth, config, notifications};
@@ -33,28 +34,31 @@ pub(super) enum AuthErrorClass {
 
 /// Classify an auth error at the session-recovery boundary.
 ///
-/// Callers still return the original `anyhow::Error`; this only picks the
-/// branch: wait for 2FA, retry on lock contention, or stop.
-pub(super) fn classify_auth_error(err: &anyhow::Error) -> AuthErrorClass {
-    let Some(auth_err) = err.downcast_ref::<auth::error::AuthError>() else {
+/// Callers still return the original error; this only picks the branch:
+/// wait for 2FA, retry on lock contention, or stop.
+pub(super) fn classify_auth_error(err: &SignInError) -> AuthErrorClass {
+    let SignInFailure::Auth(auth_err) = err.failure() else {
         return AuthErrorClass::Other;
     };
-    if auth_err.is_two_factor_required() {
-        AuthErrorClass::TwoFactorRequired
-    } else if auth_err.is_lock_contention() {
-        AuthErrorClass::LockContention
-    } else if auth_err.is_account_identity_changed() {
-        AuthErrorClass::AccountChanged
-    } else if auth_err.is_session_reset() {
-        AuthErrorClass::SessionReset
-    } else if auth_err.is_terminal_apple_auth()
-        || matches!(auth_err, auth::error::AuthError::FidoNotSupported { .. })
-    {
-        AuthErrorClass::NeedsUser
-    } else if auth_err.is_transient_apple_failure() {
-        AuthErrorClass::AppleBusy
-    } else {
-        AuthErrorClass::Other
+    match auth_err {
+        AuthError::TwoFactorRequired | AuthError::TwoFactorRequiredAt(_) => {
+            AuthErrorClass::TwoFactorRequired
+        }
+        AuthError::LockContention(_) => AuthErrorClass::LockContention,
+        AuthError::AccountIdentityChanged => AuthErrorClass::AccountChanged,
+        AuthError::SessionReset => AuthErrorClass::SessionReset,
+        AuthError::TerminalAppleAuth { .. } | AuthError::FidoNotSupported { .. } => {
+            AuthErrorClass::NeedsUser
+        }
+        error if error.is_transient_apple_failure() => AuthErrorClass::AppleBusy,
+        AuthError::FailedLogin(_)
+        | AuthError::InvalidToken(_)
+        | AuthError::ApiError { .. }
+        | AuthError::TwoFactorFailed(_)
+        | AuthError::ServiceError { .. }
+        | AuthError::Http(_)
+        | AuthError::Io(_)
+        | AuthError::Json(_) => AuthErrorClass::Other,
     }
 }
 
@@ -126,12 +130,13 @@ async fn reauthenticate(
     notifier: &Notifier,
     input_mode: crate::InputMode,
     expected_generation: Option<auth::session::SessionGeneration>,
-) -> anyhow::Result<auth::AuthResult> {
-    anyhow::ensure!(
-        !config.runtime.dry_run,
-        "iCloud refused the saved session, and a dry run does not sign in again. Run `{}`, then run the dry run again.",
-        crate::cli::command_for_config("login", config.runtime.config_path.as_deref())
-    );
+) -> Result<auth::AuthResult, SignInError> {
+    if config.runtime.dry_run {
+        return Err(SignInError::other(anyhow::anyhow!(
+            "iCloud refused the saved session, and a dry run does not sign in again. Run `{}`, then run the dry run again.",
+            crate::cli::command_for_config("login", config.runtime.config_path.as_deref())
+        )));
+    }
     clear_validation_cache_for_reauth(
         &config.auth.cookie_directory,
         &config.auth.username,
@@ -224,8 +229,8 @@ async fn after_two_factor_required(
     notifier: &Notifier,
     input_mode: crate::InputMode,
     expected_generation: Option<auth::session::SessionGeneration>,
-    error: anyhow::Error,
-) -> anyhow::Result<auth::AuthResult> {
+    error: SignInError,
+) -> Result<auth::AuthResult, SignInError> {
     let generation = auth::two_factor_generation(&error).or(expected_generation);
     if let Some(result) =
         retry_persisted_session_after_two_factor(config, password_provider, input_mode, generation)
@@ -250,11 +255,11 @@ async fn reauthenticate_in_place(
     password_provider: &crate::password::PasswordProvider,
     notifier: &Notifier,
     input_mode: crate::InputMode,
-) -> anyhow::Result<()> {
+) -> Result<(), SignInError> {
     let generation = {
         let session = shared_session.read().await;
         let generation = session.generation();
-        session.release_lock()?;
+        session.release_lock().map_err(SignInError::other)?;
         generation
     };
     let replacement = reauthenticate(
@@ -272,7 +277,7 @@ async fn reauthenticate_in_place(
 fn replace_authenticated_session(
     current: &mut auth::session::Session,
     mut replacement: auth::AuthResult,
-) -> anyhow::Result<()> {
+) -> Result<(), SignInError> {
     replacement
         .session
         .bind_principal(&replacement.data, current.principal())?;
@@ -304,7 +309,7 @@ async fn authenticate_sync_session(
     password_provider: &crate::password::PasswordProvider,
     input_mode: crate::InputMode,
     expected_generation: Option<auth::session::SessionGeneration>,
-) -> anyhow::Result<auth::AuthResult> {
+) -> Result<auth::AuthResult, SignInError> {
     auth::authenticate_with_modes(
         &config.auth.cookie_directory,
         &config.auth.username,
@@ -323,7 +328,6 @@ async fn authenticate_sync_session(
         },
     )
     .await
-    .map_err(anyhow::Error::from)
 }
 
 async fn retry_persisted_session_after_two_factor(
@@ -331,7 +335,7 @@ async fn retry_persisted_session_after_two_factor(
     password_provider: &crate::password::PasswordProvider,
     input_mode: crate::InputMode,
     expected_generation: Option<auth::session::SessionGeneration>,
-) -> anyhow::Result<Option<auth::AuthResult>> {
+) -> Result<Option<auth::AuthResult>, SignInError> {
     tracing::debug!(
         "2FA-required auth wrote session state; retrying persisted-session auth once before waiting"
     );
@@ -370,7 +374,7 @@ async fn notify_and_wait_for_2fa(
     notifier: &Notifier,
     input_mode: crate::InputMode,
     expected_generation: Option<auth::session::SessionGeneration>,
-) -> anyhow::Result<auth::AuthResult> {
+) -> Result<auth::AuthResult, SignInError> {
     notify_two_factor_required(config, notifier);
     wait_and_retry_2fa(
         &config.auth.cookie_directory,
@@ -394,7 +398,7 @@ async fn notify_and_wait_for_2fa(
 /// The initial-auth and re-authentication paths both use this predicate.
 /// Keeping the wait decision in the sync owner prevents a foreground error
 /// from being reclassified globally as service success.
-fn should_wait_for_2fa(is_watch_mode: bool, err: &anyhow::Error) -> bool {
+fn should_wait_for_2fa(is_watch_mode: bool, err: &SignInError) -> bool {
     is_watch_mode && classify_auth_error(err) == AuthErrorClass::TwoFactorRequired
 }
 
@@ -403,18 +407,17 @@ fn should_wait_for_2fa(is_watch_mode: bool, err: &anyhow::Error) -> bool {
 /// Short-lived commands like `login get-code` and `login submit-code` may
 /// collide with a `sync` process that is mid-auth (SRP takes a few seconds).
 /// Instead of failing immediately, wait for the lock to be released.
-pub(crate) async fn retry_on_lock_contention<T, E, F, Fut>(auth_fn: F) -> anyhow::Result<T>
+pub(crate) async fn retry_on_lock_contention<T, F, Fut>(auth_fn: F) -> Result<T, SignInError>
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Result<T, E>>,
-    E: Into<anyhow::Error>,
+    Fut: std::future::Future<Output = Result<T, SignInError>>,
 {
     const MAX_ATTEMPTS: u32 = 6;
     const DELAY_SECS: u64 = 3;
 
     let mut attempt = 1;
     loop {
-        match (auth_fn)().await.map_err(Into::into) {
+        match (auth_fn)().await {
             Err(e)
                 if attempt < MAX_ATTEMPTS
                     && classify_auth_error(&e) == AuthErrorClass::LockContention =>
@@ -475,7 +478,7 @@ async fn reacquire_session(
             classify_auth_error(&e),
             AuthErrorClass::AccountChanged | AuthErrorClass::NeedsUser
         ) {
-            return Err(e);
+            return Err(e.into());
         }
         if signed_in {
             tracing::warn!(error = %e, "Could not sign in again before this sync; kei tries again during the sync");
@@ -493,22 +496,25 @@ async fn reacquire_session(
 async fn revalidate_after_idle(
     shared_session: &auth::SharedSession,
     config: &config::Config,
-) -> anyhow::Result<bool> {
+) -> Result<bool, SignInError> {
     let mut session = shared_session.write().await;
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
         auth::validate_session(&mut session, config.auth.domain.as_str()),
     )
     .await
-    .map_err(|_e| anyhow::anyhow!("iCloud did not answer the session check within 30 seconds"))?
-    .map_err(anyhow::Error::from)
+    .map_err(|_e| {
+        SignInError::other(anyhow::anyhow!(
+            "iCloud did not answer the session check within 30 seconds"
+        ))
+    })?
 }
 
 async fn reacquire_session_lock_after_idle(
     shared_session: &auth::SharedSession,
-) -> anyhow::Result<()> {
+) -> Result<(), SignInError> {
     let session = shared_session.read().await;
-    let Err(e) = session.reacquire_lock().map_err(anyhow::Error::from) else {
+    let Err(e) = session.reacquire_lock() else {
         return Ok(());
     };
 
@@ -534,7 +540,7 @@ pub(super) async fn authenticate_initial_session(
     password_provider: &crate::password::PasswordProvider,
     notifier: &Notifier,
     input_mode: crate::InputMode,
-) -> anyhow::Result<auth::AuthResult> {
+) -> Result<auth::AuthResult, SignInError> {
     match authenticate_sync_session(config, password_provider, input_mode, None).await {
         Err(error)
             if !config.runtime.dry_run
@@ -659,7 +665,7 @@ pub(crate) async fn recover_cycle_unless_stopped(
             run.notifier,
             reauth_attempts,
             run.input_mode,
-        ) => result.map(|()| true),
+        ) => result.map(|()| true).map_err(anyhow::Error::from),
     }
 }
 
@@ -691,13 +697,13 @@ async fn recover_expired_cycle(
     notifier: &Notifier,
     reauth_attempts: &mut u32,
     input_mode: crate::InputMode,
-) -> anyhow::Result<()> {
+) -> Result<(), SignInError> {
     *reauth_attempts += 1;
     if *reauth_attempts >= MAX_REAUTH_ATTEMPTS {
-        anyhow::bail!(
+        return Err(SignInError::other(anyhow::anyhow!(
             "Your iCloud session expired and kei could not refresh it after {MAX_REAUTH_ATTEMPTS} attempts. Run `{}` and try again.",
             crate::cli::command_for_config("login", config.runtime.config_path.as_deref())
-        );
+        )));
     }
     tracing::warn!(
         reauth_attempts = *reauth_attempts,

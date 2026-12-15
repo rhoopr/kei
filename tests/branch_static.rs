@@ -1443,7 +1443,6 @@ fn production_source_only_excludes_leading_file_level_test_gate() {
 #[test]
 fn typed_error_downcasts_stay_in_named_classifier_boundaries() {
     let allowed = [
-        "classify_auth_error",
         "classify_cli_parse_exit",
         "classify_conditional_publish_error",
         "classify_exit_error",
@@ -1453,7 +1452,6 @@ fn typed_error_downcasts_stay_in_named_classifier_boundaries() {
         "classify_support_error",
         "is_lasting_refusal",
         "is_session_error",
-        "two_factor_generation",
     ]
     .into_iter()
     .map(String::from)
