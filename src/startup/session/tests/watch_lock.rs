@@ -196,7 +196,7 @@ async fn watch_lock_release_still_allows_reacquire_success() {
     match result {
         Ok(_) => panic!("reacquired watch lock should block a second session"),
         Err(err) => assert!(
-            err.downcast_ref::<auth::error::AuthError>()
+            err.auth_error()
                 .is_some_and(auth::error::AuthError::is_lock_contention),
             "watch mode should hold the session lock after reacquire: {err:#}"
         ),

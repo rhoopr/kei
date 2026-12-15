@@ -10,7 +10,7 @@ use super::AUTH_RETRY_CONFIG;
 use super::endpoints::Endpoints;
 use super::session::Session;
 use super::srp::get_auth_headers;
-use crate::auth::error::AuthError;
+use crate::auth::error::{AuthError, SignInError};
 use crate::auth::responses::AccountLoginResponse;
 use crate::retry::{RetryAction, RetryConfig, parse_retry_after_header};
 
@@ -197,11 +197,11 @@ async fn retry_auth_request(
     headers_fn: impl Fn(&Session) -> Result<HeaderMap>,
     retry_config: &RetryConfig,
     log_label: &str,
-) -> Result<(reqwest::StatusCode, String)> {
+) -> Result<(reqwest::StatusCode, String), SignInError> {
     let max_delay = Duration::from_secs(retry_config.max_delay_secs);
     let mut backoff = crate::retry::Backoff::new(retry_config);
     loop {
-        let headers = headers_fn(session)?;
+        let headers = headers_fn(session).map_err(SignInError::other)?;
         let response = match method {
             AuthMethod::Put => session.put(url, Some(headers)).await?,
             AuthMethod::Post { body } => session.post(url, Some(body), Some(headers)).await?,
@@ -249,7 +249,7 @@ pub async fn trigger_push_notification(
     endpoints: &Endpoints,
     client_id: &str,
     domain: &str,
-) -> Result<()> {
+) -> Result<(), SignInError> {
     trigger_push_notification_inner(session, endpoints, client_id, domain, &AUTH_RETRY_CONFIG).await
 }
 
@@ -259,7 +259,7 @@ async fn trigger_push_notification_inner(
     client_id: &str,
     domain: &str,
     retry_config: &RetryConfig,
-) -> Result<()> {
+) -> Result<(), SignInError> {
     let url = format!("{}/verify/trusteddevice/securitycode", endpoints.auth);
     tracing::debug!(endpoint = %crate::redact::endpoint(&url), "Requesting 2FA code via PUT");
 
@@ -314,7 +314,7 @@ pub async fn submit_2fa_code(
     client_id: &str,
     domain: &str,
     code: &str,
-) -> Result<bool> {
+) -> Result<bool, SignInError> {
     submit_2fa_code_inner(
         session,
         endpoints,
@@ -333,7 +333,7 @@ async fn submit_2fa_code_inner(
     domain: &str,
     code: &str,
     retry_config: &RetryConfig,
-) -> Result<bool> {
+) -> Result<bool, SignInError> {
     let Some(code) = normalize_2fa_code(code) else {
         tracing::debug!(
             expected_length = TWO_FA_CODE_LENGTH,
@@ -430,8 +430,9 @@ pub async fn trust_session(
     endpoints: &Endpoints,
     client_id: &str,
     domain: &str,
-) -> Result<bool> {
-    let headers = get_auth_headers(domain, client_id, &session.session_data, None)?;
+) -> Result<bool, SignInError> {
+    let headers = get_auth_headers(domain, client_id, &session.session_data, None)
+        .map_err(SignInError::other)?;
     let url = format!("{}/2sv/trust", endpoints.auth);
 
     session
@@ -440,7 +441,8 @@ pub async fn trust_session(
         .map_err(anyhow::Error::from)
         .context(
             "Could not finish two-factor sign-in: Apple did not confirm this device as trusted",
-        )?;
+        )
+        .map_err(SignInError::other)?;
     tracing::debug!("Session trusted successfully");
     Ok(true)
 }
@@ -455,12 +457,23 @@ pub async fn trust_session(
 pub async fn validate_token(
     session: &mut Session,
     endpoints: &Endpoints,
-) -> Result<AccountLoginResponse> {
+) -> Result<AccountLoginResponse, SignInError> {
     tracing::debug!("Checking session token validity");
 
     let mut headers = HeaderMap::new();
-    headers.insert("Origin", session.home_endpoint().parse()?);
-    headers.insert("Referer", format!("{}/", session.home_endpoint()).parse()?);
+    headers.insert(
+        "Origin",
+        session
+            .home_endpoint()
+            .parse()
+            .map_err(SignInError::other)?,
+    );
+    headers.insert(
+        "Referer",
+        format!("{}/", session.home_endpoint())
+            .parse()
+            .map_err(SignInError::other)?,
+    );
 
     let url = format!("{}/validate", endpoints.setup);
     let response = session.post(&url, Some("null"), Some(headers)).await?;
@@ -484,12 +497,14 @@ pub async fn validate_token(
 
     tracing::debug!("Session token is still valid");
     let text = read_response_body(response, "validate_token body").await;
-    let data: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
-        format!(
-            "iCloud sent an unexpected reply while checking the saved session. {}",
-            crate::redact::response_body(&text)
-        )
-    })?;
+    let data: AccountLoginResponse = serde_json::from_str(&text)
+        .with_context(|| {
+            format!(
+                "iCloud sent an unexpected reply while checking the saved session. {}",
+                crate::redact::response_body(&text)
+            )
+        })
+        .map_err(SignInError::other)?;
     data.check_errors()?;
     Ok(data)
 }
@@ -504,7 +519,7 @@ pub async fn validate_token(
 pub async fn authenticate_with_token(
     session: &mut Session,
     endpoints: &Endpoints,
-) -> Result<AccountLoginResponse> {
+) -> Result<AccountLoginResponse, SignInError> {
     let data = serde_json::json!({
         "accountCountryCode": session.session_data.get("account_country").cloned().unwrap_or_default(),
         "dsWebAuthToken": session.session_data.get("session_token").cloned().unwrap_or_default(),
@@ -533,12 +548,14 @@ pub async fn authenticate_with_token(
     let response = reject_on_rscd(response).await?;
 
     let text = read_response_body(response, "accountLogin body").await;
-    let body: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
-        format!(
-            "iCloud sent an unexpected reply while signing in. {}",
-            crate::redact::response_body(&text)
-        )
-    })?;
+    let body: AccountLoginResponse = serde_json::from_str(&text)
+        .with_context(|| {
+            format!(
+                "iCloud sent an unexpected reply while signing in. {}",
+                crate::redact::response_body(&text)
+            )
+        })
+        .map_err(SignInError::other)?;
 
     // Check for body-level error indicators before proceeding
     body.check_errors()?;
@@ -546,7 +563,9 @@ pub async fn authenticate_with_token(
     // Apple redirects China mainland accounts to .com.cn — users must
     // re-run with auth.domain = "cn" to use the correct regional endpoint.
     if let Some(domain_to_use) = &body.domain_to_use {
-        return Err(anyhow::anyhow!(domain_mismatch_message(domain_to_use)));
+        return Err(SignInError::other(anyhow::anyhow!(
+            domain_mismatch_message(domain_to_use)
+        )));
     }
 
     Ok(body)
@@ -1014,7 +1033,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         match auth_err {
             AuthError::ApiError { code, .. } => assert_eq!(*code, 429),
             other => panic!("expected ApiError(429), got: {other:?}"),
@@ -1043,7 +1062,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 400, .. }),
             "expected ApiError(400), got: {auth_err:?}"
@@ -1166,7 +1185,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 503, .. }),
             "expected ApiError(503) after retry exhaustion, got: {auth_err:?}"

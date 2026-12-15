@@ -197,7 +197,7 @@ pub(crate) async fn strip_session_routing_state(
     username: &str,
     realm: &str,
     expected_generation: Option<SessionGeneration>,
-) -> Result<()> {
+) -> Result<(), crate::auth::error::SignInError> {
     let guard = SessionStateGuard::acquire_with_generation(
         cookie_dir,
         username,

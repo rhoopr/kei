@@ -26,10 +26,13 @@ async fn two_factor_required_carries_session_generation() {
             .downcast_ref::<AuthError>()
             .is_some_and(AuthError::is_two_factor_required)
     );
+    let typed =
+        SignInError::from(AuthError::TwoFactorRequiredAt(generation)).context("while syncing");
     assert_eq!(
-        classify_auth_flow_error(&error),
+        classify_auth_flow_error(&typed),
         AuthFlowErrorClass::TwoFactorAtGeneration(generation)
     );
+    assert_eq!(format!("{typed:#}"), format!("{error:#}"));
     assert_eq!(
         format!("{error:#}"),
         "while syncing: iCloud needs a two-factor code to sign in."

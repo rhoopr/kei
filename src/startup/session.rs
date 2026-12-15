@@ -323,6 +323,7 @@ async fn authenticate_sync_session(
         },
     )
     .await
+    .map_err(anyhow::Error::from)
 }
 
 async fn retry_persisted_session_after_two_factor(
@@ -402,17 +403,18 @@ fn should_wait_for_2fa(is_watch_mode: bool, err: &anyhow::Error) -> bool {
 /// Short-lived commands like `login get-code` and `login submit-code` may
 /// collide with a `sync` process that is mid-auth (SRP takes a few seconds).
 /// Instead of failing immediately, wait for the lock to be released.
-pub(crate) async fn retry_on_lock_contention<T, F, Fut>(auth_fn: F) -> anyhow::Result<T>
+pub(crate) async fn retry_on_lock_contention<T, E, F, Fut>(auth_fn: F) -> anyhow::Result<T>
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<T>>,
+    Fut: std::future::Future<Output = Result<T, E>>,
+    E: Into<anyhow::Error>,
 {
     const MAX_ATTEMPTS: u32 = 6;
     const DELAY_SECS: u64 = 3;
 
     let mut attempt = 1;
     loop {
-        match (auth_fn)().await {
+        match (auth_fn)().await.map_err(Into::into) {
             Err(e)
                 if attempt < MAX_ATTEMPTS
                     && classify_auth_error(&e) == AuthErrorClass::LockContention =>
@@ -499,13 +501,14 @@ async fn revalidate_after_idle(
     )
     .await
     .map_err(|_e| anyhow::anyhow!("iCloud did not answer the session check within 30 seconds"))?
+    .map_err(anyhow::Error::from)
 }
 
 async fn reacquire_session_lock_after_idle(
     shared_session: &auth::SharedSession,
 ) -> anyhow::Result<()> {
     let session = shared_session.read().await;
-    let Err(e) = session.reacquire_lock() else {
+    let Err(e) = session.reacquire_lock().map_err(anyhow::Error::from) else {
         return Ok(());
     };
 

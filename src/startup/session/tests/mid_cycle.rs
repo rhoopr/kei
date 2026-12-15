@@ -144,7 +144,7 @@ async fn mid_cycle_expiry_recovers_through_the_startup_path_without_resetting_st
             .expect_err("the recovered session must hold the account lock");
     assert!(
         lock_error
-            .downcast_ref::<auth::error::AuthError>()
+            .auth_error()
             .is_some_and(auth::error::AuthError::is_lock_contention)
     );
     drop(recovered);

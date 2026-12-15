@@ -40,7 +40,7 @@ async fn reauth_cycle_limit_stops_before_authentication_and_keeps_session_lock()
             .expect_err("stopping at the limit must retain the existing session lock");
     assert!(
         lock_error
-            .downcast_ref::<auth::error::AuthError>()
+            .auth_error()
             .is_some_and(auth::error::AuthError::is_lock_contention)
     );
 }
