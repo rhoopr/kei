@@ -393,7 +393,7 @@ fn test_exclude_album_rejected() {
 // ── friendly_request() resolution ───────────────────────────────────
 //
 // The helper distils the `--friendly` / `--no-friendly` pair into the
-// tristate `lib.rs` actually consumes. Tests here prove clap's
+// tristate `logging.rs` actually consumes. Tests here prove clap's
 // `overrides_with` wiring matches the documented behaviour: last flag
 // wins when both appear, neither set yields `None`.
 

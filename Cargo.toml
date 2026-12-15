@@ -82,7 +82,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # `non_blocking` writer wraps stderr so that a slow consumer (Docker stdout
 # pipe, screen PTY, journald) cannot back-pressure into every tracing call
-# and stall the runtime. Configured `lossy(true)` in `lib.rs` so events drop
+# and stall the runtime. Configured `lossy(true)` in `logging.rs` so events drop
 # under saturation instead of parking spawn-blocking workers and the
 # heartbeat task on the writer mutex (issue #347).
 tracing-appender = "0.2"

@@ -151,6 +151,6 @@ kei_check "no .kei-tmp files remain"
 rm -rf "$DIR2"
 
 # Partial failure, retry after restart and exit-code mapping are covered by
-# library tests in src/sync_core/tests/ and src/lib.rs.
+# library tests in src/sync_core/tests/ and src/exit_code/tests.rs.
 
 kei_check_summary "CONCURRENCY RESULTS"

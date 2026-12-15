@@ -113,7 +113,7 @@ impl Context {
 /// default of `true` means a user installing kei on a plain terminal sees
 /// friendly UX without flipping any switches; the gate then clamps to Off
 /// in any environment that can't or shouldn't render it. This is the only
-/// call site that encodes the policy: lib.rs and tests both go through it.
+/// call site that encodes the policy: logging.rs and tests both go through it.
 #[must_use]
 pub fn resolve_with_request(
     cli_pref: Option<bool>,
@@ -258,7 +258,7 @@ mod tests {
     //
     // These cover the CLI > TOML > default-on-for-TTY policy so the
     // "default flipped to on" behaviour is locked in by an assertion
-    // that exercises the same resolver `lib.rs` calls.
+    // that exercises the same resolver `logging.rs` calls.
 
     #[test]
     fn default_on_when_no_preference_and_tty() {

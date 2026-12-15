@@ -305,7 +305,15 @@ fn truncate_body(body: &str) -> String {
     if body.len() <= MAX_PRESERVED_BODY {
         return body.to_string();
     }
-    format!("{}…", crate::truncate_str(body, MAX_PRESERVED_BODY))
+    format!("{}…", truncate_str(body, MAX_PRESERVED_BODY))
+}
+
+#[expect(
+    clippy::string_slice,
+    reason = "floor_char_boundary guarantees a valid char boundary"
+)]
+pub(crate) fn truncate_str(s: &str, max_bytes: usize) -> &str {
+    &s[..s.floor_char_boundary(max_bytes)]
 }
 
 /// `CloudKit` server error codes that indicate a transient condition.

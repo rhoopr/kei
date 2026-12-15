@@ -39,8 +39,9 @@ src/main.rs
   -> command owner, service owner, or src/startup.rs
 ```
 
-`run` composes private phases in `src/lib.rs`: `load_startup_config`,
-`resolve_startup_output`, `initialize_logging`, and `dispatch_command`.
+`run` composes private phases: `load_startup_config` and `dispatch_command`
+in `src/lib.rs`, and `resolve_startup_output` and `initialize_logging` in
+`src/logging.rs`.
 Config loading retains the Docker fallback and passes parse errors to
 `doctor` without blocking its diagnostic report. Output resolution keeps the
 friendly-mode request separate from the mode allowed by the environment.

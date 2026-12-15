@@ -566,7 +566,7 @@ impl Config {
                 // Supplied by the caller. Config::build() (used by tests and
                 // non-sync commands) defaults to Off/None; startup::run_sync
                 // calls build_inner() directly with the resolved Mode from
-                // lib.rs's gate (CLI > TOML > default-on-for-TTY, then
+                // logging.rs's gate (CLI > TOML > default-on-for-TTY, then
                 // environmental hard-off check).
                 personality_mode,
                 friendly_request,
