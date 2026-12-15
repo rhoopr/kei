@@ -105,7 +105,7 @@ The user guarantees in the [contract catalog](../docs/dev/architecture.md#user-g
 Three checks make a change users would notice show up in review. Each can be changed on purpose; [CI: the public surface file](../docs/dev/ci.md#the-public-surface-file) and [the v0.30.0 baseline](../docs/dev/ci.md#the-v0300-baseline) say how.
 
 - `cargo test --lib public_surface` compares `tests/data/public-surface.txt` with the commands, flags, config keys, exit codes, metrics and output fields in the code. A PR that changes the file needs a `CHANGELOG.md` entry.
-- `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for four fixed configs that between them use every value of each setting it covers. A changed fingerprint makes every user's next sync plan the whole library again.
+- `sync_core::tests::paths::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for four fixed configs that between them use every value of each setting it covers. A changed fingerprint makes every user's next sync plan the whole library again.
 - The `baseline` pin in `scripts/ci/upgrade-pins.json` runs the released v0.30.0 binary and then the candidate with `tests/data/baseline-v0300-config.toml`, unchanged (`scripts/qualify-released-upgrade.py`). The `legacy` pin does the same upgrade from v0.26.0, the last release that kept its state in `<account>.db`.
 
 ## Process-kill recovery
@@ -114,7 +114,7 @@ Three checks make a change users would notice show up in review. Each can be cha
 
 `icloudpd_layout` stages libraries with icloudpd's own fixture names and sizes and runs the adopt-only cycle `import-existing` uses. A divergence from icloudpd's layout leaves a copy owed. Collisions under the default policy get `<stem>-<size><ext>` first, as icloudpd and earlier kei did.
 
-`src/sync_core/state.rs` and `src/sync_core/access.rs` unit tests cover the commit-with-position rule, plan application and account binding. `download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route` reruns the replacement tests with `renameat2` flags refused, so the move-aside fallback for filesystems such as NFS is exercised.
+`src/sync_core/state/tests.rs` and `src/sync_core/access.rs` unit tests cover the commit-with-position rule, plan application and account binding. `download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route` reruns the replacement tests with `renameat2` flags refused, so the move-aside fallback for filesystems such as NFS is exercised.
 
 `sync_core::tests::storage_faults` holds four ignored Linux tests for a full volume, a download folder the user may not write to, a lazy unmount between cycles, and a full data folder. They need a volume prepared for them, so only the nightly storage matrix runs them: `bash scripts/ci/storage-matrix.sh faults` (Linux, passwordless sudo, not as root). The same script's `verified` and `unverified` modes run the publication, replacement, `fs_util` and `sync_core` suites on loop-mounted filesystems, and in the unverified tier on exFAT and localhost NFS and SMB shares; see [CI qualification](../docs/dev/ci.md#nightly-operation). Nightly runs `verified` and `faults`; the manual **Storage matrix (unverified)** workflow runs `unverified`. Do not run `unverified` on a machine you use: it replaces `/etc/samba/smb.conf`, adds a Samba user, restarts `smbd` and adds an NFS export. It refuses outside GitHub Actions unless `KEI_STORAGE_MATRIX_HOST_SERVICES=1`, and restores `smb.conf` and removes the export and the Samba user on exit.
 
@@ -384,7 +384,7 @@ happens:
   reset state / verify / import-existing / automatic retry through ordinary sync.
 - **`import_existing_live.rs`** - live iCloud, `#[ignore]` gated.
   `import-existing` against real CloudKit record shapes. The offline
-  icloudpd layout cases live in `src/sync_core/tests.rs` (`icloudpd_layout`).
+  icloudpd layout cases live in `src/sync_core/tests/icloudpd_layout.rs`.
 - **`scripts/test-scenarios/`** - focused offline behavior slices named by
   risk class, not release history. Current slices cover URL refresh,
   identity/tombstone deltas, pending recovery, path-family collisions,
@@ -452,7 +452,7 @@ kei no longer installs or queries services; supervisors own that (see
   state or log file is created. `kei service run --help` keeps the runtime
   sync flags, `kei status` prints no `Service:` line, and a
   `[watch].pid_file` setting stops `kei service run` before it starts.
-- `src/cli.rs` unit tests: the same refusals through `parse_cli_with_sources`,
+- `src/cli/tests/` unit tests: the same refusals through `parse_cli_with_sources`,
   unrelated unknown subcommands keep clap's message, and
   `kei service run --config` still parses.
 - Docker packaging defaults to `kei service run` so containers keep the

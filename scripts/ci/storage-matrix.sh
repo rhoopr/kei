@@ -38,7 +38,7 @@ SUITES=(
     fs_util::
     sync_core::
 )
-SKIPS=(--skip sync_core::tests::copies_stress --skip sync_core::tests::bench_ --skip sync_core::tests::storage_faults::)
+SKIPS=(--skip sync_core::tests::stress::copies_stress --skip sync_core::tests::stress::bench_ --skip sync_core::tests::storage_faults::)
 # The unverified tier tests the download folder on each volume. The sync
 # state stays on the runner's own disk (KEI_TEST_STATE_ROOT), because kei
 # does not support its data directory on a network share; the state file's
@@ -54,7 +54,7 @@ FAULTS=(
     storage_full_data_folder_names_the_folder_and_recovers_when_space_returns
 )
 # Image sizes in MiB. kei stops a cycle when the download folder has less
-# than 1 GiB free (MIN_FREE_BYTES in src/lib.rs), so every volume must leave
+# than 1 GiB free (MIN_FREE_BYTES in src/disk_space.rs), so every volume must leave
 # more than that after the filesystem's own overhead; otherwise the suites
 # test the disk-space check instead of the filesystem. The full volume is the
 # smallest that clears the floor, so filling it writes as little as possible
