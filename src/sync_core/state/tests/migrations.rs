@@ -1,0 +1,191 @@
+#![cfg(test)]
+// The parent already gates this module; the inner attribute also marks the
+// file as test-only for `tests/branch_static.rs`, which scans `src/` files.
+
+//! Every state database kei has written, opened by this build.
+//!
+//! Each fixture in `tests/data/state-schema/` is a SQLite file the
+//! `State::init` of an earlier kei commit wrote, with rows in the columns
+//! that build had; `scripts/fixtures/state_schema.py` builds them and the
+//! fixture README lists them. Each test opens a copy, snapshots the result
+//! (the schema version, `sqlite_master` and every row of `files`,
+//! `imported`, `leftovers` and `kv`) and compares it with the checked-in
+//! snapshot beside the fixture. It then opens the file again and checks that
+//! nothing changed. A file kei cannot open snapshots the error instead.
+//!
+//! To change a snapshot on purpose, run
+//! `KEI_UPDATE_STATE_SNAPSHOTS=1 cargo test --lib schema_snapshot` and review
+//! the diff.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use rusqlite::OpenFlags;
+use rusqlite::types::ValueRef;
+
+use super::super::*;
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/state-schema")
+}
+
+fn value(value: ValueRef<'_>) -> String {
+    match value {
+        ValueRef::Null => "NULL".to_owned(),
+        ValueRef::Integer(int) => int.to_string(),
+        ValueRef::Real(real) => format!("{real:?}"),
+        // Debug escapes combining marks, so NFC and NFD paths differ here.
+        ValueRef::Text(text) => format!("{:?}", String::from_utf8_lossy(text)),
+        ValueRef::Blob(blob) => format!("blob {blob:?}"),
+    }
+}
+
+/// The schema version, the schema and every row kei's upgrade can change.
+fn dump(path: &Path) -> String {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut out = String::new();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    writeln!(out, "user_version {version}\nintegrity_check {integrity}").unwrap();
+
+    // Ordered by name: page numbers and creation order are SQLite's
+    // allocation detail, not part of the schema.
+    writeln!(out, "\n== sqlite_master ==").unwrap();
+    let mut stmt = conn
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    for (kind, name, table, sql) in rows {
+        writeln!(out, "{kind} {name} on {table}").unwrap();
+        writeln!(out, "{}", sql.as_deref().unwrap_or("(no sql)")).unwrap();
+    }
+
+    for (table, order) in [
+        ("files", "id"),
+        ("imported", "path"),
+        ("leftovers", "path"),
+        ("kv", "key"),
+    ] {
+        writeln!(out, "\n== {table} ==").unwrap();
+        if !super::super::open::has_column(&conn, table, order).unwrap() {
+            writeln!(out, "(no table)").unwrap();
+            continue;
+        }
+        let mut stmt = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))
+            .unwrap();
+        let names: Vec<&str> = stmt.column_names().collect();
+        writeln!(out, "{}", names.join(" | ")).unwrap();
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let values: Vec<String> = (0..columns)
+                .map(|i| value(row.get_ref(i).unwrap()))
+                .collect();
+            writeln!(out, "{}", values.join(" | ")).unwrap();
+        }
+    }
+    out
+}
+
+/// What opening a state file leaves: the dump after the first open, or the
+/// error and whether a second open fails too.
+async fn upgrade(fixture: Option<&str>, newer: bool) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.sync.db");
+    if let Some(name) = fixture {
+        std::fs::copy(fixture_dir().join(format!("{name}.db")), &path).unwrap();
+    }
+    if newer {
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+    }
+    match State::open(&path).await {
+        Ok(state) => state.close().await.unwrap(),
+        Err(error) => {
+            let again = match State::open(&path).await {
+                Ok(_) => "ok",
+                Err(_) => "failed",
+            };
+            return format!("open: failed: {error:#}\nopen again: {again}\n");
+        }
+    }
+    let first = dump(&path);
+    State::open(&path).await.unwrap().close().await.unwrap();
+    assert_eq!(first, dump(&path), "opening the file again changed it");
+    format!("open: ok\n{first}")
+}
+
+async fn check(name: &str, fixture: Option<&str>, newer: bool) {
+    let got = upgrade(fixture, newer).await;
+    let file = fixture_dir().join(format!("{name}.txt"));
+    if std::env::var_os("KEI_UPDATE_STATE_SNAPSHOTS").is_some() {
+        std::fs::write(&file, &got).unwrap();
+        eprintln!("updated {}", file.display());
+        return;
+    }
+    let want = std::fs::read_to_string(&file)
+        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    if got != want {
+        let line = got
+            .lines()
+            .zip(want.lines())
+            .position(|(got, want)| got != want)
+            .unwrap_or_else(|| got.lines().count().min(want.lines().count()));
+        panic!(
+            "{name}: opening the state file no longer gives {}; first difference at line {}.\n\
+             --- got ---\n{got}",
+            file.display(),
+            line + 1
+        );
+    }
+}
+
+macro_rules! snapshots {
+    ($($test:ident: $name:literal => $fixture:expr, $newer:expr;)*) => {$(
+        #[tokio::test]
+        async fn $test() {
+            check($name, $fixture, $newer).await;
+        }
+    )*};
+}
+
+snapshots! {
+    schema_snapshot_new_file: "v0-new" => None, false;
+    schema_snapshot_v0_stopped_first_open: "v0-stopped-first-open" => Some("v0-stopped-first-open"), false;
+    schema_snapshot_v1_ee79181: "v1-ee79181" => Some("v1-ee79181"), false;
+    schema_snapshot_v1_b556a9c_no_imported: "v1-b556a9c-no-imported" => Some("v1-b556a9c-no-imported"), false;
+    schema_snapshot_v1_d9cb9e9: "v1-d9cb9e9" => Some("v1-d9cb9e9"), false;
+    schema_snapshot_v2_a29d646: "v2-a29d646" => Some("v2-a29d646"), false;
+    schema_snapshot_v3_d5af0a2: "v3-d5af0a2" => Some("v3-d5af0a2"), false;
+    schema_snapshot_v3_d5af0a2_no_imported: "v3-d5af0a2-no-imported" => Some("v3-d5af0a2-no-imported"), false;
+    schema_snapshot_v3_d5af0a2_stopped_at_four: "v3-d5af0a2-stopped-at-four" => Some("v3-d5af0a2-stopped-at-four"), false;
+    schema_snapshot_v4_d1516aa: "v4-d1516aa" => Some("v4-d1516aa"), false;
+    schema_snapshot_v4_beta4: "v4-beta4" => Some("v4-beta4"), false;
+    schema_snapshot_v4_b17802f: "v4-b17802f" => Some("v4-b17802f"), false;
+    schema_snapshot_v4_d25195b: "v4-d25195b" => Some("v4-d25195b"), false;
+    schema_snapshot_v4_beta4_then_d25195b: "v4-beta4-then-d25195b" => Some("v4-beta4-then-d25195b"), false;
+    schema_snapshot_v4_beta4_stopped_at_five: "v4-beta4-stopped-at-five" => Some("v4-beta4-stopped-at-five"), false;
+    schema_snapshot_v5_b331a65: "v5-b331a65" => Some("v5-b331a65"), false;
+    schema_snapshot_v6_e94bba5: "v6-e94bba5" => Some("v6-e94bba5"), false;
+    schema_snapshot_v7_d12f04e: "v7-d12f04e" => Some("v7-d12f04e"), false;
+    schema_snapshot_v7_beta4_then_d12f04e: "v7-beta4-then-d12f04e" => Some("v7-beta4-then-d12f04e"), false;
+    schema_snapshot_newer_schema: "newer-schema" => Some("v7-d12f04e"), true;
+}
