@@ -286,13 +286,14 @@ INSERT INTO kv (key, value) VALUES ('planning_fingerprint', 'fp1');
 INSERT INTO zones (zone, position, listed) VALUES ('Z', 'pos1', 1);
 """
 
-# What the first statement of schema 4 to 5 leaves when kei stops before
-# writing the new version: the files columns, committed on their own.
-STOPPED_AT_FIVE = """
-ALTER TABLE files ADD COLUMN may_replace INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE files ADD COLUMN held TEXT
-    CHECK (held IN ('not_written', 'read_only'));
-"""
+
+def stopped_at_five() -> str:
+    """What schema 5's first transaction leaves when kei stops before writing
+    the new version: the files columns, committed on their own. The SQL is
+    taken verbatim from that build, since SQLite stores its spacing."""
+    source = git_show(COMMITS["b331a65"], "src/sync_core/state.rs")
+    start = source.index('"ALTER TABLE files ADD COLUMN may_replace')
+    return source[start + 1 : source.index('",', start)]
 
 
 def fixtures(tool: Path, out: Path) -> None:
@@ -344,7 +345,7 @@ def fixtures(tool: Path, out: Path) -> None:
     execute(db, IMPORTED_META + LEFTOVERS)
     execute(
         make("v4-beta4-stopped-at-five", "5a6edec", FILES_V3 + IMPORTED_V4),
-        STOPPED_AT_FIVE,
+        stopped_at_five(),
     )
     make("v5-b331a65", "b331a65", FILES_V5 + IMPORTED_V5 + LEFTOVERS)
     # Schema 6 and 7 builds fill path keys when they open the file.

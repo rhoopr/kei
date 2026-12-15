@@ -82,8 +82,10 @@ thread_local! {
 pub(super) fn migrate(conn: &Connection, version: i64) -> anyhow::Result<()> {
     // Version 0 is a new file, or one whose first open stopped. Its tables
     // come from `create_tables` in their current form, or from an earlier
-    // build's first open in the form of schema 4 or later.
-    let from = if version == 0 {
+    // build's first open in the form of schema 4 or later. kei never writes
+    // a negative version; such a file is treated as version 0, as before the
+    // numbered steps, rather than run through the schema 1 steps.
+    let from = if version <= 0 {
         LAST_STEP_BEFORE_TABLES
     } else {
         version

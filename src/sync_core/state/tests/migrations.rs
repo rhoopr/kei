@@ -270,3 +270,21 @@ async fn an_upgrade_stopped_at_any_step_finishes_on_the_next_open() {
         }
     }
 }
+
+/// kei never writes a negative version. A file with one opens as version 0
+/// did before the numbered steps, instead of running the schema 1 steps on
+/// tables that already have their columns.
+#[tokio::test]
+async fn a_negative_schema_version_opens_like_version_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.sync.db");
+    std::fs::copy(fixture_dir().join("v7-d12f04e.db"), &path).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", -1)
+        .unwrap();
+
+    State::open(&path).await.unwrap().close().await.unwrap();
+    let want = std::fs::read_to_string(fixture_dir().join("v7-d12f04e.txt")).unwrap();
+    assert_eq!(format!("open: ok\n{}", dump(&path)), want);
+}
