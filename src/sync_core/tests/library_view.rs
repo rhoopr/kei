@@ -796,3 +796,31 @@ async fn records_waiting_a_week_for_the_library_view_are_reported_once_a_day() {
     }
     state.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn records_saved_under_the_previous_rule_are_decided_again() {
+    // #1372: a build with rule 2 saved every merged and burst record while
+    // the library view could not be read.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A2", "A3", "A4"]);
+    let seeded = h.run().await;
+    assert_eq!(seeded.completeness.done, 4);
+    let before = snapshot(&h.photos());
+    let state = h.state().await;
+    state
+        .set_kv(LIBRARY_VIEW_KEY, "2:PrimarySync")
+        .await
+        .unwrap();
+    state.close().await.unwrap();
+
+    // The first cycle of this release decides them again against the view.
+    set_library_view(&h, &["A1", "A3"]);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].plan.folded, 2);
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    // Their files stay; only their copies stop being wanted.
+    assert_eq!(snapshot(&h.photos()), before);
+    assert_eq!(report.completeness.done, 2);
+}
