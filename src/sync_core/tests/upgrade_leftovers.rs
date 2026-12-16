@@ -54,6 +54,55 @@ async fn upgrade_leftovers_are_listed_until_dismissed() {
     assert_eq!(h.file("2023/IMG_0001.JPG"), Some(jpeg("one")));
 }
 
+/// The download folder goes away after a full cycle and before the upgrade
+/// cleanup runs, or comes back as an empty mount point. The cleanup waits:
+/// the previous state file stays and no carried-over file is forgotten.
+/// Once the folder is back, the cleanup lists the leftover.
+#[tokio::test]
+async fn contract_upgrade_cleanup_requires_validated_state_waits_for_an_unmounted_folder() {
+    let h = Harness::new().await;
+    h.push(album("AL", "Trip"));
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    let checksum = checksum_of(&record);
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    h.push(member("A1", "AL"));
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("one"))]);
+    let photos = h.photos();
+    upgrade_from(
+        &h,
+        &[(
+            "PrimarySync",
+            "A1",
+            photos.join("2023/IMG_0001.JPG"),
+            jpeg("one"),
+            checksum,
+        )],
+    )
+    .await;
+    let report = h.run().await;
+    assert!(upgrade::cycle_allows_cleanup(&report), "{report:?}");
+    let legacy = h.root.path().join("state.db");
+    let state = h.state().await;
+
+    let away = photos.with_file_name("unmounted");
+    std::fs::rename(&photos, &away).unwrap();
+    assert!(upgrade::finish(&state, &photos).await.unwrap().is_none());
+    std::fs::create_dir(&photos).unwrap();
+    assert!(upgrade::finish(&state, &photos).await.unwrap().is_none());
+    assert!(legacy.exists(), "the previous state file stays");
+    assert_eq!(state.list_imported().await.unwrap().len(), 1);
+    assert!(state.list_leftovers().await.unwrap().is_empty());
+
+    std::fs::remove_dir(&photos).unwrap();
+    std::fs::rename(&away, &photos).unwrap();
+    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    assert!(finished.removed_previous);
+    assert_eq!(finished.leftovers, 1);
+    assert!(!legacy.exists());
+    assert_eq!(state.list_leftovers().await.unwrap().len(), 1);
+}
+
 /// #1146 review: a leftover the user has removed is no longer listed.
 #[tokio::test]
 async fn a_removed_leftover_is_no_longer_listed() {

@@ -838,16 +838,42 @@ pub(crate) async fn unmounted_folder(
     state: &State,
     directory: &Path,
 ) -> anyhow::Result<Option<String>> {
+    recorded_folder_problem(state, directory, NOTHING_DOWNLOADED).await
+}
+
+/// What a cycle or startup stopped for the download folder did not do.
+const NOTHING_DOWNLOADED: &str = "Nothing was downloaded.";
+
+/// [`unmounted_folder`] for the upgrade cleanup, which records the
+/// carried-over files it finds in `directory` as leftovers and forgets the
+/// rest. A folder that went away after the cycle ended would lose them all.
+pub(crate) async fn unmounted_folder_before_cleanup(
+    state: &State,
+    directory: &Path,
+) -> anyhow::Result<Option<String>> {
+    recorded_folder_problem(
+        state,
+        directory,
+        "kei keeps the previous state file and the list of leftover files, and finishes the \
+         upgrade after a sync that finds the folder.",
+    )
+    .await
+}
+
+/// [`sampled_folder_problem`] for `directory` when it is the recorded
+/// download folder, compared with the filesystem the last cycle saw.
+async fn recorded_folder_problem(
+    state: &State,
+    directory: &Path,
+    outcome: &'static str,
+) -> anyhow::Result<Option<String>> {
     let recorded = state.get_kv(DIRECTORY_KEY).await?;
     if !same_directory(recorded.as_deref(), directory) {
         return Ok(None);
     }
     let device = parse_device(state.get_kv(DEVICE_KEY).await?.as_deref());
-    sampled_folder_problem(state, directory, device, NOTHING_DOWNLOADED).await
+    sampled_folder_problem(state, directory, device, outcome).await
 }
-
-/// What a cycle or startup stopped for the download folder did not do.
-const NOTHING_DOWNLOADED: &str = "Nothing was downloaded.";
 
 /// [`unmounted_folder`] for `kei reset state`, which keeps only the saved
 /// copies whose file it finds in `directory`. Run on the folder the reset

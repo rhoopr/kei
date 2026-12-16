@@ -137,7 +137,8 @@ pub(crate) fn cycle_allows_cleanup(report: &super::CycleReport) -> bool {
 /// After a cycle that listed every zone completely, delete the old state
 /// file, its companions and its schema backups, and record which of the
 /// carried-over copies nothing took over. Returns `None` when no cleanup
-/// was pending.
+/// was pending, or when the download folder now looks unmounted: then
+/// nothing changes and a later cycle tries again.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
 // The caller runs this only after a cycle that [`cycle_allows_cleanup`]
 // accepts; the new state was integrity-checked before it was used.
@@ -145,6 +146,12 @@ pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Op
     let legacy = state.get_kv(LEGACY_KEY).await?.map(PathBuf::from);
     let reset = state.get_kv(RESET_KEY).await?.is_some();
     if legacy.is_none() && !reset {
+        return Ok(None);
+    }
+    // The folder may have gone away since the cycle checked it. Missing
+    // files would then all be forgotten instead of listed as leftovers.
+    if let Some(problem) = super::unmounted_folder_before_cleanup(state, directory).await? {
+        tracing::warn!("{problem}");
         return Ok(None);
     }
     let mut freed = 0;
