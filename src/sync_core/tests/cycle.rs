@@ -427,7 +427,7 @@ async fn an_interrupted_listing_resumes_from_its_last_saved_page() {
 async fn listing_carries_on_while_icloud_indexes_then_repeats_once() {
     let h = Harness::new().await;
     library_with_album(&h).await;
-    *h.indexing_finished.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
 
     let first = h.run().await;
     assert!(first.zones[0].indexing);
@@ -444,7 +444,7 @@ async fn listing_carries_on_while_icloud_indexes_then_repeats_once() {
     assert_eq!(h.take_positions(), [Some("p6".to_owned())]);
 
     // Indexing finished: list from the start once, interrupted part way.
-    *h.indexing_finished.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
     let cancel = CancellationToken::new();
     h.world.0.lock().unwrap().cancel_after_pages = Some((h.pages_served() + 1, cancel.clone()));
     let interrupted = h.run_with(&cancel).await;
@@ -489,7 +489,7 @@ async fn an_index_icloud_reports_as_failed_does_not_hold_the_library() {
         .smart
         .insert("SCREENSHOT".into(), vec!["A2".into()]);
     // iCloud reports FAILED for good while the library reads normally.
-    *h.indexing_unavailable.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::Unavailable;
 
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -508,12 +508,12 @@ async fn an_index_icloud_reports_as_failed_does_not_hold_the_library() {
 async fn a_listing_taken_while_indexing_is_repeated_once_when_the_state_turns_failed() {
     let h = Harness::new().await;
     library_with_album(&h).await;
-    *h.indexing_finished.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
     let first = h.run().await;
     assert!(first.zones[0].indexing);
     h.take_positions();
 
-    *h.indexing_unavailable.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::Unavailable;
     let relisted = h.run().await;
     assert!(relisted.complete(), "{relisted:?}");
     assert!(!relisted.zones[0].indexing);
@@ -529,25 +529,25 @@ async fn a_listing_taken_while_indexing_is_repeated_once_when_the_state_turns_fa
 async fn a_listing_read_while_the_indexing_check_fails_is_repeated_once() {
     let h = Harness::new().await;
     library_with_album(&h).await;
-    *h.indexing_check_fails.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::CheckFails;
     let first = h.run().await;
     assert!(first.zones[0].indexing, "iCloud may have been indexing");
     assert!(!first.complete());
     assert_eq!(first.zones[0].drain.downloaded, 2);
     h.take_positions();
 
-    *h.indexing_check_fails.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
     let relisted = h.run().await;
     assert!(relisted.complete(), "{relisted:?}");
     assert_eq!(h.take_positions()[0], None, "listed again from the start");
     assert_eq!(relisted.zones[0].drain.downloaded, 0);
 
     // A cycle that reads no changes while the check fails owes nothing.
-    *h.indexing_check_fails.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::CheckFails;
     let quiet = h.run().await;
     assert!(quiet.complete(), "{quiet:?}");
     assert!(!quiet.zones[0].indexing);
-    *h.indexing_check_fails.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
     h.take_positions();
     let after = h.run().await;
     assert!(after.complete(), "{after:?}");
@@ -574,7 +574,7 @@ async fn queried_smart_folders_wait_for_indexing_before_new_photos_are_placed() 
         .unwrap()
         .smart
         .insert("SCREENSHOT".into(), vec!["A2".into()]);
-    *h.indexing_finished.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
 
     let waiting = h.run().await;
     assert!(waiting.zones[0].caught_up);
@@ -584,7 +584,7 @@ async fn queried_smart_folders_wait_for_indexing_before_new_photos_are_placed() 
         "a screenshot placed now would also be saved as unfiled"
     );
 
-    *h.indexing_finished.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(
@@ -593,7 +593,7 @@ async fn queried_smart_folders_wait_for_indexing_before_new_photos_are_placed() 
     );
 
     // Indexing again later: the stored members are kept and used.
-    *h.indexing_finished.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
     let m3 = h.master("M3", "NEW.JPG", &jpeg("NEW.JPG")).await;
     h.push(m3);
     h.push(asset("A3", "M3"));
@@ -752,12 +752,12 @@ async fn the_backup_is_complete_exactly_when_the_run_is_recorded_complete() {
 
     // iCloud is indexing: the copy is saved, but the listing is provisional.
     h.world.0.lock().unwrap().expire_next_lookups.clear();
-    *h.indexing_finished.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
     let indexing = h.run().await;
     assert_eq!(backup_reasons(&indexing), [("indexing", 1)]);
     assert_eq!(last_outcome(&h).await.as_deref(), Some("incomplete"));
 
-    *h.indexing_finished.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
     let finished = h.run().await;
     assert!(finished.backup().is_complete(), "{finished:?}");
     assert_eq!(finished.backup().as_str(), "complete");

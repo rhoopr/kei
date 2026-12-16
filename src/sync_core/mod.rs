@@ -424,7 +424,7 @@ async fn cycle(
             tracing::warn!(zone = %zone, %error, "Could not finish reading iCloud changes; owed downloads continue");
             zone_report.error = Some(error);
         }
-        indexing::after_observe(
+        zone_report.indexing = indexing::after_observe(
             state,
             &zone,
             indexing,
@@ -432,7 +432,6 @@ async fn cycle(
             zone_report.records > 0,
         )
         .await?;
-        zone_report.indexing = indexing::relist_owed(state, &zone).await?;
         // These folders come from iCloud's search index, which may be
         // partial while indexing runs. Their stored members stay.
         let queried = if matches!(
@@ -1565,7 +1564,6 @@ async fn observe(
         );
     }
     let mut reset = false;
-    let mut records = 0_usize;
     let mut progress = progress::Progress::start();
     for _ in 0..MAX_PAGES_PER_CYCLE {
         if cancel.is_cancelled() {
@@ -1591,7 +1589,6 @@ async fn observe(
         );
         let caught_up = !page.more_coming;
         let next = page.sync_token.clone();
-        records += page.observations.len();
         report.records += u64::try_from(page.observations.len())? + page.skipped;
         report.skipped_records += page.skipped;
         state
@@ -1609,7 +1606,7 @@ async fn observe(
             tracing::info!(
                 zone,
                 pages = report.pages,
-                records,
+                records = report.records,
                 "Listing library: progress saved"
             );
         }

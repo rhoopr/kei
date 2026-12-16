@@ -140,13 +140,13 @@ async fn merged_duplicates_and_unpicked_burst_frames_wait_while_the_library_view
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
     set_library_view(&h, &["A1", "A3"]);
-    *h.indexing_finished.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
     let report = h.run().await;
     assert_eq!(report.zones[0].plan.deferred, 2);
     assert_eq!(report.zones[0].drain.downloaded, 2);
     assert_eq!(library_view_reads(&h), 0);
 
-    *h.indexing_finished.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
     let ready = h.run().await;
     assert!(ready.complete(), "{ready:?}");
     assert_eq!(ready.zones[0].plan.folded, 2);
@@ -168,7 +168,7 @@ async fn a_left_out_record_listed_again_while_icloud_indexes_is_not_saved() {
     assert!(first.complete(), "{first:?}");
     assert_eq!(first.zones[0].plan.folded, 2);
 
-    *h.indexing_finished.lock().unwrap() = false;
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
     h.push(merged_into("A2", "M2", "A1"));
     h.push(burst_frame("A4", "M4", "B1", BURST_UNPICKED));
     let indexing = h.run().await;
@@ -179,7 +179,7 @@ async fn a_left_out_record_listed_again_while_icloud_indexes_is_not_saved() {
         ["2023/KEEP.JPG", "2023/PICK.JPG"]
     );
 
-    *h.indexing_finished.lock().unwrap() = true;
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
     let ready = h.run().await;
     assert!(ready.complete(), "{ready:?}");
     assert_eq!(ready.zones[0].plan.deferred, 0);
@@ -668,4 +668,34 @@ async fn contract_sync_never_deletes_a_left_out_copy_is_saved_again_when_its_pho
     assert_eq!(quiet.zones[0].plan, plan::PlanStats::default());
     assert_eq!(quiet.zones[0].drain.downloaded, 0);
     assert_eq!(library_view_reads(&h), reads);
+}
+
+#[tokio::test]
+async fn without_the_library_view_only_records_that_may_be_left_out_wait() {
+    // The same fields `FoldFacts` reads decide which records wait.
+    let h = Harness::new().await;
+    for (master, file) in [
+        ("M1", "KEEP.JPG"),
+        ("M2", "DUP.JPG"),
+        ("M3", "NOFLAGS.JPG"),
+        ("M4", "KEPT.JPG"),
+        ("M5", "UNPICKED.JPG"),
+    ] {
+        let record = h.master(master, file, &jpeg(file)).await;
+        h.push(record);
+    }
+    h.push(asset("A1", "M1"));
+    h.push(merged_into("A2", "M2", "A1"));
+    h.push(burst_frame("A3", "M3", "B1", 0));
+    h.push(burst_frame("A4", "M4", "B1", BURST_KEPT));
+    h.push(burst_frame("A5", "M5", "B1", BURST_UNPICKED));
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
+
+    let report = h.run().await;
+    assert_eq!(report.zones[0].plan.deferred, 2);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/KEPT.JPG", "2023/NOFLAGS.JPG"]
+    );
+    assert_eq!(library_view_reads(&h), 0);
 }

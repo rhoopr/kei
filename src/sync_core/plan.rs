@@ -21,7 +21,10 @@ use crate::icloud::photos::smart_folders::{sensitive_smart_folder_names, smart_f
 use crate::selection::{AlbumSelector, SmartFolderSelector};
 
 use super::CoreConfig;
-use super::state::{DirtyAsset, DirtyPart, FileRow, FileState, GivenUpClaim, State, WantedFile};
+use super::state::{
+    BURST_KEPT, BURST_KEY, DirtyAsset, DirtyPart, FileRow, FileState, GivenUpClaim, State,
+    WantedFile,
+};
 
 mod albums;
 mod carried_over;
@@ -38,12 +41,6 @@ const BATCH: usize = 256;
 pub(crate) const SMART_KEY_PREFIX: &str = "smart:";
 /// Upper bound on collision suffixes tried for one path.
 const MAX_ORDINAL: u64 = 1000;
-/// `burstFlags` bits of a frame the user kept and of a burst's key frame.
-/// The meanings are read from libraries compared with the Photos app; a
-/// frame with either bit, or with no flags, is never left out because of
-/// another frame of its burst, only as a merged copy.
-const BURST_KEPT: i64 = 8;
-const BURST_KEY: i64 = 16;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanStats {
@@ -192,6 +189,8 @@ pub(crate) async fn plan_zone(
             walk.plan(Step::Shown(view), &mut stats).await?;
             if let Some(view) = view {
                 walk.plan(Step::LeftOut(view, zones), &mut stats).await?;
+            } else {
+                stats.deferred = state.may_be_left_out_waiting(zone).await?;
             }
         }
     }
@@ -235,7 +234,8 @@ impl Walk<'_> {
         let (state, zone) = (self.state, self.zone);
         let part = match step {
             Step::Ordinary => DirtyPart::Ordinary,
-            Step::Shown(_) | Step::LeftOut(..) => DirtyPart::Foldable,
+            Step::Shown(None) => DirtyPart::FoldableWithoutView,
+            Step::Shown(Some(_)) | Step::LeftOut(..) => DirtyPart::Foldable,
         };
         let mut after = String::new();
         let mut progress = super::progress::Progress::start();
@@ -265,10 +265,6 @@ impl Walk<'_> {
                     Step::Ordinary => {}
                     Step::Shown(view) => {
                         if left_out(&asset, view) {
-                            continue;
-                        }
-                        if view.is_none() && may_be_left_out(zone, &asset) {
-                            stats.deferred += 1;
                             continue;
                         }
                     }
@@ -359,16 +355,6 @@ fn left_out(asset: &DirtyAsset, library_view: Option<&HashSet<String>>) -> bool 
         && !asset.purged
         && !asset.sparse
         && library_view.is_some_and(|view| !view.contains(&asset.name))
-}
-
-/// A live merged duplicate, or a burst frame nobody kept, by its own fields:
-/// a record the library view could leave out. Without the view it waits.
-fn may_be_left_out(zone: &str, asset: &DirtyAsset) -> bool {
-    if !(asset.foldable && !asset.hidden && !asset.deleted && !asset.purged && !asset.sparse) {
-        return false;
-    }
-    let facts = FoldFacts::of(zone, &asset.asset_body);
-    facts.unpicked_burst.is_some() || facts.remap.is_some()
 }
 
 /// What a merged or burst record says about the photo it stands for.

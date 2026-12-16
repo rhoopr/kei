@@ -13,6 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::config::resolve_path_derivation_fields;
+use crate::icloud::photos::StubIndexing;
 use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 
 mod adoption;
@@ -289,12 +290,8 @@ impl PhotosSession for FakeICloud {
 struct Harness {
     world: FakeICloud,
     zones: Mutex<Vec<String>>,
-    /// What `CheckIndexingState` reports for every zone.
-    indexing_finished: Mutex<bool>,
-    /// Report a state kei does not recognize instead, as iCloud's `FAILED`.
-    indexing_unavailable: Mutex<bool>,
-    /// Make the check itself fail, as when iCloud cannot be reached.
-    indexing_check_fails: Mutex<bool>,
+    /// What `CheckIndexingState` answers for every zone.
+    indexing: Mutex<StubIndexing>,
     tweak: Mutex<Option<fn(&mut CoreConfig)>>,
     server: MockServer,
     /// The data folder: the state file and anything else outside the
@@ -330,9 +327,7 @@ impl Harness {
         Self {
             world: FakeICloud(Arc::new(Mutex::new(world))),
             zones: Mutex::new(vec!["PrimarySync".to_owned()]),
-            indexing_finished: Mutex::new(true),
-            indexing_unavailable: Mutex::new(false),
-            indexing_check_fails: Mutex::new(false),
+            indexing: Mutex::new(StubIndexing::Finished),
             tweak: Mutex::new(None),
             server,
             root,
@@ -363,15 +358,8 @@ impl Harness {
             .unwrap()
             .iter()
             .map(|zone| {
-                let library = PhotoLibrary::new_stub_with_zone(Box::new(self.world.clone()), zone)
-                    .with_stub_indexing(*self.indexing_finished.lock().unwrap());
-                if *self.indexing_check_fails.lock().unwrap() {
-                    library.with_stub_indexing_check_failing()
-                } else if *self.indexing_unavailable.lock().unwrap() {
-                    library.with_stub_indexing_unavailable()
-                } else {
-                    library
-                }
+                PhotoLibrary::new_stub_with_zone(Box::new(self.world.clone()), zone)
+                    .with_stub_indexing(*self.indexing.lock().unwrap())
             })
             .collect()
     }

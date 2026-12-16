@@ -101,37 +101,36 @@ pub(super) async fn before_observe(
 
 /// Clear the obligation once the full listing after indexing reached the
 /// end. When the check failed but the listing read changes (`read_records`),
-/// owe a full listing, unless one is owed or under way already.
+/// owe a full listing, unless one is owed or under way already. Returns
+/// whether a full listing is still owed because of indexing.
 pub(super) async fn after_observe(
     state: &State,
     zone: &str,
     indexing: Indexing,
     caught_up: bool,
     read_records: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let key = key(zone);
+    let owed = state.get_kv(&key).await?;
     match indexing {
         Indexing::Finished | Indexing::Unavailable(_) => {
-            if caught_up && state.get_kv(&key).await?.as_deref() == Some(STARTED) {
+            if caught_up && owed.as_deref() == Some(STARTED) {
                 state.delete_kv(&key).await?;
+                return Ok(false);
             }
         }
         Indexing::Unknown => {
-            if read_records && state.get_kv(&key).await?.is_none() {
+            if read_records && owed.is_none() {
                 tracing::info!(
                     zone,
                     "kei could not check whether iCloud is still indexing this library. It lists \
                      the library again from the start once iCloud reports indexing is done"
                 );
                 state.set_kv(&key, OWED).await?;
+                return Ok(true);
             }
         }
         Indexing::NotFinished => {}
     }
-    Ok(())
-}
-
-/// A full listing is still owed for this zone because of indexing.
-pub(super) async fn relist_owed(state: &State, zone: &str) -> anyhow::Result<bool> {
-    Ok(state.get_kv(&key(zone)).await?.is_some())
+    Ok(owed.is_some())
 }

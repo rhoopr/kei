@@ -42,6 +42,28 @@ const FOLD_CANDIDATE: &str = "(a.deleted = 0 AND a.hidden = 0 AND a.purged = 0 A
      AND (json_extract(a.body, '$.fields.remappedRef.value') IS NOT NULL
          OR json_extract(a.body, '$.fields.burstId.value') IS NOT NULL))";
 
+/// `burstFlags` bits of a frame the user kept and of a burst's key frame.
+/// The meanings are read from libraries compared with the Photos app; a
+/// frame with either bit, or with no flags, is never left out because of
+/// another frame of its burst, only as a merged copy.
+pub(crate) const BURST_KEPT: i64 = 8;
+pub(crate) const BURST_KEY: i64 = 16;
+
+/// SQL over `assets a` joined with its master `m`: a live [`FOLD_CANDIDATE`]
+/// the library view could leave out by its own fields, a merged copy
+/// (`remappedRef`) or a burst frame nobody kept. Matches
+/// `plan::FoldFacts`, which reads the same fields.
+fn may_be_left_out() -> String {
+    format!(
+        "({FOLD_CANDIDATE} AND COALESCE(m.purged, 0) = 0
+         AND (json_extract(a.body, '$.fields.remappedRef.value.recordName') IS NOT NULL
+             OR (json_extract(a.body, '$.fields.burstId.value') IS NOT NULL
+                 AND COALESCE(json_extract(a.body, '$.fields.burstFlags.value'), 0) != 0
+                 AND (json_extract(a.body, '$.fields.burstFlags.value') & {}) = 0)))",
+        BURST_KEPT | BURST_KEY
+    )
+}
+
 /// SQL over `assets a`: the record is planned and has a wanted copy, so the
 /// photo it holds is saved.
 const SAVED: &str = "(a.dirty = 0 AND EXISTS (SELECT 1 FROM files f
@@ -54,6 +76,10 @@ pub(crate) enum DirtyPart {
     Ordinary,
     /// Only fold candidates: live merged duplicates and burst frames.
     Foldable,
+    /// The fold candidates a cycle without the library view plans: those
+    /// that cannot be left out by their own fields (see
+    /// [`State::may_be_left_out_waiting`]).
+    FoldableWithoutView,
 }
 
 /// The saved records that hold the photo a merged duplicate or burst frame
@@ -296,8 +322,35 @@ impl State {
             None => "a.dirty = 1".to_owned(),
             Some(DirtyPart::Ordinary) => format!("a.dirty = 1 AND NOT {FOLD_CANDIDATE}"),
             Some(DirtyPart::Foldable) => format!("a.dirty = 1 AND {FOLD_CANDIDATE}"),
+            Some(DirtyPart::FoldableWithoutView) => {
+                format!(
+                    "a.dirty = 1 AND {FOLD_CANDIDATE} AND NOT {}",
+                    may_be_left_out()
+                )
+            }
         };
         self.assets_where(zone, after, limit, filter).await
+    }
+
+    /// Marked records in the zone that the library view could leave out:
+    /// without the view they wait, still marked, so a saved copy is never
+    /// made of a photo the Photos app hides (#1372).
+    pub(crate) async fn may_be_left_out_waiting(&self, zone: &str) -> anyhow::Result<u64> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            let count: i64 = conn.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM assets a
+                     LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+                     WHERE a.zone = ?1 AND a.dirty = 1 AND {}",
+                    may_be_left_out()
+                ),
+                [zone],
+                |row| row.get(0),
+            )?;
+            Ok(u64::try_from(count)?)
+        })
+        .await
     }
 
     /// Photos deleted in iCloud, or purged since, after `after` in name
