@@ -28,11 +28,11 @@ tests = [
     "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
     "fs_util::tests::nothing_is_created_through_a_linked_folder",
-    "sync_core::tests::a_download_folder_that_is_a_link_is_followed",
-    "sync_core::tests::a_hardlinked_copy_is_replaced_and_its_other_links_keep_their_bytes",
-    "sync_core::tests::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
-    "sync_core::tests::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
-    "sync_core::tests::metadata_pass::contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar",
+    "sync_core::tests::download_folder::a_download_folder_that_is_a_link_is_followed",
+    "sync_core::tests::replacement::a_hardlinked_copy_is_replaced_and_its_other_links_keep_their_bytes",
+    "sync_core::tests::changed_folder::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
+    "sync_core::tests::download_folder::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
+    "sync_core::tests::metadata_pass::temp_files::contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar",
 ]
 
 [[expected]]
@@ -48,10 +48,10 @@ tests = [
     "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
     "fs_util::tests::nothing_is_created_through_a_linked_folder",
-    "sync_core::tests::a_download_folder_that_is_a_link_is_followed",
-    "sync_core::tests::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
-    "sync_core::tests::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
-    "sync_core::tests::metadata_pass::contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar",
+    "sync_core::tests::download_folder::a_download_folder_that_is_a_link_is_followed",
+    "sync_core::tests::changed_folder::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
+    "sync_core::tests::download_folder::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
+    "sync_core::tests::metadata_pass::temp_files::contract_temp_file_delete_requires_durable_ownership_an_unsettled_receipt_waits_and_keeps_the_sidecar",
 ]
 
 [[expected]]
@@ -60,9 +60,9 @@ kind = "storage"
 message = "did not keep mode 444"
 why = "The exFAT driver accepts chmod 444 and leaves the file writable, so these tests cannot make a read-only copy."
 tests = [
-    "sync_core::tests::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
-    "sync_core::tests::contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_its_download",
-    "sync_core::tests::metadata_pass::contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable",
+    "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
+    "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_its_download",
+    "sync_core::tests::metadata_pass::kept_copies::contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable",
 ]
 
 [[expected]]
@@ -71,13 +71,13 @@ kind = "storage"
 message = "did not keep mode 644"
 why = "On this SMB share chmod 444 sets the read-only attribute, and kei keeps the copy as it is, but chmod 644 cannot clear the attribute again, so the test cannot finish."
 tests = [
-    "sync_core::tests::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
+    "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
 ]
 
 [[expected]]
 volumes = ["exfat", "smb"]
 kind = "storage"
-message = "route=sync_core::tests::contract_replace_requires_recorded_bytes_new_versions_replace_only_untouched_files"
+message = "route=sync_core::tests::replacement::contract_replace_requires_recorded_bytes_new_versions_replace_only_untouched_files"
 why = "The test runs a replacement in a child process that refuses no-replace renames, so kei publishes by hard link. exFAT has no hard links. On the SMB share a file published by hard link cannot be written to afterwards. Both volumes take the no-replace rename outside this test."
 tests = [
     "download::file::move_aside::tests::unsupported_rename_flags_take_the_move_aside_route",

@@ -120,7 +120,7 @@ fuzzable once the split landed.
 ## Adding a target
 
 1. Pick something whose input crosses a trust boundary - network response, on-disk file, user config. A pure-internal helper isn't worth a fuzz target.
-2. Add a `pub fn` wrapper in `src/lib.rs` under `pub mod __fuzz` that takes externally-nameable input (`&[u8]`, `&str`, `serde_json::Value`), calls the parser, and discards the typed result.
+2. Add a `pub fn` wrapper in `src/__fuzz.rs` (the `pub mod __fuzz` declared in `src/lib.rs`) that takes externally-nameable input (`&[u8]`, `&str`, `serde_json::Value`), calls the parser, and discards the typed result.
 3. Write `fuzz/fuzz_targets/<name>.rs` that calls `kei::__fuzz::<your_wrapper>` from inside `fuzz_target!`.
 4. Add a `[[bin]]` entry to `fuzz/Cargo.toml`.
 5. `just fuzz build` to confirm it links.

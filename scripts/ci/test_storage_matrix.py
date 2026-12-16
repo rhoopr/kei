@@ -94,7 +94,7 @@ class StorageMatrixTests(unittest.TestCase):
         # suites would test the disk-space check, and a test waiting for a
         # download would wait forever.
         floor = int(re.search(r"const MIN_FREE_BYTES: u64 = ([\d_]+);",
-                              (ROOT / "src/lib.rs").read_text()).group(1).replace("_", ""))
+                              (ROOT / "src/disk_space.rs").read_text()).group(1).replace("_", ""))
         script = SCRIPT.read_text()
         sizes = {name: int(re.search(rf"(?m)^{name}=(\d+)$", script).group(1))
                  for name in ("VOLUME_MIB", "FULL_VOLUME_MIB")}

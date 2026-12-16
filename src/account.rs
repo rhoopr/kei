@@ -1,5 +1,12 @@
-//! Exact configured account namespaces. No alias, case or punctuation inference.
+//! Account identity: exact configured account namespaces, with no alias,
+//! case or punctuation inference, and [`AccountOwner`], the account a state
+//! file must belong to.
+
+pub(crate) mod error;
+
 use sha2::{Digest, Sha256};
+
+use error::StateError;
 
 /// Stable privacy-preserving key for one configured login and provider realm.
 #[must_use]
@@ -24,6 +31,50 @@ fn fingerprint(kind: &str, values: &[&str]) -> String {
         hash.update(value.as_bytes());
     }
     format!("{:x}", hash.finalize())
+}
+
+/// Configured scope plus an optional independently authenticated provider pin.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AccountOwner {
+    key: String,
+    provider: Option<String>,
+}
+
+impl AccountOwner {
+    #[must_use]
+    pub(crate) fn configured(username: &str, realm: &str) -> Self {
+        Self {
+            key: namespace(username, realm),
+            provider: None,
+        }
+    }
+
+    /// The configured account namespace.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The authenticated provider fingerprint, if this owner was authenticated.
+    pub(crate) fn provider_key(&self) -> Option<&str> {
+        self.provider.as_deref()
+    }
+
+    pub(crate) fn authenticated(
+        username: &str,
+        realm: &str,
+        data: &crate::auth::AccountLoginResponse,
+    ) -> Result<Self, StateError> {
+        let dsid = data
+            .ds_info
+            .as_ref()
+            .and_then(|info| info.dsid.as_deref())
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(StateError::AccountIdentityUnavailable)?;
+        Ok(Self {
+            key: namespace(username, realm),
+            provider: Some(provider_fingerprint(realm, dsid)),
+        })
+    }
 }
 
 #[cfg(test)]

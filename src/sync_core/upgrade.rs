@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::state::db::account::{AccountOwner, open_verified_read_only};
+use crate::account::AccountOwner;
 
+use super::legacy::open_verified_read_only;
 use super::state::{ImportedCopy, State};
 
 /// `kv` key naming the old state file while its cleanup is pending.
@@ -68,7 +69,7 @@ pub(crate) async fn prepare(
     if exists(target).await? || !exists(legacy).await? {
         return Ok(None);
     }
-    let (legacy, owner_check, directory) =
+    let (legacy, owner_check, folder) =
         (legacy.to_path_buf(), owner.clone(), directory.to_path_buf());
     let legacy_for_read = legacy.clone();
     let (copies, mut report, provider) = tokio::task::spawn_blocking(move || {
@@ -77,7 +78,7 @@ pub(crate) async fn prepare(
             conn.query_row("SELECT provider_key FROM account_owner", [], |row| {
                 row.get(0)
             })?;
-        let (copies, report) = read_copies(&conn, &directory)?;
+        let (copies, report) = read_copies(&conn, &folder)?;
         anyhow::Ok((copies, report, provider))
     })
     .await??;
@@ -88,6 +89,14 @@ pub(crate) async fn prepare(
     super::access::bind(&state, owner.key(), Some(&provider)).await?;
     report.imported = state.insert_imported(copies).await?;
     state.set_kv(LEGACY_KEY, &legacy.to_string_lossy()).await?;
+    // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
+    // The carried-over paths are relative to this folder. Recording it lets
+    // the first cycle stop when the folder looks unmounted, instead of
+    // downloading the library into an empty mount point and then removing
+    // the previous state after a full listing.
+    state
+        .set_kv(super::DIRECTORY_KEY, &directory.to_string_lossy())
+        .await?;
     state.validate().await?;
     state.close().await?;
     tokio::fs::rename(&building, target)
@@ -221,6 +230,15 @@ pub(crate) async fn reset(
         .map(Path::to_path_buf)
         .or(recorded_directory.clone());
     if let Some(folder) = &folder {
+        // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
+        // A copy whose file is not found is not carried, so a folder that
+        // looks unmounted would lose the record of every saved copy, and
+        // the next sync would download the library again. Nothing has been
+        // changed yet.
+        if let Some(problem) = super::unmounted_folder_before_reset(&old, folder).await? {
+            old.close().await?;
+            anyhow::bail!(problem);
+        }
         settle_receipts(&old, folder).await?;
     }
     let mut copies = old.saved_copies().await?;

@@ -48,10 +48,94 @@ pub trait PhotosSession: Send + Sync {
         url: &str,
         body: String,
         headers: &[(&str, &str)],
-    ) -> anyhow::Result<Value>;
+    ) -> Result<Value, PhotosRequestError>;
 
     /// Clone this session into a new boxed trait object.
     fn clone_box(&self) -> Box<dyn PhotosSession>;
+}
+
+/// Why a Photos request failed. Retry and sign-in decisions match on this.
+///
+/// It converts into the `anyhow::Error` of the error it holds, not of this
+/// wrapper, so messages, exit codes and diagnostics see the same error they
+/// did before the wrapper existed.
+pub(crate) enum PhotosRequestError {
+    /// iCloud answered with an HTTP error status.
+    Status(HttpStatusError),
+    /// iCloud answered with an error code in the response body.
+    CloudKit(CloudKitServerError),
+    /// The request or its reply did not arrive, or the reply was not JSON.
+    Transport(reqwest::Error),
+    /// Any other failure. kei reports it and does not retry it.
+    Other(anyhow::Error),
+}
+
+impl From<HttpStatusError> for PhotosRequestError {
+    fn from(error: HttpStatusError) -> Self {
+        Self::Status(error)
+    }
+}
+
+impl From<CloudKitServerError> for PhotosRequestError {
+    fn from(error: CloudKitServerError) -> Self {
+        Self::CloudKit(error)
+    }
+}
+
+impl From<reqwest::Error> for PhotosRequestError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Transport(error)
+    }
+}
+
+impl From<PhotosRequestError> for anyhow::Error {
+    fn from(error: PhotosRequestError) -> Self {
+        match error {
+            PhotosRequestError::Status(error) => error.into(),
+            PhotosRequestError::CloudKit(error) => error.into(),
+            PhotosRequestError::Transport(error) => error.into(),
+            PhotosRequestError::Other(error) => error,
+        }
+    }
+}
+
+impl PhotosRequestError {
+    /// The error this stands for: the one `anyhow::Error::from` holds.
+    pub(crate) fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        match self {
+            Self::Status(error) => error,
+            Self::CloudKit(error) => error,
+            Self::Transport(error) => error,
+            Self::Other(error) => &**error,
+        }
+    }
+}
+
+/// Shows the variant and the message chain only. A derived `Debug` would
+/// print an error body that can carry account details, which the
+/// `anyhow::Error` this stands for never shows.
+impl std::fmt::Debug for PhotosRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::Status(_) => "Status",
+            Self::CloudKit(_) => "CloudKit",
+            Self::Transport(_) => "Transport",
+            Self::Other(_) => "Other",
+        };
+        write!(f, "{variant}({self:#})")
+    }
+}
+
+impl std::fmt::Display for PhotosRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::error_chain::{fmt_anyhow, fmt_chain};
+        match self {
+            Self::Status(error) => fmt_chain(f, &[], error),
+            Self::CloudKit(error) => fmt_chain(f, &[], error),
+            Self::Transport(error) => fmt_chain(f, &[], error),
+            Self::Other(error) => fmt_anyhow(f, error),
+        }
+    }
 }
 
 // Blanket impl lets `reqwest::Client` (from auth) be used directly as a
@@ -63,7 +147,7 @@ impl PhotosSession for reqwest::Client {
         url: &str,
         body: String,
         headers: &[(&str, &str)],
-    ) -> anyhow::Result<Value> {
+    ) -> Result<Value, PhotosRequestError> {
         let (response, _dump) = post_response(self, url, body, headers).await?;
         // Keep reqwest's decode error type and the existing retry classification
         // for ordinary JSON requests such as bounded resource lookups.
@@ -87,7 +171,7 @@ async fn post_response(
     url: &str,
     body: String,
     headers: &[(&str, &str)],
-) -> anyhow::Result<(reqwest::Response, BodyDump)> {
+) -> Result<(reqwest::Response, BodyDump), PhotosRequestError> {
     #[cfg(debug_assertions)]
     let dump = std::env::var_os("KEI_REQUEST_DUMP_DIR")
         .filter(|dir| !dir.is_empty())
@@ -145,13 +229,12 @@ async fn post_response(
         } else {
             Some(truncate_body(&resp_body))
         };
-        return Err(HttpStatusError {
+        return Err(PhotosRequestError::Status(HttpStatusError {
             status: status.as_u16(),
             url,
             retry_after,
             body: preserved,
-        }
-        .into());
+        }));
     }
 
     #[cfg(not(debug_assertions))]
@@ -169,7 +252,7 @@ impl PhotosSession for crate::auth::SharedSession {
         url: &str,
         body: String,
         headers: &[(&str, &str)],
-    ) -> anyhow::Result<Value> {
+    ) -> Result<Value, PhotosRequestError> {
         let client = self.read().await.http_client().clone();
         PhotosSession::post(&client, url, body, headers).await
     }
@@ -237,18 +320,44 @@ fn error_reason(status: u16, body: &str) -> &'static str {
 /// The decision reads typed statuses only, never provider text or URLs.
 /// Callers keep their checkpoint and route a `true` through the bounded
 /// re-authentication in `crate::startup::session`.
+///
+/// Its callers hold the error of a whole sync step or startup as an
+/// `anyhow::Error`, among many other errors kei only reports. A refusal
+/// reaches them as one of two typed errors: a request's [`HttpStatusError`]
+/// (see [`PhotosRequestError`], which converts into it unchanged) or the
+/// [`ICloudError`](crate::icloud::error::ICloudError) library setup maps it
+/// to. This finds that error once at the boundary; the decision is a match.
+///
+/// A [`FeedError`](super::feed::FeedError) can also hold the request's
+/// error. `?`, `.into()` and `.context()` put the `FeedError` itself in the
+/// `anyhow::Error`, so this looks inside it too.
 #[must_use]
 pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
+    use super::feed::FeedError;
     use crate::icloud::error::ICloudError;
-    error
-        .downcast_ref::<HttpStatusError>()
-        .is_some_and(|http| matches!(http.status, 401 | 403 | 421))
-        || error.downcast_ref::<ICloudError>().is_some_and(|error| {
-            matches!(
-                error,
-                ICloudError::SessionExpired { .. } | ICloudError::MisdirectedRequest
-            )
-        })
+    match error.downcast_ref::<FeedError>() {
+        Some(FeedError::Request(PhotosRequestError::Status(http))) => is_refused_status(http),
+        Some(FeedError::Request(PhotosRequestError::Other(error)) | FeedError::Other(error)) => {
+            is_session_error(error)
+        }
+        Some(
+            FeedError::Request(PhotosRequestError::CloudKit(_) | PhotosRequestError::Transport(_))
+            | FeedError::PositionRejected(_),
+        ) => false,
+        None => {
+            error
+                .downcast_ref::<HttpStatusError>()
+                .is_some_and(is_refused_status)
+                || matches!(
+                    error.downcast_ref::<ICloudError>(),
+                    Some(ICloudError::SessionExpired { .. } | ICloudError::MisdirectedRequest)
+                )
+        }
+    }
+}
+
+fn is_refused_status(http: &HttpStatusError) -> bool {
+    matches!(http.status, 401 | 403 | 421)
 }
 
 /// Maximum number of bytes preserved from an HTTP error body. Apple's
@@ -305,7 +414,15 @@ fn truncate_body(body: &str) -> String {
     if body.len() <= MAX_PRESERVED_BODY {
         return body.to_string();
     }
-    format!("{}…", crate::truncate_str(body, MAX_PRESERVED_BODY))
+    format!("{}…", truncate_str(body, MAX_PRESERVED_BODY))
+}
+
+#[expect(
+    clippy::string_slice,
+    reason = "floor_char_boundary guarantees a valid char boundary"
+)]
+pub(crate) fn truncate_str(s: &str, max_bytes: usize) -> &str {
+    &s[..s.floor_char_boundary(max_bytes)]
 }
 
 /// `CloudKit` server error codes that indicate a transient condition.
@@ -344,7 +461,7 @@ fn is_service_not_activated(code: &str, reason: &str) -> bool {
 
 /// Check a `CloudKit` JSON response for `serverErrorCode` or per-record errors.
 /// Returns `Err` if a server error is found, `Ok(response)` otherwise.
-fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
+fn check_cloudkit_errors(response: Value) -> Result<Value, PhotosRequestError> {
     // Top-level serverErrorCode (e.g. from CAS Op-Lock)
     if let Some(code) = response.get("serverErrorCode").and_then(Value::as_str) {
         let reason = response
@@ -362,13 +479,12 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
             service_not_activated,
             "iCloud returned an error: {reason}"
         );
-        return Err(CloudKitServerError {
+        return Err(PhotosRequestError::CloudKit(CloudKitServerError {
             code: code.into(),
             reason: reason.into(),
             retryable,
             service_not_activated,
-        }
-        .into());
+        }));
     }
 
     // Per-record errors make the whole page unusable. Filtering errored
@@ -429,9 +545,11 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
             }
 
             if let Some(err) = first_retryable.or(first_permanent) {
-                return Err(err.into());
+                return Err(PhotosRequestError::CloudKit(err));
             }
-            anyhow::bail!("iCloud reported errors for some items without saying what went wrong");
+            return Err(PhotosRequestError::Other(anyhow::anyhow!(
+                "iCloud reported errors for some items without saying what went wrong"
+            )));
         }
     }
 
@@ -441,33 +559,26 @@ fn check_cloudkit_errors(response: Value) -> anyhow::Result<Value> {
 /// Classify API errors for retry: network failures, server-side errors
 /// (5xx, 429), and retryable `CloudKit` server errors are transient;
 /// client errors (4xx) and non-retryable server errors are permanent.
-fn classify_api_error(e: &anyhow::Error) -> RetryAction {
-    if let Some(ck_err) = e.downcast_ref::<CloudKitServerError>() {
-        return if ck_err.retryable {
-            RetryAction::Retry
-        } else {
-            RetryAction::Abort
-        };
-    }
-    if let Some(http_err) = e.downcast_ref::<HttpStatusError>() {
-        if http_err.status == 429 || http_err.status >= 500 {
-            return match http_err.retry_after {
+fn classify_api_error(e: &PhotosRequestError) -> RetryAction {
+    match e {
+        PhotosRequestError::CloudKit(ck_err) if ck_err.retryable => RetryAction::Retry,
+        PhotosRequestError::Status(http_err)
+            if http_err.status == 429 || http_err.status >= 500 =>
+        {
+            match http_err.retry_after {
                 Some(d) => RetryAction::RetryAfter(d),
                 None => RetryAction::Retry,
-            };
-        }
-        return RetryAction::Abort;
-    }
-    if let Some(reqwest_err) = e.downcast_ref::<reqwest::Error>() {
-        if let Some(status) = reqwest_err.status() {
-            if status.as_u16() == 429 || status.as_u16() >= 500 {
-                return RetryAction::Retry;
             }
-            return RetryAction::Abort;
         }
-        return RetryAction::Retry;
+        PhotosRequestError::Transport(reqwest_err) => match reqwest_err.status() {
+            Some(status) if status.as_u16() == 429 || status.as_u16() >= 500 => RetryAction::Retry,
+            Some(_) => RetryAction::Abort,
+            None => RetryAction::Retry,
+        },
+        PhotosRequestError::CloudKit(_)
+        | PhotosRequestError::Status(_)
+        | PhotosRequestError::Other(_) => RetryAction::Abort,
     }
-    RetryAction::Abort
 }
 
 /// Retry a `session.post()` call with default exponential backoff.
@@ -481,7 +592,7 @@ pub async fn retry_post(
     body: &str,
     headers: &[(&str, &str)],
     retry_config: &RetryConfig,
-) -> anyhow::Result<Value> {
+) -> Result<Value, PhotosRequestError> {
     retry::retry_with_backoff(retry_config, classify_api_error, || async {
         session
             .post(url, body.to_owned(), headers)
@@ -501,7 +612,7 @@ pub(crate) async fn retry_post_allowing_record_errors(
     body: &str,
     headers: &[(&str, &str)],
     retry_config: &RetryConfig,
-) -> anyhow::Result<Value> {
+) -> Result<Value, PhotosRequestError> {
     retry::retry_with_backoff(retry_config, classify_api_error, || async {
         session.post(url, body.to_owned(), headers).await
     })
@@ -563,6 +674,20 @@ pub fn check_changes_zone_error(
 mod tests {
     use super::*;
 
+    fn cloudkit(err: &PhotosRequestError) -> &CloudKitServerError {
+        match err {
+            PhotosRequestError::CloudKit(error) => error,
+            other => panic!("expected a CloudKit error, got {other:?}"),
+        }
+    }
+
+    fn status(err: &PhotosRequestError) -> &HttpStatusError {
+        match err {
+            PhotosRequestError::Status(error) => error,
+            other => panic!("expected an HTTP status error, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn normal_photos_transport_retains_decode_error_retry_classification() {
         use wiremock::matchers::{method, path};
@@ -581,7 +706,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.is::<reqwest::Error>());
+        assert!(matches!(error, PhotosRequestError::Transport(_)));
         assert!(matches!(classify_api_error(&error), RetryAction::Retry));
     }
 
@@ -622,7 +747,7 @@ mod tests {
                 && event.field("reason") == Some("missing_web_auth_cookie")),
             "{events:?}"
         );
-        let http = error.downcast_ref::<HttpStatusError>().unwrap();
+        let http = status(&error);
         assert_eq!(http.status, 421);
         assert!(
             http.body
@@ -767,7 +892,7 @@ mod tests {
 
     #[test]
     fn test_classify_non_reqwest_error_aborts() {
-        let e: anyhow::Error = anyhow::anyhow!("some other error");
+        let e = PhotosRequestError::Other(anyhow::anyhow!("some other error"));
         assert_eq!(classify_api_error(&e), RetryAction::Abort);
     }
 
@@ -823,7 +948,7 @@ mod tests {
             "reason": "Sync zone CAS Op-Lock failed"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert_eq!(&*ck_err.code, "TRY_AGAIN_LATER");
         assert!(ck_err.retryable);
         assert!(!ck_err.service_not_activated);
@@ -837,7 +962,7 @@ mod tests {
             "reason": "Zone not found"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(!ck_err.retryable);
         assert!(ck_err.service_not_activated);
         assert_eq!(classify_api_error(&err), RetryAction::Abort);
@@ -852,7 +977,7 @@ mod tests {
             ]
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert_eq!(&*ck_err.code, "RETRY_LATER");
         assert!(ck_err.retryable);
         assert_eq!(classify_api_error(&err), RetryAction::Retry);
@@ -868,7 +993,7 @@ mod tests {
             ]
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert_eq!(&*ck_err.code, "RETRY_LATER");
         assert!(ck_err.retryable);
     }
@@ -880,7 +1005,7 @@ mod tests {
             "reason": "concurrent write rejected"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(ck_err.retryable);
         assert!(!ck_err.service_not_activated);
     }
@@ -892,7 +1017,7 @@ mod tests {
             "reason": "rate limited"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(ck_err.retryable);
         assert!(!ck_err.service_not_activated);
     }
@@ -904,7 +1029,7 @@ mod tests {
             "reason": "CKError: Zone not found"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(!ck_err.retryable);
         assert!(ck_err.service_not_activated);
     }
@@ -916,7 +1041,7 @@ mod tests {
             "reason": "Authentication failed"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(!ck_err.retryable);
         assert!(ck_err.service_not_activated);
     }
@@ -928,7 +1053,7 @@ mod tests {
             "reason": "private db access disabled for this account"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(!ck_err.retryable);
         assert!(ck_err.service_not_activated);
     }
@@ -942,7 +1067,7 @@ mod tests {
             "reason": "private db access disabled for this account"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(ck_err.service_not_activated);
     }
 
@@ -955,31 +1080,29 @@ mod tests {
         let err = rt
             .block_on(reqwest::Client::new().get("http://127.0.0.1:1").send())
             .unwrap_err();
-        let e: anyhow::Error = err.into();
+        let e = PhotosRequestError::Transport(err);
         assert_eq!(classify_api_error(&e), RetryAction::Retry);
     }
 
     #[test]
     fn test_classify_retryable_cloudkit_error() {
-        let err: anyhow::Error = CloudKitServerError {
+        let err = PhotosRequestError::CloudKit(CloudKitServerError {
             code: "RETRY_LATER".into(),
             reason: "busy".into(),
             retryable: true,
             service_not_activated: false,
-        }
-        .into();
+        });
         assert_eq!(classify_api_error(&err), RetryAction::Retry);
     }
 
     #[test]
     fn test_classify_non_retryable_cloudkit_error() {
-        let err: anyhow::Error = CloudKitServerError {
+        let err = PhotosRequestError::CloudKit(CloudKitServerError {
             code: "ZONE_NOT_FOUND".into(),
             reason: "missing".into(),
             retryable: false,
             service_not_activated: true,
-        }
-        .into();
+        });
         assert_eq!(classify_api_error(&err), RetryAction::Abort);
     }
 
@@ -995,7 +1118,7 @@ mod tests {
             "serverErrorMessage": "fallback message"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert_eq!(&*ck_err.reason, "fallback message");
     }
 
@@ -1005,7 +1128,7 @@ mod tests {
             "serverErrorCode": "SOME_ERROR"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert_eq!(&*ck_err.reason, "unknown");
     }
 
@@ -1146,7 +1269,7 @@ mod tests {
                 _url: &str,
                 _body: String,
                 _headers: &[(&str, &str)],
-            ) -> anyhow::Result<Value> {
+            ) -> Result<Value, PhotosRequestError> {
                 let n = self
                     .call_count
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1231,7 +1354,7 @@ mod tests {
             ]
         });
         let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert_eq!(&*ck_err.code, "ZONE_NOT_FOUND");
         assert!(!ck_err.retryable);
         assert_eq!(classify_api_error(&err), RetryAction::Abort);
@@ -1267,9 +1390,63 @@ mod tests {
         );
     }
 
+    fn http_503() -> HttpStatusError {
+        HttpStatusError {
+            status: 503,
+            url: "https://example.com".to_string(),
+            retry_after: None,
+            body: None,
+        }
+    }
+
+    /// The retry decision reads the request's typed error, so it does not
+    /// depend on how an error is wrapped. A downcast cannot see a status
+    /// behind a boxed-error boundary; no production path boxes one today.
+    #[test]
+    fn classify_reads_the_typed_status_a_downcast_missed() {
+        let boxed = anyhow::Error::from_boxed(Box::new(http_503()));
+        assert!(boxed.downcast_ref::<HttpStatusError>().is_none());
+        let typed = PhotosRequestError::Status(http_503());
+        assert_eq!(classify_api_error(&typed), RetryAction::Retry);
+    }
+
+    /// A request error becomes the same `anyhow::Error` the request returned
+    /// before the typed error existed: same type for the session check and
+    /// the error reports, same text.
+    #[test]
+    fn request_errors_convert_into_the_error_they_hold() {
+        let typed = PhotosRequestError::Status(HttpStatusError {
+            status: 401,
+            ..http_503()
+        });
+        let shown = (format!("{typed}"), format!("{typed:#}"));
+        let error = anyhow::Error::from(typed).context("reading changes");
+        assert_eq!(
+            error.downcast_ref::<HttpStatusError>().map(|e| e.status),
+            Some(401)
+        );
+        assert!(is_session_error(&error));
+        let inner = error.root_cause();
+        assert_eq!((format!("{inner}"), format!("{inner:#}")), shown);
+
+        let cloudkit = anyhow::Error::from(PhotosRequestError::CloudKit(CloudKitServerError {
+            code: "RETRY_LATER".into(),
+            reason: "busy".into(),
+            retryable: true,
+            service_not_activated: false,
+        }));
+        assert!(cloudkit.is::<CloudKitServerError>());
+
+        let other = PhotosRequestError::Other(anyhow::anyhow!("root").context("outer"));
+        assert_eq!(format!("{other}"), "outer");
+        assert_eq!(format!("{other:#}"), "outer: root");
+        let other = anyhow::Error::from(other);
+        assert_eq!(format!("{other:#}"), "outer: root");
+    }
+
     #[test]
     fn classify_http_status_error_retries_5xx() {
-        let err = anyhow::Error::new(HttpStatusError {
+        let err = PhotosRequestError::Status(HttpStatusError {
             status: 503,
             url: "https://example.com".to_string(),
             retry_after: None,
@@ -1280,7 +1457,7 @@ mod tests {
 
     #[test]
     fn classify_http_status_error_retries_429() {
-        let err = anyhow::Error::new(HttpStatusError {
+        let err = PhotosRequestError::Status(HttpStatusError {
             status: 429,
             url: "https://example.com".to_string(),
             retry_after: None,
@@ -1291,7 +1468,7 @@ mod tests {
 
     #[test]
     fn classify_http_status_error_honors_retry_after() {
-        let err = anyhow::Error::new(HttpStatusError {
+        let err = PhotosRequestError::Status(HttpStatusError {
             status: 429,
             url: "https://example.com".to_string(),
             retry_after: Some(Duration::from_secs(7)),
@@ -1305,7 +1482,7 @@ mod tests {
 
     #[test]
     fn classify_http_status_error_503_with_retry_after() {
-        let err = anyhow::Error::new(HttpStatusError {
+        let err = PhotosRequestError::Status(HttpStatusError {
             status: 503,
             url: "https://example.com".to_string(),
             retry_after: Some(Duration::from_secs(2)),
@@ -1319,7 +1496,7 @@ mod tests {
 
     #[test]
     fn classify_http_status_error_aborts_4xx() {
-        let err = anyhow::Error::new(HttpStatusError {
+        let err = PhotosRequestError::Status(HttpStatusError {
             status: 401,
             url: "https://example.com".to_string(),
             retry_after: None,
@@ -1330,7 +1507,7 @@ mod tests {
 
     #[test]
     fn classify_http_status_error_aborts_403() {
-        let err = anyhow::Error::new(HttpStatusError {
+        let err = PhotosRequestError::Status(HttpStatusError {
             status: 403,
             url: "https://example.com".to_string(),
             retry_after: None,
@@ -1467,9 +1644,7 @@ mod tests {
         )
         .await
         .expect_err("401 must propagate as an error");
-        let http_err = err
-            .downcast_ref::<HttpStatusError>()
-            .expect("expected HttpStatusError");
+        let http_err = status(&err);
         assert_eq!(http_err.status, 401);
         let preserved = http_err
             .body
@@ -1507,7 +1682,7 @@ mod tests {
         )
         .await
         .expect_err("503 must propagate as an error");
-        let http_err = err.downcast_ref::<HttpStatusError>().unwrap();
+        let http_err = status(&err);
         assert_eq!(http_err.status, 503);
         assert_eq!(http_err.body.as_deref(), Some("service unavailable"));
     }
@@ -1535,7 +1710,7 @@ mod tests {
         )
         .await
         .expect_err("403 must propagate");
-        let http_err = err.downcast_ref::<HttpStatusError>().unwrap();
+        let http_err = status(&err);
         assert_eq!(http_err.status, 403);
         assert!(
             http_err.body.is_none(),
@@ -1642,7 +1817,7 @@ mod tests {
         )
         .await
         .expect_err("500 must propagate");
-        let http_err = err.downcast_ref::<HttpStatusError>().unwrap();
+        let http_err = status(&err);
         let preserved = http_err.body.as_deref().unwrap();
         assert!(
             preserved.ends_with('…'),
@@ -1670,7 +1845,7 @@ mod tests {
                 _url: &str,
                 _body: String,
                 _headers: &[(&str, &str)],
-            ) -> anyhow::Result<Value> {
+            ) -> Result<Value, PhotosRequestError> {
                 self.call_count
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(serde_json::json!({
@@ -1697,7 +1872,7 @@ mod tests {
         assert!(result.is_err(), "persistent 503 must eventually fail");
 
         let err = result.unwrap_err();
-        let ck_err = err.downcast_ref::<CloudKitServerError>().unwrap();
+        let ck_err = cloudkit(&err);
         assert!(
             ck_err.retryable,
             "final error must still be tagged retryable"

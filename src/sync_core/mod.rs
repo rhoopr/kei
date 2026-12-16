@@ -6,7 +6,9 @@
 
 pub(crate) mod access;
 pub(crate) mod drain;
+mod fold_wait;
 mod indexing;
+pub(crate) mod legacy;
 pub(crate) mod metadata;
 pub(crate) mod plan;
 mod plan_fingerprint;
@@ -24,13 +26,13 @@ use reqwest::Client;
 use rusqlite::OptionalExtension;
 use tokio_util::sync::CancellationToken;
 
+use crate::account::AccountOwner;
 use crate::download::file::FolderPublication;
 use crate::download::filter::PathDerivationConfig;
 use crate::icloud::photos::PhotoLibrary;
 use crate::icloud::photos::feed::FeedError;
 use crate::retry::RetryConfig;
 use crate::selection::{AlbumSelector, SmartFolderSelector};
-use crate::state::db::account::AccountOwner;
 
 pub(crate) use state::State;
 
@@ -42,10 +44,12 @@ const PLAN_CONFIG_KEY: &str = "plan_config";
 const LIBRARY_VIEW_KEY: &str = "library_view_rule";
 /// Bumped when the rule for leaving out merged duplicates and burst frames
 /// changes, so the next cycle plans every such record again. 1: the library
-/// view decides (#1155). 2: and another saved record holds the photo. The
+/// view decides (#1155). 2: and another saved record holds the photo. 3:
+/// without a view read in full, a record that may be left out waits instead
+/// of being saved (#1372), so records saved that way are decided again. The
 /// selected zones are stored with it: a merged copy can stand for a photo
 /// in another zone only while that zone is selected.
-const LIBRARY_VIEW_RULES: &str = "2";
+const LIBRARY_VIEW_RULES: &str = "3";
 /// Kv key set once photos deleted in iCloud were marked for planning, so
 /// they keep the copies the previous release carried over (#1166).
 const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
@@ -183,8 +187,12 @@ pub(crate) struct ZoneReport {
     pub(crate) full_listing: bool,
     /// Malformed records left out of the catalog.
     pub(crate) skipped_records: u64,
-    /// iCloud has not finished indexing the zone, or its listing taken while
-    /// it was has not been repeated yet. Queried smart folders wait.
+    /// Records read from the zone's feed this cycle, malformed ones included.
+    pub(crate) records: u64,
+    /// The zone waits on iCloud's index: iCloud has not finished indexing
+    /// it, a listing taken while it may have been has not been repeated yet,
+    /// or merged duplicates and burst frames wait for the library view.
+    /// Queried smart folders wait while iCloud is indexing.
     pub(crate) indexing: bool,
     pub(crate) plan: plan::PlanStats,
     pub(crate) drain: drain::DrainStats,
@@ -199,7 +207,7 @@ pub(crate) struct ZoneReport {
 /// Records a full data folder in `full`
 /// ([`CycleReport::data_folder_full`]), which then ends a one-time sync.
 async fn describe(state: &State, error: anyhow::Error, full: &mut Option<PathBuf>) -> String {
-    match crate::state::full::check(error, state.folder()).await {
+    match crate::disk_space::full::check(error, state.folder()).await {
         Ok(found) => {
             let text = found.to_string();
             *full = Some(found.folder);
@@ -287,7 +295,7 @@ impl CycleReport {
 /// Run one sync cycle over `libraries`.
 ///
 /// A cycle that fails because the data folder is full fails with
-/// [`DataFolderFull`](crate::state::full::DataFolderFull). That is checked
+/// [`DataFolderFull`](crate::disk_space::full::DataFolderFull). That is checked
 /// here, while the state is still open: closing it removes SQLite's log,
 /// which can free enough space that the folder no longer looks full.
 pub(crate) async fn run_cycle(
@@ -298,7 +306,7 @@ pub(crate) async fn run_cycle(
     cancel: &CancellationToken,
 ) -> anyhow::Result<CycleReport> {
     match cycle(state, libraries, config, client, cancel).await {
-        Err(error) => Err(crate::state::full::explain(error, state.folder()).await),
+        Err(error) => Err(crate::disk_space::full::explain(error, state.folder()).await),
         report => report,
     }
 }
@@ -419,14 +427,14 @@ async fn cycle(
             tracing::warn!(zone = %zone, %error, "Could not finish reading iCloud changes; owed downloads continue");
             zone_report.error = Some(error);
         }
-        indexing::after_observe(
+        zone_report.indexing = indexing::after_observe(
             state,
             &zone,
             indexing,
             zone_report.caught_up && zone_report.error.is_none(),
+            zone_report.records > 0,
         )
         .await?;
-        zone_report.indexing = indexing::relist_owed(state, &zone).await?;
         // These folders come from iCloud's search index, which may be
         // partial while indexing runs. Their stored members stay.
         let queried = if matches!(
@@ -541,7 +549,7 @@ async fn cycle(
                 continue;
             }
             let zone = library.zone_name();
-            let view = match library_view(state, library, indexed).await {
+            let view = match library_view(state, library, indexed).await? {
                 Ok(view) => view,
                 Err(error) => {
                     // Planning waits for a new session rather than save
@@ -560,6 +568,8 @@ async fn cycle(
                 },
             };
             let stats = plan::plan_zone(state, zone, config, pass).await?;
+            fold_wait::after_plan(state, zone, stats.deferred, now()).await?;
+            zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
         }
         // Only `main` builds between #1159 and #1174 left such leftovers. One
@@ -779,6 +789,23 @@ pub(crate) async fn missing_saved_copies(
     Ok(missing)
 }
 
+/// Copies carried over by an upgrade or `kei reset state` whose file is
+/// missing from `directory`, as relative paths. They are never taken over.
+pub(crate) async fn missing_carried_over_copies(
+    state: &State,
+    directory: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for copy in state.list_imported().await? {
+        match tokio::fs::symlink_metadata(directory.join(&copy.path)).await {
+            Err(error) if is_missing(&error) => missing.push(copy.path),
+            Err(error) => anyhow::bail!("Could not check {}: {error}", copy.path),
+            Ok(_) => {}
+        }
+    }
+    Ok(missing)
+}
+
 /// A copy whose path cannot be reached, including through a file where a
 /// folder should be, is missing.
 fn is_missing(error: &std::io::Error) -> bool {
@@ -812,12 +839,50 @@ pub(crate) async fn unmounted_folder(
         return Ok(None);
     }
     let device = parse_device(state.get_kv(DEVICE_KEY).await?.as_deref());
+    sampled_folder_problem(state, directory, device, NOTHING_DOWNLOADED).await
+}
+
+/// What a cycle or startup stopped for the download folder did not do.
+const NOTHING_DOWNLOADED: &str = "Nothing was downloaded.";
+
+/// [`unmounted_folder`] for `kei reset state`, which keeps only the saved
+/// copies whose file it finds in `directory`. Run on the folder the reset
+/// reads, whether or not the setting changed, so a reset never takes an
+/// unmounted folder's copies for deleted ones.
+pub(crate) async fn unmounted_folder_before_reset(
+    state: &State,
+    directory: &Path,
+) -> anyhow::Result<Option<String>> {
+    let recorded = state.get_kv(DIRECTORY_KEY).await?;
+    // The filesystem the last cycle saw says nothing about another folder.
+    let device = if same_directory(recorded.as_deref(), directory) {
+        parse_device(state.get_kv(DEVICE_KEY).await?.as_deref())
+    } else {
+        None
+    };
+    sampled_folder_problem(
+        state,
+        directory,
+        device,
+        "The state database was not changed.",
+    )
+    .await
+}
+
+/// [`folder_problem`] for the copies `state` records, with a sample of
+/// their paths.
+async fn sampled_folder_problem(
+    state: &State,
+    directory: &Path,
+    device: Option<u64>,
+    outcome: &'static str,
+) -> anyhow::Result<Option<String>> {
     let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
     let directory = directory.to_path_buf();
-    Ok(
-        tokio::task::spawn_blocking(move || folder_problem(&directory, saved, device, &sample))
-            .await?,
-    )
+    Ok(tokio::task::spawn_blocking(move || {
+        folder_problem(&directory, saved, device, &sample, outcome)
+    })
+    .await?)
 }
 
 /// What startup found before signing in.
@@ -868,13 +933,15 @@ pub(crate) async fn unmounted_folder_before_start(
         }
         let device = parse_device(kv(DEVICE_KEY)?.as_deref());
         let (saved, sample) = state::saved_copy_sample(&conn, FOLDER_SAMPLE)?;
-        Ok(folder_problem(&directory, saved, device, &sample)
-            .map_or(FolderAtStart::Ready, FolderAtStart::Stop))
+        Ok(
+            folder_problem(&directory, saved, device, &sample, NOTHING_DOWNLOADED)
+                .map_or(FolderAtStart::Ready, FolderAtStart::Stop),
+        )
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            let error = match crate::state::full::check(error, data_folder.as_deref()).await {
+            let error = match crate::disk_space::full::check(error, data_folder.as_deref()).await {
                 Ok(full) => full.to_string(),
                 Err(error) => format!("{error:#}"),
             };
@@ -922,6 +989,7 @@ fn folder_problem(
     saved: u64,
     device: Option<u64>,
     sample: &[String],
+    outcome: &str,
 ) -> Option<String> {
     if saved == 0 {
         return None;
@@ -964,7 +1032,7 @@ fn folder_problem(
     };
     Some(format!(
         "The download folder {folder} {problem}: kei has {saved} saved copies recorded there. \
-         {advice} Nothing was downloaded."
+         {advice} {outcome}"
     ))
 }
 
@@ -1085,7 +1153,10 @@ async fn directory_change(
     if same_directory(Some(previous.as_str()), directory) {
         return Ok(FolderChange::Same);
     }
-    let copies = state.copies_to_look_for().await?;
+    // Carried-over copies are looked for too: right after an upgrade or
+    // `kei reset state` they are the only record of the backup.
+    let mut copies = state.copies_to_look_for().await?;
+    copies.extend(state.carried_over_to_look_for().await?);
     if copies.is_empty() {
         return Ok(FolderChange::Follow(FolderLook::default()));
     }
@@ -1479,24 +1550,33 @@ async fn repair_album_names(state: &State, zone: &str) -> anyhow::Result<()> {
 
 /// The Photos app's library view for a zone, read only when a marked photo
 /// may be a merged duplicate or a burst frame, and only once iCloud's index
-/// is ready. `Ok(None)` plans every such photo like any other, so a view
-/// that cannot be read in full never leaves a photo out. An expired session
-/// is the one error returned.
+/// is ready. With `Ok(None)`, records that may be left out wait for a later
+/// cycle and the rest are planned, so a view that cannot be read in full
+/// never leaves a photo out and never saves one the Photos app hides
+/// (#1372). After a failed read the view waits a day, or until more records
+/// wait (see [`fold_wait`]). The inner error is an expired session.
 async fn library_view(
     state: &State,
     library: &PhotoLibrary,
     indexed: bool,
-) -> anyhow::Result<Option<std::collections::HashSet<String>>> {
+) -> anyhow::Result<Result<Option<std::collections::HashSet<String>>, anyhow::Error>> {
     let zone = library.zone_name();
     if !state.foldable_waiting(zone).await? {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     if !indexed {
         tracing::warn!(
             zone,
-            "iCloud's library index is not ready; merged duplicates and burst frames are saved like other photos"
+            "iCloud's library index is not ready. Merged duplicates and burst frames wait until it is"
         );
-        return Ok(None);
+        return Ok(Ok(None));
+    }
+    if fold_wait::backing_off(state, zone, now()).await? {
+        tracing::debug!(
+            zone,
+            "Not reading iCloud's library view again yet after a failed read"
+        );
+        return Ok(Ok(None));
     }
     let mut progress = progress::Progress::start();
     let mut on_page = |listed: usize, counted: u64| {
@@ -1505,15 +1585,19 @@ async fn library_view(
         }
     };
     match library.library_view_members(&mut on_page).await {
-        Ok(view) => Ok(Some(view)),
-        Err(error) if crate::icloud::photos::session::is_session_error(&error) => Err(error),
+        Ok(view) => {
+            fold_wait::read_ok(state, zone).await?;
+            Ok(Ok(Some(view)))
+        }
+        Err(error) if crate::icloud::photos::session::is_session_error(&error) => Ok(Err(error)),
         Err(error) => {
             tracing::warn!(
                 zone,
                 error = %format!("{error:#}"),
-                "Could not read iCloud's library view; merged duplicates and burst frames are saved like other photos"
+                "Could not read iCloud's library view. Merged duplicates and burst frames wait, and kei tries again within a day"
             );
-            Ok(None)
+            fold_wait::read_failed(state, zone, now()).await?;
+            Ok(Ok(None))
         }
     }
 }
@@ -1557,7 +1641,6 @@ async fn observe(
         );
     }
     let mut reset = false;
-    let mut records = 0_usize;
     let mut progress = progress::Progress::start();
     for _ in 0..MAX_PAGES_PER_CYCLE {
         if cancel.is_cancelled() {
@@ -1573,6 +1656,7 @@ async fn observe(
                 report.position_reset = true;
                 continue;
             }
+            Err(FeedError::Request(error)) => return Err(error.into()),
             Err(FeedError::Other(error)) => return Err(error),
             Err(error) => return Err(error.into()),
         };
@@ -1582,7 +1666,7 @@ async fn observe(
         );
         let caught_up = !page.more_coming;
         let next = page.sync_token.clone();
-        records += page.observations.len();
+        report.records += u64::try_from(page.observations.len())? + page.skipped;
         report.skipped_records += page.skipped;
         state
             .commit_page(zone, page.observations, page.sync_token, caught_up)
@@ -1599,7 +1683,7 @@ async fn observe(
             tracing::info!(
                 zone,
                 pages = report.pages,
-                records,
+                records = report.records,
                 "Listing library: progress saved"
             );
         }

@@ -2,7 +2,7 @@
 
 use crate::download::filter::MetadataPayload;
 pub(crate) use crate::download::metadata::CaptureTimestampRepair;
-use crate::state::types::embedded_absence;
+use crate::photo_metadata::embedded_absence;
 
 /// Which fields one output writes. The same type as the config's lists.
 pub(crate) use crate::config::MetadataFields as MetadataFlags;

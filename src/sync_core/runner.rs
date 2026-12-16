@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::account::AccountOwner;
 use crate::auth::SharedSession;
 use crate::config::Config;
 use crate::download::filter::PathDerivationConfig;
 use crate::icloud::photos::{PRIMARY_ZONE_NAME, PhotoLibrary};
 use crate::retry::RetryConfig;
-use crate::state::db::account::AccountOwner;
 
 use super::{CoreConfig, CycleReport, run_cycle};
 
@@ -521,7 +521,7 @@ pub(super) fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
     }
     // Ends like a full data folder found outside a cycle: one plain message.
     if let Some(folder) = &report.data_folder_full {
-        return Err(crate::state::full::DataFolderFull {
+        return Err(crate::disk_space::full::DataFolderFull {
             folder: folder.clone(),
         }
         .into());
@@ -601,6 +601,7 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
             planned = zone.plan.planned,
             merged_or_burst_left_out = zone.plan.folded,
             merged_or_burst_kept = zone.plan.unmatched,
+            merged_or_burst_waiting = zone.plan.deferred,
             downloaded = zone.drain.downloaded,
             adopted = zone.drain.adopted,
             failed = zone.drain.failed,
@@ -712,7 +713,7 @@ mod tests {
         assert!(error.downcast_ref::<crate::PartialSyncError>().is_none());
         assert_eq!(
             error.to_string(),
-            crate::state::full::DataFolderFull { folder }.to_string()
+            crate::disk_space::full::DataFolderFull { folder }.to_string()
         );
     }
 

@@ -8,7 +8,7 @@ use super::enc;
 use super::metadata;
 use super::queries::{PHOTO_VERSION_LOOKUP, VIDEO_VERSION_LOOKUP, item_type_from_str};
 use super::types::{AssetItemType, AssetVersion, AssetVersionSize, ChangeReason};
-use crate::state::AssetMetadata;
+use crate::photo_metadata::AssetMetadata;
 
 /// Type alias for the versions map.
 ///
