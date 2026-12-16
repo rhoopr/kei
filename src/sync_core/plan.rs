@@ -58,6 +58,10 @@ pub(crate) struct PlanStats {
     /// Merged duplicates and burst frames the library view leaves out but
     /// no other saved record stands for, so they are saved.
     pub(crate) unmatched: u64,
+    /// Merged duplicates and unpicked burst frames that wait for a library
+    /// view read in full, because none was this cycle (#1372). They stay
+    /// marked; saving them could not be undone, since sync never deletes.
+    pub(crate) deferred: u64,
     /// Planned photos that iCloud sent without a capture date. Their copies
     /// go to `unknown-date` folders and get no capture date written.
     pub(crate) undated: u64,
@@ -75,6 +79,7 @@ impl PlanStats {
         self.waiting += other.waiting;
         self.folded += other.folded;
         self.unmatched += other.unmatched;
+        self.deferred += other.deferred;
         self.undated += other.undated;
         self.linked += other.linked;
         self.contested += other.contested;
@@ -111,8 +116,8 @@ pub(crate) struct Zones<'a> {
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Ordinary,
-    /// Merged and burst records the library view lists, or all of them
-    /// without a view.
+    /// Merged and burst records the library view lists. Without a view,
+    /// those that may be left out wait and the rest are planned.
     Shown(Option<&'a HashSet<String>>),
     /// Merged and burst records the library view leaves out.
     LeftOut(&'a HashSet<String>, Zones<'a>),
@@ -145,7 +150,10 @@ struct Planned {
 /// [`PhotoLibrary::library_view_members`]), leaves it out and another saved
 /// record holds its photo: the record its `remappedRef` names, or another
 /// frame of its burst that the view lists. Otherwise it is planned like any
-/// other photo, so nothing is left out on missing information.
+/// other photo, so nothing is left out on missing information. Without such
+/// a view this cycle, a record that may be left out (a merged duplicate, or
+/// a burst frame nobody kept) waits for one instead of being saved, since a
+/// saved copy stays on disk (#1372). Other burst frames are planned at once.
 ///
 /// [`PhotoLibrary::library_view_members`]: crate::icloud::photos::PhotoLibrary::library_view_members
 // CONTRACT: REPEAT_CYCLE_IS_QUIET
@@ -259,6 +267,10 @@ impl Walk<'_> {
                         if left_out(&asset, view) {
                             continue;
                         }
+                        if view.is_none() && may_be_left_out(zone, &asset) {
+                            stats.deferred += 1;
+                            continue;
+                        }
                     }
                     Step::LeftOut(view, zones) => {
                         if !left_out(&asset, Some(view)) {
@@ -347,6 +359,16 @@ fn left_out(asset: &DirtyAsset, library_view: Option<&HashSet<String>>) -> bool 
         && !asset.purged
         && !asset.sparse
         && library_view.is_some_and(|view| !view.contains(&asset.name))
+}
+
+/// A live merged duplicate, or a burst frame nobody kept, by its own fields:
+/// a record the library view could leave out. Without the view it waits.
+fn may_be_left_out(zone: &str, asset: &DirtyAsset) -> bool {
+    if !(asset.foldable && !asset.hidden && !asset.deleted && !asset.purged && !asset.sparse) {
+        return false;
+    }
+    let facts = FoldFacts::of(zone, &asset.asset_body);
+    facts.unpicked_burst.is_some() || facts.remap.is_some()
 }
 
 /// What a merged or burst record says about the photo it stands for.

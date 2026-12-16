@@ -183,8 +183,12 @@ pub(crate) struct ZoneReport {
     pub(crate) full_listing: bool,
     /// Malformed records left out of the catalog.
     pub(crate) skipped_records: u64,
-    /// iCloud has not finished indexing the zone, or its listing taken while
-    /// it was has not been repeated yet. Queried smart folders wait.
+    /// Records read from the zone's feed this cycle, malformed ones included.
+    pub(crate) records: u64,
+    /// The zone waits on iCloud's index: iCloud has not finished indexing
+    /// it, a listing taken while it may have been has not been repeated yet,
+    /// or merged duplicates and burst frames wait for the library view.
+    /// Queried smart folders wait while iCloud is indexing.
     pub(crate) indexing: bool,
     pub(crate) plan: plan::PlanStats,
     pub(crate) drain: drain::DrainStats,
@@ -424,6 +428,7 @@ async fn cycle(
             &zone,
             indexing,
             zone_report.caught_up && zone_report.error.is_none(),
+            zone_report.records > 0,
         )
         .await?;
         zone_report.indexing = indexing::relist_owed(state, &zone).await?;
@@ -560,6 +565,7 @@ async fn cycle(
                 },
             };
             let stats = plan::plan_zone(state, zone, config, pass).await?;
+            zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
         }
         // Only `main` builds between #1159 and #1174 left such leftovers. One
@@ -1479,9 +1485,10 @@ async fn repair_album_names(state: &State, zone: &str) -> anyhow::Result<()> {
 
 /// The Photos app's library view for a zone, read only when a marked photo
 /// may be a merged duplicate or a burst frame, and only once iCloud's index
-/// is ready. `Ok(None)` plans every such photo like any other, so a view
-/// that cannot be read in full never leaves a photo out. An expired session
-/// is the one error returned.
+/// is ready. With `Ok(None)`, records that may be left out wait for a later
+/// cycle and the rest are planned, so a view that cannot be read in full
+/// never leaves a photo out and never saves one the Photos app hides
+/// (#1372). An expired session is the one error returned.
 async fn library_view(
     state: &State,
     library: &PhotoLibrary,
@@ -1494,7 +1501,7 @@ async fn library_view(
     if !indexed {
         tracing::warn!(
             zone,
-            "iCloud's library index is not ready; merged duplicates and burst frames are saved like other photos"
+            "iCloud's library index is not ready. Merged duplicates and burst frames wait until it is"
         );
         return Ok(None);
     }
@@ -1511,7 +1518,7 @@ async fn library_view(
             tracing::warn!(
                 zone,
                 error = %format!("{error:#}"),
-                "Could not read iCloud's library view; merged duplicates and burst frames are saved like other photos"
+                "Could not read iCloud's library view. Merged duplicates and burst frames wait until a later sync can read it"
             );
             Ok(None)
         }
@@ -1583,6 +1590,7 @@ async fn observe(
         let caught_up = !page.more_coming;
         let next = page.sync_token.clone();
         records += page.observations.len();
+        report.records += u64::try_from(page.observations.len())? + page.skipped;
         report.skipped_records += page.skipped;
         state
             .commit_page(zone, page.observations, page.sync_token, caught_up)

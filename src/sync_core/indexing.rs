@@ -7,7 +7,10 @@
 //! from the start when indexing stops running. Some accounts report `FAILED`
 //! or no state for good while the library reads normally; that is treated as
 //! unavailable rather than as indexing, so it neither holds the cycle
-//! incomplete nor waits for a FINISHED that may never come.
+//! incomplete nor waits for a FINISHED that may never come. When the check
+//! itself fails and the listing still reads changes, those changes may have
+//! been read while iCloud was indexing, so a full listing is owed as after
+//! RUNNING.
 
 use crate::icloud::error::ICloudError;
 use crate::icloud::photos::PhotoLibrary;
@@ -29,7 +32,8 @@ pub(super) enum Indexing {
     /// iCloud reported a state kei does not recognize, such as `FAILED`, or
     /// none. Listing carries on as if indexing were finished.
     Unavailable(&'static str),
-    /// The check itself failed. Nothing about the zone's listing changes.
+    /// The check itself failed. A full listing is owed only if the zone's
+    /// listing read changes this cycle; see [`after_observe`].
     Unknown,
 }
 
@@ -95,19 +99,34 @@ pub(super) async fn before_observe(
     Ok(())
 }
 
-/// Clear the obligation once the full listing after indexing reached the end.
+/// Clear the obligation once the full listing after indexing reached the
+/// end. When the check failed but the listing read changes (`read_records`),
+/// owe a full listing, unless one is owed or under way already.
 pub(super) async fn after_observe(
     state: &State,
     zone: &str,
     indexing: Indexing,
     caught_up: bool,
+    read_records: bool,
 ) -> anyhow::Result<()> {
     let key = key(zone);
-    if matches!(indexing, Indexing::Finished | Indexing::Unavailable(_))
-        && caught_up
-        && state.get_kv(&key).await?.as_deref() == Some(STARTED)
-    {
-        state.delete_kv(&key).await?;
+    match indexing {
+        Indexing::Finished | Indexing::Unavailable(_) => {
+            if caught_up && state.get_kv(&key).await?.as_deref() == Some(STARTED) {
+                state.delete_kv(&key).await?;
+            }
+        }
+        Indexing::Unknown => {
+            if read_records && state.get_kv(&key).await?.is_none() {
+                tracing::info!(
+                    zone,
+                    "kei could not check whether iCloud is still indexing this library. It lists \
+                     the library again from the start once iCloud reports indexing is done"
+                );
+                state.set_kv(&key, OWED).await?;
+            }
+        }
+        Indexing::NotFinished => {}
     }
     Ok(())
 }

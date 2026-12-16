@@ -526,6 +526,35 @@ async fn a_listing_taken_while_indexing_is_repeated_once_when_the_state_turns_fa
 }
 
 #[tokio::test]
+async fn a_listing_read_while_the_indexing_check_fails_is_repeated_once() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    *h.indexing_check_fails.lock().unwrap() = true;
+    let first = h.run().await;
+    assert!(first.zones[0].indexing, "iCloud may have been indexing");
+    assert!(!first.complete());
+    assert_eq!(first.zones[0].drain.downloaded, 2);
+    h.take_positions();
+
+    *h.indexing_check_fails.lock().unwrap() = false;
+    let relisted = h.run().await;
+    assert!(relisted.complete(), "{relisted:?}");
+    assert_eq!(h.take_positions()[0], None, "listed again from the start");
+    assert_eq!(relisted.zones[0].drain.downloaded, 0);
+
+    // A cycle that reads no changes while the check fails owes nothing.
+    *h.indexing_check_fails.lock().unwrap() = true;
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert!(!quiet.zones[0].indexing);
+    *h.indexing_check_fails.lock().unwrap() = false;
+    h.take_positions();
+    let after = h.run().await;
+    assert!(after.complete(), "{after:?}");
+    assert!(h.take_positions()[0].is_some(), "no relist");
+}
+
+#[tokio::test]
 async fn queried_smart_folders_wait_for_indexing_before_new_photos_are_placed() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {

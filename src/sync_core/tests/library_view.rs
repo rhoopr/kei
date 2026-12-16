@@ -100,28 +100,41 @@ async fn merged_duplicates_and_unpicked_burst_frames_follow_the_photos_library_v
 }
 
 #[tokio::test]
-async fn merged_duplicates_and_burst_frames_are_saved_when_the_library_view_is_unconfirmed() {
+#[tracing_test::traced_test]
+async fn merged_duplicates_and_unpicked_burst_frames_wait_while_the_library_view_is_unconfirmed() {
     // A short read: iCloud counts more photos than its index listed.
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
     set_library_view(&h, &["A1", "A3"]);
     h.world.0.lock().unwrap().library_count = Some(5);
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
+    assert!(!report.complete(), "{report:?}");
+    assert!(report.zones[0].indexing);
+    assert_eq!(report.zones[0].plan.deferred, 2);
     assert_eq!(report.zones[0].plan.folded, 0);
+    // The key frame of the burst is saved at once.
     assert_eq!(
         sorted_files(&h.photos()),
-        [
-            "2023/DUP.JPG",
-            "2023/KEEP.JPG",
-            "2023/PICK.JPG",
-            "Trip/FRAME.JPG"
-        ]
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
     );
+    assert!(logs_contain(
+        "Merged duplicates and burst frames wait until a later sync can read it"
+    ));
+
+    // A complete read decides, and nothing more is saved.
+    h.world.0.lock().unwrap().library_count = None;
+    let settled = h.run().await;
+    assert!(settled.complete(), "{settled:?}");
+    assert_eq!(settled.zones[0].plan.folded, 2);
+    assert_eq!(settled.zones[0].plan.deferred, 0);
+    assert_eq!(settled.zones[0].drain.downloaded, 0);
     let quiet = h.run().await;
     assert!(quiet.complete(), "{quiet:?}");
-    assert_eq!(quiet.zones[0].drain.downloaded, 0);
-    assert_eq!(library_view_reads(&h), 1);
+    assert_eq!(library_view_reads(&h), 2);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
+    );
 
     // While iCloud is still indexing, the library view is not read at all.
     let h = Harness::new().await;
@@ -129,9 +142,52 @@ async fn merged_duplicates_and_burst_frames_are_saved_when_the_library_view_is_u
     set_library_view(&h, &["A1", "A3"]);
     *h.indexing_finished.lock().unwrap() = false;
     let report = h.run().await;
-    assert_eq!(report.zones[0].plan.folded, 0);
-    assert_eq!(report.zones[0].drain.downloaded, 4);
+    assert_eq!(report.zones[0].plan.deferred, 2);
+    assert_eq!(report.zones[0].drain.downloaded, 2);
     assert_eq!(library_view_reads(&h), 0);
+
+    *h.indexing_finished.lock().unwrap() = true;
+    let ready = h.run().await;
+    assert!(ready.complete(), "{ready:?}");
+    assert_eq!(ready.zones[0].plan.folded, 2);
+    assert_eq!(ready.zones[0].drain.downloaded, 0);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
+    );
+}
+
+#[tokio::test]
+async fn a_left_out_record_listed_again_while_icloud_indexes_is_not_saved() {
+    // #1372: a frame left out on a ready cycle comes through the feed again
+    // while iCloud reports it is indexing.
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].plan.folded, 2);
+
+    *h.indexing_finished.lock().unwrap() = false;
+    h.push(merged_into("A2", "M2", "A1"));
+    h.push(burst_frame("A4", "M4", "B1", BURST_UNPICKED));
+    let indexing = h.run().await;
+    assert_eq!(indexing.zones[0].plan.deferred, 2);
+    assert_eq!(indexing.zones[0].drain.downloaded, 0);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
+    );
+
+    *h.indexing_finished.lock().unwrap() = true;
+    let ready = h.run().await;
+    assert!(ready.complete(), "{ready:?}");
+    assert_eq!(ready.zones[0].plan.deferred, 0);
+    assert_eq!(ready.zones[0].drain.downloaded, 0);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
+    );
 }
 
 #[tokio::test]
@@ -139,15 +195,15 @@ async fn contract_sync_never_deletes_copies_saved_before_the_library_view_check_
     // A catalog planned by a build that did not check the library view.
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
-    set_library_view(&h, &["A1", "A3"]);
-    h.world.0.lock().unwrap().library_count = Some(5);
+    // Seeded with every record shown, as such a build saved them all.
+    set_library_view(&h, &["A1", "A2", "A3", "A4"]);
     let seeded = h.run().await;
     assert_eq!(seeded.completeness.done, 4);
     let before = snapshot(&h.photos());
     let state = h.state().await;
     state.delete_kv(LIBRARY_VIEW_KEY).await.unwrap();
     state.close().await.unwrap();
-    h.world.0.lock().unwrap().library_count = None;
+    set_library_view(&h, &["A1", "A3"]);
 
     // The next cycle plans those photos again against the library view.
     let report = h.run().await;
@@ -547,11 +603,11 @@ async fn contract_sync_never_deletes_a_left_out_copy_is_saved_again_when_its_pho
     // library view, then the merged copy and the unpicked frame left out.
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
-    set_library_view(&h, &["A1", "A3"]);
-    h.world.0.lock().unwrap().library_count = Some(5);
+    // Seeded with every record shown, as such a build saved them all.
+    set_library_view(&h, &["A1", "A2", "A3", "A4"]);
     let seeded = h.run().await;
     assert_eq!(seeded.completeness.done, 4);
-    h.world.0.lock().unwrap().library_count = None;
+    set_library_view(&h, &["A1", "A3"]);
     let state = h.state().await;
     state.delete_kv(LIBRARY_VIEW_KEY).await.unwrap();
     state.close().await.unwrap();
