@@ -112,15 +112,21 @@ pub(crate) struct Finished {
 
 /// After a cycle that listed every zone completely, delete the old state
 /// file, its companions and its schema backups, and record which of the
-/// carried-over copies nothing took over. Returns `None` when no cleanup
+/// carried-over copies nothing took over. A copy whose photo still waits to
+/// be planned, such as one without its master record, stays carried over,
+/// and a later cycle runs this again for it. Returns `None` when no cleanup
 /// was pending.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
 // The caller runs this only after a cycle in which every zone listed to the
 // end without error; the new state was integrity-checked before it was used.
+// CONTRACT: UPGRADE_KEEPS_SAVED_COPIES
+// A photo still waiting for its master record keeps its carried-over copy,
+// so it is taken over when the master arrives instead of being adopted as a
+// file kei did not write or downloaded again.
 pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Option<Finished>> {
     let legacy = state.get_kv(LEGACY_KEY).await?.map(PathBuf::from);
     let reset = state.get_kv(RESET_KEY).await?.is_some();
-    if legacy.is_none() && !reset {
+    if legacy.is_none() && !reset && !state.has_imported().await? {
         return Ok(None);
     }
     let mut freed = 0;

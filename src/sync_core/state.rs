@@ -371,6 +371,23 @@ pub(crate) struct ImportedCopy {
     pub(crate) may_replace: bool,
 }
 
+// CONTRACT: UNKNOWN_PROVIDER_IDENTITY_REMAINS_PENDING
+/// SQL that holds while the photo of the carried-over copy `table` names
+/// still waits to be planned: its asset is marked, not a Shared Library
+/// stand-in and not purged. A photo without its master record stays marked
+/// until the master arrives, so its carried-over copy must outlast the
+/// upgrade's cleanup. As in [`State::imported_copies`], the zone is not
+/// compared and the copy may name the asset or its master.
+fn photo_waits(table: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM assets a
+             LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+             WHERE a.dirty = 1 AND a.sparse = 0 AND a.purged = 0
+               AND COALESCE(m.purged, 0) = 0
+               AND {table}.master IN (a.name, a.master))"
+    )
+}
+
 /// `imported` columns in the order [`imported_from_row`] reads them.
 const IMPORTED_COLUMNS: &str = "path, zone, master, rendition, size, sha256, checksum, source_sha, meta_fields, meta_hash, may_replace";
 
@@ -2075,23 +2092,30 @@ impl State {
     /// End the takeover of carried-over copies. Those no row took over whose
     /// file is still on disk (`on_disk`) are kept as leftovers for `status`
     /// to report; the rest are dropped. Files stay on disk either way.
-    /// Returns the number of leftovers recorded.
+    /// A copy whose photo is still waiting to be planned, for example for
+    /// its master record, stays carried over so planning takes it over once
+    /// the photo can be placed. Returns the number of leftovers recorded.
     pub(crate) async fn retire_imported(&self, on_disk: Vec<String>) -> anyhow::Result<u64> {
         self.with(move |conn| {
             let tx = conn.transaction()?;
             let mut kept = 0u64;
             {
-                let mut keep = tx.prepare(
+                let mut keep = tx.prepare(&format!(
                     "INSERT OR IGNORE INTO leftovers (path, zone, rendition, size, sha256)
                      SELECT path, zone, rendition, size, sha256 FROM imported i
                      WHERE i.path = ?1
-                       AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)",
-                )?;
+                       AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
+                       AND NOT {}",
+                    photo_waits("i")
+                ))?;
                 for path in &on_disk {
                     kept += u64::try_from(keep.execute([path])?)?;
                 }
             }
-            tx.execute("DELETE FROM imported", [])?;
+            tx.execute(
+                &format!("DELETE FROM imported WHERE NOT {}", photo_waits("imported")),
+                [],
+            )?;
             tx.commit()?;
             Ok(kept)
         })
