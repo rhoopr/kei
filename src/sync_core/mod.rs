@@ -6,6 +6,7 @@
 
 pub(crate) mod access;
 pub(crate) mod drain;
+mod fold_wait;
 mod indexing;
 pub(crate) mod legacy;
 pub(crate) mod metadata;
@@ -184,8 +185,12 @@ pub(crate) struct ZoneReport {
     pub(crate) full_listing: bool,
     /// Malformed records left out of the catalog.
     pub(crate) skipped_records: u64,
-    /// iCloud has not finished indexing the zone, or its listing taken while
-    /// it was has not been repeated yet. Queried smart folders wait.
+    /// Records read from the zone's feed this cycle, malformed ones included.
+    pub(crate) records: u64,
+    /// The zone waits on iCloud's index: iCloud has not finished indexing
+    /// it, a listing taken while it may have been has not been repeated yet,
+    /// or merged duplicates and burst frames wait for the library view.
+    /// Queried smart folders wait while iCloud is indexing.
     pub(crate) indexing: bool,
     pub(crate) plan: plan::PlanStats,
     pub(crate) drain: drain::DrainStats,
@@ -420,14 +425,14 @@ async fn cycle(
             tracing::warn!(zone = %zone, %error, "Could not finish reading iCloud changes; owed downloads continue");
             zone_report.error = Some(error);
         }
-        indexing::after_observe(
+        zone_report.indexing = indexing::after_observe(
             state,
             &zone,
             indexing,
             zone_report.caught_up && zone_report.error.is_none(),
+            zone_report.records > 0,
         )
         .await?;
-        zone_report.indexing = indexing::relist_owed(state, &zone).await?;
         // These folders come from iCloud's search index, which may be
         // partial while indexing runs. Their stored members stay.
         let queried = if matches!(
@@ -542,7 +547,7 @@ async fn cycle(
                 continue;
             }
             let zone = library.zone_name();
-            let view = match library_view(state, library, indexed).await {
+            let view = match library_view(state, library, indexed).await? {
                 Ok(view) => view,
                 Err(error) => {
                     // Planning waits for a new session rather than save
@@ -561,6 +566,8 @@ async fn cycle(
                 },
             };
             let stats = plan::plan_zone(state, zone, config, pass).await?;
+            fold_wait::after_plan(state, zone, stats.deferred, now()).await?;
+            zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
         }
         // Only `main` builds between #1159 and #1174 left such leftovers. One
@@ -1480,24 +1487,33 @@ async fn repair_album_names(state: &State, zone: &str) -> anyhow::Result<()> {
 
 /// The Photos app's library view for a zone, read only when a marked photo
 /// may be a merged duplicate or a burst frame, and only once iCloud's index
-/// is ready. `Ok(None)` plans every such photo like any other, so a view
-/// that cannot be read in full never leaves a photo out. An expired session
-/// is the one error returned.
+/// is ready. With `Ok(None)`, records that may be left out wait for a later
+/// cycle and the rest are planned, so a view that cannot be read in full
+/// never leaves a photo out and never saves one the Photos app hides
+/// (#1372). After a failed read the view waits a day, or until more records
+/// wait (see [`fold_wait`]). The inner error is an expired session.
 async fn library_view(
     state: &State,
     library: &PhotoLibrary,
     indexed: bool,
-) -> anyhow::Result<Option<std::collections::HashSet<String>>> {
+) -> anyhow::Result<Result<Option<std::collections::HashSet<String>>, anyhow::Error>> {
     let zone = library.zone_name();
     if !state.foldable_waiting(zone).await? {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     if !indexed {
         tracing::warn!(
             zone,
-            "iCloud's library index is not ready; merged duplicates and burst frames are saved like other photos"
+            "iCloud's library index is not ready. Merged duplicates and burst frames wait until it is"
         );
-        return Ok(None);
+        return Ok(Ok(None));
+    }
+    if fold_wait::backing_off(state, zone, now()).await? {
+        tracing::debug!(
+            zone,
+            "Not reading iCloud's library view again yet after a failed read"
+        );
+        return Ok(Ok(None));
     }
     let mut progress = progress::Progress::start();
     let mut on_page = |listed: usize, counted: u64| {
@@ -1506,15 +1522,19 @@ async fn library_view(
         }
     };
     match library.library_view_members(&mut on_page).await {
-        Ok(view) => Ok(Some(view)),
-        Err(error) if crate::icloud::photos::session::is_session_error(&error) => Err(error),
+        Ok(view) => {
+            fold_wait::read_ok(state, zone).await?;
+            Ok(Ok(Some(view)))
+        }
+        Err(error) if crate::icloud::photos::session::is_session_error(&error) => Ok(Err(error)),
         Err(error) => {
             tracing::warn!(
                 zone,
                 error = %format!("{error:#}"),
-                "Could not read iCloud's library view; merged duplicates and burst frames are saved like other photos"
+                "Could not read iCloud's library view. Merged duplicates and burst frames wait, and kei tries again within a day"
             );
-            Ok(None)
+            fold_wait::read_failed(state, zone, now()).await?;
+            Ok(Ok(None))
         }
     }
 }
@@ -1558,7 +1578,6 @@ async fn observe(
         );
     }
     let mut reset = false;
-    let mut records = 0_usize;
     let mut progress = progress::Progress::start();
     for _ in 0..MAX_PAGES_PER_CYCLE {
         if cancel.is_cancelled() {
@@ -1584,7 +1603,7 @@ async fn observe(
         );
         let caught_up = !page.more_coming;
         let next = page.sync_token.clone();
-        records += page.observations.len();
+        report.records += u64::try_from(page.observations.len())? + page.skipped;
         report.skipped_records += page.skipped;
         state
             .commit_page(zone, page.observations, page.sync_token, caught_up)
@@ -1601,7 +1620,7 @@ async fn observe(
             tracing::info!(
                 zone,
                 pages = report.pages,
-                records,
+                records = report.records,
                 "Listing library: progress saved"
             );
         }

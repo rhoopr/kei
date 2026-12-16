@@ -604,6 +604,7 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
             planned = zone.plan.planned,
             merged_or_burst_left_out = zone.plan.folded,
             merged_or_burst_kept = zone.plan.unmatched,
+            merged_or_burst_waiting = zone.plan.deferred,
             downloaded = zone.drain.downloaded,
             adopted = zone.drain.adopted,
             failed = zone.drain.failed,

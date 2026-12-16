@@ -21,7 +21,10 @@ use crate::icloud::photos::smart_folders::{sensitive_smart_folder_names, smart_f
 use crate::selection::{AlbumSelector, SmartFolderSelector};
 
 use super::CoreConfig;
-use super::state::{DirtyAsset, DirtyPart, FileRow, FileState, GivenUpClaim, State, WantedFile};
+use super::state::{
+    BURST_KEPT, BURST_KEY, DirtyAsset, DirtyPart, FileRow, FileState, GivenUpClaim, State,
+    WantedFile,
+};
 
 mod albums;
 mod carried_over;
@@ -38,12 +41,6 @@ const BATCH: usize = 256;
 pub(crate) const SMART_KEY_PREFIX: &str = "smart:";
 /// Upper bound on collision suffixes tried for one path.
 const MAX_ORDINAL: u64 = 1000;
-/// `burstFlags` bits of a frame the user kept and of a burst's key frame.
-/// The meanings are read from libraries compared with the Photos app; a
-/// frame with either bit, or with no flags, is never left out because of
-/// another frame of its burst, only as a merged copy.
-const BURST_KEPT: i64 = 8;
-const BURST_KEY: i64 = 16;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanStats {
@@ -58,6 +55,10 @@ pub(crate) struct PlanStats {
     /// Merged duplicates and burst frames the library view leaves out but
     /// no other saved record stands for, so they are saved.
     pub(crate) unmatched: u64,
+    /// Merged duplicates and unpicked burst frames that wait for a library
+    /// view read in full, because none was this cycle (#1372). They stay
+    /// marked; saving them could not be undone, since sync never deletes.
+    pub(crate) deferred: u64,
     /// Planned photos that iCloud sent without a capture date. Their copies
     /// go to `unknown-date` folders and get no capture date written.
     pub(crate) undated: u64,
@@ -75,6 +76,7 @@ impl PlanStats {
         self.waiting += other.waiting;
         self.folded += other.folded;
         self.unmatched += other.unmatched;
+        self.deferred += other.deferred;
         self.undated += other.undated;
         self.linked += other.linked;
         self.contested += other.contested;
@@ -111,8 +113,8 @@ pub(crate) struct Zones<'a> {
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Ordinary,
-    /// Merged and burst records the library view lists, or all of them
-    /// without a view.
+    /// Merged and burst records the library view lists. Without a view,
+    /// those that may be left out wait and the rest are planned.
     Shown(Option<&'a HashSet<String>>),
     /// Merged and burst records the library view leaves out.
     LeftOut(&'a HashSet<String>, Zones<'a>),
@@ -145,7 +147,10 @@ struct Planned {
 /// [`PhotoLibrary::library_view_members`]), leaves it out and another saved
 /// record holds its photo: the record its `remappedRef` names, or another
 /// frame of its burst that the view lists. Otherwise it is planned like any
-/// other photo, so nothing is left out on missing information.
+/// other photo, so nothing is left out on missing information. Without such
+/// a view this cycle, a record that may be left out (a merged duplicate, or
+/// a burst frame nobody kept) waits for one instead of being saved, since a
+/// saved copy stays on disk (#1372). Other burst frames are planned at once.
 ///
 /// [`PhotoLibrary::library_view_members`]: crate::icloud::photos::PhotoLibrary::library_view_members
 // CONTRACT: REPEAT_CYCLE_IS_QUIET
@@ -184,6 +189,8 @@ pub(crate) async fn plan_zone(
             walk.plan(Step::Shown(view), &mut stats).await?;
             if let Some(view) = view {
                 walk.plan(Step::LeftOut(view, zones), &mut stats).await?;
+            } else {
+                stats.deferred = state.may_be_left_out_waiting(zone).await?;
             }
         }
     }
@@ -227,7 +234,8 @@ impl Walk<'_> {
         let (state, zone) = (self.state, self.zone);
         let part = match step {
             Step::Ordinary => DirtyPart::Ordinary,
-            Step::Shown(_) | Step::LeftOut(..) => DirtyPart::Foldable,
+            Step::Shown(None) => DirtyPart::FoldableWithoutView,
+            Step::Shown(Some(_)) | Step::LeftOut(..) => DirtyPart::Foldable,
         };
         let mut after = String::new();
         let mut progress = super::progress::Progress::start();

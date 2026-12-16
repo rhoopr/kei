@@ -24,7 +24,7 @@ mod work;
 pub(crate) use self::carried_over::LeftoverRecord;
 pub(crate) use self::carried_over::{ImportedCopy, Leftover, LeftoverLink, SavedCopy};
 pub(crate) use self::metadata::{MetadataBacklog, MetadataRow};
-pub(crate) use self::observations::{AlbumRow, DirtyAsset, DirtyPart};
+pub(crate) use self::observations::{AlbumRow, BURST_KEPT, BURST_KEY, DirtyAsset, DirtyPart};
 use self::open::owner_only;
 pub(crate) use self::plans::{GivenUpClaim, WantedFile};
 pub(crate) use self::reports::{

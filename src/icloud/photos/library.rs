@@ -78,10 +78,24 @@ fn log_cloudkit_auth_hint(http_err: &crate::icloud::photos::session::HttpStatusE
     }
 }
 
+/// What a stub library's indexing check answers.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StubIndexing {
+    /// `FINISHED`.
+    Finished,
+    /// `RUNNING`.
+    Running,
+    /// A state kei does not recognize, as when iCloud says `FAILED`.
+    Unavailable,
+    /// The check itself fails, as when iCloud cannot be reached.
+    CheckFails,
+}
+
 pub struct PhotoLibrary {
     #[cfg(test)]
-    /// `Some(None)`: the stub reports a state kei does not recognize.
-    stub_indexing_finished: Option<Option<bool>>,
+    /// What the stub's indexing check answers; `None` asks the session.
+    stub_indexing: Option<StubIndexing>,
     service_endpoint: Arc<str>,
     params: Arc<HashMap<String, Value>>,
     session: Box<dyn PhotosSession>,
@@ -94,7 +108,7 @@ impl Clone for PhotoLibrary {
     fn clone(&self) -> Self {
         Self {
             #[cfg(test)]
-            stub_indexing_finished: self.stub_indexing_finished,
+            stub_indexing: self.stub_indexing,
             service_endpoint: Arc::clone(&self.service_endpoint),
             params: Arc::clone(&self.params),
             session: self.session.clone_box(),
@@ -126,7 +140,7 @@ impl PhotoLibrary {
     ) -> Result<Self, ICloudError> {
         let library = Self {
             #[cfg(test)]
-            stub_indexing_finished: None,
+            stub_indexing: None,
             service_endpoint: Arc::from(service_endpoint),
             params,
             session,
@@ -152,14 +166,26 @@ impl PhotoLibrary {
         Ok(library)
     }
 
-    /// Read iCloud's indexing state once. An unknown or missing state is
-    /// `IndexingUnavailable`; callers treat it as not finished.
+    /// Read iCloud's indexing state once: `true` for `FINISHED`, `false` for
+    /// `RUNNING`. Any other state, or none, is `IndexingUnavailable`; the
+    /// sync cycle then carries on as if indexing were finished (see
+    /// `sync_core::indexing`).
     pub(crate) async fn check_indexing_once(&self) -> Result<bool, ICloudError> {
         #[cfg(test)]
-        if let Some(finished) = self.stub_indexing_finished {
-            return finished.ok_or(ICloudError::IndexingUnavailable(
-                "Apple reported an unknown photo library indexing state; results may be incomplete",
-            ));
+        match self.stub_indexing {
+            Some(StubIndexing::Finished) => return Ok(true),
+            Some(StubIndexing::Running) => return Ok(false),
+            Some(StubIndexing::Unavailable) => {
+                return Err(ICloudError::IndexingUnavailable(
+                    "Apple reported an unknown photo library indexing state; results may be incomplete",
+                ));
+            }
+            Some(StubIndexing::CheckFails) => {
+                return Err(ICloudError::Connection(
+                    "stub indexing check failed".to_owned(),
+                ));
+            }
+            None => {}
         }
         let url = format!(
             "{}/records/query?{}",
@@ -253,7 +279,7 @@ impl PhotoLibrary {
     /// Test-only constructor that bypasses the indexing check.
     pub(crate) fn new_stub(session: Box<dyn PhotosSession>) -> Self {
         Self {
-            stub_indexing_finished: Some(Some(true)),
+            stub_indexing: Some(StubIndexing::Finished),
             service_endpoint: Arc::from("https://stub.example.com"),
             params: Arc::new(HashMap::new()),
             session,
@@ -263,16 +289,9 @@ impl PhotoLibrary {
         }
     }
 
-    /// Make the stub report an indexing state kei does not recognize, as
-    /// when iCloud says `FAILED`.
-    pub(crate) fn with_stub_indexing_unavailable(mut self) -> Self {
-        self.stub_indexing_finished = Some(None);
-        self
-    }
-
-    /// Make the stub report this indexing state.
-    pub(crate) fn with_stub_indexing(mut self, finished: bool) -> Self {
-        self.stub_indexing_finished = Some(Some(finished));
+    /// Make the stub's indexing check answer this.
+    pub(crate) fn with_stub_indexing(mut self, indexing: StubIndexing) -> Self {
+        self.stub_indexing = Some(indexing);
         self
     }
 
@@ -281,7 +300,7 @@ impl PhotoLibrary {
     /// exercise selector matching.
     pub(crate) fn new_stub_with_zone(session: Box<dyn PhotosSession>, zone_name: &str) -> Self {
         Self {
-            stub_indexing_finished: Some(Some(true)),
+            stub_indexing: Some(StubIndexing::Finished),
             service_endpoint: Arc::from("https://stub.example.com"),
             params: Arc::new(HashMap::new()),
             session,
@@ -423,7 +442,7 @@ mod tests {
     /// Build a `PhotoLibrary` directly (bypassing `new()` which requires a live session).
     fn make_library(zone_id: Value) -> PhotoLibrary {
         PhotoLibrary {
-            stub_indexing_finished: Some(Some(true)),
+            stub_indexing: Some(StubIndexing::Finished),
             service_endpoint: Arc::from("https://example.com"),
             params: Arc::new(HashMap::new()),
             session: Box::new(StubSession),

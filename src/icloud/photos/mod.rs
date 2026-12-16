@@ -14,6 +14,8 @@ pub mod types;
 
 pub use asset::{PhotoAsset, VersionsMap};
 pub use library::PhotoLibrary;
+#[cfg(test)]
+pub(crate) use library::StubIndexing;
 pub(crate) use library::{PRIMARY_ZONE_NAME, is_shared_zone};
 pub use session::PhotosSession;
 
