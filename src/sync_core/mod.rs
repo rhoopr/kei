@@ -44,10 +44,12 @@ const PLAN_CONFIG_KEY: &str = "plan_config";
 const LIBRARY_VIEW_KEY: &str = "library_view_rule";
 /// Bumped when the rule for leaving out merged duplicates and burst frames
 /// changes, so the next cycle plans every such record again. 1: the library
-/// view decides (#1155). 2: and another saved record holds the photo. The
+/// view decides (#1155). 2: and another saved record holds the photo. 3:
+/// without a view read in full, a record that may be left out waits instead
+/// of being saved (#1372), so records saved that way are decided again. The
 /// selected zones are stored with it: a merged copy can stand for a photo
 /// in another zone only while that zone is selected.
-const LIBRARY_VIEW_RULES: &str = "2";
+const LIBRARY_VIEW_RULES: &str = "3";
 /// Kv key set once photos deleted in iCloud were marked for planning, so
 /// they keep the copies the previous release carried over (#1166).
 const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
