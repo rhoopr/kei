@@ -1153,7 +1153,10 @@ async fn directory_change(
     if same_directory(Some(previous.as_str()), directory) {
         return Ok(FolderChange::Same);
     }
-    let copies = state.copies_to_look_for().await?;
+    // Carried-over copies are looked for too: right after an upgrade or
+    // `kei reset state` they are the only record of the backup.
+    let mut copies = state.copies_to_look_for().await?;
+    copies.extend(state.carried_over_to_look_for().await?);
     if copies.is_empty() {
         return Ok(FolderChange::Follow(FolderLook::default()));
     }

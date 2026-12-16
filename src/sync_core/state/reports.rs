@@ -509,8 +509,9 @@ impl State {
 pub(super) const SAVED_OR_HELD: &str =
     "wanted = 1 AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))";
 
-/// How many wanted copies kei expects a file for, as
-/// [`State::copies_to_look_for`] lists them. Reads only, so a read-only
+/// How many copies kei expects a file for: the wanted copies
+/// [`State::copies_to_look_for`] lists, and the carried-over copies
+/// [`State::carried_over_to_look_for`] lists. Reads only, so a read-only
 /// connection can use it.
 pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
     // State from schema 4 and earlier has no `held` column until it is
@@ -521,7 +522,12 @@ pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
         "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'".to_owned()
     };
     let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
-    Ok(u64::try_from(count)?)
+    let carried = if table_exists(conn, "imported")? {
+        row_count(conn, "imported")?
+    } else {
+        0
+    };
+    Ok(u64::try_from(count)? + carried)
 }
 
 /// See [`State::saved_copy_sample`]. Reads only, so a read-only connection
