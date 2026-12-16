@@ -103,11 +103,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             continue;
         }
         reauth_attempts = 0;
-        let listed_everywhere = !run.shutdown.is_cancelled()
-            && report
-                .zones
-                .iter()
-                .all(|zone| zone.caught_up && zone.error.is_none() && !zone.indexing);
+        let listed_everywhere =
+            !run.shutdown.is_cancelled() && super::upgrade::cycle_allows_cleanup(&report);
         if listed_everywhere
             && let Some(finished) = super::upgrade::finish(&state, &core.directory).await?
         {

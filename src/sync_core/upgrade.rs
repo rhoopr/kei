@@ -110,13 +110,29 @@ pub(crate) struct Finished {
     pub(crate) leftovers: u64,
 }
 
+/// Whether `report` is a cycle the upgrade cleanup may follow: every zone
+/// listed to the end without error, outside indexing, and the cycle neither
+/// stopped nor was interrupted. A cycle that stopped because the download
+/// folder went away would find none of the carried-over files and lose the
+/// list of leftovers.
+// CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
+pub(crate) fn cycle_allows_cleanup(report: &super::CycleReport) -> bool {
+    !report.interrupted
+        && report.stopped.is_none()
+        && !report.zones.is_empty()
+        && report
+            .zones
+            .iter()
+            .all(|zone| zone.caught_up && zone.error.is_none() && !zone.indexing)
+}
+
 /// After a cycle that listed every zone completely, delete the old state
 /// file, its companions and its schema backups, and record which of the
 /// carried-over copies nothing took over. Returns `None` when no cleanup
 /// was pending.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
-// The caller runs this only after a cycle in which every zone listed to the
-// end without error; the new state was integrity-checked before it was used.
+// The caller runs this only after a cycle that [`cycle_allows_cleanup`]
+// accepts; the new state was integrity-checked before it was used.
 pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Option<Finished>> {
     let legacy = state.get_kv(LEGACY_KEY).await?.map(PathBuf::from);
     let reset = state.get_kv(RESET_KEY).await?.is_some();
