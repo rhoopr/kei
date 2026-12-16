@@ -64,11 +64,14 @@ async fn a_reset_takes_over_a_copy_saved_under_a_collision_suffix() {
     assert_eq!(row.state, state::FileState::Done);
     assert_eq!(row.sha256.as_deref(), Some(sha256_hex(&second).as_str()));
     assert!(state.file_at("2023/IMG_0001.JPG").await.unwrap().is_none());
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!finished.removed_previous);
     assert_eq!(finished.leftovers, 0, "the plain-name file is gone");
     assert!(
-        upgrade::finish(&state, &h.photos())
+        upgrade::finish(&state, &h.photos(), &h.zone_names())
             .await
             .unwrap()
             .is_none()
@@ -153,7 +156,10 @@ async fn a_reset_splits_a_shared_album_folder_and_lists_what_moved_as_leftovers(
         ]
     );
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 1);
     let leftovers = upgrade::leftovers_on_disk(&state, Some(&h.photos()))
         .await
@@ -493,7 +499,10 @@ async fn a_reset_takes_over_a_copy_kei_wrote_metadata_into() {
         )
     );
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
     let report = h.run().await;
@@ -590,7 +599,10 @@ async fn a_reset_keeps_a_copy_owed_a_new_version_owed() {
     let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
     assert_eq!(row.state, state::FileState::Done);
     assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one, edited"))));
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
     let before = snapshot(&h.photos());
@@ -671,7 +683,10 @@ async fn a_reset_during_an_upgrade_leaves_the_backups_for_the_first_full_listing
     assert!(bundle.exists(), "backups wait for a full listing");
     assert!(h.run().await.complete());
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(finished.removed_previous);
     assert!(!bundle.exists());
 }

@@ -36,7 +36,10 @@ async fn upgrade_leftovers_are_listed_until_dismissed() {
         ["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"]
     );
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 1);
     assert!(state.list_imported().await.unwrap().is_empty());
     drop(state);
@@ -87,16 +90,29 @@ async fn contract_upgrade_cleanup_requires_validated_state_waits_for_an_unmounte
 
     let away = photos.with_file_name("unmounted");
     std::fs::rename(&photos, &away).unwrap();
-    assert!(upgrade::finish(&state, &photos).await.unwrap().is_none());
+    assert!(
+        upgrade::finish(&state, &photos, &h.zone_names())
+            .await
+            .unwrap()
+            .is_none()
+    );
     std::fs::create_dir(&photos).unwrap();
-    assert!(upgrade::finish(&state, &photos).await.unwrap().is_none());
+    assert!(
+        upgrade::finish(&state, &photos, &h.zone_names())
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(legacy.exists(), "the previous state file stays");
     assert_eq!(state.list_imported().await.unwrap().len(), 1);
     assert!(state.list_leftovers().await.unwrap().is_empty());
 
     std::fs::remove_dir(&photos).unwrap();
     std::fs::rename(&away, &photos).unwrap();
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(finished.removed_previous);
     assert_eq!(finished.leftovers, 1);
     assert!(!legacy.exists());
@@ -128,7 +144,7 @@ async fn a_removed_leftover_is_no_longer_listed() {
     let photos = h.photos();
     let state = h.state().await;
     assert_eq!(
-        upgrade::finish(&state, &photos)
+        upgrade::finish(&state, &photos, &h.zone_names())
             .await
             .unwrap()
             .unwrap()
@@ -217,7 +233,10 @@ async fn an_upgrade_keeps_the_copy_of_a_photo_deleted_in_icloud() {
     );
     let state = h.state().await;
     assert!(state.list_imported().await.unwrap().is_empty());
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     let deletions = state.deletions().await.unwrap();
     assert_eq!(deletions.len(), 1, "{deletions:?}");
@@ -304,7 +323,10 @@ async fn an_upgrade_keeps_the_hidden_folder_copy_of_a_deleted_hidden_photo() {
         )
     );
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
     let quiet = h.run().await;
@@ -369,7 +391,10 @@ async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
     assert_eq!(h.file(&newer_path), Some(jpeg("other")));
 
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 3);
     drop(state);
     // Later cycles leave the leftovers as they are.
@@ -615,7 +640,10 @@ async fn a_deleted_photo_planned_by_beta4_keeps_its_waiting_carried_over_copy() 
         )
     );
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
     let quiet = h.run().await;

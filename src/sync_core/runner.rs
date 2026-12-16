@@ -106,7 +106,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         // A shutdown after the cycle ended also waits for the next one.
         if !run.shutdown.is_cancelled()
             && super::upgrade::cycle_allows_cleanup(&report)
-            && let Some(finished) = super::upgrade::finish(&state, &core.directory).await?
+            && let Some(finished) =
+                super::upgrade::finish(&state, &core.directory, &zone_names(&run.libraries)).await?
         {
             if finished.removed_previous {
                 tracing::info!(

@@ -131,7 +131,10 @@ async fn contract_upgrade_cleanup_requires_validated_state_reuses_copies_then_re
         ["2023/IMG_0001.JPG", "Trip/IMG_0002-old.JPG"]
     );
 
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(finished.freed >= legacy_before.len() as u64);
     // The copy whose file is gone is not reported as left over.
     assert_eq!(finished.leftovers, 0);
@@ -139,7 +142,12 @@ async fn contract_upgrade_cleanup_requires_validated_state_reuses_copies_then_re
     assert!(!legacy.exists());
     assert!(!ours.exists());
     assert!(theirs.join("state.db").exists());
-    assert!(upgrade::finish(&state, &photos).await.unwrap().is_none());
+    assert!(
+        upgrade::finish(&state, &photos, &h.zone_names())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -559,7 +567,10 @@ async fn contract_upgrade_keeps_saved_copies_the_released_beta_recorded() {
     assert_eq!(snapshot(&photos), before, "no file was added or changed");
     let state = h.state().await;
     assert!(state.list_imported().await.unwrap().is_empty());
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     assert!(!legacy.exists());
     drop(state);

@@ -55,7 +55,10 @@ async fn an_upgrade_takes_over_a_copy_recorded_under_another_zone_in_the_same_fo
     assert_eq!(report.completeness.done, 2);
     assert_eq!(snapshot(&photos), before, "no file was added or changed");
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
 
@@ -151,6 +154,16 @@ fn taken_over(path: &str, wanted: bool) -> (String, String, state::FileState, bo
     (path.into(), String::new(), state::FileState::Done, wanted)
 }
 
+async fn imported_paths(state: &State) -> Vec<String> {
+    state
+        .list_imported()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|copy| copy.path)
+        .collect()
+}
+
 async fn leftover_paths(state: &State) -> Vec<String> {
     state
         .list_leftovers()
@@ -173,15 +186,15 @@ async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_is_gone(
     assert_eq!(first.completeness.done, 2);
     assert_eq!(only_row(&h, "A2").await, taken_over(HASH_NAME, true));
     let state = h.state().await;
-    let waiting: Vec<_> = state
-        .list_imported()
+    assert_eq!(
+        imported_paths(&state).await,
+        [size_name],
+        "only the record without a file"
+    );
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
         .await
         .unwrap()
-        .into_iter()
-        .map(|copy| copy.path)
-        .collect();
-    assert_eq!(waiting, [size_name], "only the record without a file");
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
 
@@ -200,7 +213,10 @@ async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_changed_
     run_changes_nothing(&h).await;
     assert_eq!(only_row(&h, "A2").await, taken_over(HASH_NAME, true));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 1);
     assert_eq!(leftover_paths(&state).await, [size_name]);
     drop(state);
@@ -219,7 +235,10 @@ async fn an_upgrade_keeps_a_deleted_photos_copy_when_another_name_recorded_for_i
     assert_eq!(first.completeness.done, 1, "only the live photo is wanted");
     assert_eq!(only_row(&h, "A2").await, taken_over(HASH_NAME, false));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
 
@@ -237,7 +256,10 @@ async fn an_upgrade_takes_over_one_copy_when_two_recorded_names_both_hold_it() {
     run_changes_nothing(&h).await;
     assert_eq!(only_row(&h, "A2").await, taken_over(&size_name, true));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 1);
     assert_eq!(leftover_paths(&state).await, [HASH_NAME]);
 }
@@ -274,7 +296,10 @@ async fn an_upgrade_takes_over_a_copy_when_the_one_at_the_planned_path_is_gone()
     run_changes_nothing(&h).await;
     assert_eq!(only_row(&h, "A1").await, taken_over(other, true));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
 
@@ -351,7 +376,10 @@ async fn copies_carried_over_from_an_unselected_library_are_counted_then_left_ov
     assert_eq!(snapshot(&photos), before, "no file was added or changed");
     // The runner removes the old state after this fully listed cycle.
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 2);
     drop(state);
 
@@ -538,22 +566,21 @@ async fn contract_upgrade_keeps_saved_copies_while_a_photo_waits_for_its_master(
     assert_eq!(report.zones[0].plan.waiting, 2);
     assert_eq!(downloads(&report), 0);
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
-    assert!(finished.removed_previous);
-    assert_eq!(finished.leftovers, 0);
-    let waiting: Vec<_> = state
-        .list_imported()
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
         .await
         .unwrap()
-        .into_iter()
-        .map(|copy| copy.path)
-        .collect();
-    assert_eq!(waiting, ["2023/IMG_0001.JPG", older]);
-    // A later cycle's cleanup keeps them while the photos still wait.
-    let again = upgrade::finish(&state, &photos).await.unwrap().unwrap();
-    assert!(!again.removed_previous);
-    assert_eq!(again.leftovers, 0);
-    assert_eq!(state.list_imported().await.unwrap().len(), 2);
+        .unwrap();
+    assert!(finished.removed_previous);
+    assert_eq!(finished.leftovers, 0);
+    assert_eq!(imported_paths(&state).await, ["2023/IMG_0001.JPG", older]);
+    // A later cycle's cleanup has nothing to do while the photos still wait.
+    assert!(
+        upgrade::finish(&state, &photos, &h.zone_names())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(imported_paths(&state).await, ["2023/IMG_0001.JPG", older]);
     drop(state);
 
     h.push(first);
@@ -568,24 +595,27 @@ async fn contract_upgrade_keeps_saved_copies_while_a_photo_waits_for_its_master(
     assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
     assert!(row_at(&h, older).await.may_replace);
     let state = h.state().await;
-    assert!(upgrade::finish(&state, &photos).await.unwrap().is_none());
+    assert!(
+        upgrade::finish(&state, &photos, &h.zone_names())
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(state.list_leftovers().await.unwrap().is_empty());
     drop(state);
 
     run_changes_nothing(&h).await;
 }
 
-/// A photo purged while it waited for its master record is never placed,
-/// so the next cleanup lists its carried-over copy as a leftover.
-#[tokio::test]
-async fn an_upgrade_leaves_over_the_copy_of_a_photo_purged_while_it_waited() {
-    let h = Harness::new().await;
+/// Upgrade one photo whose master record iCloud has not sent, and run the
+/// cleanup once after a cycle: its copy stays carried over.
+async fn upgrade_a_photo_waiting_for_its_master(h: &Harness) {
     let master = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
     h.push(asset("A1", "M1"));
-    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("one"))]);
+    write_files(h, &[("2023/IMG_0001.JPG", jpeg("one"))]);
     let photos = h.photos();
     upgrade_from(
-        &h,
+        h,
         &[(
             "PrimarySync",
             "A1",
@@ -597,21 +627,52 @@ async fn an_upgrade_leaves_over_the_copy_of_a_photo_purged_while_it_waited() {
     .await;
     h.run().await;
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
-    assert!(state.has_imported().await.unwrap());
-    drop(state);
-    edit_state(
-        &h,
-        "UPDATE assets SET purged = 1 WHERE zone = 'PrimarySync' AND name = ?1",
-        ["A1"],
-    );
+    assert_eq!(imported_paths(&state).await, ["2023/IMG_0001.JPG"]);
+}
+
+/// A photo purged while it waited for its master record is never placed,
+/// so the next cleanup lists its carried-over copy as a leftover.
+#[tokio::test]
+async fn an_upgrade_leaves_over_the_copy_of_a_photo_purged_while_it_waited() {
+    let h = Harness::new().await;
+    upgrade_a_photo_waiting_for_its_master(&h).await;
+    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.run().await;
 
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 1);
     assert!(!state.has_imported().await.unwrap());
     assert_eq!(leftover_paths(&state).await, ["2023/IMG_0001.JPG"]);
-    assert!(upgrade::finish(&state, &photos).await.unwrap().is_none());
+    assert!(
+        upgrade::finish(&state, &h.photos(), &h.zone_names())
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+}
+
+/// A waiting photo in a library that is no longer selected is never
+/// planned, so the cleanup lists its carried-over copy as a leftover.
+#[tokio::test]
+async fn an_upgrade_leaves_over_a_waiting_copy_once_its_library_is_not_selected() {
+    let h = Harness::new().await;
+    upgrade_a_photo_waiting_for_its_master(&h).await;
+
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos(), &[SHARED.to_owned()])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.leftovers, 1);
+    assert_eq!(leftover_paths(&state).await, ["2023/IMG_0001.JPG"]);
 }

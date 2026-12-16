@@ -305,7 +305,11 @@ async fn a_schema_four_file_gains_leftovers() {
 
     // `gone.jpg` is not on disk; `claimed.jpg` belongs to a copy row.
     let kept = state
-        .retire_imported(vec!["kept.jpg".into(), "claimed.jpg".into()])
+        .retire_imported(vec![
+            ("kept.jpg".into(), true),
+            ("gone.jpg".into(), false),
+            ("claimed.jpg".into(), true),
+        ])
         .await
         .unwrap();
     assert_eq!(kept, 1);

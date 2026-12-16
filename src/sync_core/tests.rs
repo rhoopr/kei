@@ -352,6 +352,10 @@ impl Harness {
         })
     }
 
+    fn zone_names(&self) -> Vec<String> {
+        self.zones.lock().unwrap().clone()
+    }
+
     fn libraries(&self) -> Vec<PhotoLibrary> {
         self.zones
             .lock()

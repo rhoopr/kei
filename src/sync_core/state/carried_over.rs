@@ -1,5 +1,7 @@
 //! Copies carried over from an earlier state, and the leftovers nothing took over.
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension, params};
 
 use crate::download::paths;
@@ -34,23 +36,6 @@ pub(crate) struct ImportedCopy {
 
 /// `imported` columns in the order [`imported_from_row`] reads them.
 pub(super) const IMPORTED_COLUMNS: &str = "path, zone, master, rendition, size, sha256, checksum, source_sha, meta_fields, meta_hash, may_replace";
-
-// CONTRACT: UNKNOWN_PROVIDER_IDENTITY_REMAINS_PENDING
-/// SQL that holds while the photo of the carried-over copy `table` names
-/// still waits to be planned: its asset is marked, not a Shared Library
-/// stand-in and not purged. A photo without its master record stays marked
-/// until the master arrives, so its carried-over copy must outlast the
-/// upgrade's cleanup. As in [`State::imported_copies`], the zone is not
-/// compared and the copy may name the asset or its master.
-fn photo_waits(table: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM assets a
-             LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-             WHERE a.dirty = 1 AND a.sparse = 0 AND a.purged = 0
-               AND COALESCE(m.purged, 0) = 0
-               AND {table}.master IN (a.name, a.master))"
-    )
-}
 
 /// The `iCloud` checksum a carried-over copy gets when its row was owed or
 /// locally modified. iCloud never sends an empty checksum, so the takeover
@@ -236,33 +221,73 @@ impl State {
         .await
     }
 
-    /// End the takeover of carried-over copies. Those no row took over whose
-    /// file is still on disk (`on_disk`) are kept as leftovers for `status`
-    /// to report; the rest are dropped. Files stay on disk either way.
-    /// A copy whose photo is still waiting to be planned, for example for
-    /// its master record, stays carried over so planning takes it over once
-    /// the photo can be placed. Returns the number of leftovers recorded.
-    pub(crate) async fn retire_imported(&self, on_disk: Vec<String>) -> anyhow::Result<u64> {
+    /// Paths of the carried-over copies the upgrade's cleanup may retire:
+    /// all but those whose photo still waits to be planned in one of
+    /// `zones`, the selected libraries.
+    // CONTRACT: UNKNOWN_PROVIDER_IDENTITY_REMAINS_PENDING
+    // A photo without its master record stays marked until the master
+    // arrives, so its carried-over copy outlasts the cleanup and is taken
+    // over then. As in `imported_copies`, the copy may name the asset or its
+    // master, and the zone it recorded is not compared.
+    pub(crate) async fn retirable_imported(
+        &self,
+        zones: Vec<String>,
+    ) -> anyhow::Result<Vec<String>> {
+        self.with(move |conn| {
+            let mut waiting = HashSet::new();
+            let mut stmt = conn.prepare(
+                "SELECT a.zone, a.name, a.master FROM assets a
+                 LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+                 WHERE a.dirty = 1 AND a.sparse = 0 AND a.purged = 0
+                   AND COALESCE(m.purged, 0) = 0",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if zones.contains(&row.get::<_, String>(0)?) {
+                    waiting.insert(row.get::<_, String>(1)?);
+                    waiting.extend(row.get::<_, Option<String>>(2)?);
+                }
+            }
+            let mut stmt = conn.prepare("SELECT path, master FROM imported ORDER BY path")?;
+            let mut rows = stmt.query([])?;
+            let mut retirable = Vec::new();
+            while let Some(row) = rows.next()? {
+                if !waiting.contains(&row.get::<_, String>(1)?) {
+                    retirable.push(row.get(0)?);
+                }
+            }
+            Ok(retirable)
+        })
+        .await
+    }
+
+    /// End the takeover of the carried-over copies at `retired`, as `(path,
+    /// file still on disk)`. Those no row took over whose file is on disk
+    /// are kept as leftovers for `status` to report; the rest are dropped.
+    /// Files stay on disk either way. Returns the number of leftovers
+    /// recorded.
+    pub(crate) async fn retire_imported(
+        &self,
+        retired: Vec<(String, bool)>,
+    ) -> anyhow::Result<u64> {
         self.with(move |conn| {
             let tx = conn.transaction()?;
             let mut kept = 0u64;
             {
-                let mut keep = tx.prepare(&format!(
+                let mut keep = tx.prepare(
                     "INSERT OR IGNORE INTO leftovers (path, zone, rendition, size, sha256)
                      SELECT path, zone, rendition, size, sha256 FROM imported i
                      WHERE i.path = ?1
-                       AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)
-                       AND NOT {}",
-                    photo_waits("i")
-                ))?;
-                for path in &on_disk {
-                    kept += u64::try_from(keep.execute([path])?)?;
+                       AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)",
+                )?;
+                let mut drop = tx.prepare("DELETE FROM imported WHERE path = ?1")?;
+                for (path, on_disk) in &retired {
+                    if *on_disk {
+                        kept += u64::try_from(keep.execute([path])?)?;
+                    }
+                    drop.execute([path])?;
                 }
             }
-            tx.execute(
-                &format!("DELETE FROM imported WHERE NOT {}", photo_waits("imported")),
-                [],
-            )?;
             tx.commit()?;
             Ok(kept)
         })
