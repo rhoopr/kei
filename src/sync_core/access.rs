@@ -65,7 +65,7 @@ fn unfinished(path: &Path) -> bool {
     if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return false;
     }
-    super::legacy::open_read_only(path)
+    super::legacy::open_without_writing(path)
         .ok()
         .and_then(|conn| holds_nothing(&conn).ok())
         .unwrap_or(false)

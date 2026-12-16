@@ -81,12 +81,15 @@ pub(crate) fn open_verified_read_only(
     path: &Path,
     owner: &AccountOwner,
 ) -> Result<Connection, StateError> {
-    let conn = open_read_only(path)?;
+    let conn = open_without_writing(path)?;
     validate(&conn, owner)?;
     Ok(conn)
 }
 
-pub(crate) fn open_read_only(path: &Path) -> Result<Connection, StateError> {
+/// Open `path` read-only without writing anything: not the file, and no
+/// SQLite files beside it when it has no `-wal` or `-journal`. See
+/// [`immutable_uri`].
+pub(crate) fn open_without_writing(path: &Path) -> Result<Connection, StateError> {
     open_read_only_via(path, immutable_uri(path))
 }
 
