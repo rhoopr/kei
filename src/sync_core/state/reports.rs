@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::icloud::photos::enc::decode_stored_entry;
 
 use super::carried_over::{IMPORTED_COLUMNS, ImportedCopy, imported_from_row};
-use super::migrate::has_column;
+use super::migrate::{has_column, table_exists};
 use super::{FileState, State};
 
 /// Read access to the catalog during [`State::read_catalog`].
@@ -496,8 +496,9 @@ impl State {
         .await
     }
 
-    /// How many saved, wanted copies are recorded, and up to `limit` of
-    /// their paths spread evenly through the table.
+    /// How many saved, wanted copies are recorded, counting copies carried
+    /// over from a previous release or a reset that no copy row took over
+    /// yet, and up to `limit` of their paths spread evenly through them.
     pub(crate) async fn saved_copy_sample(&self, limit: u64) -> anyhow::Result<(u64, Vec<String>)> {
         self.with(move |conn| saved_copy_sample(conn, limit)).await
     }
@@ -508,8 +509,9 @@ impl State {
 pub(super) const SAVED_OR_HELD: &str =
     "wanted = 1 AND (state = 'done' OR (state = 'modified' AND held IS NOT NULL))";
 
-/// How many wanted copies kei expects a file for, as
-/// [`State::copies_to_look_for`] lists them. Reads only, so a read-only
+/// How many copies kei expects a file for: the wanted copies
+/// [`State::copies_to_look_for`] lists, and the carried-over copies
+/// [`State::carried_over_to_look_for`] lists. Reads only, so a read-only
 /// connection can use it.
 pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
     // State from schema 4 and earlier has no `held` column until it is
@@ -520,7 +522,12 @@ pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
         "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'".to_owned()
     };
     let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
-    Ok(u64::try_from(count)?)
+    let carried = if table_exists(conn, "imported")? {
+        row_count(conn, "imported")?
+    } else {
+        0
+    };
+    Ok(u64::try_from(count)? + carried)
 }
 
 /// See [`State::saved_copy_sample`]. Reads only, so a read-only connection
@@ -529,28 +536,53 @@ pub(crate) fn saved_copy_sample(
     conn: &Connection,
     limit: u64,
 ) -> anyhow::Result<(u64, Vec<String>)> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'",
-        [],
-        |row| row.get(0),
-    )?;
-    let count = u64::try_from(count)?;
+    const SAVED: &str = "files WHERE wanted = 1 AND state = 'done'";
+    let saved = row_count(conn, SAVED)?;
+    // Carried-over copies are files kei expects in the folder as much as
+    // saved ones: until the first full listing takes them over, they are
+    // the only record of an upgraded or reset backup. Taking one over
+    // deletes its row. State an older build wrote may not have the table.
+    let carried = if table_exists(conn, "imported")? {
+        row_count(conn, "imported")?
+    } else {
+        0
+    };
+    let mut paths = spread(conn, SAVED, "id", saved, limit)?;
+    let room = limit.saturating_sub(u64::try_from(paths.len())?);
+    paths.extend(spread(conn, "imported", "rowid", carried, room)?);
+    Ok((saved + carried, paths))
+}
+
+fn row_count(conn: &Connection, from: &str) -> anyhow::Result<u64> {
+    let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {from}"), [], |row| {
+        row.get(0)
+    })?;
+    Ok(u64::try_from(count)?)
+}
+
+/// Up to `limit` paths of the `count` rows of `from`, every step-th row in
+/// `order` from the first: old and new copies alike.
+fn spread(
+    conn: &Connection,
+    from: &str,
+    order: &str,
+    count: u64,
+    limit: u64,
+) -> anyhow::Result<Vec<String>> {
     if count == 0 || limit == 0 {
-        return Ok((count, Vec::new()));
+        return Ok(Vec::new());
     }
-    // Every step-th row in id order, from the first: old and new copies alike.
     let step = count.div_ceil(limit);
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT path FROM (
-             SELECT path, ROW_NUMBER() OVER (ORDER BY id) - 1 AS n
-             FROM files WHERE wanted = 1 AND state = 'done'
-         ) WHERE n % ?1 = 0 LIMIT ?2",
-    )?;
+             SELECT path, ROW_NUMBER() OVER (ORDER BY {order}) - 1 AS n FROM {from}
+         ) WHERE n % ?1 = 0 LIMIT ?2"
+    ))?;
     let paths = stmt
         .query_map(
             params![i64::try_from(step)?, i64::try_from(limit)?],
             |row| row.get(0),
         )?
         .collect::<Result<Vec<String>, _>>()?;
-    Ok((count, paths))
+    Ok(paths)
 }

@@ -675,3 +675,63 @@ async fn a_reset_during_an_upgrade_leaves_the_backups_for_the_first_full_listing
     assert!(finished.removed_previous);
     assert!(!bundle.exists());
 }
+
+/// `kei reset state` keeps only the saved copies whose file it finds. With
+/// the download folder unmounted it would find none, forget every copy, and
+/// the next sync would download the library again. It stops instead and
+/// changes nothing; once the share is back, the reset keeps the copy.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_reset_with_the_folder_unmounted_changes_nothing()
+ {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    assert!(h.run().await.complete());
+    let location = harness_location(&h);
+    let away = h.photos().with_file_name("unmounted");
+    std::fs::rename(h.photos(), &away).unwrap();
+
+    let error = upgrade::reset(&location, &owner, None, reset_lock(&location))
+        .await
+        .unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("is missing"), "{error}");
+    assert!(error.contains("1 saved cop"), "{error}");
+    assert!(
+        error.contains("The state database was not changed."),
+        "{error}"
+    );
+    // An empty mount point is stopped the same way.
+    std::fs::create_dir(h.photos()).unwrap();
+    let error = upgrade::reset(&location, &owner, None, reset_lock(&location))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("is empty"), "{error:#}");
+    let state = h.state().await;
+    assert_eq!(
+        state
+            .file_at("2023/IMG_0001.JPG")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        state::FileState::Done,
+        "the saved copy is still recorded"
+    );
+    assert!(state.zones().await.unwrap().len() == 1, "nothing was reset");
+    state.close().await.unwrap();
+
+    // The share is back: the reset keeps the copy for the next sync.
+    std::fs::remove_dir(h.photos()).unwrap();
+    std::fs::rename(&away, h.photos()).unwrap();
+    let reset = upgrade::reset(&location, &owner, None, reset_lock(&location))
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 1);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+}

@@ -515,6 +515,59 @@ impl State {
             .await
     }
 
+    /// Forget the carried-over copies at `paths`, whose files are gone, so
+    /// the download folder check stops expecting them. Their photos are
+    /// downloaded as new copies, as they would be anyway. Returns how many
+    /// were forgotten.
+    pub(crate) async fn forget_imported(&self, paths: Vec<String>) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut forgotten = 0;
+            {
+                let mut forget = tx.prepare("DELETE FROM imported WHERE path = ?1")?;
+                for path in &paths {
+                    forgotten += u64::try_from(forget.execute([path])?)?;
+                }
+            }
+            tx.commit()?;
+            Ok(forgotten)
+        })
+        .await
+    }
+
+    /// Carried-over copies, as a changed download folder is checked against
+    /// them, ordered by path. Each size is the file's length when it was
+    /// recorded; it is checked alone only while the recorded hash is still
+    /// the downloaded bytes' hash, or when there is no hash to compare.
+    pub(crate) async fn carried_over_to_look_for(&self) -> anyhow::Result<Vec<SavedCopy>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, size, sha256, sha256 IS NULL OR sha256 IS source_sha
+                 FROM imported ORDER BY path",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, bool>(3)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (path, size, sha256, downloaded) = row?;
+                out.push(SavedCopy {
+                    path,
+                    size: u64::try_from(size)?,
+                    sha256,
+                    downloaded,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     /// Whether any carried-over copy still waits to be taken over.
     pub(crate) async fn has_imported(&self) -> anyhow::Result<bool> {
         self.with(|conn| {

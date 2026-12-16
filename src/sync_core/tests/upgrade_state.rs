@@ -816,3 +816,179 @@ async fn an_upgrade_reads_copies_a_stopped_previous_release_left_in_its_wal() {
     assert_eq!((import.recorded, import.imported), (1, 1));
     assert_eq!(std::fs::read(&legacy).unwrap(), before);
 }
+
+/// One photo in iCloud, a previous release's state recording its copy, and
+/// an empty download folder, as an unmounted share's mount point is. Returns
+/// the upgraded state and the previous state file.
+async fn upgraded_with_empty_folder(h: &Harness) -> (State, PathBuf) {
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    let c1 = checksum_of(&m1);
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    let photos = h.photos();
+    std::fs::create_dir_all(&photos).unwrap();
+    let owner = account("upgrade@example.invalid");
+    let legacy = h.root.path().join("account.db");
+    legacy_state(
+        &legacy,
+        &owner,
+        &[(
+            "M1",
+            photos.join("2023/IMG_0001.JPG"),
+            jpeg("one").len() as u64,
+            sha256_hex(&jpeg("one")),
+            c1,
+        )],
+    )
+    .await;
+    let target = State::path_for(&legacy);
+    let import = upgrade::prepare(&legacy, &target, &owner, &photos)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(import.imported, 1);
+    (State::open(&target).await.unwrap(), legacy)
+}
+
+/// An upgrade while the download folder is unmounted records the folder
+/// with the carried-over copies, so the first cycle stops instead of
+/// downloading the library into the empty mount point, and the previous
+/// state stays. Once the share is back, the copy is taken over.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_an_upgrade_with_the_folder_unmounted_stops_the_cycle()
+ {
+    let h = Harness::new().await;
+    let photos = h.photos();
+    let (state, legacy) = upgraded_with_empty_folder(&h).await;
+    let legacy_before = std::fs::read(&legacy).unwrap();
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(photos.clone())
+    );
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+    let report = cycle(&h, &state).await;
+    let error = report.stopped.clone().unwrap();
+    assert!(error.contains("is empty"), "{error}");
+    assert!(error.contains("1 saved cop"), "{error}");
+    assert_cycle_failed(&report, &error);
+    assert_eq!(h.pages_served(), pages, "iCloud is not read");
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    assert!(sorted_files(&photos).is_empty());
+    assert!(state.has_imported().await.unwrap());
+    assert_eq!(std::fs::read(&legacy).unwrap(), legacy_before);
+
+    // The share is back: the carried-over copy is taken over.
+    std::fs::create_dir_all(photos.join("2023")).unwrap();
+    std::fs::write(photos.join("2023/IMG_0001.JPG"), jpeg("one")).unwrap();
+    let report = cycle(&h, &state).await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    state.close().await.unwrap();
+}
+
+/// A user who deleted an upgraded backup on purpose follows the stop's
+/// advice and runs `kei reconcile`. It forgets the carried-over copies with
+/// no file, so the next cycle runs and downloads them.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_reconcile_lets_an_emptied_upgraded_backup_sync()
+ {
+    let h = Harness::new().await;
+    let photos = h.photos();
+    let (state, _) = upgraded_with_empty_folder(&h).await;
+    assert!(cycle(&h, &state).await.stopped.is_some());
+
+    // What `kei reconcile` does with carried-over copies it finds missing.
+    let missing = super::missing_carried_over_copies(&state, &photos)
+        .await
+        .unwrap();
+    assert_eq!(state.forget_imported(missing).await.unwrap(), 1);
+    let report = cycle(&h, &state).await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(sorted_files(&photos), ["2023/IMG_0001.JPG"]);
+    state.close().await.unwrap();
+}
+
+/// After an upgrade, a changed download folder setting is checked against
+/// the carried-over copies, as it is against saved ones. A user who follows
+/// the stop's advice and sets the folder to a mistyped path, or to a folder
+/// without the backup, is stopped again instead of downloading the library
+/// there. The folder that holds the backup is followed, and its copy taken
+/// over.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_after_an_upgrade_is_checked()
+ {
+    let h = Harness::new().await;
+    let (state, legacy) = upgraded_with_empty_folder(&h).await;
+    assert!(cycle(&h, &state).await.stopped.is_some());
+    *h.tweak.lock().unwrap() = Some(|config| {
+        let moved = config.directory.with_file_name("moved");
+        config.directory = moved.clone();
+        config.paths.directory = std::sync::Arc::from(moved.as_path());
+    });
+    let moved = h.photos().with_file_name("moved");
+    let location = access::Location {
+        legacy: legacy.clone(),
+        current: State::path_for(&legacy),
+    };
+    let owner = account("upgrade@example.invalid");
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+
+    // A mistyped folder: startup stops, and so does the cycle, and the
+    // folder is not created.
+    let super::FolderAtStart::Stop(before_start) =
+        super::unmounted_folder_before_start(location.clone(), owner.clone(), moved.clone()).await
+    else {
+        panic!("startup sees the missing folder");
+    };
+    assert!(before_start.contains("does not exist"), "{before_start}");
+    let report = cycle(&h, &state).await;
+    let error = report.stopped.clone().unwrap();
+    assert!(error.contains("does not exist"), "{error}");
+    assert!(error.contains("1 saved cop"), "{error}");
+    assert!(!moved.exists(), "the folder is not created");
+
+    // A folder with other files and not the backup.
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("notes.txt"), b"not a photo").unwrap();
+    let report = cycle(&h, &state).await;
+    let error = report.stopped.clone().unwrap();
+    assert!(error.contains("holds none of them"), "{error}");
+    assert_eq!(h.pages_served(), pages, "iCloud is not read");
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    assert!(state.has_imported().await.unwrap());
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(h.photos()),
+        "the new folder is not recorded"
+    );
+
+    // The folder that holds the backup is followed.
+    std::fs::create_dir_all(moved.join("2023")).unwrap();
+    std::fs::write(moved.join("2023/IMG_0001.JPG"), jpeg("one")).unwrap();
+    let report = cycle(&h, &state).await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.completeness.done, 1);
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(moved)
+    );
+    state.close().await.unwrap();
+}
+
+/// One cycle of `state` against the harness's iCloud and settings.
+async fn cycle(h: &Harness, state: &State) -> CycleReport {
+    run_cycle(
+        state,
+        &h.libraries(),
+        &h.config(),
+        &reqwest::Client::new(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+}

@@ -789,6 +789,23 @@ pub(crate) async fn missing_saved_copies(
     Ok(missing)
 }
 
+/// Copies carried over by an upgrade or `kei reset state` whose file is
+/// missing from `directory`, as relative paths. They are never taken over.
+pub(crate) async fn missing_carried_over_copies(
+    state: &State,
+    directory: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for copy in state.list_imported().await? {
+        match tokio::fs::symlink_metadata(directory.join(&copy.path)).await {
+            Err(error) if is_missing(&error) => missing.push(copy.path),
+            Err(error) => anyhow::bail!("Could not check {}: {error}", copy.path),
+            Ok(_) => {}
+        }
+    }
+    Ok(missing)
+}
+
 /// A copy whose path cannot be reached, including through a file where a
 /// folder should be, is missing.
 fn is_missing(error: &std::io::Error) -> bool {
@@ -822,12 +839,50 @@ pub(crate) async fn unmounted_folder(
         return Ok(None);
     }
     let device = parse_device(state.get_kv(DEVICE_KEY).await?.as_deref());
+    sampled_folder_problem(state, directory, device, NOTHING_DOWNLOADED).await
+}
+
+/// What a cycle or startup stopped for the download folder did not do.
+const NOTHING_DOWNLOADED: &str = "Nothing was downloaded.";
+
+/// [`unmounted_folder`] for `kei reset state`, which keeps only the saved
+/// copies whose file it finds in `directory`. Run on the folder the reset
+/// reads, whether or not the setting changed, so a reset never takes an
+/// unmounted folder's copies for deleted ones.
+pub(crate) async fn unmounted_folder_before_reset(
+    state: &State,
+    directory: &Path,
+) -> anyhow::Result<Option<String>> {
+    let recorded = state.get_kv(DIRECTORY_KEY).await?;
+    // The filesystem the last cycle saw says nothing about another folder.
+    let device = if same_directory(recorded.as_deref(), directory) {
+        parse_device(state.get_kv(DEVICE_KEY).await?.as_deref())
+    } else {
+        None
+    };
+    sampled_folder_problem(
+        state,
+        directory,
+        device,
+        "The state database was not changed.",
+    )
+    .await
+}
+
+/// [`folder_problem`] for the copies `state` records, with a sample of
+/// their paths.
+async fn sampled_folder_problem(
+    state: &State,
+    directory: &Path,
+    device: Option<u64>,
+    outcome: &'static str,
+) -> anyhow::Result<Option<String>> {
     let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
     let directory = directory.to_path_buf();
-    Ok(
-        tokio::task::spawn_blocking(move || folder_problem(&directory, saved, device, &sample))
-            .await?,
-    )
+    Ok(tokio::task::spawn_blocking(move || {
+        folder_problem(&directory, saved, device, &sample, outcome)
+    })
+    .await?)
 }
 
 /// What startup found before signing in.
@@ -878,8 +933,10 @@ pub(crate) async fn unmounted_folder_before_start(
         }
         let device = parse_device(kv(DEVICE_KEY)?.as_deref());
         let (saved, sample) = state::saved_copy_sample(&conn, FOLDER_SAMPLE)?;
-        Ok(folder_problem(&directory, saved, device, &sample)
-            .map_or(FolderAtStart::Ready, FolderAtStart::Stop))
+        Ok(
+            folder_problem(&directory, saved, device, &sample, NOTHING_DOWNLOADED)
+                .map_or(FolderAtStart::Ready, FolderAtStart::Stop),
+        )
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
@@ -932,6 +989,7 @@ fn folder_problem(
     saved: u64,
     device: Option<u64>,
     sample: &[String],
+    outcome: &str,
 ) -> Option<String> {
     if saved == 0 {
         return None;
@@ -974,7 +1032,7 @@ fn folder_problem(
     };
     Some(format!(
         "The download folder {folder} {problem}: kei has {saved} saved copies recorded there. \
-         {advice} Nothing was downloaded."
+         {advice} {outcome}"
     ))
 }
 
@@ -1095,7 +1153,10 @@ async fn directory_change(
     if same_directory(Some(previous.as_str()), directory) {
         return Ok(FolderChange::Same);
     }
-    let copies = state.copies_to_look_for().await?;
+    // Carried-over copies are looked for too: right after an upgrade or
+    // `kei reset state` they are the only record of the backup.
+    let mut copies = state.copies_to_look_for().await?;
+    copies.extend(state.carried_over_to_look_for().await?);
     if copies.is_empty() {
         return Ok(FolderChange::Follow(FolderLook::default()));
     }
