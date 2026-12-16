@@ -1,6 +1,6 @@
 //! Exit codes and how errors map to them.
 
-use crate::{auth, cli, shutdown, state};
+use crate::{auth, cli, shutdown};
 
 // Exit codes. `docs/backup-maintenance.md#exit-codes` lists them all; keep
 // the two in step.
@@ -79,7 +79,10 @@ pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
         ExitClassification::Partial
     } else if e.downcast_ref::<auth::error::AuthError>().is_some() {
         ExitClassification::Auth
-    } else if e.downcast_ref::<state::full::DataFolderFull>().is_some() {
+    } else if e
+        .downcast_ref::<crate::disk_space::full::DataFolderFull>()
+        .is_some()
+    {
         ExitClassification::DataFolderFull
     } else {
         ExitClassification::Other

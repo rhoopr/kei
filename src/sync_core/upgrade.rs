@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::state::db::account::{AccountOwner, open_verified_read_only};
+use crate::account::AccountOwner;
 
+use super::legacy::open_verified_read_only;
 use super::state::{ImportedCopy, State};
 
 /// `kv` key naming the old state file while its cleanup is pending.

@@ -154,9 +154,8 @@ async fn no_auth_method_found_recovers_once_then_terminates_without_acceptance_o
     .await
     .expect("stale validation cache");
 
-    let owner =
-        crate::state::db::account::AccountOwner::authenticated(username, "com", &account_data)
-            .expect("account owner");
+    let owner = crate::account::AccountOwner::authenticated(username, "com", &account_data)
+        .expect("account owner");
     let db = core_state(directory.path(), username, &owner).await;
     db.set_kv("sync_token:PrimarySync", "seeded-cursor")
         .await

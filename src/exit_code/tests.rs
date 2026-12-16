@@ -75,7 +75,7 @@ fn classify_exit_error_stopped_one_shot_uses_128_plus_signal() {
 /// footer.
 #[test]
 fn classify_exit_error_full_data_folder_skips_the_bug_report_footer() {
-    let e: anyhow::Error = state::full::DataFolderFull {
+    let e: anyhow::Error = crate::disk_space::full::DataFolderFull {
         folder: PathBuf::from("/config"),
     }
     .into();

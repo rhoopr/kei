@@ -245,7 +245,7 @@ pub(super) fn prepare_metadata_native<'a>(
     })
 }
 
-fn embedded_fields(metadata: &Metadata) -> crate::state::types::EmbeddedMetadataFields {
+fn embedded_fields(metadata: &Metadata) -> crate::photo_metadata::EmbeddedMetadataFields {
     let rating = |tag| {
         metadata
             .get_tag(&ExifTag::UnknownINT16U(vec![], tag, ExifTagGroup::GENERIC))
@@ -256,7 +256,7 @@ fn embedded_fields(metadata: &Metadata) -> crate::state::types::EmbeddedMetadata
                 _ => None,
             })
     };
-    crate::state::types::EmbeddedMetadataFields {
+    crate::photo_metadata::EmbeddedMetadataFields {
         gps: gps_tags().map(|tag| {
             metadata.get_tag(&tag).next().map(|value| {
                 data_encoding::HEXLOWER

@@ -2,7 +2,8 @@
 paths:
   - "src/sync_core/**"
   - "src/download/**"
-  - "src/state/**"
+  - "src/account.rs"
+  - "src/account/**"
   - "src/startup/**"
   - "src/icloud/photos/**"
   - "src/fs_util.rs"

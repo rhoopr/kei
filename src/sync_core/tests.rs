@@ -665,8 +665,8 @@ fn undated(name: &str, master: &str) -> Value {
     record
 }
 
-fn account(user: &str) -> crate::state::db::account::AccountOwner {
-    crate::state::db::account::AccountOwner::authenticated(
+fn account(user: &str) -> AccountOwner {
+    AccountOwner::authenticated(
         user,
         "com",
         &serde_json::from_value(json!({"dsInfo": {"dsid": format!("dsid-{user}")}})).unwrap(),
@@ -710,7 +710,7 @@ async fn recorded(h: &Harness, path: &str) -> (Option<String>, super::state::Fil
 /// photo's second copy is recorded as an extra path, as album copies were.
 fn legacy_copies(
     path: &Path,
-    owner: &crate::state::db::account::AccountOwner,
+    owner: &AccountOwner,
     copies: &[(&str, &str, PathBuf, Vec<u8>, String)],
 ) {
     crate::test_helpers::legacy_state_db(path, owner);
@@ -878,7 +878,7 @@ fn harness_location(h: &Harness) -> access::Location {
 }
 
 /// Bind the harness's state to `owner`, as a signed-in sync does.
-async fn bind_harness(h: &Harness, owner: &crate::state::db::account::AccountOwner) {
+async fn bind_harness(h: &Harness, owner: &AccountOwner) {
     let state = h.state().await;
     access::bind(&state, owner.key(), owner.provider_key())
         .await

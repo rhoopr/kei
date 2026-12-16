@@ -19,8 +19,7 @@ async fn watch_principal_change_stops_before_state_work_and_same_principal_reope
             .session_data
             .insert("session_token".into(), "synthetic-session".into());
     }
-    let owner =
-        crate::state::db::account::AccountOwner::authenticated(username, "com", &data).unwrap();
+    let owner = crate::account::AccountOwner::authenticated(username, "com", &data).unwrap();
     let db = core_state(directory.path(), username, &owner).await;
     db.set_kv("sync_token:PrimarySync", "retained-cursor")
         .await

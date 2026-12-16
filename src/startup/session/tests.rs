@@ -44,7 +44,7 @@ fn make_run_cycle_config() -> crate::config::Config {
 async fn core_state(
     directory: &std::path::Path,
     username: &str,
-    owner: &crate::state::db::account::AccountOwner,
+    owner: &crate::account::AccountOwner,
 ) -> crate::sync_core::State {
     let location = crate::sync_core::access::Location::resolve(directory, username, "com")
         .await

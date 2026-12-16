@@ -1,8 +1,10 @@
 //! Free disk space checks, and the message for a full data folder.
 
+pub(crate) mod full;
+
 use std::path::Path;
 
-use crate::{config, fs_util, state};
+use crate::{config, fs_util};
 
 /// Query available disk space on the filesystem containing `path`.
 ///
@@ -140,7 +142,7 @@ pub(super) async fn explain_full_data_folder(
     .await
     .ok()
     .flatten();
-    state::full::explain(error, folder.as_deref()).await
+    full::explain(error, folder.as_deref()).await
 }
 
 #[cfg(test)]
