@@ -1574,6 +1574,7 @@ async fn observe(
                 report.position_reset = true;
                 continue;
             }
+            Err(FeedError::Request(error)) => return Err(error.into()),
             Err(FeedError::Other(error)) => return Err(error),
             Err(error) => return Err(error.into()),
         };

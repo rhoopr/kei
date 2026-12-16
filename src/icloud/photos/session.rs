@@ -99,6 +99,18 @@ impl From<PhotosRequestError> for anyhow::Error {
     }
 }
 
+impl PhotosRequestError {
+    /// The error this stands for: the one `anyhow::Error::from` holds.
+    pub(crate) fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        match self {
+            Self::Status(error) => error,
+            Self::CloudKit(error) => error,
+            Self::Transport(error) => error,
+            Self::Other(error) => &**error,
+        }
+    }
+}
+
 /// Shows the variant and the message chain only. A derived `Debug` would
 /// print an error body that can carry account details, which the
 /// `anyhow::Error` this stands for never shows.
@@ -315,17 +327,37 @@ fn error_reason(status: u16, body: &str) -> &'static str {
 /// (see [`PhotosRequestError`], which converts into it unchanged) or the
 /// [`ICloudError`](crate::icloud::error::ICloudError) library setup maps it
 /// to. This finds that error once at the boundary; the decision is a match.
+///
+/// A [`FeedError`](super::feed::FeedError) can also hold the request's
+/// error. `?`, `.into()` and `.context()` put the `FeedError` itself in the
+/// `anyhow::Error`, so this looks inside it too.
 #[must_use]
 pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
+    use super::feed::FeedError;
     use crate::icloud::error::ICloudError;
-    let refused_request = error
-        .downcast_ref::<HttpStatusError>()
-        .is_some_and(|http| matches!(http.status, 401 | 403 | 421));
-    refused_request
-        || matches!(
-            error.downcast_ref::<ICloudError>(),
-            Some(ICloudError::SessionExpired { .. } | ICloudError::MisdirectedRequest)
-        )
+    match error.downcast_ref::<FeedError>() {
+        Some(FeedError::Request(PhotosRequestError::Status(http))) => is_refused_status(http),
+        Some(FeedError::Request(PhotosRequestError::Other(error)) | FeedError::Other(error)) => {
+            is_session_error(error)
+        }
+        Some(
+            FeedError::Request(PhotosRequestError::CloudKit(_) | PhotosRequestError::Transport(_))
+            | FeedError::PositionRejected(_),
+        ) => false,
+        None => {
+            error
+                .downcast_ref::<HttpStatusError>()
+                .is_some_and(is_refused_status)
+                || matches!(
+                    error.downcast_ref::<ICloudError>(),
+                    Some(ICloudError::SessionExpired { .. } | ICloudError::MisdirectedRequest)
+                )
+        }
+    }
+}
+
+fn is_refused_status(http: &HttpStatusError) -> bool {
+    matches!(http.status, 401 | 403 | 421)
 }
 
 /// Maximum number of bytes preserved from an HTTP error body. Apple's
