@@ -816,3 +816,134 @@ async fn an_upgrade_reads_copies_a_stopped_previous_release_left_in_its_wal() {
     assert_eq!((import.recorded, import.imported), (1, 1));
     assert_eq!(std::fs::read(&legacy).unwrap(), before);
 }
+
+/// An upgrade while the download folder is unmounted records the folder
+/// with the carried-over copies, so the first cycle stops instead of
+/// downloading the library into the empty mount point, and the previous
+/// state stays. Once the share is back, the copy is taken over. A user who
+/// deleted the backup on purpose runs `kei reconcile`, which forgets the
+/// carried-over copies with no file, and the next cycle downloads them.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_an_upgrade_with_the_folder_unmounted_stops_the_cycle()
+ {
+    let h = Harness::new().await;
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    let c1 = checksum_of(&m1);
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    let photos = h.photos();
+    // The share is unmounted; its mount point is an empty folder.
+    std::fs::create_dir_all(&photos).unwrap();
+    let owner = account("upgrade@example.invalid");
+    let legacy = h.root.path().join("account.db");
+    legacy_state(
+        &legacy,
+        &owner,
+        &[(
+            "M1",
+            photos.join("2023/IMG_0001.JPG"),
+            jpeg("one").len() as u64,
+            sha256_hex(&jpeg("one")),
+            c1,
+        )],
+    )
+    .await;
+    let legacy_before = std::fs::read(&legacy).unwrap();
+    let target = State::path_for(&legacy);
+    let import = upgrade::prepare(&legacy, &target, &owner, &photos)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(import.imported, 1);
+
+    let state = State::open(&target).await.unwrap();
+    assert_eq!(
+        super::recorded_directory(&state).await.unwrap(),
+        Some(photos.clone())
+    );
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+    let report = cycle(&h, &state).await;
+    let error = report.stopped.clone().unwrap();
+    assert!(error.contains("is empty"), "{error}");
+    assert!(error.contains("1 saved cop"), "{error}");
+    assert_cycle_failed(&report, &error);
+    assert_eq!(h.pages_served(), pages, "iCloud is not read");
+    assert_eq!(media_requests(&h).await, media, "nothing is downloaded");
+    assert!(sorted_files(&photos).is_empty());
+    assert!(state.has_imported().await.unwrap());
+    assert_eq!(std::fs::read(&legacy).unwrap(), legacy_before);
+
+    // The share is back: the carried-over copy is taken over.
+    std::fs::create_dir_all(photos.join("2023")).unwrap();
+    std::fs::write(photos.join("2023/IMG_0001.JPG"), jpeg("one")).unwrap();
+    let report = cycle(&h, &state).await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+    assert_eq!(report.completeness.done, 1);
+    state.close().await.unwrap();
+}
+
+/// A user who deleted an upgraded backup on purpose follows the stop's
+/// advice and runs `kei reconcile`. It forgets the carried-over copies with
+/// no file, so the next cycle runs and downloads them.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_reconcile_lets_an_emptied_upgraded_backup_sync()
+ {
+    let h = Harness::new().await;
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    let c1 = checksum_of(&m1);
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    let photos = h.photos();
+    std::fs::create_dir_all(&photos).unwrap();
+    let owner = account("upgrade@example.invalid");
+    let legacy = h.root.path().join("account.db");
+    legacy_state(
+        &legacy,
+        &owner,
+        &[(
+            "M1",
+            photos.join("2023/IMG_0001.JPG"),
+            jpeg("one").len() as u64,
+            sha256_hex(&jpeg("one")),
+            c1,
+        )],
+    )
+    .await;
+    let target = State::path_for(&legacy);
+    upgrade::prepare(&legacy, &target, &owner, &photos)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = State::open(&target).await.unwrap();
+    assert!(cycle(&h, &state).await.stopped.is_some());
+
+    // What `kei reconcile` does with carried-over copies it finds missing.
+    let missing: Vec<String> = state
+        .list_imported()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|copy| copy.path)
+        .collect();
+    assert_eq!(state.forget_imported(missing).await.unwrap(), 1);
+    let report = cycle(&h, &state).await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(sorted_files(&photos), ["2023/IMG_0001.JPG"]);
+    state.close().await.unwrap();
+}
+
+/// One cycle of `state` against the harness's iCloud and settings.
+async fn cycle(h: &Harness, state: &State) -> CycleReport {
+    run_cycle(
+        state,
+        &h.libraries(),
+        &h.config(),
+        &reqwest::Client::new(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+}

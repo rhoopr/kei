@@ -515,6 +515,26 @@ impl State {
             .await
     }
 
+    /// Forget the carried-over copies at `paths`, whose files are gone, so
+    /// the download folder check stops expecting them. Their photos are
+    /// downloaded as new copies, as they would be anyway. Returns how many
+    /// were forgotten.
+    pub(crate) async fn forget_imported(&self, paths: Vec<String>) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            let mut forgotten = 0;
+            {
+                let mut forget = tx.prepare("DELETE FROM imported WHERE path = ?1")?;
+                for path in &paths {
+                    forgotten += u64::try_from(forget.execute([path])?)?;
+                }
+            }
+            tx.commit()?;
+            Ok(forgotten)
+        })
+        .await
+    }
+
     /// Whether any carried-over copy still waits to be taken over.
     pub(crate) async fn has_imported(&self) -> anyhow::Result<bool> {
         self.with(|conn| {

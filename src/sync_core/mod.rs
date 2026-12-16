@@ -824,10 +824,42 @@ pub(crate) async fn unmounted_folder(
     let device = parse_device(state.get_kv(DEVICE_KEY).await?.as_deref());
     let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
     let directory = directory.to_path_buf();
-    Ok(
-        tokio::task::spawn_blocking(move || folder_problem(&directory, saved, device, &sample))
-            .await?,
-    )
+    Ok(tokio::task::spawn_blocking(move || {
+        folder_problem(&directory, saved, device, &sample, NOTHING_DOWNLOADED)
+    })
+    .await?)
+}
+
+/// What a cycle or startup stopped for the download folder did not do.
+const NOTHING_DOWNLOADED: &str = "Nothing was downloaded.";
+
+/// [`unmounted_folder`] for `kei reset state`, which keeps only the saved
+/// copies whose file it finds in `directory`. Run on the folder the reset
+/// reads, whether or not the setting changed, so a reset never takes an
+/// unmounted folder's copies for deleted ones.
+pub(crate) async fn unmounted_folder_before_reset(
+    state: &State,
+    directory: &Path,
+) -> anyhow::Result<Option<String>> {
+    let recorded = state.get_kv(DIRECTORY_KEY).await?;
+    // The filesystem the last cycle saw says nothing about another folder.
+    let device = if same_directory(recorded.as_deref(), directory) {
+        parse_device(state.get_kv(DEVICE_KEY).await?.as_deref())
+    } else {
+        None
+    };
+    let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
+    let directory = directory.to_path_buf();
+    Ok(tokio::task::spawn_blocking(move || {
+        folder_problem(
+            &directory,
+            saved,
+            device,
+            &sample,
+            "The state database was not changed.",
+        )
+    })
+    .await?)
 }
 
 /// What startup found before signing in.
@@ -878,8 +910,10 @@ pub(crate) async fn unmounted_folder_before_start(
         }
         let device = parse_device(kv(DEVICE_KEY)?.as_deref());
         let (saved, sample) = state::saved_copy_sample(&conn, FOLDER_SAMPLE)?;
-        Ok(folder_problem(&directory, saved, device, &sample)
-            .map_or(FolderAtStart::Ready, FolderAtStart::Stop))
+        Ok(
+            folder_problem(&directory, saved, device, &sample, NOTHING_DOWNLOADED)
+                .map_or(FolderAtStart::Ready, FolderAtStart::Stop),
+        )
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
@@ -932,6 +966,7 @@ fn folder_problem(
     saved: u64,
     device: Option<u64>,
     sample: &[String],
+    outcome: &str,
 ) -> Option<String> {
     if saved == 0 {
         return None;
@@ -974,7 +1009,7 @@ fn folder_problem(
     };
     Some(format!(
         "The download folder {folder} {problem}: kei has {saved} saved copies recorded there. \
-         {advice} Nothing was downloaded."
+         {advice} {outcome}"
     ))
 }
 

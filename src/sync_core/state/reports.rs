@@ -496,8 +496,9 @@ impl State {
         .await
     }
 
-    /// How many saved, wanted copies are recorded, and up to `limit` of
-    /// their paths spread evenly through the table.
+    /// How many saved, wanted copies are recorded, counting copies carried
+    /// over from a previous release or a reset that no copy row took over
+    /// yet, and up to `limit` of their paths spread evenly through them.
     pub(crate) async fn saved_copy_sample(&self, limit: u64) -> anyhow::Result<(u64, Vec<String>)> {
         self.with(move |conn| saved_copy_sample(conn, limit)).await
     }
@@ -529,23 +530,36 @@ pub(crate) fn saved_copy_sample(
     conn: &Connection,
     limit: u64,
 ) -> anyhow::Result<(u64, Vec<String>)> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'",
-        [],
-        |row| row.get(0),
-    )?;
+    // Carried-over copies are files kei expects in the folder as much as
+    // saved ones: until the first full listing takes them over, they are
+    // the only record of an upgraded or reset backup. State an older build
+    // wrote may not have the table yet.
+    let carried = if has_column(conn, "imported", "path")? {
+        "UNION ALL
+         SELECT 1, rowid, path FROM imported i
+         WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)"
+    } else {
+        ""
+    };
+    let saved = format!(
+        "SELECT 0 AS source, id AS key, path FROM files WHERE wanted = 1 AND state = 'done'
+         {carried}"
+    );
+    let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM ({saved})"), [], |row| {
+        row.get(0)
+    })?;
     let count = u64::try_from(count)?;
     if count == 0 || limit == 0 {
         return Ok((count, Vec::new()));
     }
-    // Every step-th row in id order, from the first: old and new copies alike.
+    // Every step-th copy in id order, from the first: old and new copies alike.
     let step = count.div_ceil(limit);
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT path FROM (
-             SELECT path, ROW_NUMBER() OVER (ORDER BY id) - 1 AS n
-             FROM files WHERE wanted = 1 AND state = 'done'
-         ) WHERE n % ?1 = 0 LIMIT ?2",
-    )?;
+             SELECT path, ROW_NUMBER() OVER (ORDER BY source, key) - 1 AS n
+             FROM ({saved})
+         ) WHERE n % ?1 = 0 LIMIT ?2"
+    ))?;
     let paths = stmt
         .query_map(
             params![i64::try_from(step)?, i64::try_from(limit)?],
