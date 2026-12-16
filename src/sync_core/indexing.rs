@@ -23,6 +23,10 @@ const KEY_PREFIX: &str = "indexing_relist:";
 const OWED: &str = "owed";
 /// That full listing has started. A restart continues it from its position.
 const STARTED: &str = "started";
+/// The check failed and the zone is being listed. Written before any page
+/// is committed, so a run stopped after reading changes it could not check
+/// still owes the full listing.
+const UNCHECKED: &str = "unchecked";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Indexing {
@@ -85,7 +89,7 @@ pub(super) async fn before_observe(
                     "iCloud did not report its photo index as ready; listing and downloading continue"
                 );
             }
-            if state.get_kv(&key).await?.as_deref() == Some(OWED) {
+            if matches!(state.get_kv(&key).await?.as_deref(), Some(OWED | UNCHECKED)) {
                 tracing::info!(
                     zone,
                     "iCloud is no longer indexing this library; listing it again from the start"
@@ -94,14 +98,20 @@ pub(super) async fn before_observe(
                 state.set_kv(&key, STARTED).await?;
             }
         }
-        Indexing::Unknown => {}
+        Indexing::Unknown => match state.get_kv(&key).await?.as_deref() {
+            // A run stopped after it read changes it could not check.
+            Some(UNCHECKED) => state.set_kv(&key, OWED).await?,
+            Some(_) => {}
+            None => state.set_kv(&key, UNCHECKED).await?,
+        },
     }
     Ok(())
 }
 
 /// Clear the obligation once the full listing after indexing reached the
 /// end. When the check failed but the listing read changes (`read_records`),
-/// owe a full listing, unless one is owed or under way already. Returns
+/// owe a full listing, unless one is owed or under way already; the marker
+/// [`before_observe`] wrote keeps that owed if the run stops first. Returns
 /// whether a full listing is still owed because of indexing.
 pub(super) async fn after_observe(
     state: &State,
@@ -120,14 +130,18 @@ pub(super) async fn after_observe(
             }
         }
         Indexing::Unknown => {
-            if read_records && owed.is_none() {
-                tracing::info!(
-                    zone,
-                    "kei could not check whether iCloud is still indexing this library. It lists \
-                     the library again from the start once iCloud reports indexing is done"
-                );
-                state.set_kv(&key, OWED).await?;
-                return Ok(true);
+            if owed.as_deref() == Some(UNCHECKED) {
+                if read_records {
+                    tracing::info!(
+                        zone,
+                        "kei could not check whether iCloud is still indexing this library. It lists \
+                         the library again from the start once iCloud reports indexing is done"
+                    );
+                    state.set_kv(&key, OWED).await?;
+                    return Ok(true);
+                }
+                state.delete_kv(&key).await?;
+                return Ok(false);
             }
         }
         Indexing::NotFinished => {}

@@ -555,6 +555,35 @@ async fn a_listing_read_while_the_indexing_check_fails_is_repeated_once() {
 }
 
 #[tokio::test]
+async fn a_run_stopped_after_reading_changes_it_could_not_check_still_owes_a_listing() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    h.take_positions();
+
+    // A run that read changes with the check failing was killed before it
+    // could record the listing as owed: only the marker written before
+    // the first page remains.
+    let state = h.state().await;
+    state
+        .set_kv("indexing_relist:PrimarySync", "unchecked")
+        .await
+        .unwrap();
+    state.close().await.unwrap();
+
+    *h.indexing.lock().unwrap() = StubIndexing::CheckFails;
+    let unchecked = h.run().await;
+    assert!(unchecked.zones[0].indexing, "{unchecked:?}");
+    h.take_positions();
+
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
+    let relisted = h.run().await;
+    assert!(relisted.complete(), "{relisted:?}");
+    assert_eq!(h.take_positions()[0], None, "listed again from the start");
+}
+
+#[tokio::test]
 async fn queried_smart_folders_wait_for_indexing_before_new_photos_are_placed() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {
