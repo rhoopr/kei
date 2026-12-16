@@ -103,9 +103,9 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             continue;
         }
         reauth_attempts = 0;
-        let listed_everywhere =
-            !run.shutdown.is_cancelled() && super::upgrade::cycle_allows_cleanup(&report);
-        if listed_everywhere
+        // A shutdown after the cycle ended also waits for the next one.
+        if !run.shutdown.is_cancelled()
+            && super::upgrade::cycle_allows_cleanup(&report)
             && let Some(finished) = super::upgrade::finish(&state, &core.directory).await?
         {
             if finished.removed_previous {

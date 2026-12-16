@@ -447,7 +447,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_unmounted_mid_
 }
 
 /// Every zone listed to the end, then the download folder went away during
-/// downloads. The upgrade cleanup must wait: it would find none of the
+/// downloads. The upgrade cleanup waits: it would find none of the
 /// carried-over files and lose the list of leftovers. The next full cycle
 /// lets it run.
 #[cfg(unix)]
@@ -457,19 +457,9 @@ async fn contract_upgrade_cleanup_requires_validated_state_waits_after_a_stopped
     library_with_album(&h).await;
     let first = h.run().await;
     assert!(upgrade::cycle_allows_cleanup(&first), "{first:?}");
-    for index in 3..=6 {
-        let file = format!("IMG_{index:04}.JPG");
-        let record = h
-            .master_delayed(
-                &format!("M{index:02}"),
-                &file,
-                &jpeg(&file),
-                std::time::Duration::from_millis(800),
-            )
-            .await;
-        h.push(record);
-        h.push(asset(&format!("A{index:02}"), &format!("M{index:02}")));
-    }
+    // No more photos than downloads run at once, so the drain itself does
+    // not fail and every zone stays listed to the end.
+    delayed_photos(&h, 3, 6, 800).await;
     let away = h.photos().with_file_name("unmounted");
     let before = media_requests(&h).await;
     let unmount = async {
@@ -479,11 +469,8 @@ async fn contract_upgrade_cleanup_requires_validated_state_waits_after_a_stopped
     let (stopped, ()) = tokio::join!(h.run(), unmount);
     assert!(stopped.stopped.is_some(), "{stopped:?}");
     assert!(
-        stopped
-            .zones
-            .iter()
-            .all(|zone| zone.caught_up && zone.error.is_none() && !zone.indexing),
-        "every zone listed, so only the stop holds the cleanup back: {stopped:?}"
+        stopped.zones.iter().all(ZoneReport::listed_to_end),
+        "only the stop holds the cleanup back: {stopped:?}"
     );
     assert!(!upgrade::cycle_allows_cleanup(&stopped));
 

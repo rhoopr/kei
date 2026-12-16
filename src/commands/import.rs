@@ -224,11 +224,7 @@ pub(crate) async fn import_cycle(
     if let Some(problem) = &report.stopped {
         anyhow::bail!("{problem}");
     }
-    if let Some(zone) = report
-        .zones
-        .iter()
-        .find(|zone| zone.error.is_some() || !zone.caught_up)
-    {
+    if let Some(zone) = report.zones.iter().find(|zone| !zone.listed_to_end()) {
         anyhow::bail!(
             "Could not list the {} library completely{}; nothing was adopted from the part not listed. Run `kei import-existing` again.",
             zone.zone,

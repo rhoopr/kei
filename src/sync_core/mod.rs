@@ -203,6 +203,13 @@ pub(crate) struct ZoneReport {
     pub(crate) error: Option<String>,
 }
 
+impl ZoneReport {
+    /// The zone's feed was read to its current end without an error.
+    pub(crate) fn listed_to_end(&self) -> bool {
+        self.caught_up && self.error.is_none()
+    }
+}
+
 /// `error` from a step of a cycle, as its log line and report show it.
 /// Records a full data folder in `full`
 /// ([`CycleReport::data_folder_full`]), which then ends a one-time sync.
@@ -264,10 +271,7 @@ impl CycleReport {
         };
         let reasons = [
             ("interrupted", u64::from(self.interrupted)),
-            (
-                "listing_unfinished",
-                count(|zone| !zone.caught_up || zone.error.is_some()),
-            ),
+            ("listing_unfinished", count(|zone| !zone.listed_to_end())),
             ("indexing", count(|zone| zone.indexing)),
             ("owed", self.completeness.pending),
             ("failed", self.completeness.failed),
@@ -431,7 +435,7 @@ async fn cycle(
             state,
             &zone,
             indexing,
-            zone_report.caught_up && zone_report.error.is_none(),
+            zone_report.listed_to_end(),
             zone_report.records > 0,
         )
         .await?;

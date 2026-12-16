@@ -128,11 +128,10 @@ pub(crate) struct Finished {
 pub(crate) fn cycle_allows_cleanup(report: &super::CycleReport) -> bool {
     !report.interrupted
         && report.stopped.is_none()
-        && !report.zones.is_empty()
         && report
             .zones
             .iter()
-            .all(|zone| zone.caught_up && zone.error.is_none() && !zone.indexing)
+            .all(|zone| zone.listed_to_end() && !zone.indexing)
 }
 
 /// After a cycle that listed every zone completely, delete the old state
