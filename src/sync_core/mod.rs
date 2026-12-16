@@ -6,6 +6,7 @@
 
 pub(crate) mod access;
 pub(crate) mod drain;
+mod fold_wait;
 mod indexing;
 pub(crate) mod legacy;
 pub(crate) mod metadata;
@@ -546,7 +547,7 @@ async fn cycle(
                 continue;
             }
             let zone = library.zone_name();
-            let view = match library_view(state, library, indexed).await {
+            let view = match library_view(state, library, indexed).await? {
                 Ok(view) => view,
                 Err(error) => {
                     // Planning waits for a new session rather than save
@@ -565,6 +566,7 @@ async fn cycle(
                 },
             };
             let stats = plan::plan_zone(state, zone, config, pass).await?;
+            fold_wait::after_plan(state, zone, stats.deferred, now()).await?;
             zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
         }
@@ -1488,22 +1490,30 @@ async fn repair_album_names(state: &State, zone: &str) -> anyhow::Result<()> {
 /// is ready. With `Ok(None)`, records that may be left out wait for a later
 /// cycle and the rest are planned, so a view that cannot be read in full
 /// never leaves a photo out and never saves one the Photos app hides
-/// (#1372). An expired session is the one error returned.
+/// (#1372). After a failed read the view waits a day, or until more records
+/// wait (see [`fold_wait`]). The inner error is an expired session.
 async fn library_view(
     state: &State,
     library: &PhotoLibrary,
     indexed: bool,
-) -> anyhow::Result<Option<std::collections::HashSet<String>>> {
+) -> anyhow::Result<Result<Option<std::collections::HashSet<String>>, anyhow::Error>> {
     let zone = library.zone_name();
     if !state.foldable_waiting(zone).await? {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     if !indexed {
         tracing::warn!(
             zone,
             "iCloud's library index is not ready. Merged duplicates and burst frames wait until it is"
         );
-        return Ok(None);
+        return Ok(Ok(None));
+    }
+    if fold_wait::backing_off(state, zone, now()).await? {
+        tracing::debug!(
+            zone,
+            "Not reading iCloud's library view again yet after a failed read"
+        );
+        return Ok(Ok(None));
     }
     let mut progress = progress::Progress::start();
     let mut on_page = |listed: usize, counted: u64| {
@@ -1512,15 +1522,19 @@ async fn library_view(
         }
     };
     match library.library_view_members(&mut on_page).await {
-        Ok(view) => Ok(Some(view)),
-        Err(error) if crate::icloud::photos::session::is_session_error(&error) => Err(error),
+        Ok(view) => {
+            fold_wait::read_ok(state, zone).await?;
+            Ok(Ok(Some(view)))
+        }
+        Err(error) if crate::icloud::photos::session::is_session_error(&error) => Ok(Err(error)),
         Err(error) => {
             tracing::warn!(
                 zone,
                 error = %format!("{error:#}"),
-                "Could not read iCloud's library view. Merged duplicates and burst frames wait until a later sync can read it"
+                "Could not read iCloud's library view. Merged duplicates and burst frames wait, and kei tries again within a day"
             );
-            Ok(None)
+            fold_wait::read_failed(state, zone, now()).await?;
+            Ok(Ok(None))
         }
     }
 }

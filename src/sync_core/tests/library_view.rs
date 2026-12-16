@@ -118,11 +118,24 @@ async fn merged_duplicates_and_unpicked_burst_frames_wait_while_the_library_view
         ["2023/KEEP.JPG", "2023/PICK.JPG"]
     );
     assert!(logs_contain(
-        "Merged duplicates and burst frames wait until a later sync can read it"
+        "Merged duplicates and burst frames wait, and kei tries again within a day"
     ));
+    assert_eq!(library_view_reads(&h), 1);
 
-    // A complete read decides, and nothing more is saved.
+    // The view could be read now, but a read failed less than a day ago and
+    // no more records wait: the view is not read again.
     h.world.0.lock().unwrap().library_count = None;
+    let backing_off = h.run().await;
+    assert_eq!(backing_off.zones[0].plan.deferred, 2);
+    assert_eq!(library_view_reads(&h), 1);
+
+    // A day later, a complete read decides, and nothing more is saved.
+    let state = h.state().await;
+    state
+        .set_kv("library_view_failed:PrimarySync", "0:2")
+        .await
+        .unwrap();
+    state.close().await.unwrap();
     let settled = h.run().await;
     assert!(settled.complete(), "{settled:?}");
     assert_eq!(settled.zones[0].plan.folded, 2);
@@ -135,6 +148,15 @@ async fn merged_duplicates_and_unpicked_burst_frames_wait_while_the_library_view
         sorted_files(&h.photos()),
         ["2023/KEEP.JPG", "2023/PICK.JPG"]
     );
+    let state = h.state().await;
+    assert_eq!(
+        state
+            .get_kv("library_view_failed:PrimarySync")
+            .await
+            .unwrap(),
+        None
+    );
+    state.close().await.unwrap();
 
     // While iCloud is still indexing, the library view is not read at all.
     let h = Harness::new().await;
@@ -698,4 +720,79 @@ async fn without_the_library_view_only_records_that_may_be_left_out_wait() {
         ["2023/KEEP.JPG", "2023/KEPT.JPG", "2023/NOFLAGS.JPG"]
     );
     assert_eq!(library_view_reads(&h), 0);
+}
+
+#[tokio::test]
+async fn a_failed_library_view_is_read_again_once_more_records_wait() {
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    h.world.0.lock().unwrap().library_count = Some(5);
+    let failed = h.run().await;
+    assert_eq!(failed.zones[0].plan.deferred, 2);
+    assert_eq!(library_view_reads(&h), 1);
+
+    // Another unpicked frame arrives: the view is read again at once.
+    let record = h.master("M5", "FRAME2.JPG", &jpeg("FRAME2.JPG")).await;
+    h.push(record);
+    h.push(burst_frame("A5", "M5", "B1", BURST_UNPICKED));
+    h.world.0.lock().unwrap().library_count = None;
+    let settled = h.run().await;
+    assert!(settled.complete(), "{settled:?}");
+    assert_eq!(library_view_reads(&h), 2);
+    assert_eq!(settled.zones[0].plan.folded, 3);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/KEEP.JPG", "2023/PICK.JPG"]
+    );
+}
+
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn records_waiting_a_week_for_the_library_view_are_reported_once_a_day() {
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    set_library_view(&h, &["A1", "A3"]);
+    *h.indexing.lock().unwrap() = StubIndexing::Running;
+    h.run().await;
+    let state = h.state().await;
+    assert!(
+        state
+            .get_kv("fold_waiting_since:PrimarySync")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // The records started waiting eight days ago.
+    state
+        .set_kv("fold_waiting_since:PrimarySync", "0")
+        .await
+        .unwrap();
+    state.close().await.unwrap();
+
+    h.run().await;
+    h.run().await;
+    logs_assert(|lines: &[&str]| {
+        match lines
+            .iter()
+            .filter(|line| line.contains("have waited more than a week"))
+            .count()
+        {
+            1 => Ok(()),
+            count => Err(format!("reported {count} times")),
+        }
+    });
+
+    // Once the view is read, nothing waits and the wait is forgotten.
+    *h.indexing.lock().unwrap() = StubIndexing::Finished;
+    let settled = h.run().await;
+    assert!(settled.complete(), "{settled:?}");
+    let state = h.state().await;
+    for key in [
+        "fold_waiting_since:PrimarySync",
+        "fold_waiting_warned:PrimarySync",
+    ] {
+        assert_eq!(state.get_kv(key).await.unwrap(), None, "{key}");
+    }
+    state.close().await.unwrap();
 }
