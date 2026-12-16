@@ -20,7 +20,9 @@ use super::cloudkit::{ChangesZoneResponse, Record};
 use super::queries::{
     DESIRED_KEYS, DESIRED_KEYS_VALUES, FEED_KEYS_VALUES, build_changes_zone_request,
 };
-use super::session::{check_changes_zone_error, retry_post, retry_post_allowing_record_errors};
+use super::session::{
+    PhotosRequestError, check_changes_zone_error, retry_post, retry_post_allowing_record_errors,
+};
 use super::types::ChangeReason;
 
 /// CloudKit serves at most 200 records per `changes/zone` page.
@@ -96,19 +98,49 @@ pub(crate) struct SparseLink {
     pub(crate) target: Option<(String, String)>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub(crate) enum FeedError {
     /// iCloud no longer accepts the saved sync position. A full listing
     /// from no position can establish a new one.
-    #[error("{0}")]
     PositionRejected(String),
-    #[error(transparent)]
-    Other(#[from] anyhow::Error),
+    /// The request for the page failed. A refusal of the session stays
+    /// typed here, so `is_session_error` finds it however this error
+    /// becomes an `anyhow::Error`.
+    Request(PhotosRequestError),
+    Other(anyhow::Error),
 }
 
-impl From<super::session::PhotosRequestError> for FeedError {
-    fn from(error: super::session::PhotosRequestError) -> Self {
-        Self::Other(error.into())
+impl From<PhotosRequestError> for FeedError {
+    fn from(error: PhotosRequestError) -> Self {
+        Self::Request(error)
+    }
+}
+
+impl From<anyhow::Error> for FeedError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+/// `Request` and `Other` show the error they hold and its causes, as the
+/// `anyhow::Error` that error converts into would.
+impl std::fmt::Display for FeedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PositionRejected(reason) => f.write_str(reason),
+            Self::Request(error) => std::fmt::Display::fmt(error, f),
+            Self::Other(error) => std::fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for FeedError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::PositionRejected(_) => None,
+            Self::Request(error) => error.as_error().source(),
+            Self::Other(error) => std::error::Error::source(&**error),
+        }
     }
 }
 
@@ -1017,5 +1049,180 @@ mod tests {
         assert_eq!(members, names(450));
         assert_eq!(seen, [200, 400, 450]);
         assert_eq!(index.0.most_in_flight.load(SeqCst), 1);
+    }
+
+    /// How a stub session answers a request to `url`.
+    type Answer = fn(&str) -> Result<Value, PhotosRequestError>;
+
+    /// A session that answers every request the same way.
+    #[derive(Clone)]
+    struct Answering(Answer);
+
+    #[async_trait::async_trait]
+    impl super::super::PhotosSession for Answering {
+        async fn post(
+            &self,
+            url: &str,
+            _body: String,
+            _headers: &[(&str, &str)],
+        ) -> Result<Value, PhotosRequestError> {
+            (self.0)(url)
+        }
+
+        fn clone_box(&self) -> Box<dyn super::super::PhotosSession> {
+            Box::new(self.clone())
+        }
+    }
+
+    fn http(url: &str, status: u16) -> PhotosRequestError {
+        PhotosRequestError::Status(super::super::session::HttpStatusError {
+            status,
+            url: url.to_owned(),
+            retry_after: None,
+            body: None,
+        })
+    }
+
+    fn icloud(error: crate::icloud::error::ICloudError) -> PhotosRequestError {
+        PhotosRequestError::Other(error.into())
+    }
+
+    /// Every way iCloud refuses the session, as a request's error.
+    const REFUSALS: [(&str, Answer); 5] = [
+        ("HTTP 401", |url| Err(http(url, 401))),
+        ("HTTP 403", |url| Err(http(url, 403))),
+        ("HTTP 421", |url| Err(http(url, 421))),
+        ("session expired", |_| {
+            Err(icloud(crate::icloud::error::ICloudError::SessionExpired {
+                status: 401,
+            }))
+        }),
+        ("misdirected request", |_| {
+            Err(icloud(
+                crate::icloud::error::ICloudError::MisdirectedRequest,
+            ))
+        }),
+    ];
+
+    /// Failures that are not a refusal of the session.
+    const NOT_REFUSALS: [(&str, Answer); 3] = [
+        ("HTTP 400", |url| Err(http(url, 400))),
+        ("HTTP 404", |url| Err(http(url, 404))),
+        ("other", |_| {
+            Err(PhotosRequestError::Other(anyhow::anyhow!(
+                "something else failed"
+            )))
+        }),
+    ];
+
+    async fn page_error(answer: Answer) -> FeedError {
+        PhotoLibrary::new_stub(Box::new(Answering(answer)))
+            .feed_page(Some("saved-position"))
+            .await
+            .unwrap_err()
+    }
+
+    /// The match a caller like the sync core's `observe` writes.
+    fn by_match(error: FeedError) -> anyhow::Error {
+        match error {
+            FeedError::Request(error) => error.into(),
+            FeedError::Other(error) => error,
+            error @ FeedError::PositionRejected(_) => error.into(),
+        }
+    }
+
+    fn by_question_mark(error: FeedError) -> anyhow::Result<()> {
+        Err(error)?;
+        Ok(())
+    }
+
+    /// One way a `FeedError` becomes an `anyhow::Error`.
+    type Route = fn(FeedError) -> anyhow::Error;
+
+    /// Each way a `FeedError` becomes an `anyhow::Error`.
+    const ROUTES: [(&str, Route); 5] = [
+        ("match", by_match),
+        ("?", |error| by_question_mark(error).unwrap_err()),
+        (".into()", Into::into),
+        (".context()", |error| {
+            Err::<(), _>(error)
+                .context("Could not read iCloud changes")
+                .unwrap_err()
+        }),
+        ("anyhow .context()", |error| {
+            anyhow::Error::from(error).context("Could not read iCloud changes")
+        }),
+    ];
+
+    #[tokio::test]
+    async fn a_refused_feed_page_is_a_session_error_however_it_is_converted() {
+        use super::super::session::is_session_error;
+        for (refusal, answer) in REFUSALS {
+            assert!(
+                matches!(page_error(answer).await, FeedError::Request(_)),
+                "{refusal}: the refusal stays typed"
+            );
+            for (route, convert) in ROUTES {
+                let error = convert(page_error(answer).await);
+                assert!(is_session_error(&error), "{refusal} through {route}");
+            }
+        }
+        for (failure, answer) in NOT_REFUSALS {
+            for (route, convert) in ROUTES {
+                let error = convert(page_error(answer).await);
+                assert!(!is_session_error(&error), "{failure} through {route}");
+            }
+        }
+    }
+
+    /// The text is the same through every route as through the match,
+    /// which converts the request's own error directly, as before.
+    #[tokio::test]
+    async fn a_failed_feed_page_reads_the_same_however_it_is_converted() {
+        let answers: [Answer; 2] = [
+            |url| Err(http(url, 401)),
+            |_| {
+                Err(PhotosRequestError::Other(
+                    anyhow::anyhow!("the cause").context("what failed"),
+                ))
+            },
+        ];
+        for answer in answers {
+            let expected = by_match(page_error(answer).await);
+            // The routes that keep the error as it is; `.context()` adds text.
+            let plain = ROUTES
+                .into_iter()
+                .filter(|(route, _)| matches!(*route, "?" | ".into()"));
+            for (route, convert) in plain {
+                let error = convert(page_error(answer).await);
+                assert_eq!(format!("{error}"), format!("{expected}"), "{route}");
+                assert_eq!(format!("{error:#}"), format!("{expected:#}"), "{route}");
+            }
+        }
+    }
+
+    /// A rejected position is reported as before and is not a refusal.
+    #[tokio::test]
+    async fn a_rejected_position_is_not_a_session_error() {
+        use super::super::session::is_session_error;
+        let answer: Answer = |_| {
+            Ok(json!({"zones": [{
+                "zoneID": {"zoneName": "PrimarySync"},
+                "serverErrorCode": "BAD_REQUEST", "reason": "Unknown sync continuation type"
+            }]}))
+        };
+        let error = page_error(answer).await;
+        let FeedError::PositionRejected(reason) = &error else {
+            panic!("expected a rejected position, got {error:?}");
+        };
+        assert_eq!(
+            reason,
+            "iCloud rejected the saved sync position: Unknown sync continuation type"
+        );
+        for (route, convert) in ROUTES {
+            let error = convert(page_error(answer).await);
+            assert!(!is_session_error(&error), "{route}");
+            assert!(format!("{error:#}").contains(reason.as_str()), "{route}");
+        }
     }
 }

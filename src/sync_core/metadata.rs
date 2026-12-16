@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::download::core_io;
 use crate::download::metadata_pass::{self as writers, Outcome, Settings};
 use crate::icloud::photos::feed::stored_asset;
-use crate::state::types::EmbeddedMetadataFields;
+use crate::photo_metadata::EmbeddedMetadataFields;
 
 use super::state::{Hold, MetadataRow, State};
 

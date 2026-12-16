@@ -337,7 +337,7 @@ fn released_v0240_history_upgrades_without_changing_the_released_file() {
     assert!(refusal.contains("confirm it belongs to this Apple ID"));
     assert_eq!(schema_version(&db), 25);
     // Synthetic setup models the post-confirmation owner header only. The
-    // real SQLite backup/adoption transition is tested in state::db::account.
+    // real SQLite backup/adoption transition is tested in sync_core::legacy.
     let legacy = root.join(format!(
         "{}.db",
         super::support::sanitize_username(USERNAME)

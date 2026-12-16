@@ -4,7 +4,7 @@
 // that turns two CloudKit `Record` JSON values into a typed PhotoAsset.
 // The internal extractors (decode_filename, resolve_item_type,
 // extract_versions, metadata::extract) chain through five sibling modules
-// plus crate::state::AssetMetadata, so a panic anywhere in there ends up
+// plus crate::photo_metadata::AssetMetadata, so a panic anywhere in there ends up
 // here.
 //
 // `Record` parses as JSON, so the harness needs two JSON values per

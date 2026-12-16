@@ -47,9 +47,8 @@ async fn mid_cycle_expiry_recovers_through_the_startup_path_without_resetting_st
     .await
     .expect("stale validation cache");
 
-    let owner =
-        crate::state::db::account::AccountOwner::authenticated(username, "com", &account_data)
-            .expect("account owner");
+    let owner = crate::account::AccountOwner::authenticated(username, "com", &account_data)
+        .expect("account owner");
     let db = core_state(directory.path(), username, &owner).await;
     db.set_kv("sync_token:PrimarySync", "seeded-cursor")
         .await

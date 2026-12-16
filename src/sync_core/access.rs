@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
-use crate::state::db::account::AccountOwner;
-use crate::state::error::StateError;
+use crate::account::AccountOwner;
+use crate::account::error::StateError;
 
 use super::State;
 
@@ -32,7 +32,7 @@ impl Location {
         username: &str,
         realm: &str,
     ) -> anyhow::Result<Self> {
-        let legacy = crate::state::db::account::state_path(cookie_dir, username, realm).await?;
+        let legacy = super::legacy::state_path(cookie_dir, username, realm).await?;
         let current = State::path_for(&legacy);
         Ok(Self { legacy, current })
     }
@@ -65,7 +65,7 @@ fn unfinished(path: &Path) -> bool {
     if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return false;
     }
-    crate::state::db::account::open_read_only(path)
+    super::legacy::open_without_writing(path)
         .ok()
         .and_then(|conn| holds_nothing(&conn).ok())
         .unwrap_or(false)
@@ -405,7 +405,7 @@ pub(crate) async fn check_existing(
         let legacy = location.legacy.clone();
         let owner = owner.clone();
         tokio::task::spawn_blocking(move || {
-            crate::state::db::account::open_verified_read_only(&legacy, &owner).map(drop)
+            super::legacy::open_verified_read_only(&legacy, &owner).map(drop)
         })
         .await??;
     }

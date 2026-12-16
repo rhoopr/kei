@@ -1,4 +1,6 @@
-//! Types for the state tracking module.
+//! Photo metadata types: what iCloud reports about a photo's metadata
+//! ([`AssetMetadata`]) and which embedded values kei wrote
+//! ([`EmbeddedMetadataFields`]).
 
 use std::sync::Arc;
 

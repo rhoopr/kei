@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::ErrorCode;
 
-use super::error::StateError;
+use crate::account::error::StateError;
 
 /// kei stopped because its data folder has no space left. The state database
 /// is left as it was before the failed write.

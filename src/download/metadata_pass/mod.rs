@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use super::file::ExistingFileFingerprint;
 use super::filter::MetadataPayload;
 use crate::icloud::photos::PhotoAsset;
-use crate::state::types::EmbeddedMetadataFields;
+use crate::photo_metadata::EmbeddedMetadataFields;
 use crate::types::AssetVersionSize;
 
 use planning::gps_from_payload;

@@ -15,17 +15,15 @@ use rusqlite::OptionalExtension;
 /// migrate() loop to fill in columns and we lose end-to-end coverage of
 /// the fresh-DB path.
 ///
-/// `state::schema::SCHEMA_VERSION` is `pub(crate)` so we can't import
-/// it from an integration test; pin the literal value here and
-/// document the bump procedure in the doc-comment. Production-side
-/// tests (`src/state/schema.rs::tests::*`) already exercise the
-/// migration constant directly.
+/// `LAST_LEGACY_SCHEMA_VERSION` in `src/sync_core/legacy.rs` is private,
+/// so we can't import it from an integration test; pin the literal value
+/// here and check it against that file's source.
 #[test]
 fn behavioral_helper_schema_matches_production() {
     // The last schema the previous engine wrote. The helper builds that
     // shape so upgrade paths see what released versions left behind.
     const PRODUCTION_SCHEMA_VERSION: i32 = 49;
-    let production_schema = include_str!("../../src/state/db/account.rs");
+    let production_schema = include_str!("../../src/sync_core/legacy.rs");
     assert!(
         production_schema.contains(&format!(
             "LAST_LEGACY_SCHEMA_VERSION: i32 = {PRODUCTION_SCHEMA_VERSION};"
@@ -35,7 +33,7 @@ fn behavioral_helper_schema_matches_production() {
     assert_eq!(
         HELPER_SCHEMA_VERSION, PRODUCTION_SCHEMA_VERSION,
         "behavioral.rs::create_state_db schema is out of sync with \
-         src/state/schema.rs::SCHEMA_VERSION (helper={HELPER_SCHEMA_VERSION}, \
+         src/sync_core/legacy.rs::LAST_LEGACY_SCHEMA_VERSION (helper={HELPER_SCHEMA_VERSION}, \
          production={PRODUCTION_SCHEMA_VERSION}). Bump both, plus the DDL \
          block in create_state_db, then update this test."
     );
@@ -888,7 +886,7 @@ fn behavioral_helper_carries_every_migrated_column() {
     let conn = create_state_db(dir.path(), "schema_check@example.com");
 
     // Exact provider-schema equivalence is checked against a database built by
-    // the real migration chain in `src/state/schema.rs`:
+    // the real migration chain of the previous engine:
     // `behavioral_helper_matches_real_migrated_provider_schema`. That test
     // compares columns, primary keys, foreign keys, checks, indexes and rowid
     // mode. Keep the explicit behavioral-side column pins below.

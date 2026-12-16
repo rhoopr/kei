@@ -7,6 +7,7 @@
 pub(crate) mod access;
 pub(crate) mod drain;
 mod indexing;
+pub(crate) mod legacy;
 pub(crate) mod metadata;
 pub(crate) mod plan;
 mod plan_fingerprint;
@@ -24,13 +25,13 @@ use reqwest::Client;
 use rusqlite::OptionalExtension;
 use tokio_util::sync::CancellationToken;
 
+use crate::account::AccountOwner;
 use crate::download::file::FolderPublication;
 use crate::download::filter::PathDerivationConfig;
 use crate::icloud::photos::PhotoLibrary;
 use crate::icloud::photos::feed::FeedError;
 use crate::retry::RetryConfig;
 use crate::selection::{AlbumSelector, SmartFolderSelector};
-use crate::state::db::account::AccountOwner;
 
 pub(crate) use state::State;
 
@@ -203,7 +204,7 @@ pub(crate) struct ZoneReport {
 /// Records a full data folder in `full`
 /// ([`CycleReport::data_folder_full`]), which then ends a one-time sync.
 async fn describe(state: &State, error: anyhow::Error, full: &mut Option<PathBuf>) -> String {
-    match crate::state::full::check(error, state.folder()).await {
+    match crate::disk_space::full::check(error, state.folder()).await {
         Ok(found) => {
             let text = found.to_string();
             *full = Some(found.folder);
@@ -291,7 +292,7 @@ impl CycleReport {
 /// Run one sync cycle over `libraries`.
 ///
 /// A cycle that fails because the data folder is full fails with
-/// [`DataFolderFull`](crate::state::full::DataFolderFull). That is checked
+/// [`DataFolderFull`](crate::disk_space::full::DataFolderFull). That is checked
 /// here, while the state is still open: closing it removes SQLite's log,
 /// which can free enough space that the folder no longer looks full.
 pub(crate) async fn run_cycle(
@@ -302,7 +303,7 @@ pub(crate) async fn run_cycle(
     cancel: &CancellationToken,
 ) -> anyhow::Result<CycleReport> {
     match cycle(state, libraries, config, client, cancel).await {
-        Err(error) => Err(crate::state::full::explain(error, state.folder()).await),
+        Err(error) => Err(crate::disk_space::full::explain(error, state.folder()).await),
         report => report,
     }
 }
@@ -880,7 +881,7 @@ pub(crate) async fn unmounted_folder_before_start(
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            let error = match crate::state::full::check(error, data_folder.as_deref()).await {
+            let error = match crate::disk_space::full::check(error, data_folder.as_deref()).await {
                 Ok(full) => full.to_string(),
                 Err(error) => format!("{error:#}"),
             };
@@ -1580,6 +1581,7 @@ async fn observe(
                 report.position_reset = true;
                 continue;
             }
+            Err(FeedError::Request(error)) => return Err(error.into()),
             Err(FeedError::Other(error)) => return Err(error),
             Err(error) => return Err(error.into()),
         };

@@ -36,6 +36,8 @@ mod paths;
 mod replacement;
 mod reset;
 mod selection;
+/// iCloud refuses the session during a cycle; the runner signs in again.
+mod session_refusal;
 mod stress;
 mod upgrade_folders;
 mod upgrade_leftovers;
@@ -78,6 +80,8 @@ struct World {
     /// the rest fail.
     lookup_requests: usize,
     lookups_fail_after: Option<usize>,
+    /// `changes/zone` requests to refuse with HTTP 401 before serving any.
+    refuse_feed: usize,
 }
 
 /// The index behind the Photos app's library view, as a key of `World::smart`.
@@ -258,6 +262,20 @@ impl PhotosSession for FakeICloud {
         body: String,
         _headers: &[(&str, &str)],
     ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
+        if url.contains("/changes/zone") {
+            let mut world = self.0.lock().unwrap();
+            if world.refuse_feed > 0 {
+                world.refuse_feed -= 1;
+                return Err(crate::icloud::photos::session::PhotosRequestError::Status(
+                    crate::icloud::photos::session::HttpStatusError {
+                        status: 401,
+                        url: url.to_owned(),
+                        retry_after: None,
+                        body: None,
+                    },
+                ));
+            }
+        }
         self.answer(url, body, _headers)
             .await
             .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
@@ -670,8 +688,8 @@ fn undated(name: &str, master: &str) -> Value {
     record
 }
 
-fn account(user: &str) -> crate::state::db::account::AccountOwner {
-    crate::state::db::account::AccountOwner::authenticated(
+fn account(user: &str) -> AccountOwner {
+    AccountOwner::authenticated(
         user,
         "com",
         &serde_json::from_value(json!({"dsInfo": {"dsid": format!("dsid-{user}")}})).unwrap(),
@@ -715,7 +733,7 @@ async fn recorded(h: &Harness, path: &str) -> (Option<String>, super::state::Fil
 /// photo's second copy is recorded as an extra path, as album copies were.
 fn legacy_copies(
     path: &Path,
-    owner: &crate::state::db::account::AccountOwner,
+    owner: &AccountOwner,
     copies: &[(&str, &str, PathBuf, Vec<u8>, String)],
 ) {
     crate::test_helpers::legacy_state_db(path, owner);
@@ -883,7 +901,7 @@ fn harness_location(h: &Harness) -> access::Location {
 }
 
 /// Bind the harness's state to `owner`, as a signed-in sync does.
-async fn bind_harness(h: &Harness, owner: &crate::state::db::account::AccountOwner) {
+async fn bind_harness(h: &Harness, owner: &AccountOwner) {
     let state = h.state().await;
     access::bind(&state, owner.key(), owner.provider_key())
         .await

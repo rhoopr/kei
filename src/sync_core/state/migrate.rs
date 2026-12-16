@@ -13,7 +13,9 @@
 //! creates any missing table in that new form, so a step adds a column only
 //! when the table lacks it, through [`has_column`]. SQLite stores the text
 //! of each `ADD COLUMN` in the file's schema, so a step's SQL is never
-//! reworded or reindented once released.
+//! reworded or reindented once released. A step that rebuilds a table keeps
+//! its own copy of the table as of its version, like [`FILES_TABLE_V3`],
+//! never the current definition.
 //!
 //! Some additions stay outside the numbered steps on purpose: the
 //! `leftovers` table, `imported.meta_fields`, `imported.meta_hash` and the
@@ -142,12 +144,43 @@ fn receipts_and_metadata(tx: &Transaction<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `files` as schema 3 created it, copied from `FILES_TABLE` in 0d75dfb
+/// (schema 4 left `files` as it was). The later steps add the columns
+/// [`FILES_TABLE`] has since gained. Never change this text: it is what a
+/// schema 2 file is upgraded to.
+const FILES_TABLE_V3: &str = "
+CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY,
+    zone TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    rendition TEXT NOT NULL,
+    album TEXT NOT NULL,
+    slot TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL UNIQUE,
+    size INTEGER NOT NULL,
+    checksum TEXT NOT NULL,
+    sha256 TEXT,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'adopt', 'done', 'failed', 'modified')),
+    wanted INTEGER NOT NULL DEFAULT 1,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    retry_at INTEGER,
+    pending_sha TEXT,
+    pending_fields TEXT,
+    source_sha TEXT,
+    meta_dirty INTEGER NOT NULL DEFAULT 1,
+    meta_hash TEXT,
+    meta_fields TEXT,
+    UNIQUE (zone, asset, rendition, album, slot)
+) STRICT;
+";
+
 /// Schema 2 to 3: primary-naming slots in the copy key, and a retry time
 /// for failed copies. SQLite cannot change a key in place, so the table is
-/// rebuilt, in the current [`FILES_TABLE`] form.
+/// rebuilt in its schema 3 form, and later steps add their columns to it.
 fn slots_and_retry_times(tx: &Transaction<'_>) -> anyhow::Result<()> {
     tx.execute_batch("ALTER TABLE files RENAME TO files_v2")?;
-    tx.execute_batch(FILES_TABLE)?;
+    tx.execute_batch(FILES_TABLE_V3)?;
     tx.execute_batch(
         "INSERT INTO files (id, zone, asset, rendition, album, path, size, checksum,
              sha256, state, wanted, attempts, last_error, pending_sha, pending_fields,

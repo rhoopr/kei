@@ -1,6 +1,6 @@
 #![allow(clippy::print_stdout, reason = "CLI migration status")]
 
-use crate::{auth, cli, config, state};
+use crate::{auth, cli, config};
 
 /// Adoption is deliberately separate from sync and requires an explicit source
 /// and ownership attestation. Cached authentication is never adoption evidence.
@@ -30,7 +30,7 @@ pub(crate) async fn run_migrate_state(
     // adopting beside it would leave a second copy that nothing reads.
     // Refuse before signing in; adoption checks again under the account lock.
     if tokio::fs::try_exists(crate::sync_core::State::path_for(&destination)).await? {
-        return Err(state::error::StateError::AccountSyncStateExists.into());
+        return Err(crate::account::error::StateError::AccountSyncStateExists.into());
     }
     anyhow::ensure!(
         tokio::fs::metadata(&args.legacy_db).await?.is_file(),
@@ -71,12 +71,12 @@ pub(crate) async fn run_migrate_state(
         input_mode,
     )
     .await?;
-    let owner = state::db::account::AccountOwner::authenticated(
+    let owner = crate::account::AccountOwner::authenticated(
         &username,
         domain.as_str(),
         &authenticated.data,
     )?;
-    state::db::account::adopt_legacy(
+    crate::sync_core::legacy::adopt_legacy(
         &args.legacy_db,
         &destination,
         &owner,

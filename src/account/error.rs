@@ -1,4 +1,5 @@
-//! Error types for the state tracking module.
+//! Errors from the account-ownership checks on state files and from reading
+//! or adopting a previous release's state file.
 
 use std::path::PathBuf;
 

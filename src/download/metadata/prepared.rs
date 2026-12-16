@@ -214,7 +214,7 @@ impl Drop for TmpGuard {
 }
 
 pub(in crate::download) struct PreparedMetadataFile {
-    pub(in crate::download) embedded_fields: Box<crate::state::types::EmbeddedMetadataFields>,
+    pub(in crate::download) embedded_fields: Box<crate::photo_metadata::EmbeddedMetadataFields>,
     pub(super) guard: TmpGuard,
     pub(super) expected_input: crate::download::file::ExistingFileFingerprint,
     pub(super) expected_output: crate::download::file::ExistingFileFingerprint,
