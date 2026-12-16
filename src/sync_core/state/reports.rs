@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::icloud::photos::enc::decode_stored_entry;
 
 use super::carried_over::{IMPORTED_COLUMNS, ImportedCopy, imported_from_row};
-use super::migrate::has_column;
+use super::migrate::{has_column, table_exists};
 use super::{FileState, State};
 
 /// Read access to the catalog during [`State::read_catalog`].
@@ -530,34 +530,46 @@ pub(crate) fn saved_copy_sample(
     conn: &Connection,
     limit: u64,
 ) -> anyhow::Result<(u64, Vec<String>)> {
+    const SAVED: &str = "files WHERE wanted = 1 AND state = 'done'";
+    let saved = row_count(conn, SAVED)?;
     // Carried-over copies are files kei expects in the folder as much as
     // saved ones: until the first full listing takes them over, they are
-    // the only record of an upgraded or reset backup. State an older build
-    // wrote may not have the table yet.
-    let carried = if has_column(conn, "imported", "path")? {
-        "UNION ALL
-         SELECT 1, rowid, path FROM imported i
-         WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.path = i.path)"
+    // the only record of an upgraded or reset backup. Taking one over
+    // deletes its row. State an older build wrote may not have the table.
+    let carried = if table_exists(conn, "imported")? {
+        row_count(conn, "imported")?
     } else {
-        ""
+        0
     };
-    let saved = format!(
-        "SELECT 0 AS source, id AS key, path FROM files WHERE wanted = 1 AND state = 'done'
-         {carried}"
-    );
-    let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM ({saved})"), [], |row| {
+    let mut paths = spread(conn, SAVED, "id", saved, limit)?;
+    let room = limit.saturating_sub(u64::try_from(paths.len())?);
+    paths.extend(spread(conn, "imported", "rowid", carried, room)?);
+    Ok((saved + carried, paths))
+}
+
+fn row_count(conn: &Connection, from: &str) -> anyhow::Result<u64> {
+    let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {from}"), [], |row| {
         row.get(0)
     })?;
-    let count = u64::try_from(count)?;
+    Ok(u64::try_from(count)?)
+}
+
+/// Up to `limit` paths of the `count` rows of `from`, every step-th row in
+/// `order` from the first: old and new copies alike.
+fn spread(
+    conn: &Connection,
+    from: &str,
+    order: &str,
+    count: u64,
+    limit: u64,
+) -> anyhow::Result<Vec<String>> {
     if count == 0 || limit == 0 {
-        return Ok((count, Vec::new()));
+        return Ok(Vec::new());
     }
-    // Every step-th copy in id order, from the first: old and new copies alike.
     let step = count.div_ceil(limit);
     let mut stmt = conn.prepare(&format!(
         "SELECT path FROM (
-             SELECT path, ROW_NUMBER() OVER (ORDER BY source, key) - 1 AS n
-             FROM ({saved})
+             SELECT path, ROW_NUMBER() OVER (ORDER BY {order}) - 1 AS n FROM {from}
          ) WHERE n % ?1 = 0 LIMIT ?2"
     ))?;
     let paths = stmt
@@ -566,5 +578,5 @@ pub(crate) fn saved_copy_sample(
             |row| row.get(0),
         )?
         .collect::<Result<Vec<String>, _>>()?;
-    Ok((count, paths))
+    Ok(paths)
 }

@@ -272,7 +272,7 @@ fn add_unversioned_columns(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {
+pub(super) fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {
     Ok(conn
         .query_row(
             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1",

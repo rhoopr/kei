@@ -61,21 +61,7 @@ pub(crate) async fn run_reconcile(
     // sync downloads them as new copies; list them with the rest, and
     // forget them below so the download folder check no longer expects
     // their files.
-    let mut carried = Vec::new();
-    for copy in state.list_imported().await? {
-        match tokio::fs::symlink_metadata(directory.join(&copy.path)).await {
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                carried.push(copy.path);
-            }
-            Err(error) => anyhow::bail!("Could not check {}: {error}", copy.path),
-        }
-    }
+    let carried = crate::sync_core::missing_carried_over_copies(&state, &directory).await?;
     let total = missing.len() + carried.len();
     for path in missing.iter().chain(carried.iter()).take(LISTING_CAP) {
         println!("MISSING: {}", directory.join(path).display());
@@ -97,7 +83,9 @@ pub(crate) async fn run_reconcile(
                 state.owe_again_at(missing, Vec::new()).await?;
             }
         }
-        state.forget_imported(carried).await?;
+        if !carried.is_empty() {
+            state.forget_imported(carried).await?;
+        }
         println!("{total} missing files will be downloaded again by the next sync.");
     }
     if let Some(previous) = &previous {

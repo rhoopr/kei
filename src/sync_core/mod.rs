@@ -789,6 +789,23 @@ pub(crate) async fn missing_saved_copies(
     Ok(missing)
 }
 
+/// Copies carried over by an upgrade or `kei reset state` whose file is
+/// missing from `directory`, as relative paths. They are never taken over.
+pub(crate) async fn missing_carried_over_copies(
+    state: &State,
+    directory: &std::path::Path,
+) -> anyhow::Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for copy in state.list_imported().await? {
+        match tokio::fs::symlink_metadata(directory.join(&copy.path)).await {
+            Err(error) if is_missing(&error) => missing.push(copy.path),
+            Err(error) => anyhow::bail!("Could not check {}: {error}", copy.path),
+            Ok(_) => {}
+        }
+    }
+    Ok(missing)
+}
+
 /// A copy whose path cannot be reached, including through a file where a
 /// folder should be, is missing.
 fn is_missing(error: &std::io::Error) -> bool {
@@ -822,12 +839,7 @@ pub(crate) async fn unmounted_folder(
         return Ok(None);
     }
     let device = parse_device(state.get_kv(DEVICE_KEY).await?.as_deref());
-    let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
-    let directory = directory.to_path_buf();
-    Ok(tokio::task::spawn_blocking(move || {
-        folder_problem(&directory, saved, device, &sample, NOTHING_DOWNLOADED)
-    })
-    .await?)
+    sampled_folder_problem(state, directory, device, NOTHING_DOWNLOADED).await
 }
 
 /// What a cycle or startup stopped for the download folder did not do.
@@ -848,16 +860,27 @@ pub(crate) async fn unmounted_folder_before_reset(
     } else {
         None
     };
+    sampled_folder_problem(
+        state,
+        directory,
+        device,
+        "The state database was not changed.",
+    )
+    .await
+}
+
+/// [`folder_problem`] for the copies `state` records, with a sample of
+/// their paths.
+async fn sampled_folder_problem(
+    state: &State,
+    directory: &Path,
+    device: Option<u64>,
+    outcome: &'static str,
+) -> anyhow::Result<Option<String>> {
     let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
     let directory = directory.to_path_buf();
     Ok(tokio::task::spawn_blocking(move || {
-        folder_problem(
-            &directory,
-            saved,
-            device,
-            &sample,
-            "The state database was not changed.",
-        )
+        folder_problem(&directory, saved, device, &sample, outcome)
     })
     .await?)
 }
