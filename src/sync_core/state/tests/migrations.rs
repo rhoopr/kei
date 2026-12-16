@@ -296,3 +296,85 @@ async fn a_negative_schema_version_opens_like_version_zero() {
     let want = snapshot("v7-d12f04e");
     assert_eq!(format!("open: ok\n{}", dump(&path)), want);
 }
+
+/// `files` as `sqlite_schema` stores it.
+fn files_sql(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'files'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+/// The 2 to 3 step builds `files` exactly as schema 3 wrote it, not in the
+/// current form: the later steps add the columns `files` has gained since.
+#[test]
+fn a_file_upgraded_to_schema_3_has_the_files_table_schema_3_wrote() {
+    use super::super::migrate::FAIL_STEP;
+
+    let dir = tempfile::tempdir().unwrap();
+    let schema_3 = dir.path().join("schema-3.sync.db");
+    std::fs::copy(fixture_dir().join("v3-d5af0a2.db"), &schema_3).unwrap();
+    let written = Connection::open_with_flags(&schema_3, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let version: i64 = written
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 3, "the fixture was written at schema 3");
+    let written = files_sql(&written);
+
+    for fixture in ["v1-d9cb9e9", "v1-b556a9c-no-imported", "v2-a29d646"] {
+        let path = dir.path().join(format!("{fixture}.db"));
+        std::fs::copy(fixture_dir().join(format!("{fixture}.db")), &path).unwrap();
+
+        // Stop the upgrade before the 3 to 4 step commits.
+        FAIL_STEP.set(Some((4, true)));
+        let stopped = State::init(Connection::open(&path).unwrap());
+        FAIL_STEP.set(None);
+        stopped.expect_err("the injected failure stops the open");
+
+        let conn = Connection::open(&path).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3, "{fixture}");
+        assert_eq!(files_sql(&conn), written, "{fixture}");
+    }
+}
+
+/// A file upgraded from any schema kei has written defines `files` as a new
+/// file does: the same columns in the same order, types, defaults, keys,
+/// `CHECK` constraints and `STRICT` mode. Only the layout of the stored text
+/// differs, since SQLite splices each `ADD COLUMN` into it.
+#[tokio::test]
+async fn an_upgraded_files_table_matches_a_new_one() {
+    let collapsed = |path: &Path| -> String {
+        let sql = files_sql(&Connection::open(path).unwrap());
+        sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let new = dir.path().join("new.sync.db");
+    State::open(&new).await.unwrap().close().await.unwrap();
+    let want = collapsed(&new);
+
+    let mut fixtures: Vec<PathBuf> = std::fs::read_dir(fixture_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
+        .collect();
+    fixtures.sort();
+    let mut upgraded = 0;
+    for fixture in fixtures {
+        let name = fixture.file_name().unwrap().to_owned();
+        let path = dir.path().join(&name);
+        std::fs::copy(&fixture, &path).unwrap();
+        // A file this build refuses to open has its own snapshot.
+        let Ok(state) = State::open(&path).await else {
+            continue;
+        };
+        state.close().await.unwrap();
+        assert_eq!(collapsed(&path), want, "{}", name.to_string_lossy());
+        upgraded += 1;
+    }
+    assert!(upgraded >= 17, "only {upgraded} fixtures opened");
+}

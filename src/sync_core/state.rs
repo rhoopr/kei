@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS smart_members (
 /// rows may share one, since paths already chosen never move.
 /// `meta_temp` (schema 7) is the receipt for the temporary file an embedded
 /// metadata rewrite writes beside the copy, recorded before it is created.
+///
+/// This is the current form, which a new file is created in. Changing it
+/// needs a new numbered step in `migrate.rs` that brings existing files to
+/// the new form. Older steps never use it: one that rebuilds `files` keeps
+/// its own copy of the table as of its version.
 const FILES_TABLE: &str = "
 CREATE TABLE IF NOT EXISTS files (
     id INTEGER PRIMARY KEY,

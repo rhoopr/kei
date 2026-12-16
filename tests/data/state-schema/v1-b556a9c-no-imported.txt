@@ -98,11 +98,8 @@ CREATE TABLE files (
     source_sha TEXT,
     meta_dirty INTEGER NOT NULL DEFAULT 1,
     meta_hash TEXT,
-    meta_fields TEXT,
-    may_replace INTEGER NOT NULL DEFAULT 1,
-    held TEXT CHECK (held IN ('not_written', 'read_only')),
-    path_key TEXT NOT NULL DEFAULT '',
-    meta_temp TEXT,
+    meta_fields TEXT, may_replace INTEGER NOT NULL DEFAULT 1, held TEXT
+                     CHECK (held IN ('not_written', 'read_only')), path_key TEXT NOT NULL DEFAULT '', meta_temp TEXT,
     UNIQUE (zone, asset, rendition, album, slot)
 ) STRICT
 table imported on imported
