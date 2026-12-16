@@ -151,8 +151,8 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     });
     let write = without_location.as_ref().unwrap_or(write);
     let result: Result<(
-        crate::state::types::EmbeddedMetadataFields,
-        crate::state::types::EmbeddedMetadataFields,
+        crate::photo_metadata::EmbeddedMetadataFields,
+        crate::photo_metadata::EmbeddedMetadataFields,
         Option<String>,
     )> = (|| {
         let mut file = XmpFile::new().context("Could not create XMP handle")?;
@@ -464,7 +464,7 @@ fn native_gps(path: &Path) -> Result<Option<NativeCompanions>> {
 
 fn native_companion_values(
     tags: &[Option<little_exif::exif_tag::ExifTag>; 7],
-    fields: &mut crate::state::types::EmbeddedMetadataFields,
+    fields: &mut crate::photo_metadata::EmbeddedMetadataFields,
 ) {
     for (value, tag) in fields
         .native_gps
@@ -752,7 +752,7 @@ mod tests {
             4
         );
 
-        let mut cleared_fields = crate::state::types::EmbeddedMetadataFields::default();
+        let mut cleared_fields = crate::photo_metadata::EmbeddedMetadataFields::default();
         cleared_fields.rating.clone_from(&owned.rating);
         let caption = "caption ".repeat(512);
         let cleared = prepare_metadata_xmp_toolkit(

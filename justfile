@@ -262,12 +262,12 @@ cov MODE="" BASE="main":
             cargo llvm-cov report --summary-only
             ;;
         patch)
-            cargo llvm-cov --all-features --lcov --output-path head.lcov -- --skip sync_core::tests::copies_stress
+            cargo llvm-cov --all-features --lcov --output-path head.lcov -- --skip sync_core::tests::stress::copies_stress
             # --detach so the base worktree doesn't collide with any
             # existing checkout of the base branch (e.g. the main repo
             # already sitting on main).
             git worktree add --detach ../.kei-cov-base "{{BASE}}" >/dev/null
-            (cd ../.kei-cov-base && cargo llvm-cov --all-features --lcov --output-path "$OLDPWD/base.lcov" -- --skip sync_core::tests::copies_stress)
+            (cd ../.kei-cov-base && cargo llvm-cov --all-features --lcov --output-path "$OLDPWD/base.lcov" -- --skip sync_core::tests::stress::copies_stress)
             git worktree remove ../.kei-cov-base >/dev/null
             python3 .github/scripts/patch_coverage.py \
                 --lcov head.lcov \

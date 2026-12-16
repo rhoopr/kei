@@ -1230,7 +1230,7 @@ esac
             Some("test --locked --all-features --lib --no-run --message-format=json")
         );
         for call in invocations {
-            assert!(call.starts_with("sync_core::tests::copies_stress_"));
+            assert!(call.starts_with("sync_core::tests::stress::copies_stress_"));
             assert!(call.contains(" --ignored --exact "));
         }
     }
@@ -1443,20 +1443,15 @@ fn production_source_only_excludes_leading_file_level_test_gate() {
 #[test]
 fn typed_error_downcasts_stay_in_named_classifier_boundaries() {
     let allowed = [
-        "classify_api_error",
-        "classify_auth_error",
-        "classify_auth_flow_error",
         "classify_cli_parse_exit",
         "classify_conditional_publish_error",
         "classify_exit_error",
         "classify_heif_layout_refusal",
         "classify_heif_metadata_limit",
-        "classify_srp_post_error",
         "classify_state_full_error",
         "classify_support_error",
         "is_lasting_refusal",
         "is_session_error",
-        "map_library_init_error",
     ]
     .into_iter()
     .map(String::from)
@@ -2942,12 +2937,13 @@ fn sync_core_tables_match_the_documented_state() {
         .map(|(name, _)| name.to_owned())
         .collect();
 
-    // The schema constants are in the code above the unit tests, which
-    // create older schemas of their own.
-    let source = repo_file("src/sync_core/state.rs");
-    let (code, _) = source
-        .split_once("\n#[cfg(test)]\nmod tests {")
-        .unwrap_or_else(|| panic!("src/sync_core/state.rs has no unit test module"));
+    // The schema constants are in state.rs. Its unit tests, which create
+    // older schemas of their own, are in state/tests.rs.
+    let code = repo_file("src/sync_core/state.rs");
+    assert!(
+        code.contains("\n#[cfg(test)]\nmod tests;"),
+        "src/sync_core/state.rs keeps its unit tests in src/sync_core/state/tests.rs"
+    );
     let created: BTreeSet<String> = code
         .split("CREATE TABLE ")
         .skip(1)

@@ -743,7 +743,7 @@ mod tests {
     //
     // The friendly toggle has three observable states from the TOML's
     // perspective: absent (None), `friendly = true`, `friendly = false`.
-    // Together with the CLI tristate this is the contract `lib.rs` and
+    // Together with the CLI tristate this is the contract `logging.rs` and
     // `kei config show` rely on, so each state gets its own assertion.
 
     #[test]

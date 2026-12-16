@@ -28,7 +28,7 @@ pub(crate) fn state_dir() -> tempfile::TempDir {
 
 /// A previous-engine state file at `path`: the released v0.24 schema with
 /// its account header bound to `owner`, as `kei migrate-state` leaves it.
-pub(crate) fn legacy_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner) {
+pub(crate) fn legacy_state_db(path: &Path, owner: &crate::account::AccountOwner) {
     owned_state_db(
         path,
         owner,
@@ -37,7 +37,7 @@ pub(crate) fn legacy_state_db(path: &Path, owner: &crate::state::db::account::Ac
 }
 
 /// An owned, empty database with the schema v0.30.0-beta.3 created.
-pub(crate) fn beta3_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner) {
+pub(crate) fn beta3_state_db(path: &Path, owner: &crate::account::AccountOwner) {
     owned_state_db(
         path,
         owner,
@@ -45,7 +45,7 @@ pub(crate) fn beta3_state_db(path: &Path, owner: &crate::state::db::account::Acc
     );
 }
 
-fn owned_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner, schema: &str) {
+fn owned_state_db(path: &Path, owner: &crate::account::AccountOwner, schema: &str) {
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute_batch(schema).unwrap();
     conn.execute_batch(
@@ -484,7 +484,7 @@ impl PhotosSession for MockPhotosSession {
         url: &str,
         body: String,
         _headers: &[(&str, &str)],
-    ) -> anyhow::Result<Value> {
+    ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
         self.calls.lock().expect("poisoned").push(RecordedCall {
             url: url.to_string(),
             _body: body,
@@ -507,7 +507,9 @@ impl PhotosSession for MockPhotosSession {
 
         match response {
             Some(MockResponse::Ok(v)) => Ok(v),
-            Some(MockResponse::Err(msg)) => Err(anyhow::anyhow!("{msg}")),
+            Some(MockResponse::Err(msg)) => Err(
+                crate::icloud::photos::session::PhotosRequestError::Other(anyhow::anyhow!("{msg}")),
+            ),
             None if url.contains("/internal/records/query/batch") => Ok(json!({
                 "batch": [{"records": [{"fields": {"itemCount": {"value": 0}}}]}]
             })),

@@ -127,16 +127,16 @@ impl AuthError {
     }
 
     /// Check if this error indicates lock contention with another kei instance.
+    /// Session recovery matches the variants itself, in
+    /// `startup::session::classify_auth_error`; tests use these checks.
+    #[cfg(test)]
     pub const fn is_lock_contention(&self) -> bool {
         matches!(self, Self::LockContention(_))
     }
 
+    #[cfg(test)]
     pub(crate) const fn is_account_identity_changed(&self) -> bool {
         matches!(self, Self::AccountIdentityChanged)
-    }
-
-    pub(crate) const fn is_session_reset(&self) -> bool {
-        matches!(self, Self::SessionReset)
     }
 
     /// True when Apple returned a terminal authentication state that should
@@ -221,6 +221,145 @@ impl AuthError {
             code: code.to_string(),
             message: raw_message.to_string(),
         }
+    }
+}
+
+/// kei discarded the saved session after Apple refused a sign-in it may have
+/// caused; the caller signs in once more from a clean state.
+#[derive(Debug, Error)]
+#[error("iCloud rejected the saved session")]
+pub(crate) struct RetryWithCleanAuth {
+    pub(super) removed_files: usize,
+    pub(super) generation: crate::auth::session::SessionGeneration,
+}
+
+/// What made a sign-in step fail. Sign-in and session recovery match on it.
+#[derive(Debug)]
+pub(crate) enum SignInFailure {
+    /// Apple, the saved session or the account lock refused the sign-in.
+    Auth(AuthError),
+    /// See [`RetryWithCleanAuth`].
+    RetryWithCleanAuth(RetryWithCleanAuth),
+    /// Any other failure, such as a network or file error. Only reported.
+    Other(anyhow::Error),
+}
+
+/// A failed sign-in step: a [`SignInFailure`] and the lines kei added for
+/// the user.
+///
+/// It converts into the `anyhow::Error` the step returned before this type
+/// existed: the error the failure holds, with the same context lines. Exit
+/// codes, messages and error reports see no change.
+pub(crate) struct SignInError {
+    failure: SignInFailure,
+    /// Lines kei added to a typed failure, outermost first. Lines added to
+    /// [`SignInFailure::Other`] go into its `anyhow::Error`.
+    context: Vec<&'static str>,
+}
+
+impl SignInError {
+    /// A failure kei only reports.
+    pub(crate) fn other(error: impl Into<anyhow::Error>) -> Self {
+        SignInFailure::Other(error.into()).into()
+    }
+
+    pub(crate) const fn failure(&self) -> &SignInFailure {
+        &self.failure
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_failure(self) -> SignInFailure {
+        self.failure
+    }
+
+    /// The [`AuthError`] this failure is, if it is one.
+    #[cfg(test)]
+    pub(crate) const fn auth_error(&self) -> Option<&AuthError> {
+        match &self.failure {
+            SignInFailure::Auth(error) => Some(error),
+            SignInFailure::RetryWithCleanAuth(_) | SignInFailure::Other(_) => None,
+        }
+    }
+
+    /// Add a line for the user, as `anyhow::Context::context` does.
+    #[must_use]
+    pub(crate) fn context(mut self, context: &'static str) -> Self {
+        match self.failure {
+            SignInFailure::Other(error) => {
+                self.failure = SignInFailure::Other(error.context(context));
+            }
+            SignInFailure::Auth(_) | SignInFailure::RetryWithCleanAuth(_) => {
+                self.context.insert(0, context);
+            }
+        }
+        self
+    }
+}
+
+impl From<SignInFailure> for SignInError {
+    fn from(failure: SignInFailure) -> Self {
+        Self {
+            failure,
+            context: Vec::new(),
+        }
+    }
+}
+
+impl From<AuthError> for SignInError {
+    fn from(error: AuthError) -> Self {
+        SignInFailure::Auth(error).into()
+    }
+}
+
+impl From<RetryWithCleanAuth> for SignInError {
+    fn from(error: RetryWithCleanAuth) -> Self {
+        SignInFailure::RetryWithCleanAuth(error).into()
+    }
+}
+
+/// A request that failed before Apple's reply could be read is never an
+/// [`AuthError`].
+impl From<crate::auth::session::RequestError> for SignInError {
+    fn from(error: crate::auth::session::RequestError) -> Self {
+        Self::other(error)
+    }
+}
+
+impl From<SignInError> for anyhow::Error {
+    fn from(error: SignInError) -> Self {
+        let mut converted = match error.failure {
+            SignInFailure::Auth(error) => anyhow::Error::new(error),
+            SignInFailure::RetryWithCleanAuth(error) => anyhow::Error::new(error),
+            SignInFailure::Other(error) => error,
+        };
+        for context in error.context.into_iter().rev() {
+            converted = converted.context(context);
+        }
+        converted
+    }
+}
+
+impl std::fmt::Display for SignInError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::error_chain::{fmt_anyhow, fmt_chain};
+        match &self.failure {
+            SignInFailure::Auth(error) => fmt_chain(f, &self.context, error),
+            SignInFailure::RetryWithCleanAuth(error) => fmt_chain(f, &self.context, error),
+            SignInFailure::Other(error) => fmt_anyhow(f, error),
+        }
+    }
+}
+
+/// Shows the kind of failure and the message chain, as the `anyhow::Error`
+/// this stands for would, and none of Apple's reply.
+impl std::fmt::Debug for SignInError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match &self.failure {
+            SignInFailure::Auth(_) => "Auth",
+            SignInFailure::RetryWithCleanAuth(_) => "RetryWithCleanAuth",
+            SignInFailure::Other(_) => "Other",
+        };
+        write!(f, "{variant}({self:#})")
     }
 }
 

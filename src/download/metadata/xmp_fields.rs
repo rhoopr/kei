@@ -511,7 +511,7 @@ pub(super) fn apply_to_xmp(
     Ok(())
 }
 
-pub(super) fn embedded_fields(meta: &XmpMeta) -> crate::state::types::EmbeddedMetadataFields {
+pub(super) fn embedded_fields(meta: &XmpMeta) -> crate::photo_metadata::EmbeddedMetadataFields {
     let default_text = |name| {
         XmpMeta::compose_lang_selector(xmp_ns::DC, name, "x-default")
             .ok()
@@ -525,7 +525,7 @@ pub(super) fn embedded_fields(meta: &XmpMeta) -> crate::state::types::EmbeddedMe
                 .collect()
         })
     };
-    crate::state::types::EmbeddedMetadataFields {
+    crate::photo_metadata::EmbeddedMetadataFields {
         gps: [
             Some("GPSLatitude"),
             Some("GPSLongitude"),

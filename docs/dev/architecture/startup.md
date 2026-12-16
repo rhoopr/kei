@@ -39,8 +39,9 @@ src/main.rs
   -> command owner, service owner, or src/startup.rs
 ```
 
-`run` composes private phases in `src/lib.rs`: `load_startup_config`,
-`resolve_startup_output`, `initialize_logging`, and `dispatch_command`.
+`run` composes private phases: `load_startup_config` and `dispatch_command`
+in `src/lib.rs`, and `resolve_startup_output` and `initialize_logging` in
+`src/logging.rs`.
 Config loading retains the Docker fallback and passes parse errors to
 `doctor` without blocking its diagnostic report. Output resolution keeps the
 friendly-mode request separate from the mode allowed by the environment.
@@ -89,6 +90,6 @@ Each account's sync state is one SQLite file, `<account>.sync.db`, opened throug
 
 Configured login and realm determine collision-resistant names for state, auth artifacts and encrypted credentials. Watch validation, replacement sessions and initialization retries keep the authenticated principal pinned. A changed or missing identity stops before further provider or state work.
 
-A previous release's `<account>.db` is read only to upgrade. `state/db/account.rs` opens it read-only after checking its account owner; the sync core carries verified copies into a scratch file, checks its integrity and renames it into place. The previous file is never written. After the first cycle in which every zone listed to the end without error, it is removed with its `-wal`, `-shm` and `-journal` companions and the `.kei-schema-backup-*` bundles whose manifest names it. See [the sync core](../sync-core.md#upgrade).
+A previous release's `<account>.db` is read only to upgrade. `src/sync_core/legacy.rs` opens it read-only after checking its account owner; the sync core carries verified copies into a scratch file, checks its integrity and renames it into place. The previous file is never written. After the first cycle in which every zone listed to the end without error, it is removed with its `-wal`, `-shm` and `-journal` companions and the `.kei-schema-backup-*` bundles whose manifest names it. See [the sync core](../sync-core.md#upgrade).
 
 Legacy discovery fails closed rather than creating fresh state over an unowned file. It applies only while the account has neither `<account>.db` nor `<account>.sync.db`; once either exists, a pre-namespace file beside it is stale and is neither read nor changed. Explicit `migrate-state` requires verified operator ownership confirmation and a fresh login under the account lock. SQLite backup retains rows, unknown tables and committed WAL content; binding and integrity validation happen in a private stage. Same-directory publication refuses replacement and fsyncs the file and parent. The legacy source and companions remain. Legacy session and encrypted credential files are preserved and ignored; keyring identity remains unchanged. See [account migration](../../account-state-migration.md) for operator steps and compatibility limits.

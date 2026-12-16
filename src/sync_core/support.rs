@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
-use crate::state::db::account::AccountOwner;
+use crate::account::AccountOwner;
 
 /// Summarize the account's state file under `directory`.
 pub(crate) fn support_summary(directory: &Path, username: &str, realm: &str) -> Value {

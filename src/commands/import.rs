@@ -11,7 +11,6 @@ use crate::cli;
 use crate::config;
 use crate::download::filter::PathDerivationConfig;
 use crate::retry;
-use crate::state;
 use crate::systemd::SystemdNotifier;
 
 use crate::startup::{init_photos_service, resolve_libraries};
@@ -53,7 +52,7 @@ pub(crate) async fn run_import_existing(
     // Refuse another account's state before signing in.
     crate::sync_core::access::check_existing(
         &location,
-        &state::db::account::AccountOwner::configured(&username, domain.as_str()),
+        &crate::account::AccountOwner::configured(&username, domain.as_str()),
     )
     .await?;
     let password_provider = super::super::make_provider_from_auth(
@@ -75,11 +74,8 @@ pub(crate) async fn run_import_existing(
         input_mode,
     )
     .await?;
-    let owner = state::db::account::AccountOwner::authenticated(
-        &username,
-        domain.as_str(),
-        &auth_result.data,
-    )?;
+    let owner =
+        crate::account::AccountOwner::authenticated(&username, domain.as_str(), &auth_result.data)?;
     let (shared_session, mut photos_service) = init_photos_service(
         auth_result,
         retry::RetryConfig::default(),
@@ -228,11 +224,7 @@ pub(crate) async fn import_cycle(
     if let Some(problem) = &report.stopped {
         anyhow::bail!("{problem}");
     }
-    if let Some(zone) = report
-        .zones
-        .iter()
-        .find(|zone| zone.error.is_some() || !zone.caught_up)
-    {
+    if let Some(zone) = report.zones.iter().find(|zone| !zone.listed_to_end()) {
         anyhow::bail!(
             "Could not list the {} library completely{}; nothing was adopted from the part not listed. Run `kei import-existing` again.",
             zone.zone,

@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::state::db::account::{AccountOwner, open_verified_read_only};
+use crate::account::AccountOwner;
 
+use super::legacy::open_verified_read_only;
 use super::state::{ImportedCopy, State};
 
 /// `kv` key naming the old state file while its cleanup is pending.
@@ -68,7 +69,7 @@ pub(crate) async fn prepare(
     if exists(target).await? || !exists(legacy).await? {
         return Ok(None);
     }
-    let (legacy, owner_check, directory) =
+    let (legacy, owner_check, folder) =
         (legacy.to_path_buf(), owner.clone(), directory.to_path_buf());
     let legacy_for_read = legacy.clone();
     let (copies, mut report, provider) = tokio::task::spawn_blocking(move || {
@@ -77,7 +78,7 @@ pub(crate) async fn prepare(
             conn.query_row("SELECT provider_key FROM account_owner", [], |row| {
                 row.get(0)
             })?;
-        let (copies, report) = read_copies(&conn, &directory)?;
+        let (copies, report) = read_copies(&conn, &folder)?;
         anyhow::Ok((copies, report, provider))
     })
     .await??;
@@ -88,6 +89,14 @@ pub(crate) async fn prepare(
     super::access::bind(&state, owner.key(), Some(&provider)).await?;
     report.imported = state.insert_imported(copies).await?;
     state.set_kv(LEGACY_KEY, &legacy.to_string_lossy()).await?;
+    // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
+    // The carried-over paths are relative to this folder. Recording it lets
+    // the first cycle stop when the folder looks unmounted, instead of
+    // downloading the library into an empty mount point and then removing
+    // the previous state after a full listing.
+    state
+        .set_kv(super::DIRECTORY_KEY, &directory.to_string_lossy())
+        .await?;
     state.validate().await?;
     state.close().await?;
     tokio::fs::rename(&building, target)
@@ -110,15 +119,31 @@ pub(crate) struct Finished {
     pub(crate) leftovers: u64,
 }
 
+/// Whether `report` is a cycle the upgrade cleanup may follow: every zone
+/// listed to the end without error, outside indexing, and the cycle neither
+/// stopped nor was interrupted. A cycle that stopped because the download
+/// folder went away would find none of the carried-over files and lose the
+/// list of leftovers.
+// CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
+pub(crate) fn cycle_allows_cleanup(report: &super::CycleReport) -> bool {
+    !report.interrupted
+        && report.stopped.is_none()
+        && report
+            .zones
+            .iter()
+            .all(|zone| zone.listed_to_end() && !zone.indexing)
+}
+
 /// After a cycle that listed every zone completely, delete the old state
 /// file, its companions and its schema backups, and record which of the
 /// carried-over copies nothing took over. A copy whose photo still waits to
 /// be planned, such as one without its master record, stays carried over,
 /// and a later cycle runs this again for it. Returns `None` when no cleanup
-/// was pending.
+/// was pending, or when the download folder now looks unmounted: then
+/// nothing changes and a later cycle tries again.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
-// The caller runs this only after a cycle in which every zone listed to the
-// end without error; the new state was integrity-checked before it was used.
+// The caller runs this only after a cycle that [`cycle_allows_cleanup`]
+// accepts; the new state was integrity-checked before it was used.
 // CONTRACT: UPGRADE_KEEPS_SAVED_COPIES
 // A photo still waiting for its master record keeps its carried-over copy,
 // so it is taken over when the master arrives instead of being adopted as a
@@ -127,6 +152,12 @@ pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Op
     let legacy = state.get_kv(LEGACY_KEY).await?.map(PathBuf::from);
     let reset = state.get_kv(RESET_KEY).await?.is_some();
     if legacy.is_none() && !reset && !state.has_imported().await? {
+        return Ok(None);
+    }
+    // The folder may have gone away since the cycle checked it. Missing
+    // files would then all be forgotten instead of listed as leftovers.
+    if let Some(problem) = super::unmounted_folder_before_cleanup(state, directory).await? {
+        tracing::warn!("{problem}");
         return Ok(None);
     }
     let mut freed = 0;
@@ -211,6 +242,15 @@ pub(crate) async fn reset(
         .map(Path::to_path_buf)
         .or(recorded_directory.clone());
     if let Some(folder) = &folder {
+        // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
+        // A copy whose file is not found is not carried, so a folder that
+        // looks unmounted would lose the record of every saved copy, and
+        // the next sync would download the library again. Nothing has been
+        // changed yet.
+        if let Some(problem) = super::unmounted_folder_before_reset(&old, folder).await? {
+            old.close().await?;
+            anyhow::bail!(problem);
+        }
         settle_receipts(&old, folder).await?;
     }
     let mut copies = old.saved_copies().await?;

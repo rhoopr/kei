@@ -12,9 +12,9 @@ use std::time::Duration;
 use super::AUTH_RETRY_CONFIG;
 use super::endpoints::Endpoints;
 use super::responses::AppleServiceError;
-use super::session::Session;
+use super::session::{RequestError, Session};
 use super::twofa::{check_rscd_from_headers, rscd_service_error};
-use crate::auth::error::{AuthError, is_terminal_apple_auth_code};
+use crate::auth::error::{AuthError, SignInError, is_terminal_apple_auth_code};
 use crate::retry::{RetryAction, parse_retry_after_header};
 
 /// Buffered HTTP response for SRP authentication steps.
@@ -102,7 +102,7 @@ pub(crate) trait SrpTransport {
         url: &str,
         body: Option<&str>,
         headers: Option<HeaderMap>,
-    ) -> Result<SrpResponse>;
+    ) -> Result<SrpResponse, RequestError>;
     fn session_data(&self) -> &HashMap<String, String>;
 }
 
@@ -113,7 +113,7 @@ impl SrpTransport for Session {
         url: &str,
         body: Option<&str>,
         headers: Option<HeaderMap>,
-    ) -> Result<SrpResponse> {
+    ) -> Result<SrpResponse, RequestError> {
         let response = Self::post(self, url, body, headers).await?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
@@ -375,9 +375,12 @@ pub async fn authenticate_srp(
     password: &str,
     client_id: &str,
     domain: &str,
-) -> Result<()> {
-    let n = BigUint::parse_bytes(N_HEX.as_bytes(), 16)
-        .ok_or_else(|| anyhow::anyhow!("Could not initialize Apple SRP login parameters."))?;
+) -> Result<(), SignInError> {
+    let n = BigUint::parse_bytes(N_HEX.as_bytes(), 16).ok_or_else(|| {
+        SignInError::other(anyhow::anyhow!(
+            "Could not initialize Apple SRP login parameters."
+        ))
+    })?;
     let g = BigUint::from(G_VAL);
 
     let mut a_bytes = vec![0u8; 32];
@@ -402,7 +405,8 @@ pub async fn authenticate_srp(
         client_id,
         transport.session_data(),
         Some(&overrides),
-    )?;
+    )
+    .map_err(SignInError::other)?;
 
     tracing::debug!("Initiating SRP authentication");
 
@@ -454,28 +458,35 @@ pub async fn authenticate_srp(
         .into());
     }
 
-    let body: super::responses::SrpInitResponse = response.json().with_context(|| {
-        let text = response.text();
-        format!(
-            "Apple sent an unexpected sign-in response (HTTP {}). {}",
-            response.status,
-            crate::redact::response_body(&text)
-        )
-    })?;
+    let body: super::responses::SrpInitResponse = response
+        .json()
+        .with_context(|| {
+            let text = response.text();
+            format!(
+                "Apple sent an unexpected sign-in response (HTTP {}). {}",
+                response.status,
+                crate::redact::response_body(&text)
+            )
+        })
+        .map_err(SignInError::other)?;
 
-    let iterations =
-        u32::try_from(body.iteration).context("Apple sent unexpected sign-in settings")?;
-    anyhow::ensure!(
-        iterations <= 1_000_000,
-        "Apple sent unexpected sign-in settings ({iterations} password rounds, above kei's limit)."
-    );
+    let iterations = u32::try_from(body.iteration)
+        .context("Apple sent unexpected sign-in settings")
+        .map_err(SignInError::other)?;
+    if iterations > 1_000_000 {
+        return Err(SignInError::other(anyhow::anyhow!(
+            "Apple sent unexpected sign-in settings ({iterations} password rounds, above kei's limit)."
+        )));
+    }
 
     let salt = BASE64
         .decode(&body.salt)
-        .context("Apple sent an unreadable sign-in response")?;
+        .context("Apple sent an unreadable sign-in response")
+        .map_err(SignInError::other)?;
     let b_pub_bytes = BASE64
         .decode(&body.b)
-        .context("Apple sent an unreadable sign-in response")?;
+        .context("Apple sent an unreadable sign-in response")
+        .map_err(SignInError::other)?;
     let b_pub = BigUint::from_bytes_be(&b_pub_bytes);
 
     let password_key = derive_apple_password(password, &body.protocol, &salt, iterations);
@@ -543,7 +554,8 @@ pub async fn authenticate_srp(
         client_id,
         transport.session_data(),
         Some(&overrides),
-    )?;
+    )
+    .map_err(SignInError::other)?;
     let complete_url = format!(
         "{}/signin/complete?isRememberMeEnabled=true",
         endpoints.auth
@@ -595,7 +607,8 @@ pub async fn authenticate_srp(
         // rotated scnt/session_id. Route through `srp_post` so transient
         // 5xx/429 on the repair endpoint get the same retry policy as init
         // and complete.
-        let repair_headers = get_auth_headers(domain, client_id, transport.session_data(), None)?;
+        let repair_headers = get_auth_headers(domain, client_id, transport.session_data(), None)
+            .map_err(SignInError::other)?;
         let repair_url = format!("{}/repair/complete", endpoints.auth);
         let mut repair_prebuilt = Some(repair_headers);
         let repair_response = srp_post(
@@ -678,14 +691,10 @@ enum SrpPostErrorClass {
     Other,
 }
 
-fn classify_srp_post_error(error: &anyhow::Error) -> SrpPostErrorClass {
-    let Some(reqwest_error) = error.downcast_ref::<reqwest::Error>() else {
-        return SrpPostErrorClass::Other;
-    };
-    if reqwest_error.status().is_none() {
-        SrpPostErrorClass::Network
-    } else {
-        SrpPostErrorClass::Other
+fn classify_srp_post_error(error: &RequestError) -> SrpPostErrorClass {
+    match error {
+        RequestError::Transport(error) if error.status().is_none() => SrpPostErrorClass::Network,
+        RequestError::Transport(_) | RequestError::Other(_) => SrpPostErrorClass::Other,
     }
 }
 
@@ -707,7 +716,7 @@ async fn srp_post<F>(
     body: &str,
     prebuilt_headers: &mut Option<HeaderMap>,
     rebuild_headers: F,
-) -> Result<SrpResponse>
+) -> Result<SrpResponse, SignInError>
 where
     F: Fn(&HashMap<String, String>) -> Result<HeaderMap>,
 {
@@ -716,7 +725,7 @@ where
     loop {
         let headers = match prebuilt_headers.take() {
             Some(h) => h,
-            None => rebuild_headers(transport.session_data())?,
+            None => rebuild_headers(transport.session_data()).map_err(SignInError::other)?,
         };
         match transport.post(url, Some(body), Some(headers)).await {
             Ok(resp) if resp.status == 429 || resp.is_server_error() => {
@@ -743,7 +752,7 @@ where
                     SrpPostErrorClass::Other => RetryAction::Abort,
                 };
                 let Some(delay) = backoff.after_failure(action) else {
-                    return Err(e);
+                    return Err(e.into());
                 };
                 tracing::warn!(
                     attempt = backoff.failed_attempts(),
@@ -927,7 +936,7 @@ mod tests {
             _url: &str,
             _body: Option<&str>,
             _headers: Option<HeaderMap>,
-        ) -> Result<SrpResponse> {
+        ) -> Result<SrpResponse, RequestError> {
             Ok(self
                 .responses
                 .pop_front()
@@ -946,21 +955,24 @@ mod tests {
         }
     }
 
-    async fn run_srp(responses: Vec<SrpResponse>) -> Result<()> {
+    async fn run_srp(responses: Vec<SrpResponse>) -> Result<(), SignInError> {
         let mut t = stub(responses);
         let ep = Endpoints::for_domain("com").unwrap();
         authenticate_srp(&mut t, &ep, "u@test.com", "p", "c", "com").await
     }
 
     async fn run_srp_complete_error(status: u16, body: &[u8]) -> AuthError {
-        run_srp(vec![valid_init_response(), response(status, body.to_vec())])
+        match run_srp(vec![valid_init_response(), response(status, body.to_vec())])
             .await
             .unwrap_err()
-            .downcast::<AuthError>()
-            .expect("typed AuthError")
+            .into_failure()
+        {
+            crate::auth::error::SignInFailure::Auth(error) => error,
+            other => panic!("expected a typed AuthError, got {other:?}"),
+        }
     }
 
-    fn reqwest_status_error(status: u16) -> anyhow::Error {
+    fn reqwest_status_error(status: u16) -> reqwest::Error {
         let response = http::Response::builder()
             .status(status)
             .body(Vec::<u8>::new())
@@ -968,43 +980,52 @@ mod tests {
         reqwest::Response::from(response)
             .error_for_status()
             .expect_err("status should be an error")
-            .into()
     }
 
     #[tokio::test]
     async fn classify_srp_post_error_detects_statusless_reqwest_error() {
-        let err: anyhow::Error = reqwest::Client::new()
-            .get("http://")
-            .send()
-            .await
-            .expect_err("invalid URL should produce a statusless reqwest error")
-            .into();
+        let err = RequestError::Transport(
+            reqwest::Client::new()
+                .get("http://")
+                .send()
+                .await
+                .expect_err("invalid URL should produce a statusless reqwest error"),
+        );
 
         assert_eq!(classify_srp_post_error(&err), SrpPostErrorClass::Network);
     }
 
     #[test]
     fn classify_srp_post_error_treats_status_and_plain_errors_as_other() {
-        let status = reqwest_status_error(503);
+        let status = RequestError::Transport(reqwest_status_error(503));
         assert_eq!(classify_srp_post_error(&status), SrpPostErrorClass::Other);
 
-        let plain = anyhow::anyhow!("plain failure");
+        let plain = RequestError::Other(anyhow::anyhow!("plain failure"));
         assert_eq!(classify_srp_post_error(&plain), SrpPostErrorClass::Other);
     }
 
-    #[test]
-    fn classify_srp_post_error_detects_context_wrapped_network_error() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        let err: anyhow::Error = rt
-            .block_on(reqwest::Client::new().get("http://").send())
-            .expect_err("invalid URL should produce a statusless reqwest error")
-            .into();
-        let err = err.context("SRP init");
-
+    /// A network error stays a network error however the transport's caller
+    /// wraps it. The real session transport returns it typed, so there is no
+    /// wrapping to see through. A downcast cannot see one behind a
+    /// boxed-error boundary; no production path boxes one today.
+    #[tokio::test]
+    async fn classify_srp_post_error_reads_the_typed_error_a_downcast_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new(dir.path(), "u@test.com", "https://example.com", None)
+            .await
+            .unwrap();
+        let err = SrpTransport::post(&mut session, "http://", Some("{}"), None)
+            .await
+            .expect_err("invalid URL should fail before any reply");
         assert_eq!(classify_srp_post_error(&err), SrpPostErrorClass::Network);
+
+        let network = reqwest::Client::new()
+            .get("http://")
+            .send()
+            .await
+            .expect_err("invalid URL should produce a statusless reqwest error");
+        let boxed = anyhow::Error::from_boxed(Box::new(network)).context("SRP init");
+        assert!(boxed.downcast_ref::<reqwest::Error>().is_none());
     }
 
     /// 401 at /signin/init is not a bad-password signal — Apple hasn't yet
@@ -1018,10 +1039,7 @@ mod tests {
             .unwrap_err();
         let shown = format!("{err:#}");
         assert!(
-            matches!(
-                err.downcast_ref::<AuthError>(),
-                Some(AuthError::TerminalAppleAuth { .. })
-            ),
+            matches!(err.auth_error(), Some(AuthError::TerminalAppleAuth { .. })),
             "{shown}"
         );
         assert!(shown.contains("locked"), "{shown}");
@@ -1030,7 +1048,7 @@ mod tests {
     #[tokio::test]
     async fn srp_init_401_returns_api_error_not_failed_login() {
         let err = run_srp(vec![response(401, vec![])]).await.unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 401, .. }),
             "expected ApiError {{ code: 401 }}, got: {auth_err:?}"
@@ -1052,7 +1070,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(matches!(auth_err, AuthError::ApiError { code: 500, .. }));
     }
 
@@ -1102,7 +1120,7 @@ mod tests {
         )])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         match auth_err {
             AuthError::ServiceError { code, .. } => assert_eq!(code, "rscd_401"),
             other => panic!("expected rscd ServiceError, got {other:?}"),
@@ -1119,7 +1137,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         match auth_err {
             AuthError::ServiceError { code, .. } => assert_eq!(code, "rscd_403"),
             other => panic!("expected rscd ServiceError, got {other:?}"),
@@ -1174,10 +1192,10 @@ mod tests {
         let err = run_srp(vec![valid_init_response(), response(409, body.to_vec())])
             .await
             .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         match auth_err {
             AuthError::FidoNotSupported { key_names } => {
-                assert_eq!(key_names, &vec!["YubiKey 5C".to_string()]);
+                assert_eq!(key_names, &["YubiKey 5C".to_string()]);
             }
             other => panic!("expected FidoNotSupported, got: {other:?}"),
         }
@@ -1192,7 +1210,7 @@ mod tests {
         let err = run_srp(vec![valid_init_response(), response(409, body.to_vec())])
             .await
             .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(
             matches!(auth_err, AuthError::FidoNotSupported { .. }),
             "expected FidoNotSupported, got: {auth_err:?}"
@@ -1255,7 +1273,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(matches!(auth_err, AuthError::ApiError { code: 412, .. }));
     }
 
@@ -1283,7 +1301,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(
             matches!(auth_err, AuthError::FailedLogin(_)),
             "401 on complete should be FailedLogin, got: {auth_err:?}"
@@ -1300,7 +1318,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 403, .. }),
             "403 on complete must be ApiError, not FailedLogin, got: {auth_err:?}"
@@ -1403,7 +1421,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 429, .. }),
             "429 on complete must be ApiError(429), got: {auth_err:?}"
@@ -1483,7 +1501,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         match auth_err {
             AuthError::ApiError { code: 400, message } => {
                 assert!(
@@ -1508,7 +1526,7 @@ mod tests {
         ])
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().unwrap();
+        let auth_err = err.auth_error().unwrap();
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 502, .. }),
             "5xx after retries must be ApiError, got: {auth_err:?}"
@@ -1605,7 +1623,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         match auth_err {
             AuthError::FidoNotSupported { key_names } => {
                 assert_eq!(
@@ -1689,7 +1707,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         assert!(
             matches!(auth_err, AuthError::FidoNotSupported { .. }),
             "keyNames alone must still trigger FIDO bail, got: {auth_err:?}"

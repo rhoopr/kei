@@ -7,6 +7,7 @@ use anyhow::Context;
 
 use super::session::{AuthErrorClass, classify_auth_error};
 use crate::auth;
+use crate::auth::error::SignInError;
 
 /// Interval between polls when waiting for a 2FA code submission.
 const TWO_FA_POLL_SECS: u64 = 5;
@@ -171,16 +172,18 @@ pub(super) async fn wait_and_retry_2fa<T, F, Fut>(
     username: &str,
     auth_fn: F,
     realm: &str,
-) -> anyhow::Result<T>
+) -> Result<T, SignInError>
 where
     F: Fn() -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<T>>,
+    Fut: std::future::Future<Output = Result<T, SignInError>>,
 {
     let config = WaitConfig::default();
     let deadline = tokio::time::Instant::now() + config.timeout;
 
     loop {
-        wait_for_2fa_submit_until(cookie_dir, username, config, deadline, realm).await?;
+        wait_for_2fa_submit_until(cookie_dir, username, config, deadline, realm)
+            .await
+            .map_err(SignInError::other)?;
 
         // Invalidate the validation cache so authenticate() actually checks
         // with Apple instead of returning stale cached data from before 2FA.
