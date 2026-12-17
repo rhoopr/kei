@@ -375,17 +375,39 @@ impl ConfinedPath {
         }
     }
 
-    #[cfg(all(test, unix))]
+    /// Create a new regular file at this path for reading and writing,
+    /// never opening an existing entry or a link. On Unix it is created
+    /// through the retained parent folder, after checking that folder is
+    /// still at its path; Windows keeps every folder on the way open, so
+    /// none of them can be replaced by a link meanwhile. The mode is the
+    /// usual new-file mode, less the umask.
     pub(crate) fn create_new_regular(&self) -> std::io::Result<std::fs::File> {
-        use std::os::fd::AsRawFd;
-
         self.validate_namespace()?;
-        Ok(std::fs::File::from(openat_owned(
-            self.parent_dir.as_raw_fd(),
-            &self.name,
-            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600,
-        )?))
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            Ok(std::fs::File::from(openat_owned(
+                self.parent_dir.as_raw_fd(),
+                &self.name,
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o666,
+            )?))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&self.path)?;
+            ensure_windows_regular(&file, &self.path)?;
+            Ok(file)
+        }
     }
 
     pub(crate) fn validate_identity(
@@ -1115,11 +1137,42 @@ fn create_dir_below_with(
 fn linked_folder_error(folder: &Path) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
-        format!(
-            "{} is a link; kei does not create folders or save copies through links inside the download folder",
-            folder.display()
-        ),
+        linked_folder_message(folder, "create folders or save copies"),
     )
+}
+
+fn linked_folder_message(folder: &Path, doing: &str) -> String {
+    format!(
+        "{} is a link; kei does not {doing} through links inside the download folder",
+        folder.display()
+    )
+}
+
+/// `error` from opening `path` below the download folder `root`, naming
+/// the folder between them that is a link when one is; the error from the
+/// open alone (`ENOTDIR` or `ELOOP`, or a reparse point on Windows) does
+/// not say so. `doing` says what kei does not do through it, such as
+/// "save copies".
+pub(crate) fn linked_folder_context(
+    error: std::io::Error,
+    root: &Path,
+    path: &Path,
+    doing: &str,
+) -> std::io::Error {
+    let linked = path
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != root && folder.starts_with(root))
+        .find(|folder| {
+            std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
+        });
+    match linked {
+        Some(folder) => std::io::Error::new(
+            error.kind(),
+            format!("{}: {error}", linked_folder_message(folder, doing)),
+        ),
+        None => error,
+    }
 }
 
 /// The filesystem type of `path` when it is a network or FUSE filesystem,

@@ -418,16 +418,16 @@ async fn prepare_recorded(
     copy_rel: &str,
     planned: writers::PlannedEmbed,
 ) -> anyhow::Result<Outcome<(writers::PreparedEmbed, TempReceipt)>> {
-    let temp = match writers::reserve_embed_temp(settings, path).await {
+    let temp = match writers::reserve_embed_temp(settings, root, path).await {
         Ok(temp) => temp,
         Err(error) => {
-            tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not choose a temporary file for a metadata write");
+            tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not write metadata into this file; kei tries again on the next sync");
             return Ok(Outcome::Failed);
         }
     };
-    let receipt = TempReceipt::new(copy_rel, &temp)?;
+    let receipt = TempReceipt::new(copy_rel, temp.path())?;
     state.set_meta_temp(id, Some(receipt.to_json()?)).await?;
-    Ok(match writers::prepare_embed(path, planned, &temp).await {
+    Ok(match writers::prepare_embed(path, planned, temp).await {
         Outcome::Written(prepared) => Outcome::Written((prepared, receipt)),
         other => {
             // The writer removes its own file when it fails.

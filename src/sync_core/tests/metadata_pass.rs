@@ -557,6 +557,160 @@ async fn a_metadata_write_that_keeps_failing_fails_the_run_until_it_is_written()
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// An embedded write never goes through a linked folder inside the download
+/// folder: the copy there keeps its bytes, no temporary file is created
+/// beside it, and the write stays owed. Once a real folder takes the link's
+/// place the next cycle writes it.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_publish_stays_below_download_folder_embedded_metadata_skips_linked_folders() {
+    let h = Harness::new().await;
+    let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+    h.push(m1);
+    h.push(favorite("A1", "M1", true));
+    let saved = h.run().await;
+    assert!(saved.complete(), "{saved:?}");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+
+    // The year folder moves elsewhere and a link takes its place.
+    let outside = tempfile::tempdir().unwrap();
+    let moved = outside.path().join("2023");
+    std::fs::rename(h.photos().join("2023"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, h.photos().join("2023")).unwrap();
+    *h.tweak.lock().unwrap() = Some(rating);
+
+    for cycle in ["first", "repeated"] {
+        let report = h.run().await;
+        let m = report.zones[0].metadata;
+        assert_eq!((m.failed, m.written), (1, 0), "{cycle}: {report:?}");
+        assert_eq!(report.zones[0].drain.downloaded, 0, "{cycle}: {report:?}");
+        assert_eq!(
+            std::fs::read(moved.join("IMG_0001.JPG")).unwrap(),
+            small_jpeg(),
+            "{cycle}: the copy behind the link keeps its bytes"
+        );
+        assert_eq!(
+            sorted_files(outside.path()),
+            ["2023/IMG_0001.JPG"],
+            "{cycle}: nothing is created behind the link"
+        );
+    }
+
+    std::fs::remove_file(h.photos().join("2023")).unwrap();
+    std::fs::rename(&moved, h.photos().join("2023")).unwrap();
+    let fixed = h.run().await;
+    let m = fixed.zones[0].metadata;
+    assert_eq!((m.failed, m.written), (0, 1), "{fixed:?}");
+    let written = h.file("2023/IMG_0001.JPG").unwrap();
+    assert_ne!(written, small_jpeg());
+    assert_eq!(
+        recorded(&h, "2023/IMG_0001.JPG").await,
+        (Some(sha256_hex(&written)), FileState::Done)
+    );
+
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), written);
+}
+
+/// A folder that becomes a link after the rewrite was prepared, and before
+/// it is published, is caught by the check just before publication: the
+/// copy keeps its bytes, the prepared file is not removed through the
+/// link, and once the folder is back the next cycle removes it and writes
+/// the metadata.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_publish_stays_below_download_folder_embedded_metadata_checks_again_before_publishing()
+ {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(rating);
+    let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+    h.push(m1);
+    h.push(favorite("A1", "M1", true));
+    let outside = tempfile::tempdir().unwrap();
+    let moved = outside.path().join("2023");
+    let year = h.photos().join("2023");
+    let swap = {
+        let (year, moved) = (year.clone(), moved.clone());
+        move |_: &Path, _: &Path| {
+            std::fs::rename(&year, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &year).unwrap();
+        }
+    };
+    crate::download::metadata::after_toolkit_write(&year.join("IMG_0001.JPG"), Box::new(swap));
+
+    let raced = h.run().await;
+    let m = raced.zones[0].metadata;
+    assert_eq!((m.failed, m.written), (1, 0), "{raced:?}");
+    assert_eq!(
+        std::fs::read(moved.join("IMG_0001.JPG")).unwrap(),
+        small_jpeg(),
+        "the copy behind the link keeps its bytes"
+    );
+
+    std::fs::remove_file(&year).unwrap();
+    std::fs::rename(&moved, &year).unwrap();
+    let fixed = h.run().await;
+    let m = fixed.zones[0].metadata;
+    assert_eq!((m.failed, m.written), (0, 1), "{fixed:?}");
+    assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG"],
+        "the prepared file was removed once the folder was real again"
+    );
+}
+
+/// A folder replaced by another real folder after the rewrite was prepared,
+/// and before it is published, fails the write without marking the copy,
+/// which still holds kei's bytes, as locally modified. The write stays owed
+/// and the next cycle makes it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_embedded_write_whose_folder_was_replaced_stays_owed() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(rating);
+    let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+    h.push(m1);
+    h.push(favorite("A1", "M1", true));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let year = h.photos().join("2023");
+    let swap = {
+        let (year, moved) = (year.clone(), elsewhere.path().join("2023"));
+        move |_: &Path, _: &Path| {
+            std::fs::rename(&year, &moved).unwrap();
+            std::fs::create_dir(&year).unwrap();
+            // The same files, the prepared one too, so only their folder
+            // differs from the one kei opened.
+            for entry in std::fs::read_dir(&moved).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::hard_link(entry.path(), year.join(entry.file_name())).unwrap();
+            }
+        }
+    };
+    crate::download::metadata::after_toolkit_write(&year.join("IMG_0001.JPG"), Box::new(swap));
+
+    let raced = h.run().await;
+    let m = raced.zones[0].metadata;
+    assert_eq!((m.failed, m.modified, m.written), (1, 0, 0), "{raced:?}");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(
+        recorded(&h, "2023/IMG_0001.JPG").await,
+        (Some(sha256_hex(&small_jpeg())), FileState::Done)
+    );
+
+    let retried = h.run().await;
+    let m = retried.zones[0].metadata;
+    assert_eq!((m.failed, m.written), (0, 1), "{retried:?}");
+    assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG"],
+        "the prepared file kei kept was removed by the next cycle"
+    );
+}
+
 /// A failed embedded write still writes the sidecar, and leaves the
 /// media as it was with the write owed for the next cycle.
 #[tokio::test]

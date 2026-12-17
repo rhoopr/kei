@@ -197,6 +197,9 @@ pub(crate) enum Outcome<T> {
 pub(crate) struct PreparedEmbed {
     prepared: super::metadata::PreparedMetadataFile,
     temp_identity: Option<crate::fs_util::FileIdentity>,
+    /// The temporary file, opened below the download folder; kept until
+    /// publication, as a download keeps its `.part` file.
+    temp: crate::fs_util::ConfinedPath,
 }
 
 impl PreparedEmbed {
@@ -228,17 +231,29 @@ pub(crate) fn embeds_into(settings: &Settings, path: &Path) -> bool {
     settings.embeds() && super::metadata::is_embed_writable_path(path)
 }
 
-/// A path beside `path` for an embedded rewrite's temporary file that
-/// nothing is at now. The caller records it before [`prepare_embed`]
-/// creates the file there.
+/// A path beside the copy at `path` for an embedded rewrite's temporary
+/// file that nothing is at now, opened below the download folder `root`.
+/// The caller records it before [`prepare_embed`] creates the file there.
+// CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+// No folder between `root` and the copy is followed when it is a link, so
+// the temporary file is created through the copy's own folder.
 pub(crate) async fn reserve_embed_temp(
     settings: &Settings,
+    root: &Path,
     path: &Path,
-) -> anyhow::Result<std::path::PathBuf> {
-    let path = path.to_path_buf();
+) -> anyhow::Result<crate::fs_util::ConfinedPath> {
+    use crate::fs_util::{ConfinedPath, ConfinedRoot, linked_folder_context};
+
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
     let suffix = settings.temp_suffix.clone();
-    tokio::task::spawn_blocking(move || super::metadata::free_embed_temp_path(&path, &suffix))
-        .await?
+    tokio::task::spawn_blocking(move || {
+        let copy = ConfinedPath::open(&root, &path, ConfinedRoot::Trusted).map_err(|error| {
+            linked_folder_context(error, &root, &path, "write metadata into files")
+        })?;
+        let temp = super::metadata::free_embed_temp_path(&path, &suffix)?;
+        Ok(copy.sibling(&temp)?)
+    })
+    .await?
 }
 
 /// An embedded rewrite planned from reading the file only. Preparing it
@@ -285,18 +300,17 @@ pub(crate) async fn plan_embed(
 }
 
 /// Prepare a planned rewrite of `path` in a temporary file created at
-/// `temp`.
+/// `temp`, which was opened below the download folder.
 pub(crate) async fn prepare_embed(
     path: &Path,
     planned: PlannedEmbed,
-    temp: &Path,
+    temp: crate::fs_util::ConfinedPath,
 ) -> Outcome<PreparedEmbed> {
     let path = path.to_path_buf();
-    let temp = temp.to_path_buf();
     let dispatcher = tracing::dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&dispatcher, || {
-            prepare_embed_blocking(&path, planned, &temp)
+            prepare_embed_blocking(&path, planned, temp)
         })
     })
     .await
@@ -520,7 +534,7 @@ pub(crate) fn before_prepare(path: &Path, hook: BeforePrepareHook) {
 fn prepare_embed_blocking(
     path: &Path,
     planned: PlannedEmbed,
-    temp: &Path,
+    temp: crate::fs_util::ConfinedPath,
 ) -> Outcome<PreparedEmbed> {
     #[cfg(test)]
     {
@@ -540,7 +554,7 @@ fn prepare_embed_blocking(
     let prepared = match super::metadata::prepare_metadata_with_expected_fingerprint(
         path,
         &planned.write,
-        super::metadata::EmbedTemp::Reserved(temp),
+        super::metadata::EmbedTemp::Reserved(&temp),
         planned.expected,
     ) {
         Ok(prepared) => prepared,
@@ -576,6 +590,7 @@ fn prepare_embed_blocking(
     Outcome::Written(PreparedEmbed {
         prepared,
         temp_identity,
+        temp,
     })
 }
 
@@ -583,7 +598,28 @@ fn prepare_embed_blocking(
 /// was prepared from. Returns the installed bytes' SHA-256.
 pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<String> {
     let target = path.to_path_buf();
-    let published = tokio::task::spawn_blocking(move || embed.prepared.publish(&target)).await;
+    let published = tokio::task::spawn_blocking(move || {
+        // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+        // Checked again just before publication: no folder on the way
+        // became a link, and the prepared file is still the one written.
+        let still_below = match embed.temp_identity {
+            Some(identity) => embed.temp.validate_identity(identity).map(drop),
+            None => embed.temp.open_regular().map(drop),
+        };
+        if let Err(error) = still_below {
+            // Not removed by its path, which may now lead elsewhere; the
+            // recorded receipt lets a later visit remove it.
+            embed.prepared.keep_temp();
+            // Not wrapped as an `io::Error`: a `NotFound` from this check
+            // (a folder moved or replaced) would read as a changed copy, but
+            // the copy is untouched and the write stays owed.
+            return Err(anyhow::anyhow!(
+                "A folder on the way to the file changed while kei updated its metadata: {error}"
+            ));
+        }
+        embed.prepared.publish(&target)
+    })
+    .await;
     match published {
         Ok(Ok(output)) => {
             if let Err(error) = crate::fs_util::fsync_parent_dir_async(path).await {
