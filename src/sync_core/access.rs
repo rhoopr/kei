@@ -114,7 +114,7 @@ pub(crate) struct AccountLock<'a> {
 impl AccountLock<'_> {
     /// Take the account lock, or refuse while another kei holds it. The
     /// lock is released when the returned guard is dropped.
-    pub(crate) async fn take(
+    pub(super) async fn take(
         self,
     ) -> anyhow::Result<std::sync::Arc<crate::auth::session::SessionStateGuard>> {
         Ok(crate::auth::session::SessionStateGuard::acquire(
@@ -173,11 +173,19 @@ async fn open_as(
             None => None,
         };
         // A sync may have upgraded the state before the lock was taken.
-        if !location.current_exists() {
-            // A file a stopped first sync left holds nothing, and the upgrade
-            // builds the state only where none is, so it goes first.
-            discard_unfinished(location).await?;
-            upgrade(location, owner, directory).await?;
+        if !location.current_exists()
+            && let Some(import) = upgrade(location, owner, directory).await?
+        {
+            tracing::info!(
+                recorded = import.recorded,
+                carried_over = import.imported,
+                changed_on_disk = import.changed_on_disk,
+                outside_download_directory = import.outside,
+                duplicates = import.duplicates,
+                unreadable = import.unreadable,
+                ambiguous = import.ambiguous,
+                "Upgraded the state database; kei keeps the old one until it has read the whole library once"
+            );
         }
     }
     let state = State::open(&location.current).await?;
@@ -185,29 +193,30 @@ async fn open_as(
     Ok(Some(state))
 }
 
-/// Build the account's state from the previous release's. The caller holds
-/// the account lock.
-async fn upgrade(
+/// Build the account's state from the previous release's, when there is no
+/// state in the current format. The caller holds the account lock.
+pub(super) async fn upgrade(
     location: &Location,
     owner: &AccountOwner,
     directory: &Path,
-) -> anyhow::Result<()> {
-    let Some(import) =
-        super::upgrade::prepare(&location.legacy, &location.current, owner, directory).await?
-    else {
-        return Ok(());
-    };
-    tracing::info!(
-        recorded = import.recorded,
-        carried_over = import.imported,
-        changed_on_disk = import.changed_on_disk,
-        outside_download_directory = import.outside,
-        duplicates = import.duplicates,
-        unreadable = import.unreadable,
-        ambiguous = import.ambiguous,
-        "Upgraded the state database; kei keeps the old one until it has read the whole library once"
-    );
-    Ok(())
+) -> anyhow::Result<Option<super::upgrade::ImportReport>> {
+    // A file a stopped first sync left holds nothing, and the upgrade builds
+    // the state only where none is, so it goes first.
+    discard_unfinished(location).await?;
+    super::upgrade::prepare(&location.legacy, &location.current, owner, directory).await
+}
+
+/// Open the account's state, or create it when there is none. The caller
+/// holds the account lock, as `kei sync` and `kei import-existing` do.
+pub(crate) async fn open_or_create(
+    location: &Location,
+    owner: &AccountOwner,
+    directory: &Path,
+) -> anyhow::Result<State> {
+    match open(location, owner, Some(directory)).await? {
+        Some(state) => Ok(state),
+        None => create(location, owner).await,
+    }
 }
 
 /// Open the account's state file read-only, without upgrading or binding
@@ -355,10 +364,7 @@ pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow:
 // Only a file that records no account and nothing else is removed. Such a
 // file holds no owed work, and the upgrade that follows rebuilds the state
 // from the previous release's file, which is kept.
-pub(super) async fn discard_unfinished(location: &Location) -> anyhow::Result<()> {
-    if !tokio::fs::try_exists(&location.current).await? {
-        return Ok(());
-    }
+async fn discard_unfinished(location: &Location) -> anyhow::Result<()> {
     let current = location.current.clone();
     if tokio::task::spawn_blocking(move || unfinished(&current)).await? {
         super::upgrade::remove_sqlite_files(&location.current).await?;

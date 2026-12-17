@@ -650,7 +650,9 @@ pub(super) async fn initialize_libraries(
 }
 
 /// The runner's entry to recovery after iCloud refused a cycle. Recovery can
-/// wait for a 2FA code, so a stop request ends it; returns `false` then.
+/// wait for a 2FA code, so a stop request ends it; returns `false` then. It
+/// lets the account lock go while it signs in again, so the caller closes
+/// the sync state first and opens it again afterwards.
 pub(crate) async fn recover_cycle_unless_stopped(
     run: &crate::sync_core::runner::Run<'_>,
     reauth_attempts: &mut u32,
@@ -671,7 +673,9 @@ pub(crate) async fn recover_cycle_unless_stopped(
 
 /// The runner's entry to [`reacquire_session`] after a watch-mode wait.
 /// Re-validation can wait for a 2FA code, so a stop request ends it;
-/// returns `false` then.
+/// returns `false` then. It takes the account lock back and may let it go
+/// again to sign in, so the caller keeps the sync state closed until this
+/// returns.
 pub(crate) async fn reacquire_session_unless_stopped(
     run: &crate::sync_core::runner::Run<'_>,
 ) -> anyhow::Result<bool> {

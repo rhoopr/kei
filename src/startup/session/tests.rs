@@ -49,15 +49,9 @@ async fn core_state(
     let location = crate::sync_core::access::Location::resolve(directory, username, "com")
         .await
         .unwrap();
-    match crate::sync_core::access::open(&location, owner, None)
+    crate::sync_core::access::open_or_create(&location, owner, directory)
         .await
         .unwrap()
-    {
-        Some(state) => state,
-        None => crate::sync_core::access::create(&location, owner)
-            .await
-            .unwrap(),
-    }
 }
 
 fn synthetic_cloudkit_auth_account(base_url: &str, dsid: &str) -> auth::AccountLoginResponse {

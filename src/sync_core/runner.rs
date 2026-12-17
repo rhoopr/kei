@@ -48,7 +48,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let mut state = open_state(&run, &location).await?;
+    let mut state =
+        super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
     let core = core_config(config, run.retry);
     anyhow::ensure!(!run.libraries.is_empty(), "No library is selected.");
 
@@ -98,7 +99,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                     config.watch.interval.is_some() || run.service_mode,
                 );
             }
-            state = open_state(&run, &location).await?;
+            state = super::access::open_or_create(&location, run.owner, &config.download.directory)
+                .await?;
             continue;
         }
         reauth_attempts = 0;
@@ -150,20 +152,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
             return Ok(());
         }
-        state = open_state(&run, &location).await?;
-    }
-}
-
-/// Open the account's state, or create it when there is none. The caller
-/// holds the account lock.
-async fn open_state(
-    run: &Run<'_>,
-    location: &super::access::Location,
-) -> anyhow::Result<super::State> {
-    let directory = &run.config.download.directory;
-    match super::access::open(location, run.owner, Some(directory)).await? {
-        Some(state) => Ok(state),
-        None => super::access::create(location, run.owner).await,
+        state =
+            super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
     }
 }
 

@@ -235,10 +235,7 @@ pub(crate) async fn reset(
             return Ok(ResetReport::default());
         }
         let directory = directory.context(PREVIOUS_NEEDS_DIRECTORY)?;
-        // A file a stopped first sync left holds nothing, and the upgrade
-        // builds the state only where none is.
-        super::access::discard_unfinished(location).await?;
-        prepare(&location.legacy, &location.current, owner, directory).await?;
+        super::access::upgrade(location, owner, directory).await?;
     }
 
     let old = State::open(&location.current).await?;
