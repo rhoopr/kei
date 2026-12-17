@@ -15,7 +15,10 @@ use sha2::{Digest, Sha256};
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_regular_file_blocking};
 use super::platform::{PublishResult, fsync_parent_dir_best_effort_blocking};
 use super::reconciliation::{RecordedTemp, remove_checked};
-use super::replacement::{ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged};
+use super::replacement::{
+    ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged,
+    ConditionalPublishTargetReadOnly,
+};
 
 const ASIDE_PREFIX: &str = ".kei-moved-aside-";
 /// Folder an earlier kei used for the same job. It is never removed here.
@@ -121,8 +124,16 @@ pub(super) fn replace(
     // that would be lost.
     let unchanged = fingerprint_regular_file_blocking(&aside).ok() == Some(expected)
         && modified_matches(&aside, modified);
-    if !unchanged {
+    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+    // Checked on the file moved aside: the copy may have become read-only
+    // after the caller's last look.
+    let read_only = super::replacement::displaced_read_only(&aside);
+    if !unchanged || read_only {
         return match put_back(&aside, target) {
+            Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
+                path: target.to_path_buf(),
+            }
+            .into()),
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: target.to_path_buf(),
             }

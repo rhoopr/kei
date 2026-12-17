@@ -27,6 +27,20 @@ pub(in crate::download) enum ConditionalPublishTargetChanged {
     Unverifiable { path: PathBuf },
 }
 
+/// The file a replacement displaced was read-only, so kei put it back.
+#[derive(Debug, thiserror::Error)]
+#[error("Did not replace {path}: it became read-only, and kei keeps it as it is")]
+pub(in crate::download) struct ConditionalPublishTargetReadOnly {
+    pub(in crate::download) path: PathBuf,
+}
+
+/// Whether the file at `path` must not be replaced because it is
+/// read-only. A file kei cannot check counts as read-only.
+pub(super) fn displaced_read_only(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map_or(true, |meta| crate::download::core_io::is_read_only(&meta))
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("kei kept {} so nothing is lost", list_paths(paths))]
 pub(super) struct ConditionalPublishMustRetainPaths {
@@ -49,6 +63,8 @@ fn list_paths(paths: &[PathBuf]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::download) struct ConditionalPublishErrorDisposition {
     pub(in crate::download) target_changed: bool,
+    /// The file to replace was read-only at the swap and was put back.
+    pub(in crate::download) read_only: bool,
     /// The filesystem cannot swap two files; Linux then moves the old one
     /// aside instead.
     #[cfg(target_os = "linux")]
@@ -69,12 +85,16 @@ pub(in crate::download) fn classify_conditional_publish_error(
     let filesystem_unsupported = error
         .downcast_ref::<std::io::Error>()
         .is_some_and(super::platform::is_renameat2_unsupported);
+    let read_only = error
+        .downcast_ref::<ConditionalPublishTargetReadOnly>()
+        .is_some();
     let retained_paths = error
         .downcast_ref::<ConditionalPublishMustRetainPaths>()
         .map(|marker| marker.paths.clone())
         .unwrap_or_default();
     ConditionalPublishErrorDisposition {
         target_changed,
+        read_only,
         #[cfg(target_os = "linux")]
         filesystem_unsupported,
         retained_paths,
@@ -350,7 +370,12 @@ fn replace_file_if_unchanged_blocking(
             };
         }
     };
-    if displaced != expected
+    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+    // Checked on the file the swap displaced: the copy may have become
+    // read-only after the caller's last look.
+    let read_only = displaced_read_only(&displaced_path);
+    if read_only
+        || displaced != expected
         || modified.is_some_and(|time| {
             std::fs::metadata(&displaced_path)
                 .and_then(|m| m.modified())
@@ -365,6 +390,12 @@ fn replace_file_if_unchanged_blocking(
             replacement,
         );
         return match restore_result {
+            Ok(true) if read_only && displaced == expected => {
+                Err(ConditionalPublishTargetReadOnly {
+                    path: final_path.to_path_buf(),
+                }
+                .into())
+            }
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: final_path.to_path_buf(),
             }

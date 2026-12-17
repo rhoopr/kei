@@ -325,7 +325,16 @@ async fn visit(
                         state.mark_modified(row.id).await?;
                         return Ok(Visit::Modified);
                     }
-                    Outcome::Unchanged | Outcome::Failed | Outcome::Refused | Outcome::Deferred => {
+                    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+                    // A copy that turned read-only during the write was put
+                    // back as it was. Hold it now rather than fail it.
+                    Outcome::Failed => {
+                        match super::drain::hold_for(row.may_replace, &path).await? {
+                            Some(hold) => embed_held = Some(hold),
+                            None => return Ok(Visit::Failed),
+                        }
+                    }
+                    Outcome::Unchanged | Outcome::Refused | Outcome::Deferred => {
                         return Ok(Visit::Failed);
                     }
                 }

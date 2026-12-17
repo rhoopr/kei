@@ -147,10 +147,15 @@ pub(crate) async fn fetch<C: DownloadClient>(
     }
     // Installed and identical-existing bytes both leave exactly the verified
     // content at the path; the recorded hash is the same either way.
-    let outcome = downloaded
-        .publish(request.path, publication)
-        .await
-        .map_err(FetchError::Failed)?;
+    let outcome = match downloaded.publish(request.path, publication).await {
+        Ok(outcome) => outcome,
+        // The copy turned read-only at the swap and was put back.
+        Err(error) if super::file::classify_conditional_publish_error(&error).read_only => {
+            downloaded.discard().await;
+            return Err(FetchError::ReadOnly);
+        }
+        Err(error) => return Err(FetchError::Failed(error)),
+    };
     if matches!(outcome, PublicationOutcome::Installed) {
         // Publication closed the write handle, which on NFS resets the file's
         // time to the current time (#1348). Set the capture time again on the
@@ -297,14 +302,20 @@ pub(crate) async fn read_only(path: &Path) -> anyhow::Result<Option<bool>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    Ok(Some(is_read_only(&meta)))
+}
+
+/// Whether `meta` describes a read-only file, as [`read_only`] judges it.
+pub(crate) fn is_read_only(meta: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
-    let read_only = {
+    {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o200 == 0
-    };
+    }
     #[cfg(not(unix))]
-    let read_only = meta.permissions().readonly();
-    Ok(Some(read_only))
+    {
+        meta.permissions().readonly()
+    }
 }
 
 pub(crate) fn parse_sha256(value: &str) -> Option<[u8; 32]> {

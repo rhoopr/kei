@@ -488,12 +488,16 @@ pub(super) fn fingerprint_open_file(
 }
 
 /// Copy `source` into `dest` and fingerprint the copied bytes in one read.
-/// Like [`std::fs::copy`], the copy takes the source's permissions.
+/// Like [`std::fs::copy`], the copy takes the source's permissions, which
+/// are returned for a writer that replaces `dest` with a file of its own.
 #[cfg(feature = "xmp")]
 pub(super) fn copy_fingerprinted(
     source: &Path,
     dest: &mut std::fs::File,
-) -> Result<crate::download::file::ExistingFileFingerprint> {
+) -> Result<(
+    crate::download::file::ExistingFileFingerprint,
+    std::fs::Permissions,
+)> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
@@ -530,17 +534,20 @@ pub(super) fn copy_fingerprinted(
     regular(" again")?;
     #[cfg(test)]
     crate::download::file::full_reads::record(source);
-    dest.set_permissions(metadata.permissions())
-        .with_context(|| {
-            format!(
-                "Could not copy the permissions of {} to its updated copy",
-                source.display()
-            )
-        })?;
-    Ok(crate::download::file::ExistingFileFingerprint {
-        size,
-        sha256: sha256.finalize().into(),
-    })
+    let permissions = metadata.permissions();
+    dest.set_permissions(permissions.clone()).with_context(|| {
+        format!(
+            "Could not copy the permissions of {} to its updated copy",
+            source.display()
+        )
+    })?;
+    Ok((
+        crate::download::file::ExistingFileFingerprint {
+            size,
+            sha256: sha256.finalize().into(),
+        },
+        permissions,
+    ))
 }
 
 /// A rewrite refused because of the file's own layout or what the writer made

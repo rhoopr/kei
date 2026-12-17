@@ -81,7 +81,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
     // One read of the source both copies and fingerprints it, so the copy is
     // exactly the bytes that are checked against the approved fingerprint.
-    let expected = copy_fingerprinted(path, &mut file)?;
+    let (expected, source_permissions) = copy_fingerprinted(path, &mut file)?;
     drop(file);
     if expected_fingerprint != expected {
         return Err(
@@ -361,6 +361,14 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         .open(&tmp_path)
         .with_context(|| format!("Could not reopen the updated copy of {}", path.display()))?;
     keep_source_mtime(&temp, path);
+    // The toolkit's file has default permissions, so a `0600` copy would
+    // come back `0644`. Give it the source's again.
+    temp.set_permissions(source_permissions).with_context(|| {
+        format!(
+            "Could not copy the permissions of {} to its updated copy",
+            path.display()
+        )
+    })?;
     temp.sync_all().with_context(|| {
         format!(
             "Could not save the updated copy of {} to disk",
@@ -682,6 +690,30 @@ mod tests {
             "configured metadata temp path must be installed or cleaned up"
         );
         fs::remove_file(&default_tmp).ok();
+        fs::remove_file(&path).ok();
+    }
+
+    /// The toolkit saves a new file; the update keeps the source's mode.
+    #[cfg(unix)]
+    #[test]
+    fn apply_metadata_jpeg_preserves_unix_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = test_tmp_dir("meta_tests");
+        let path = fresh_jpeg(&dir, "mode.jpg");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        apply_metadata_with_default_suffix(
+            &path,
+            &MetadataWrite {
+                rating: Some(5),
+                ..MetadataWrite::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_file(&path).ok();
     }
 

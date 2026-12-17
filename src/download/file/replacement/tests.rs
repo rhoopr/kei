@@ -231,3 +231,63 @@ fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
     );
     assert_eq!(std::fs::read(&first).unwrap(), b"left by an earlier run");
 }
+
+#[cfg(unix)]
+fn read_only_copy(dir: &TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let target = dir.path().join("copy.jpg");
+    let part = dir.path().join("copy.part");
+    std::fs::write(&target, b"local bytes").unwrap();
+    std::fs::write(&part, b"cloud bytes").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+    (target, part)
+}
+
+#[cfg(unix)]
+fn assert_kept_read_only(error: &anyhow::Error, target: &std::path::Path, part: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let disposition = classify_conditional_publish_error(error);
+    assert!(disposition.read_only, "{error:#}");
+    assert!(!disposition.target_changed, "{error:#}");
+    assert!(disposition.retained_paths.is_empty(), "{error:#}");
+    assert_eq!(std::fs::read(target).unwrap(), b"local bytes");
+    assert_eq!(
+        std::fs::metadata(target).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    assert_eq!(std::fs::read(part).unwrap(), b"cloud bytes");
+}
+
+/// A copy that turned read-only after the caller's last look is put back
+/// at the swap.
+#[cfg(unix)]
+#[test]
+fn a_copy_read_only_at_the_swap_is_put_back() {
+    let dir = TempDir::new().unwrap();
+    let (target, part) = read_only_copy(&dir);
+    let error = super::publish_file_if_unchanged_blocking(
+        &part,
+        &target,
+        fingerprint_regular_file_blocking(&target).unwrap(),
+        fingerprint_regular_file_blocking(&part).unwrap(),
+    )
+    .unwrap_err();
+    assert_kept_read_only(&error, &target, &part);
+}
+
+/// The same holds on a filesystem that cannot swap two files.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_read_only_when_moved_aside_is_put_back() {
+    let dir = TempDir::new().unwrap();
+    let (target, part) = read_only_copy(&dir);
+    let error = super::super::move_aside::replace(
+        &part,
+        &target,
+        fingerprint_regular_file_blocking(&target).unwrap(),
+        Some(fingerprint_regular_file_blocking(&part).unwrap()),
+        None,
+    )
+    .unwrap_err();
+    assert_kept_read_only(&error, &target, &part);
+}
