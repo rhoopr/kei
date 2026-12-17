@@ -111,10 +111,7 @@ pub(crate) async fn run_import_existing(
             }
             crate::sync_core::State::open(scratch).await?
         }
-        None => match crate::sync_core::access::open(&location, &owner, Some(&directory)).await? {
-            Some(state) => state,
-            None => crate::sync_core::access::create(&location, &owner).await?,
-        },
+        None => crate::sync_core::access::open_or_create(&location, &owner, &directory).await?,
     };
     let core = crate::sync_core::CoreConfig {
         directory: directory.clone(),

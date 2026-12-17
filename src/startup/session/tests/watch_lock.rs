@@ -152,7 +152,28 @@ async fn initialization_retry_checks_retained_principal_before_service_queries()
     }
 }
 
-#[tokio::test]
+/// A command that took the lock while kei waited, such as `kei reset
+/// state`, and lets it go within the retries does not stop watch mode.
+#[tokio::test(start_paused = true)]
+async fn watch_reacquire_waits_for_a_command_that_lets_the_lock_go() {
+    let (dir, shared_session) = make_shared_session_for_run_cycle().await;
+    shared_session.read().await.release_lock().unwrap();
+    let holder =
+        auth::session::Session::new(dir.path(), "test@example.com", "https://example.com", None)
+            .await
+            .expect("second session should acquire released lock");
+    let released = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        drop(holder);
+    });
+
+    reacquire_session_lock_after_idle(&shared_session)
+        .await
+        .expect("watch mode takes the lock back once the command lets it go");
+    released.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn watch_reacquire_lock_failure_stops_before_next_cycle() {
     let (dir, shared_session) = make_shared_session_for_run_cycle().await;
     shared_session.read().await.release_lock().unwrap();
