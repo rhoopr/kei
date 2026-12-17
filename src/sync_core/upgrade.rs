@@ -216,12 +216,19 @@ pub(crate) struct ResetReport {
 ///
 /// The new state is built and checked under its own name, then renamed
 /// over the current file. Until that rename the current state is unchanged.
+/// The account lock is held throughout, so this refuses while a sync runs.
 pub(crate) async fn reset(
     location: &super::access::Location,
     owner: &AccountOwner,
     directory: Option<&Path>,
     lock: super::access::AccountLock<'_>,
 ) -> anyhow::Result<ResetReport> {
+    // CONTRACT: RESTART_RESUMES_OWED_WORK
+    // The reset replaces the state file and removes its log, so it holds the
+    // account lock throughout and refuses while a sync holds it. A sync
+    // waiting between watch cycles has closed the state before letting the
+    // lock go, and opens the reset state when it takes the lock back.
+    let _guard = lock.take().await?;
     super::access::check_existing(location, owner).await?;
     if !location.current_exists() {
         if !exists(&location.legacy).await? {
@@ -230,7 +237,7 @@ pub(crate) async fn reset(
         let directory = directory.context(PREVIOUS_NEEDS_DIRECTORY)?;
         // A file a stopped first sync left holds nothing, and the upgrade
         // builds the state only where none is.
-        super::access::discard_unfinished(location, Some(lock)).await?;
+        super::access::discard_unfinished(location).await?;
         prepare(&location.legacy, &location.current, owner, directory).await?;
     }
 

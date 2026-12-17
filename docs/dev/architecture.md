@@ -115,7 +115,7 @@ A prepared file is removed only while it is the exact inode kei created (the fil
 
 #### `RESTART_RESUMES_OWED_WORK`
 
-A copy stops being owed only after its file was verified, published and its folder synced. A run that stops or is killed at any point leaves the rest owed, the next run finishes it without a partial file at a final path, and the run after that downloads nothing. A listing resumes from its last saved page. A first sync puts its state file in place only once the file records the account, so a first sync stopped earlier leaves no state, and the next run creates it. A file an older first sync left before it recorded the account is removed only when it records nothing, and only under the account lock.
+A copy stops being owed only after its file was verified, published and its folder synced. A run that stops or is killed at any point leaves the rest owed, the next run finishes it without a partial file at a final path, and the run after that downloads nothing. A listing resumes from its last saved page. A first sync puts its state file in place only once the file records the account, so a first sync stopped earlier leaves no state, and the next run creates it. A file an older first sync left before it recorded the account is removed only when it records nothing, and only under the account lock. `kei reset state`, and an upgrade an offline command starts, hold the account lock from start to end and refuse while a sync holds it, so they never replace a state file or remove a log a sync has open. A watch-mode sync closes the state before it lets the lock go, between cycles or to sign in again, and opens it again once the lock is back.
 
 ## Maintaining this guide
 

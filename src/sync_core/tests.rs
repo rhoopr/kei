@@ -36,6 +36,8 @@ mod metadata_pass_without_xmp;
 mod paths;
 mod replacement;
 mod reset;
+/// `kei reset state` while a watch-mode sync waits between cycles.
+mod reset_while_watching;
 mod selection;
 /// iCloud refuses the session during a cycle; the runner signs in again.
 mod session_refusal;
