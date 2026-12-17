@@ -601,7 +601,17 @@ async fn contract_publish_stays_below_download_folder_embedded_metadata_skips_li
     let fixed = h.run().await;
     let m = fixed.zones[0].metadata;
     assert_eq!((m.failed, m.written), (0, 1), "{fixed:?}");
-    assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    let written = h.file("2023/IMG_0001.JPG").unwrap();
+    assert_ne!(written, small_jpeg());
+    assert_eq!(
+        recorded(&h, "2023/IMG_0001.JPG").await,
+        (Some(sha256_hex(&written)), FileState::Done)
+    );
+
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), written);
 }
 
 /// A folder that becomes a link after the rewrite was prepared, and before
