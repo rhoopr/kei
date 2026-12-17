@@ -244,11 +244,6 @@ impl PreparedMetadataFile {
         self.expected_output
     }
 
-    /// Where the prepared file is, beside the media.
-    pub(in crate::download) fn temp_path(&self) -> &Path {
-        &self.guard.path
-    }
-
     /// Give up the prepared file without removing it by its path, which
     /// may no longer lead where it did. The receipt the metadata pass
     /// recorded for it lets a later visit remove it safely.

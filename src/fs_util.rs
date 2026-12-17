@@ -1137,11 +1137,42 @@ fn create_dir_below_with(
 fn linked_folder_error(folder: &Path) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
-        format!(
-            "{} is a link; kei does not create folders or save copies through links inside the download folder",
-            folder.display()
-        ),
+        linked_folder_message(folder, "create folders or save copies"),
     )
+}
+
+fn linked_folder_message(folder: &Path, doing: &str) -> String {
+    format!(
+        "{} is a link; kei does not {doing} through links inside the download folder",
+        folder.display()
+    )
+}
+
+/// `error` from opening `path` below the download folder `root`, naming
+/// the folder between them that is a link when one is; the error from the
+/// open alone (`ENOTDIR` or `ELOOP`, or a reparse point on Windows) does
+/// not say so. `doing` says what kei does not do through it, such as
+/// "save copies".
+pub(crate) fn linked_folder_context(
+    error: std::io::Error,
+    root: &Path,
+    path: &Path,
+    doing: &str,
+) -> std::io::Error {
+    let linked = path
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != root && folder.starts_with(root))
+        .find(|folder| {
+            std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
+        });
+    match linked {
+        Some(folder) => std::io::Error::new(
+            error.kind(),
+            format!("{}: {error}", linked_folder_message(folder, doing)),
+        ),
+        None => error,
+    }
 }
 
 /// The filesystem type of `path` when it is a network or FUSE filesystem,
