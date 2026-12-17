@@ -375,17 +375,39 @@ impl ConfinedPath {
         }
     }
 
-    #[cfg(all(test, unix))]
+    /// Create a new regular file at this path for reading and writing,
+    /// never opening an existing entry or a link. On Unix it is created
+    /// through the retained parent folder, after checking that folder is
+    /// still at its path; Windows keeps every folder on the way open, so
+    /// none of them can be replaced by a link meanwhile. The mode is the
+    /// usual new-file mode, less the umask.
     pub(crate) fn create_new_regular(&self) -> std::io::Result<std::fs::File> {
-        use std::os::fd::AsRawFd;
-
         self.validate_namespace()?;
-        Ok(std::fs::File::from(openat_owned(
-            self.parent_dir.as_raw_fd(),
-            &self.name,
-            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600,
-        )?))
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+
+            Ok(std::fs::File::from(openat_owned(
+                self.parent_dir.as_raw_fd(),
+                &self.name,
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o666,
+            )?))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&self.path)?;
+            ensure_windows_regular(&file, &self.path)?;
+            Ok(file)
+        }
     }
 
     pub(crate) fn validate_identity(

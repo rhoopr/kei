@@ -166,13 +166,19 @@ mod tests {
                 ".kei-metadata-1-{}.kei-tmp",
                 media.file_name().unwrap().to_string_lossy()
             ));
+            let reserved = crate::fs_util::ConfinedPath::open(
+                dir.path(),
+                &temp,
+                crate::fs_util::ConfinedRoot::Exact,
+            )
+            .unwrap();
             let prepared = super::prepare_metadata_with_expected_fingerprint(
                 &media,
                 &MetadataWrite {
                     rating: Some(4),
                     ..Default::default()
                 },
-                super::EmbedTemp::Reserved(&temp),
+                super::EmbedTemp::Reserved(&reserved),
                 current_fingerprint(&media),
             )
             .unwrap();

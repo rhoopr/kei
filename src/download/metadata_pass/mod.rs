@@ -285,14 +285,13 @@ pub(crate) async fn plan_embed(
 }
 
 /// Prepare a planned rewrite of `path` in a temporary file created at
-/// `temp`.
+/// `temp`, which was opened below the download folder.
 pub(crate) async fn prepare_embed(
     path: &Path,
     planned: PlannedEmbed,
-    temp: &Path,
+    temp: crate::fs_util::ConfinedPath,
 ) -> Outcome<PreparedEmbed> {
     let path = path.to_path_buf();
-    let temp = temp.to_path_buf();
     let dispatcher = tracing::dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&dispatcher, || {
@@ -520,7 +519,7 @@ pub(crate) fn before_prepare(path: &Path, hook: BeforePrepareHook) {
 fn prepare_embed_blocking(
     path: &Path,
     planned: PlannedEmbed,
-    temp: &Path,
+    temp: &crate::fs_util::ConfinedPath,
 ) -> Outcome<PreparedEmbed> {
     #[cfg(test)]
     {
@@ -579,11 +578,24 @@ fn prepare_embed_blocking(
     })
 }
 
-/// Install a prepared rewrite over `path` while it still has the bytes it
-/// was prepared from. Returns the installed bytes' SHA-256.
-pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<String> {
+/// Install a prepared rewrite over `path`, below the download folder
+/// `root`, while it still has the bytes it was prepared from. Returns the
+/// installed bytes' SHA-256.
+pub(crate) async fn publish_embed(
+    root: &Path,
+    path: &Path,
+    embed: PreparedEmbed,
+) -> Outcome<String> {
+    let root = root.to_path_buf();
     let target = path.to_path_buf();
-    let published = tokio::task::spawn_blocking(move || embed.prepared.publish(&target)).await;
+    let published = tokio::task::spawn_blocking(move || {
+        if let Err(error) = check_embed_still_below(&root, &target, &embed) {
+            embed.prepared.keep_temp();
+            return Err(error);
+        }
+        embed.prepared.publish(&target)
+    })
+    .await;
     match published {
         Ok(Ok(output)) => {
             if let Err(error) = crate::fs_util::fsync_parent_dir_async(path).await {
@@ -619,6 +631,48 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
             tracing::warn!(error = %error, "Metadata publication task panicked");
             Outcome::Failed
         }
+    }
+}
+
+/// Check again, just before publication, that no folder between `root`
+/// and the copy at `path` became a link, and that the prepared file is
+/// still the one the writer wrote.
+// CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+fn check_embed_still_below(root: &Path, path: &Path, embed: &PreparedEmbed) -> anyhow::Result<()> {
+    use crate::fs_util::{ConfinedPath, ConfinedRoot};
+
+    let copy = ConfinedPath::open(root, path, ConfinedRoot::Trusted)
+        .map_err(|error| linked_folder_context(error, root, path))?;
+    let temp = copy.sibling(embed.prepared.temp_path())?;
+    match embed.temp_identity {
+        Some(identity) => drop(temp.validate_identity(identity)?),
+        None => drop(temp.open_regular()?),
+    }
+    Ok(())
+}
+
+/// Name the folder that is a link, when one between `root` and `path` is.
+pub(crate) fn linked_folder_context(
+    error: std::io::Error,
+    root: &Path,
+    path: &Path,
+) -> std::io::Error {
+    let linked = path
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != root && folder.starts_with(root))
+        .find(|folder| {
+            std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
+        });
+    match linked {
+        Some(folder) => std::io::Error::new(
+            error.kind(),
+            format!(
+                "{} is a link; kei does not write metadata into files through links inside the download folder: {error}",
+                folder.display()
+            ),
+        ),
+        None => error,
     }
 }
 

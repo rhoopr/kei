@@ -63,8 +63,10 @@ pub(in crate::download) enum EmbedTemp<'a> {
     /// The next free `.kei-metadata-<pid>-<n><suffix>` beside the media.
     Unique(&'a str),
     /// Exactly this path beside the media, from [`free_embed_temp_path`]. The
-    /// metadata pass records it before the file is created.
-    Reserved(&'a Path),
+    /// metadata pass records it before the file is created, and opens it
+    /// below the download folder, so the file is created through the
+    /// media's folder and never through a link to another folder.
+    Reserved(&'a crate::fs_util::ConfinedPath),
 }
 
 impl<'a> From<&'a str> for EmbedTemp<'a> {
@@ -108,23 +110,20 @@ pub(super) fn create_embed_temp(
         EmbedTemp::Reserved(reserved) => {
             let parent = |path: &Path| path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
             anyhow::ensure!(
-                parent(reserved) == parent(path),
+                parent(reserved.path()) == parent(path),
                 "Temporary embedded metadata file {} is not beside {}",
-                reserved.display(),
+                reserved.path().display(),
                 path.display()
             );
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(reserved)
-                .with_context(|| {
-                    format!(
-                        "Could not create a temporary file beside {} to update its metadata",
-                        path.display()
-                    )
-                })?;
-            Ok((file, reserved.to_path_buf()))
+            // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+            // Created through the folder kei opened without following links.
+            let file = reserved.create_new_regular().with_context(|| {
+                format!(
+                    "Could not create a temporary file beside {} to update its metadata",
+                    path.display()
+                )
+            })?;
+            Ok((file, reserved.path().to_path_buf()))
         }
     }
 }
@@ -243,6 +242,18 @@ impl PreparedMetadataFile {
         &self,
     ) -> crate::download::file::ExistingFileFingerprint {
         self.expected_output
+    }
+
+    /// Where the prepared file is, beside the media.
+    pub(in crate::download) fn temp_path(&self) -> &Path {
+        &self.guard.path
+    }
+
+    /// Give up the prepared file without removing it by its path, which
+    /// may no longer lead where it did. The receipt the metadata pass
+    /// recorded for it lets a later visit remove it safely.
+    pub(in crate::download) fn keep_temp(self) {
+        self.guard.disarm();
     }
 
     /// The temporary file's identity, from the handle the writer wrote or

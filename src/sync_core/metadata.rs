@@ -304,7 +304,7 @@ async fn visit(
                     .set_pending_embed(row.id, &output, fields.clone(), receipt.to_json()?)
                     .await?;
                 crate::kill_point::reached("metadata-receipt-written");
-                let published = writers::publish_embed(&path, prepared).await;
+                let published = writers::publish_embed(directory, &path, prepared).await;
                 if matches!(published, Outcome::Written(_)) {
                     // Publication took the file; only something else can be
                     // there now.
@@ -418,16 +418,16 @@ async fn prepare_recorded(
     copy_rel: &str,
     planned: writers::PlannedEmbed,
 ) -> anyhow::Result<Outcome<(writers::PreparedEmbed, TempReceipt)>> {
-    let temp = match writers::reserve_embed_temp(settings, path).await {
+    let temp = match reserve_confined_temp(settings, root, path).await {
         Ok(temp) => temp,
         Err(error) => {
-            tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not choose a temporary file for a metadata write");
+            tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not write metadata into this file; kei tries again on the next sync");
             return Ok(Outcome::Failed);
         }
     };
-    let receipt = TempReceipt::new(copy_rel, &temp)?;
+    let receipt = TempReceipt::new(copy_rel, temp.path())?;
     state.set_meta_temp(id, Some(receipt.to_json()?)).await?;
-    Ok(match writers::prepare_embed(path, planned, &temp).await {
+    Ok(match writers::prepare_embed(path, planned, temp).await {
         Outcome::Written(prepared) => Outcome::Written((prepared, receipt)),
         other => {
             // The writer removes its own file when it fails.
@@ -441,6 +441,33 @@ async fn prepare_recorded(
             }
         }
     })
+}
+
+/// A free temporary-file path beside the copy at `path`, opened below the
+/// download folder `root` without following a link in any folder between
+/// them.
+// CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+// An embedded rewrite creates its temporary file through the copy's folder
+// as downloads do, so a linked folder inside the download folder is never
+// written through.
+async fn reserve_confined_temp(
+    settings: &Settings,
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> anyhow::Result<crate::fs_util::ConfinedPath> {
+    use crate::fs_util::{ConfinedPath, ConfinedRoot};
+    use anyhow::Context as _;
+
+    let (root_owned, copy) = (root.to_path_buf(), path.to_path_buf());
+    let confined = tokio::task::spawn_blocking(move || {
+        ConfinedPath::open(&root_owned, &copy, ConfinedRoot::Trusted)
+            .map_err(|error| writers::linked_folder_context(error, &root_owned, &copy))
+    })
+    .await??;
+    let temp = writers::reserve_embed_temp(settings, path)
+        .await
+        .context("Could not choose a temporary file for the metadata write")?;
+    Ok(confined.sibling(&temp)?)
 }
 
 /// What `meta_hash` holds after the writer refused `payload_hash` for a
