@@ -78,7 +78,10 @@ async fn an_upgrade_keeps_same_named_albums_in_the_folders_their_copies_are_in()
         ]
     );
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
 
@@ -175,7 +178,10 @@ async fn an_upgrade_does_not_take_over_a_copy_beyond_any_time_zone() {
     );
     assert_eq!(h.file("2023/11/15/IMG_0002.JPG"), Some(unrecorded.3));
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos()).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 1, "the copy two days off is left over");
 }
 
@@ -303,7 +309,10 @@ async fn upgrade_without_downloads(
     assert_eq!(report.completeness.done, copies.len() as u64);
     assert_eq!(snapshot(&photos), before, "no file was added or changed");
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &photos).await.unwrap().unwrap();
+    let finished = upgrade::finish(&state, &photos, &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(finished.leftovers, 0);
     drop(state);
     let report = h.run().await;

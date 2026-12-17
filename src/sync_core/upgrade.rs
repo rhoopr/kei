@@ -136,16 +136,23 @@ pub(crate) fn cycle_allows_cleanup(report: &super::CycleReport) -> bool {
 
 /// After a cycle that listed every zone completely, delete the old state
 /// file, its companions and its schema backups, and record which of the
-/// carried-over copies nothing took over. Returns `None` when no cleanup
-/// was pending, or when the download folder now looks unmounted: then
-/// nothing changes and a later cycle tries again.
+/// carried-over copies nothing took over. A copy whose photo still waits to
+/// be planned in one of `zones`, the selected libraries, stays carried over
+/// for a later cycle. Returns `None` when no cleanup was pending, or when
+/// the download folder now looks unmounted: then nothing changes and a
+/// later cycle tries again.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
 // The caller runs this only after a cycle that [`cycle_allows_cleanup`]
 // accepts; the new state was integrity-checked before it was used.
-pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Option<Finished>> {
+pub(crate) async fn finish(
+    state: &State,
+    directory: &Path,
+    zones: &[String],
+) -> anyhow::Result<Option<Finished>> {
     let legacy = state.get_kv(LEGACY_KEY).await?.map(PathBuf::from);
     let reset = state.get_kv(RESET_KEY).await?.is_some();
-    if legacy.is_none() && !reset {
+    let retirable = state.retirable_imported(zones.to_vec()).await?;
+    if legacy.is_none() && !reset && retirable.is_empty() {
         return Ok(None);
     }
     // The folder may have gone away since the cycle checked it. Missing
@@ -161,16 +168,15 @@ pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Op
     }
     // Only a file still there is worth reporting; a missing one has nothing
     // to clean up.
-    let mut on_disk = Vec::new();
-    for copy in state.list_imported().await? {
-        if matches!(
-            tokio::fs::symlink_metadata(directory.join(&copy.path)).await,
+    let mut retired = Vec::with_capacity(retirable.len());
+    for path in retirable {
+        let on_disk = matches!(
+            tokio::fs::symlink_metadata(directory.join(&path)).await,
             Ok(meta) if meta.is_file()
-        ) {
-            on_disk.push(copy.path);
-        }
+        );
+        retired.push((path, on_disk));
     }
-    let leftovers = state.retire_imported(on_disk).await?;
+    let leftovers = state.retire_imported(retired).await?;
     state.delete_kv(LEGACY_KEY).await?;
     state.delete_kv(RESET_KEY).await?;
     Ok(Some(Finished {
