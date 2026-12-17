@@ -513,8 +513,12 @@ async fn revalidate_after_idle(
 async fn reacquire_session_lock_after_idle(
     shared_session: &auth::SharedSession,
 ) -> Result<(), SignInError> {
-    let session = shared_session.read().await;
-    let Err(e) = session.reacquire_lock() else {
+    // A command that took the lock while kei waited, such as `kei reset
+    // state`, usually finishes within seconds, so kei waits for it as
+    // `kei login` does before stopping.
+    let Err(e) =
+        retry_on_lock_contention(|| async { shared_session.read().await.reacquire_lock() }).await
+    else {
         return Ok(());
     };
 

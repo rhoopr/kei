@@ -740,6 +740,35 @@ mod tests {
         assert!(mine.current_exists() && !mine.legacy.exists());
     }
 
+    /// A command that signed in already holds the account lock, as `kei
+    /// list albums` does. It upgrades the previous release's state through
+    /// [`open`]; [`open_unlocked`] would take the lock a second time and
+    /// refuse the command itself.
+    #[tokio::test]
+    async fn a_command_holding_the_account_lock_upgrades_through_open() {
+        let root = crate::test_helpers::state_dir();
+        let owner = AccountOwner::configured("me@example.invalid", "com");
+        let mine = location(root.path(), "me@example.invalid").await;
+        crate::test_helpers::legacy_state_db(&mine.legacy, &signed_in("me@example.invalid", "1"));
+        let held = lock(root.path(), "me@example.invalid");
+
+        let signed_in_session = held.take().await.unwrap();
+        let error = open_unlocked(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Another kei instance is running"),
+            "{error:#}"
+        );
+        let state = open(&mine, &owner, Some(root.path()))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(state);
+        drop(signed_in_session);
+        assert!(mine.current_exists() && mine.legacy.exists());
+    }
+
     /// `kei reset state` upgrades the previous release's state over a file
     /// a stopped first sync left, instead of refusing it as another Apple
     /// ID's.
