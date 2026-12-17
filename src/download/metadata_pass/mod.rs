@@ -610,8 +610,11 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
             // Not removed by its path, which may now lead elsewhere; the
             // recorded receipt lets a later visit remove it.
             embed.prepared.keep_temp();
-            return Err(anyhow::Error::from(error).context(
-                "A folder on the way to the file changed while kei updated its metadata",
+            // Not wrapped as an `io::Error`: a `NotFound` from this check
+            // (a folder moved or replaced) would read as a changed copy, but
+            // the copy is untouched and the write stays owed.
+            return Err(anyhow::anyhow!(
+                "A folder on the way to the file changed while kei updated its metadata: {error}"
             ));
         }
         embed.prepared.publish(&target)

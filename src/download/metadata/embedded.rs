@@ -203,6 +203,38 @@ mod tests {
         }
     }
 
+    /// A download folder given as a relative path leaves the media path
+    /// relative, while the reserved temporary file's path is absolute; the
+    /// two are still found to share a folder and the rewrite is prepared.
+    #[test]
+    fn a_reserved_temp_is_beside_media_named_by_a_relative_path() {
+        let dir = tempfile::Builder::new().tempdir_in(".").unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let relative = dir.path().strip_prefix(&cwd).unwrap_or(dir.path());
+        assert!(relative.is_relative(), "{}", relative.display());
+        let media = relative.join(fresh_jpeg(dir.path(), "IMG_0001.JPG").file_name().unwrap());
+        let reserved = crate::fs_util::ConfinedPath::open(
+            relative,
+            &relative.join(".kei-metadata-1-1.kei-tmp"),
+            crate::fs_util::ConfinedRoot::Exact,
+        )
+        .unwrap();
+        assert!(reserved.path().is_absolute());
+
+        let prepared = super::prepare_metadata_with_expected_fingerprint(
+            &media,
+            &MetadataWrite {
+                rating: Some(4),
+                ..Default::default()
+            },
+            super::EmbedTemp::Reserved(&reserved),
+            current_fingerprint(&media),
+        )
+        .unwrap();
+        assert!(reserved.path().is_file());
+        drop(prepared);
+    }
+
     #[test]
     fn apply_metadata_keeps_source_mtime() {
         let dir = tempfile::tempdir().unwrap();

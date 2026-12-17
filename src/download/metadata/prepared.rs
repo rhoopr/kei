@@ -108,9 +108,12 @@ pub(super) fn create_embed_temp(
     match temp {
         EmbedTemp::Unique(temp_suffix) => create_unique_embed_temp(path, temp_suffix),
         EmbedTemp::Reserved(reserved) => {
-            let parent = |path: &Path| path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
+            // The reserved path is absolute; a relative download folder
+            // leaves `path` relative, so compare both resolved.
+            let media = crate::fs_util::absolute_lexical(path)
+                .with_context(|| format!("Could not resolve {}", path.display()))?;
             anyhow::ensure!(
-                parent(reserved.path()) == parent(path),
+                reserved.path().parent() == media.parent(),
                 "Temporary embedded metadata file {} is not beside {}",
                 reserved.path().display(),
                 path.display()
