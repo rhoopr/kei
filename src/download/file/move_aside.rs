@@ -150,9 +150,7 @@ pub(super) fn replace(
     );
     refuse_if_blocked(target)?;
     let (target_entry, aside_entry) = entries(target)?;
-    let part_entry = target_entry
-        .sibling(part)
-        .or_else(|_| ConfinedPath::in_folder(part))?;
+    let part_entry = super::platform::beside(&target_entry, part)?;
     let aside = aside_entry.path().to_path_buf();
     move_aside(&target_entry, &aside_entry)?;
     sync(&target_entry).map_err(|error| retain(error, target, vec![aside.clone()]))?;
@@ -290,10 +288,8 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    if !exists(target)? && {
-        let (target_entry, aside_entry) = entries(target)?;
-        put_back(&aside_entry, &target_entry)?
-    } {
+    let (target_entry, aside_entry) = entries(target)?;
+    if !exists(target)? && put_back(&aside_entry, &target_entry)? {
         tracing::info!(target: "kei::download::file",
             path = %target.display(),
             "Put back a file that an interrupted replacement had moved aside"
@@ -303,20 +299,14 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
     // Put back by a hard link that stopped before the second name went.
     // Only a regular file at `target` counts: a link to the file moved aside
     // is not a second name of it, and opening a pipe would block.
-    let current = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(target)
-            .ok()
-            .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
-            .and_then(|file| crate::fs_util::file_identity(&file).ok())
-    };
-    let same = current.is_some_and(|current| {
-        crate::fs_util::open_regular_for_reading(&aside)
+    let identity = |entry: &ConfinedPath| {
+        entry
+            .open_regular()
             .and_then(|file| crate::fs_util::file_identity(&file))
-            .is_ok_and(|aside| aside.same_file_number(current))
+    };
+    let current = identity(&target_entry).ok();
+    let same = current.is_some_and(|current| {
+        identity(&aside_entry).is_ok_and(|aside| aside.same_file_number(current))
     });
     let outcome = if same {
         remove_checked(root, &aside, |_| true, current)?

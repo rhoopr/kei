@@ -687,7 +687,7 @@ impl DownloadedFile {
             Ok::<_, std::io::Error>((final_confined, entries))
         })
         .await??;
-        let outcome = publish_part_to_final(&entries, publication).await?;
+        let outcome = publish_part_to_final(entries, publication).await?;
         let retained = Arc::clone(&self.retained);
         self.retained = tokio::task::spawn_blocking(move || {
             let mut file = final_confined.open_regular()?;

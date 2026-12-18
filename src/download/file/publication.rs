@@ -30,10 +30,9 @@ pub(in crate::download) enum PublicationOutcome {
 /// Every rename, comparison and removal goes through the entries' open
 /// folders, not a path looked up again after the download was checked.
 pub(in crate::download) async fn publish_part_to_final(
-    entries: &Entries,
+    entries: Entries,
     publication: FinalPublication,
 ) -> anyhow::Result<PublicationOutcome> {
-    let entries = entries.try_clone()?;
     if let FinalPublication::ReplaceLocal {
         fingerprint,
         replacement,
@@ -106,7 +105,7 @@ pub(in crate::download) async fn publish_path_to_final(
     final_path: &Path,
     publication: FinalPublication,
 ) -> anyhow::Result<PublicationOutcome> {
-    publish_part_to_final(&Entries::open(part, final_path)?, publication).await
+    publish_part_to_final(Entries::open(part, final_path)?, publication).await
 }
 
 /// What to do about a download folder kei cannot publish into.
@@ -348,21 +347,17 @@ fn untested(directory: &Path, error: &dyn std::fmt::Display) -> FolderPublicatio
 /// The filesystem does not support the operation, as exFAT and FAT on
 /// macOS refuse both `RENAME_EXCL` and hard links.
 fn operation_unsupported(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::Unsupported {
-        return true;
-    }
-    let Some(code) = error.raw_os_error() else {
-        return false;
-    };
     #[cfg(unix)]
-    let unsupported = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS];
+    return crate::fs_util::is_flagged_rename_unsupported(error);
     // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER
     // and ERROR_CALL_NOT_IMPLEMENTED.
     #[cfg(windows)]
-    let unsupported = [1, 50, 87, 120];
+    return error.kind() == std::io::ErrorKind::Unsupported
+        || error
+            .raw_os_error()
+            .is_some_and(|code| [1, 50, 87, 120].contains(&code));
     #[cfg(not(any(unix, windows)))]
-    let unsupported: [i32; 0] = [];
-    unsupported.contains(&code)
+    return error.kind() == std::io::ErrorKind::Unsupported;
 }
 
 /// Remove empty test files an earlier run left behind, by exact name.
@@ -459,7 +454,7 @@ mod tests {
 
     use super::{
         FinalPathCollision, FinalPublication, FolderPublication, PublicationOutcome,
-        publish_path_to_final as publish_part_to_final,
+        publish_path_to_final,
     };
 
     #[tokio::test]
@@ -470,7 +465,7 @@ mod tests {
         tokio::fs::write(&part, b"image data").await.unwrap();
 
         assert_eq!(
-            publish_part_to_final(&part, &final_path, FinalPublication::NoReplace)
+            publish_path_to_final(&part, &final_path, FinalPublication::NoReplace)
                 .await
                 .unwrap(),
             PublicationOutcome::Installed
@@ -493,7 +488,7 @@ mod tests {
         // plain rename(old, new) would overwrite `photo.jpg`; the publish path
         // must use no-overwrite semantics before cleaning the redundant .part.
         assert_eq!(
-            publish_part_to_final(&part, &final_path, FinalPublication::NoReplace)
+            publish_path_to_final(&part, &final_path, FinalPublication::NoReplace)
                 .await
                 .unwrap(),
             PublicationOutcome::IdenticalExisting
@@ -516,7 +511,7 @@ mod tests {
         tokio::fs::write(&final_path, b"winner").await.unwrap();
         tokio::fs::write(&part, b"loser").await.unwrap();
 
-        let error = publish_part_to_final(&part, &final_path, FinalPublication::NoReplace)
+        let error = publish_path_to_final(&part, &final_path, FinalPublication::NoReplace)
             .await
             .expect_err("different bytes must collide");
 
@@ -696,7 +691,7 @@ mod tests {
         let part = dir.path().join("missing.part");
         let final_path = dir.path().join("photo.jpg");
 
-        let result = publish_part_to_final(&part, &final_path, FinalPublication::NoReplace).await;
+        let result = publish_path_to_final(&part, &final_path, FinalPublication::NoReplace).await;
         assert!(result.is_err(), "should fail when .part doesn't exist");
     }
 }

@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_regular_file_blocking};
-#[cfg(windows)]
-use super::platform::fsync_parent_dir_best_effort_blocking;
 #[cfg(feature = "xmp")]
 use super::platform::{PublishResult, publish_part_no_replace};
 #[cfg(windows)]
@@ -26,13 +24,6 @@ impl Entries {
     pub(super) fn open(part_path: &Path, final_path: &Path) -> std::io::Result<Self> {
         let (part, target) = super::platform::entries(part_path, final_path)?;
         Ok(Self { part, target })
-    }
-
-    pub(super) fn try_clone(&self) -> std::io::Result<Self> {
-        Ok(Self {
-            part: self.part.try_clone()?,
-            target: self.target.try_clone()?,
-        })
     }
 }
 
@@ -844,7 +835,6 @@ fn finish_windows_repair_exchange_blocking(
                         paths: vec![backup_path.to_path_buf()],
                     });
             }
-            fsync_parent_dir_best_effort_blocking(final_path);
             Err(source).with_context(|| {
                 format!(
                     "Windows could not finish replacing {}; kei put the original back",

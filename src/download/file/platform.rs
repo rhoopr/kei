@@ -4,17 +4,6 @@ use std::path::Path;
 
 use crate::fs_util::ConfinedPath;
 
-#[cfg(windows)]
-pub(super) fn fsync_parent_dir_best_effort_blocking(path: &Path) {
-    if let Err(error) = crate::fs_util::fsync_parent_dir(path) {
-        tracing::warn!(target: "kei::download::file",
-            path = %path.display(),
-            %error,
-            "Could not write a folder's latest change to disk; a power cut soon after could undo it"
-        );
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::download) enum PublishResult {
     Published,
@@ -36,14 +25,19 @@ pub(super) fn sync_folder_best_effort(entry: &ConfinedPath) {
 /// they share a folder, it is opened once for both.
 pub(super) fn entries(part: &Path, other: &Path) -> std::io::Result<(ConfinedPath, ConfinedPath)> {
     let part = ConfinedPath::in_folder(part)?;
-    let other = match part.sibling(other) {
-        Ok(other) => other,
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-            ConfinedPath::in_folder(other)?
-        }
-        Err(error) => return Err(error),
-    };
+    let other = beside(&part, other)?;
     Ok((part, other))
+}
+
+/// `path` through `entry`'s open folder when it is in the same one,
+/// otherwise in its own folder ([`ConfinedPath::in_folder`]).
+pub(super) fn beside(entry: &ConfinedPath, path: &Path) -> std::io::Result<ConfinedPath> {
+    match entry.sibling(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            ConfinedPath::in_folder(path)
+        }
+        other => other,
+    }
 }
 
 pub(super) async fn publish_part_no_replace(
@@ -52,17 +46,11 @@ pub(super) async fn publish_part_no_replace(
 ) -> std::io::Result<PublishResult> {
     let part = part_path.to_path_buf();
     let final_path = final_path.to_path_buf();
-    crate::fs_util::run_blocking(move || publish_no_replace_blocking(&part, &final_path)).await?
-}
-
-/// Move `part_path` to `final_path` unless something is already there,
-/// through their open folders. See [`publish_entry_no_replace`].
-pub(super) fn publish_no_replace_blocking(
-    part_path: &Path,
-    final_path: &Path,
-) -> std::io::Result<PublishResult> {
-    let (part, final_entry) = entries(part_path, final_path)?;
-    publish_entry_no_replace(&part, &final_entry)
+    crate::fs_util::run_blocking(move || {
+        let (part, final_entry) = entries(&part, &final_path)?;
+        publish_entry_no_replace(&part, &final_entry)
+    })
+    .await?
 }
 
 /// Move `part` to `final_entry` unless something is already there. Both

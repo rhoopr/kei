@@ -21,13 +21,19 @@ const MAX_IFD_ENTRIES: usize = 4_096;
 /// Check that `rewritten` is `source` with only metadata changed, when
 /// `source` is a JPEG or TIFF. Other formats are left to their own checks.
 pub(super) fn validate_rewrite(source: &[u8], rewritten: &[u8]) -> Result<()> {
-    if is_jpeg(source) {
-        validate_jpeg(source, rewritten)
-    } else if tiff_endian(source).is_some() {
-        validate_tiff(source, rewritten)
-    } else {
+    if !checks(source) {
         Ok(())
+    } else if is_jpeg(source) {
+        validate_jpeg(source, rewritten)
+    } else {
+        validate_tiff(source, rewritten)
     }
+}
+
+/// Whether [`validate_rewrite`] checks a file that starts with `head`
+/// (at least its first 4 bytes): a JPEG or a TIFF.
+pub(super) fn checks(head: &[u8]) -> bool {
+    is_jpeg(head) || tiff_endian(head).is_some()
 }
 
 fn is_jpeg(bytes: &[u8]) -> bool {

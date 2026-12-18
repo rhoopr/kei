@@ -166,12 +166,12 @@ pub(super) fn plan_xmp<R: Read + Seek>(
             u64::try_from(location.extent_length)
                 .map_err(|_| invalid_layout("existing XMP length overflows"))?,
         );
-        let in_mdat = layout.in_mdat(source, location.extent_start, location.extent_length)?;
-        if xmp.len() <= location.extent_length
-            && location.extent_length <= super::stream::MAX_RETAINED_DATA_BYTES
+        // Nothing else uses the old packet's bytes, they are item data
+        // inside an `mdat`, and they are small enough to have been read.
+        let rewritable = location.extent_length <= super::stream::MAX_RETAINED_DATA_BYTES
             && !shared
-            && in_mdat
-        {
+            && layout.in_mdat(source, location.extent_start, location.extent_length)?;
+        if rewritable && xmp.len() <= location.extent_length {
             let mut packet = xmp.to_vec();
             packet.resize(location.extent_length, b' ');
             return Ok(vec![Patch {
@@ -200,9 +200,8 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         ];
         // The old packet would stay in the file, unreferenced but readable,
         // with any location or caption kei removed from it (#1320). Blank it
-        // under the same conditions as the in-place path: nothing else uses
-        // its bytes, and they are item data inside an `mdat`.
-        if location.extent_length <= super::stream::MAX_RETAINED_DATA_BYTES && !shared && in_mdat {
+        // when the in-place path could have rewritten it.
+        if rewritable {
             patches.push(Patch {
                 range: location.extent_start..end,
                 bytes: vec![b' '; location.extent_length],

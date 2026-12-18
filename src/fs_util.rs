@@ -978,32 +978,15 @@ pub(crate) fn log_remove(path: &Path) {
 }
 
 /// Whether a rename that refuses to replace, or that swaps two files, failed
-/// because the filesystem or system does not support it: `ENOSYS`, `EINVAL`
-/// or `EOPNOTSUPP` on Linux, those and `ENOTSUP` on macOS. Never on Windows.
+/// because the filesystem or system does not support it: `ENOTSUP`,
+/// `EOPNOTSUPP`, `EINVAL`, `ENOSYS`, or an unsupported operation.
+#[cfg(unix)]
 pub(crate) fn is_flagged_rename_unsupported(error: &std::io::Error) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        matches!(
-            error.raw_os_error(),
-            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
-        )
-    }
-    #[cfg(target_os = "macos")]
-    {
-        matches!(
-            error.raw_os_error(),
-            Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)
-        )
-    }
-    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-    {
-        error.kind() == std::io::ErrorKind::Unsupported
-    }
-    #[cfg(windows)]
-    {
-        let _ = error;
-        false
-    }
+    // ENOTSUP and EOPNOTSUPP are one value on Linux, two on macOS.
+    error.kind() == std::io::ErrorKind::Unsupported
+        || error.raw_os_error().is_some_and(|code| {
+            [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS].contains(&code)
+        })
 }
 
 /// Open `path` to read its bytes, refusing anything but a regular file. On

@@ -130,12 +130,17 @@ pub(crate) async fn check_download_folder(directory: &Path) -> anyhow::Result<()
             "Could not clean up writability-probe file; harmless leakage"
         );
     }
-    crate::fs_util::remove_stale_temps(
-        directory,
-        WRITE_PROBE_PREFIX,
-        WRITE_PROBE_SUFFIX,
-        STALE_WRITE_PROBE,
-    );
+    // The sweep lists the folder, which can hold many files.
+    let folder = directory.to_path_buf();
+    let _ = crate::fs_util::run_blocking(move || {
+        crate::fs_util::remove_stale_temps(
+            &folder,
+            WRITE_PROBE_PREFIX,
+            WRITE_PROBE_SUFFIX,
+            STALE_WRITE_PROBE,
+        );
+    })
+    .await;
     if let Some(avail) = available_disk_space(directory) {
         check_min_disk_space(avail, directory)?;
     }

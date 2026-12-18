@@ -9,6 +9,7 @@ use super::prepared::{
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
+use crate::download::file::ExistingFileFingerprint;
 use anyhow::{Context, Result};
 use std::path::Path;
 use xmp_toolkit::{OpenFileOptions, XmpFile, XmpMeta, xmp_ns};
@@ -64,7 +65,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     path: &Path,
     write: &MetadataWrite,
     temp: impl Into<EmbedTemp<'a>>,
-    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
+    expected_fingerprint: ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     ensure_initialized();
 
@@ -291,76 +292,17 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     // than the value being forgotten.
     #[cfg(test)]
     run_after_toolkit_write(path, &tmp_path);
-    let png_output = if png {
+    // Each format check compares the rewrite with the live destination.
+    let refuse = |error| refuse_rewrite(path, expected, error);
+    let checked_output = if png {
         let intended_xmp = expected_xmp
             .as_deref()
             .context("PNG write did not capture its intended XMP")?;
-        match super::png_layout::validate_rewrite(path, &tmp_path, intended_xmp) {
-            Ok(output) => Some(output),
-            Err(error) => {
-                let current =
-                    crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
-                        .map(|snapshot| snapshot.fingerprint)
-                        .ok();
-                if current != Some(expected) {
-                    return Err(
-                        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                            path: path.to_path_buf(),
-                        }
-                        .into(),
-                    );
-                }
-                return Err(lasting_unless_io(error));
-            }
-        }
+        Some(super::png_layout::validate_rewrite(path, &tmp_path, intended_xmp).map_err(refuse)?)
+    } else if movie {
+        validate_movie_rewrite_preserves_media(path, &tmp_path).map_err(refuse)?
     } else {
-        None
-    };
-    let still_output = if png || movie {
-        None
-    } else {
-        // The comparison reads the live destination, as the movie check does.
-        let source = std::fs::read(path)
-            .with_context(|| format!("Could not read {} to check the update", path.display()))?;
-        let rewritten = std::fs::read(&tmp_path).with_context(|| {
-            format!("Could not read back the updated copy of {}", path.display())
-        })?;
-        if let Err(error) = super::still_layout::validate_rewrite(&source, &rewritten) {
-            if super::prepared::fingerprint_bytes(&source).ok() != Some(expected) {
-                return Err(
-                    crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                        path: path.to_path_buf(),
-                    }
-                    .into(),
-                );
-            }
-            return Err(lasting_unless_io(error));
-        }
-        Some(super::prepared::fingerprint_bytes(&rewritten)?)
-    };
-    let checked_output = if movie {
-        match validate_movie_rewrite_preserves_media(path, &tmp_path) {
-            Ok(checked) => checked,
-            Err(error) => {
-                // The comparison reads the live destination. If it changed
-                // since the copy, report that rather than blaming the toolkit.
-                let current =
-                    crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
-                        .map(|snapshot| snapshot.fingerprint)
-                        .ok();
-                if current != Some(expected) {
-                    return Err(
-                        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                            path: path.to_path_buf(),
-                        }
-                        .into(),
-                    );
-                }
-                return Err(lasting_unless_io(error));
-            }
-        }
-    } else {
-        png_output.or(still_output)
+        validate_still_rewrite(path, &tmp_path, refuse)?
     };
     let mut embedded_fields = write.ownership_after(&before, &after);
     if native_unreadable {
@@ -403,6 +345,56 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         expected_output: output,
         temp_identity,
     })
+}
+
+/// The error for a rewrite a format check refused: the destination changed
+/// since the copy, or, when it did not, a lasting refusal of this rewrite.
+fn refuse_rewrite(
+    path: &Path,
+    expected: ExistingFileFingerprint,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let current = crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
+        .map(|snapshot| snapshot.fingerprint)
+        .ok();
+    if current == Some(expected) {
+        lasting_unless_io(error)
+    } else {
+        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
+            path: path.to_path_buf(),
+        }
+        .into()
+    }
+}
+
+/// Check a JPEG or TIFF rewrite at `tmp_path` against `path` with
+/// [`super::still_layout`], returning the bytes it checked. Other formats
+/// are not read.
+fn validate_still_rewrite(
+    path: &Path,
+    tmp_path: &Path,
+    refuse: impl FnOnce(anyhow::Error) -> anyhow::Error,
+) -> Result<Option<ExistingFileFingerprint>> {
+    use std::io::Read;
+
+    let read = |file: &Path, head: Option<u64>| {
+        let mut bytes = Vec::new();
+        let file = crate::fs_util::open_regular_for_reading(file)?;
+        match head {
+            Some(limit) => file.take(limit).read_to_end(&mut bytes),
+            None => (&file).read_to_end(&mut bytes),
+        }?;
+        std::io::Result::Ok(bytes)
+    };
+    let source_context = || format!("Could not read {} to check the update", path.display());
+    if !super::still_layout::checks(&read(path, Some(4)).with_context(source_context)?) {
+        return Ok(None);
+    }
+    let source = read(path, None).with_context(source_context)?;
+    let rewritten = read(tmp_path, None)
+        .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
+    super::still_layout::validate_rewrite(&source, &rewritten).map_err(refuse)?;
+    Ok(Some(super::prepared::fingerprint_bytes(&rewritten)?))
 }
 
 /// Whether `write` sets a location or caption, which the XMP handler also

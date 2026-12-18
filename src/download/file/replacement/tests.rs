@@ -1,7 +1,7 @@
 use tempfile::TempDir;
 
 use super::super::fingerprint::{fingerprint_file, fingerprint_regular_file_blocking};
-use super::super::publication::publish_path_to_final as publish_part_to_final;
+use super::super::publication::publish_path_to_final;
 #[cfg(windows)]
 use super::finish_windows_repair_exchange_blocking;
 #[cfg(windows)]
@@ -43,7 +43,7 @@ async fn local_policy_publication_rejects_byte_races() {
     let fingerprint = fingerprint_file(&target).await.unwrap();
     std::fs::write(&target, b"other bytes").unwrap();
     set_mtime(&target, modified);
-    let error = publish_part_to_final(
+    let error = publish_path_to_final(
         &part,
         &target,
         FinalPublication::ReplaceLocal {
@@ -250,7 +250,7 @@ async fn a_replaced_download_never_leaves_the_old_copy_at_its_staging_name() {
         }
         let fingerprint = fingerprint_regular_file_blocking(&target).unwrap();
         let replacement = fingerprint_regular_file_blocking(&part).unwrap();
-        publish_part_to_final(
+        publish_path_to_final(
             &part,
             &target,
             FinalPublication::ReplaceLocal {
