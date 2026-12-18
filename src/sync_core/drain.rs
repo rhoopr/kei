@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
+use anyhow::Context as _;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use reqwest::Client;
@@ -733,6 +734,15 @@ async fn prepare_row(
                 {
                     tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not remove the old copy an interrupted replacement left");
                 }
+                // CONTRACT: RESTART_RESUMES_OWED_WORK
+                // The replacement's rename may not have reached the disk
+                // before kei stopped: its folder is synced before the copy
+                // stops being owed, as after any publication.
+                crate::fs_util::fsync_parent_dir_async(&path)
+                    .await
+                    .with_context(|| {
+                        format!("Could not write the folder of {} to disk", row.path)
+                    })?;
                 state.accept_pending(row.id).await?;
                 return Ok(Ready::Accepted);
             }

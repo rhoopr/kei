@@ -906,6 +906,16 @@ where
 /// want best-effort durability without bubbling the error should log and
 /// drop it themselves.
 pub(crate) fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if path.parent().is_some_and(|parent| {
+        FAILED_SYNCS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|failed| failed == parent)
+    }) {
+        return Err(std::io::Error::other("injected folder sync failure"));
+    }
     #[cfg(unix)]
     {
         // A bare relative name's parent is the current folder.
@@ -920,6 +930,33 @@ pub(crate) fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
     {
         let _ = path;
         Ok(())
+    }
+}
+
+/// Test seam: folders whose sync fails, as on a drive that went away.
+#[cfg(test)]
+static FAILED_SYNCS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Make syncing the folder `directory` fail until the guard drops.
+#[cfg(test)]
+pub(crate) fn fail_folder_syncs_for_tests(directory: &Path) -> FailedSyncs {
+    FAILED_SYNCS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(directory.to_path_buf());
+    FailedSyncs(directory.to_path_buf())
+}
+
+#[cfg(test)]
+pub(crate) struct FailedSyncs(PathBuf);
+
+#[cfg(test)]
+impl Drop for FailedSyncs {
+    fn drop(&mut self) {
+        FAILED_SYNCS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|directory| directory != &self.0);
     }
 }
 

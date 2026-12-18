@@ -91,6 +91,50 @@ async fn contract_replace_requires_recorded_bytes_without_swaps_a_new_version_mo
     assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
 }
 
+/// A replacement that finished before kei stopped is recorded only after
+/// its folder is synced, as any publication is. While the folder cannot be
+/// synced, the copy stays owed; once it can, the next cycle records the new
+/// version without downloading it.
+#[tokio::test]
+async fn contract_restart_resumes_owed_work_a_finished_replacement_is_recorded_after_its_folder_syncs()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    // A replacement published the new version, then kei stopped before
+    // recording it.
+    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), jpeg("one v2")).unwrap();
+    edit_state(
+        &h,
+        "UPDATE files SET pending_sha = ?1 WHERE path = '2023/IMG_0001.JPG'",
+        rusqlite::params![sha256_hex(&jpeg("one v2"))],
+    );
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
+    h.push(m1);
+    let requests = media_requests(&h).await;
+
+    let failing = crate::fs_util::fail_folder_syncs_for_tests(&h.photos().join("2023"));
+    let report = h.run().await;
+    drop(failing);
+    assert_eq!(report.zones[0].drain.downloaded, 0, "{report:?}");
+    assert_eq!(report.zones[0].drain.failed, 1, "{report:?}");
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one"))));
+
+    edit_state(
+        &h,
+        "UPDATE files SET retry_at = NULL WHERE path = '2023/IMG_0001.JPG'",
+        [],
+    );
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(media_requests(&h).await, requests, "nothing was downloaded");
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one v2"))));
+    assert_eq!(row.pending_sha, None);
+}
+
 /// #1308: a locally modified copy kei did not write stays locally modified
 /// when its file holds the recorded bytes again; only the user hands it to
 /// kei (#1048).
