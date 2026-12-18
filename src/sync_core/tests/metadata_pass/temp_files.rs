@@ -61,7 +61,14 @@ async fn downloaded_photo(h: &Harness) {
 async fn killed_after_preparing(h: &Harness, bytes: &[u8]) -> PathBuf {
     let temp = h.photos().join(KILLED_TEMP);
     std::fs::write(&temp, bytes).unwrap();
-    let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
+    record_receipt(h, &temp, bytes).await;
+    temp
+}
+
+/// Record the receipt a run that prepared `bytes` in the file now at
+/// `prepared` writes, as `set_pending_embed` writes it.
+async fn record_receipt(h: &Harness, prepared: &Path, bytes: &[u8]) {
+    let identity = crate::fs_util::file_identity(&std::fs::File::open(prepared).unwrap()).unwrap();
     let receipt = json!({
         "path": KILLED_TEMP,
         "written": {"size": bytes.len(), "sha256": sha256_hex(bytes), "identity": identity},
@@ -72,7 +79,6 @@ async fn killed_after_preparing(h: &Harness, bytes: &[u8]) -> PathBuf {
         .set_pending_embed(row.id, &sha256_hex(bytes), "{}".into(), receipt.to_string())
         .await
         .unwrap();
-    temp
 }
 
 fn prepared() -> Vec<u8> {
@@ -181,35 +187,13 @@ async fn contract_temp_file_delete_requires_durable_ownership_another_file_at_th
 
 /// What a run killed right after swapping an embedded rewrite in, on Linux
 /// or macOS, left: the copy holds `published`, the bytes kei wrote, and the
-/// temporary path holds the photo's previous bytes, which the receipt
-/// records as the bytes the rewrite replaces.
+/// temporary path holds the photo's previous bytes, which its row records.
 async fn killed_after_swapping(h: &Harness, published: &[u8]) -> PathBuf {
     let copy = h.photos().join("2023/IMG_0001.JPG");
-    let previous = std::fs::read(&copy).unwrap();
     let temp = h.photos().join(KILLED_TEMP);
     std::fs::rename(&copy, &temp).unwrap();
     std::fs::write(&copy, published).unwrap();
-    let identity = crate::fs_util::file_identity(&std::fs::File::open(&copy).unwrap()).unwrap();
-    let receipt = json!({
-        "path": KILLED_TEMP,
-        "written": {
-            "size": published.len(),
-            "sha256": sha256_hex(published),
-            "identity": identity,
-            "replaces": {"size": previous.len(), "sha256": sha256_hex(&previous)},
-        },
-    });
-    let state = h.state().await;
-    let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
-    state
-        .set_pending_embed(
-            row.id,
-            &sha256_hex(published),
-            "{}".into(),
-            receipt.to_string(),
-        )
-        .await
-        .unwrap();
+    record_receipt(h, &copy, published).await;
     temp
 }
 

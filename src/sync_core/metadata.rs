@@ -171,7 +171,14 @@ async fn visit(
     let mut temp_unsettled =
         writers::embeds_into(settings, &path) && core_io::replacement_blocked(&path).await?;
     if let Some(receipt) = row.meta_temp.take()
-        && let Err(error) = settle_temp(state, directory, &path, row.id, &row.path, &receipt).await
+        && let Err(error) = settle_temp(
+            state,
+            directory,
+            &path,
+            (row.id, &row.path, row.sha256.as_deref()),
+            &receipt,
+        )
+        .await
     {
         tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle and updates this file's embedded metadata once it is cleaned up");
         temp_unsettled = true;
@@ -299,7 +306,6 @@ async fn visit(
                     prepared.output_size(),
                     output.clone(),
                     prepared.temp_identity(),
-                    (size, sha256.clone()),
                 );
                 state
                     .set_pending_embed(row.id, &output, fields.clone(), receipt.to_json()?)
@@ -309,9 +315,15 @@ async fn visit(
                 if matches!(published, Outcome::Written(_)) {
                     // Publication took the file; only something else can be
                     // there now.
-                    if let Err(error) =
-                        settle_receipt(state, directory, &path, row.id, &row.path, &receipt, true)
-                            .await
+                    if let Err(error) = settle_receipt(
+                        state,
+                        directory,
+                        &path,
+                        (row.id, &row.path, row.sha256.as_deref()),
+                        &receipt,
+                        true,
+                    )
+                    .await
                     {
                         tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again later");
                     }
@@ -500,18 +512,6 @@ struct TempWritten {
     /// gives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<crate::fs_util::FileIdentity>,
-    /// The copy's bytes the rewrite replaces. On Linux and macOS the swap
-    /// leaves them at the temporary file's path until kei removes them.
-    /// Receipts from earlier releases have none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    replaces: Option<TempBytes>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct TempBytes {
-    size: u64,
-    /// Lowercase hex.
-    sha256: String,
 }
 
 impl TempReceipt {
@@ -536,19 +536,13 @@ impl TempReceipt {
         size: u64,
         sha256: String,
         identity: Option<crate::fs_util::FileIdentity>,
-        replaces: (u64, String),
     ) -> Self {
-        let (replaced_size, replaced_sha256) = replaces;
         Self {
             path: self.path.clone(),
             written: Some(TempWritten {
                 size,
                 sha256,
                 identity,
-                replaces: Some(TempBytes {
-                    size: replaced_size,
-                    sha256: replaced_sha256,
-                }),
             }),
         }
     }
@@ -572,21 +566,26 @@ impl TempReceipt {
     }
 }
 
-/// Settle the temporary-file receipt `receipt` on the copy at `copy`
-/// (`copy_rel` relative to the download folder `root`), after any interrupted
-/// replacement of the copy was settled. The file is removed only while it
+/// A copy's row id, its path relative to the download folder, and the
+/// SHA-256 (lowercase hex) its row records, from before any rewrite kei has
+/// not recorded yet.
+pub(super) type CopyRow<'a> = (i64, &'a str, Option<&'a str>);
+
+/// Settle the temporary-file receipt `receipt` on the copy at `copy` (`row`,
+/// below the download folder `root`), after any interrupted replacement of
+/// the copy was settled. The file is removed only while it
 /// is the one kei recorded; anything else there is left and logged, and the
 /// receipt is forgotten. An error keeps the receipt for a later visit.
 pub(super) async fn settle_temp(
     state: &State,
     root: &std::path::Path,
     copy: &std::path::Path,
-    id: i64,
-    copy_rel: &str,
+    row: CopyRow<'_>,
     receipt: &str,
 ) -> anyhow::Result<Settled> {
+    let (id, copy_rel, _) = row;
     match serde_json::from_str::<TempReceipt>(receipt) {
-        Ok(receipt) => settle_receipt(state, root, copy, id, copy_rel, &receipt, true).await,
+        Ok(receipt) => settle_receipt(state, root, copy, row, &receipt, true).await,
         Err(error) => {
             tracing::warn!(path = %copy_rel, %error, "Could not read kei's record of a temporary metadata file beside this file; nothing was removed");
             state.set_meta_temp(id, None).await?;
@@ -625,7 +624,9 @@ async fn forget_temp_if_gone(
     copy_rel: &str,
     receipt: &TempReceipt,
 ) {
-    if let Err(error) = settle_receipt(state, root, copy, id, copy_rel, receipt, false).await {
+    if let Err(error) =
+        settle_receipt(state, root, copy, (id, copy_rel, None), receipt, false).await
+    {
         tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not check a temporary metadata file beside this file; kei checks it again later");
     }
 }
@@ -634,8 +635,7 @@ async fn settle_receipt(
     state: &State,
     root: &std::path::Path,
     copy: &std::path::Path,
-    id: i64,
-    copy_rel: &str,
+    (id, copy_rel, recorded): CopyRow<'_>,
     receipt: &TempReceipt,
     remove: bool,
 ) -> anyhow::Result<Settled> {
@@ -651,9 +651,10 @@ async fn settle_receipt(
         Some(written) if remove => {
             // Nothing beside a missing copy is removed; the receipt waits
             // until the copy is back.
-            if !matches!(tokio::fs::symlink_metadata(copy).await, Ok(meta) if meta.is_file()) {
-                return Ok(Settled::Waiting);
-            }
+            let copy_len = match tokio::fs::symlink_metadata(copy).await {
+                Ok(meta) if meta.is_file() => meta.len(),
+                _ => return Ok(Settled::Waiting),
+            };
             let mut settled = core_io::remove_recorded_temp(
                 root,
                 &temp,
@@ -668,19 +669,13 @@ async fn settle_receipt(
             // copy holds the bytes kei wrote and the file still holds the
             // bytes the copy's row recorded before the rewrite.
             if matches!(settled, core_io::RecordedTemp::Kept(_))
-                && let Some(replaced) = &written.replaces
+                && let Some(recorded) = recorded
+                && copy_len == written.size
                 && core_io::hash_file(copy)
                     .await?
-                    .is_some_and(|(size, sha256)| size == written.size && sha256 == written.sha256)
+                    .is_some_and(|(_, sha256)| sha256 == written.sha256)
             {
-                settled = core_io::remove_recorded_temp(
-                    root,
-                    &temp,
-                    replaced.size,
-                    &replaced.sha256,
-                    None,
-                )
-                .await?;
+                settled = core_io::remove_displaced_copy(root, &temp, recorded).await?;
             }
             match settled {
                 core_io::RecordedTemp::Removed => {
@@ -791,7 +786,7 @@ mod tests {
         );
 
         for identity in [Some(identity), None] {
-            let written = reserved.written(8, "ab".repeat(32), identity, (6, "cd".repeat(32)));
+            let written = reserved.written(8, "ab".repeat(32), identity);
             let parsed: TempReceipt = serde_json::from_str(&written.to_json().unwrap()).unwrap();
             assert_eq!(parsed, written);
             assert_eq!(

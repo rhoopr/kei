@@ -345,8 +345,14 @@ async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> 
         {
             Err(error) => Some(error),
             Ok(()) => {
-                match super::metadata::settle_temp(state, directory, &copy, id, &path, &receipt)
-                    .await
+                match super::metadata::settle_temp(
+                    state,
+                    directory,
+                    &copy,
+                    (id, &path, recorded.as_deref()),
+                    &receipt,
+                )
+                .await
                 {
                     Ok(super::metadata::Settled::Done) => continue,
                     Ok(super::metadata::Settled::Waiting) => None,

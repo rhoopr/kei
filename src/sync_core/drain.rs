@@ -582,8 +582,7 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
                     state,
                     &config.directory,
                     &path,
-                    row.id,
-                    &row.path,
+                    (row.id, &row.path, row.sha256.as_deref()),
                     receipt,
                 )
                 .await
