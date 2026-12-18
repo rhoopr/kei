@@ -124,6 +124,12 @@ pub(crate) async fn drain_zone(
                         stats.modified += prepared.modified;
                         stats.held += prepared.held;
                         stats.downloaded += prepared.accepted;
+                        for was in prepared.failed {
+                            stats.failed += 1;
+                            if was != FileState::Failed {
+                                stats.newly_failed += 1;
+                            }
+                        }
                         ready.extend(prepared.jobs.into_iter().map(Work::Download));
                     }
                     Err(error) => {
@@ -310,6 +316,8 @@ struct Prepared {
     held: u64,
     /// Replacements a crash interrupted after publishing; now recorded.
     accepted: u64,
+    /// Copies whose file could not be checked, by their state before.
+    failed: Vec<FileState>,
 }
 
 enum Adopted {
@@ -564,88 +572,29 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
             continue;
         };
         let mut row = row;
-        if file.checksum != row.checksum || file.size != row.size {
-            state
-                .refresh_version(row.id, file.size, &file.checksum)
-                .await?;
-            row.checksum.clone_from(&file.checksum);
-            row.size = file.size;
-        }
-        let path = config.directory.join(&row.path);
-        if row.sha256.is_some() {
-            // Settle a replacement a crash interrupted before comparing bytes.
-            core_io::recover_replacement(&config.directory, &path, row.sha256.as_deref()).await?;
-            if let Some(receipt) = &row.meta_temp {
-                // A metadata rewrite stopped beside this copy. Its temporary
-                // file goes only while it is still the one kei wrote.
-                if let Err(error) = super::metadata::settle_temp(
-                    state,
-                    &config.directory,
-                    &path,
-                    row.id,
-                    &row.path,
-                    receipt,
-                )
-                .await
-                {
-                    tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle");
+        match prepare_row(ctx, &mut row, file).await {
+            Ok(Ready::Download(replace)) => pending.push((row, file.url.clone(), replace)),
+            Ok(Ready::Waiting) => out.waiting += 1,
+            Ok(Ready::Held) => out.held += 1,
+            Ok(Ready::Modified) => out.modified += 1,
+            Ok(Ready::Accepted) => out.accepted += 1,
+            // CONTRACT: FAILED_COPY_NEVER_BLOCKS_OTHERS
+            // A copy whose file cannot be checked, such as a saved copy
+            // replaced by a link or a folder, fails on its own and the
+            // rest of the batch goes on. Only a download folder that went
+            // away stops the drain.
+            Err(error) => {
+                if super::folder_gone(&config.directory, ctx.device) {
+                    return Err(error.context(format!(
+                        "The download folder {} is missing or on another filesystem",
+                        config.directory.display()
+                    )));
                 }
+                tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not check this copy; kei tries it again later");
+                state.mark_failed(row.id, &format!("{error:#}")).await?;
+                out.failed.push(row.state);
             }
         }
-        let replace = match &row.sha256 {
-            None => None,
-            Some(recorded) => match untouched(&path, recorded, row.pending_sha.as_deref()).await? {
-                Untouched::Missing => None,
-                Untouched::Same(recorded) => {
-                    // CONTRACT: ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT
-                    // A file sync found in place is not replaced until
-                    // `kei import-existing` or `kei reconcile --confirm-damage`
-                    // hands it to kei. Like a locally modified copy it
-                    // leaves the queue, so nothing is downloaded for it.
-                    if let Some(hold) = hold_for(row.may_replace, &path).await? {
-                        state.hold(row.id, hold).await?;
-                        out.held += 1;
-                        continue;
-                    }
-                    // The replacement would be refused, so download nothing
-                    // until the file left beside the copy is gone. Recovery
-                    // above already warned about it.
-                    if core_io::replacement_blocked(&path).await? {
-                        state.note_waiting(row.id, BLOCKED_BY_MOVED_ASIDE).await?;
-                        out.waiting += 1;
-                        continue;
-                    }
-                    Some(recorded)
-                }
-                Untouched::AlreadyReplaced => {
-                    // The replacement finished before kei last stopped, maybe
-                    // before the copy it displaced was removed from its
-                    // staging path. That copy goes only while it holds the
-                    // bytes this row recorded. A failure leaves it, as a
-                    // failed removal after a replacement does.
-                    if let Err(error) = core_io::remove_displaced_copies(
-                        &config.directory,
-                        &path,
-                        &config.temp_suffix,
-                        recorded,
-                    )
-                    .await
-                    {
-                        tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not remove the old copy an interrupted replacement left");
-                    }
-                    state.accept_pending(row.id).await?;
-                    out.accepted += 1;
-                    continue;
-                }
-                Untouched::Changed => {
-                    state.mark_modified(row.id).await?;
-                    out.modified += 1;
-                    continue;
-                }
-            },
-        };
-        let url = file.url.clone();
-        pending.push((row, url, replace));
     }
 
     let modified = |row: &FileRow, replacing: bool| -> i64 {
@@ -678,6 +627,103 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
         })
         .collect();
     Ok(out)
+}
+
+/// How one owed row is to be saved, once its file was checked.
+enum Ready {
+    Download(Option<Recorded>),
+    Waiting,
+    Held,
+    Modified,
+    Accepted,
+}
+
+/// Check the file at an owed row's path against what kei recorded and
+/// decide whether to download, keep or accept it. An error concerns this
+/// copy alone.
+async fn prepare_row(
+    ctx: &Ctx<'_>,
+    row: &mut FileRow,
+    file: &ExpectedFile,
+) -> anyhow::Result<Ready> {
+    let Ctx { state, config, .. } = *ctx;
+    if file.checksum != row.checksum || file.size != row.size {
+        state
+            .refresh_version(row.id, file.size, &file.checksum)
+            .await?;
+        row.checksum.clone_from(&file.checksum);
+        row.size = file.size;
+    }
+    let path = config.directory.join(&row.path);
+    if row.sha256.is_some() {
+        // Settle a replacement a crash interrupted before comparing bytes.
+        core_io::recover_replacement(&config.directory, &path, row.sha256.as_deref()).await?;
+        if let Some(receipt) = &row.meta_temp {
+            // A metadata rewrite stopped beside this copy. Its temporary
+            // file goes only while it is still the one kei wrote.
+            if let Err(error) = super::metadata::settle_temp(
+                state,
+                &config.directory,
+                &path,
+                row.id,
+                &row.path,
+                receipt,
+            )
+            .await
+            {
+                tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle");
+            }
+        }
+    }
+    let replace = match &row.sha256 {
+        None => None,
+        Some(recorded) => match untouched(&path, recorded, row.pending_sha.as_deref()).await? {
+            Untouched::Missing => None,
+            Untouched::Same(recorded) => {
+                // CONTRACT: ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT
+                // A file sync found in place is not replaced until
+                // `kei import-existing` or `kei reconcile --confirm-damage`
+                // hands it to kei. Like a locally modified copy it
+                // leaves the queue, so nothing is downloaded for it.
+                if let Some(hold) = hold_for(row.may_replace, &path).await? {
+                    state.hold(row.id, hold).await?;
+                    return Ok(Ready::Held);
+                }
+                // The replacement would be refused, so download nothing
+                // until the file left beside the copy is gone. Recovery
+                // above already warned about it.
+                if core_io::replacement_blocked(&path).await? {
+                    state.note_waiting(row.id, BLOCKED_BY_MOVED_ASIDE).await?;
+                    return Ok(Ready::Waiting);
+                }
+                Some(recorded)
+            }
+            Untouched::AlreadyReplaced => {
+                // The replacement finished before kei last stopped, maybe
+                // before the copy it displaced was removed from its
+                // staging path. That copy goes only while it holds the
+                // bytes this row recorded. A failure leaves it, as a
+                // failed removal after a replacement does.
+                if let Err(error) = core_io::remove_displaced_copies(
+                    &config.directory,
+                    &path,
+                    &config.temp_suffix,
+                    recorded,
+                )
+                .await
+                {
+                    tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not remove the old copy an interrupted replacement left");
+                }
+                state.accept_pending(row.id).await?;
+                return Ok(Ready::Accepted);
+            }
+            Untouched::Changed => {
+                state.mark_modified(row.id).await?;
+                return Ok(Ready::Modified);
+            }
+        },
+    };
+    Ok(Ready::Download(replace))
 }
 
 /// Download one copy and record the outcome on its row.
