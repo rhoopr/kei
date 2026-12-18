@@ -376,7 +376,8 @@ fn moving_aside_keeps_a_file_already_at_the_aside_name() {
     let f = fixture();
     let aside = aside_path(&f.target).unwrap();
     fs::write(&aside, b"earlier").unwrap();
-    let error = move_aside(&f.target).unwrap_err();
+    let (target, aside_entry) = super::entries(&f.target).unwrap();
+    let error = move_aside(&target, &aside_entry).unwrap_err();
     assert!(
         format!("{error:#}").contains("another file appeared"),
         "{error:#}"
@@ -385,7 +386,7 @@ fn moving_aside_keeps_a_file_already_at_the_aside_name() {
     assert_eq!(fs::read(&f.target).unwrap(), b"original");
 
     fs::remove_file(&aside).unwrap();
-    assert_eq!(move_aside(&f.target).unwrap(), aside);
+    move_aside(&target, &aside_entry).unwrap();
     assert_eq!(fs::read(&aside).unwrap(), b"original");
     assert!(!f.target.exists());
 }

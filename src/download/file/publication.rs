@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use tokio::fs;
 
-use super::fingerprint::fingerprint_regular_file;
-use super::platform::{PublishResult, publish_part_no_replace};
-use super::replacement::FinalPublication;
+use super::fingerprint::fingerprint_entry_blocking;
+use super::platform::{
+    PublishResult, publish_entry_no_replace, publish_part_no_replace, sync_folder_best_effort,
+};
+use super::replacement::{Entries, FinalPublication};
 
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -25,60 +27,64 @@ pub(in crate::download) enum PublicationOutcome {
 }
 
 /// Publish a verified `.part` file according to the task's explicit policy.
+/// Every rename, comparison and removal goes through the entries' open
+/// folders, not a path looked up again after the download was checked.
 pub(in crate::download) async fn publish_part_to_final(
-    part_path: &Path,
-    final_path: &Path,
+    entries: &Entries,
     publication: FinalPublication,
 ) -> anyhow::Result<PublicationOutcome> {
+    let entries = entries.try_clone()?;
     if let FinalPublication::ReplaceLocal {
         fingerprint,
         replacement,
     } = publication
     {
-        return super::replacement::replace_file_if_unchanged(
-            part_path,
-            final_path,
-            fingerprint,
-            Some(replacement),
-        )
-        .await
-        .map(|()| PublicationOutcome::Installed);
+        return super::replacement::replace_file_if_unchanged(entries, fingerprint, replacement)
+            .await
+            .map(|()| PublicationOutcome::Installed);
     }
+    crate::fs_util::run_blocking(move || publish_no_replace_blocking(&entries)).await?
+}
 
-    match publish_part_no_replace(part_path, final_path).await {
+fn publish_no_replace_blocking(entries: &Entries) -> anyhow::Result<PublicationOutcome> {
+    let (part, final_entry) = (&entries.part, &entries.target);
+    match publish_entry_no_replace(part, final_entry) {
         Ok(PublishResult::Published) => {
             // ext4 default `data=ordered` does not guarantee directory
             // entry durability after `rename` returns Ok: a power loss
             // between rename and the kernel committing the dir block
-            // can leave `final_path` absent on reboot. Best-effort
-            // fsync the parent so the worst case is one redundant
+            // can leave the final path absent on reboot. Best-effort
+            // fsync the folder so the worst case is one redundant
             // re-download next sync, not silent loss.
-            crate::fs_util::fsync_parent_dir_async_best_effort(final_path).await;
+            sync_folder_best_effort(final_entry);
             Ok(PublicationOutcome::Installed)
         }
         Ok(PublishResult::DestinationExists) => {
             // CONTRACT: FILE_PUBLISH_NO_OVERWRITE
-            let part_fingerprint = fingerprint_regular_file(part_path)
-                .await
+            let (part_fingerprint, part_identity) = fingerprint_entry_blocking(part)
                 .context("Could not check the new download before saving it")?;
-            let final_fingerprint = fingerprint_regular_file(final_path)
-                .await
+            let (final_fingerprint, _) = fingerprint_entry_blocking(final_entry)
                 .context("Could not compare the download with the file already at its name")?;
             if part_fingerprint != final_fingerprint {
                 return Err(FinalPathCollision {
-                    final_path: final_path.to_path_buf(),
+                    final_path: final_entry.path().to_path_buf(),
                 }
                 .into());
             }
 
             tracing::debug!(target: "kei::download::file",
-                path = %final_path.display(),
+                path = %final_entry.path().display(),
                 "Destination has identical bytes, removing redundant .part file"
             );
-            fs::remove_file(part_path).await.with_context(|| {
+            // Only the file just compared is removed.
+            match part_identity {
+                Some(identity) => part.remove_regular(identity),
+                None => part.remove_entry(),
+            }
+            .with_context(|| {
                 format!(
                     "The same file is already saved, but kei could not remove the temporary copy {}",
-                    part_path.display()
+                    part.path().display()
                 )
             })?;
             Ok(PublicationOutcome::IdenticalExisting)
@@ -86,11 +92,21 @@ pub(in crate::download) async fn publish_part_to_final(
         Err(e) => Err(e).with_context(|| {
             format!(
                 "Could not move completed download from {} to {}",
-                part_path.display(),
-                final_path.display()
+                part.path().display(),
+                final_entry.path().display()
             )
         }),
     }
+}
+
+/// Publish `part` to `final_path` the way [`publish_part_to_final`] does.
+#[cfg(test)]
+pub(in crate::download) async fn publish_path_to_final(
+    part: &Path,
+    final_path: &Path,
+    publication: FinalPublication,
+) -> anyhow::Result<PublicationOutcome> {
+    publish_part_to_final(&Entries::open(part, final_path)?, publication).await
 }
 
 /// What to do about a download folder kei cannot publish into.
@@ -339,7 +355,7 @@ mod tests {
 
     use super::{
         FinalPathCollision, FinalPublication, FolderPublication, PublicationOutcome,
-        publish_part_to_final,
+        publish_path_to_final as publish_part_to_final,
     };
 
     #[tokio::test]

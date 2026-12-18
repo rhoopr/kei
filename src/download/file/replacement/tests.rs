@@ -1,7 +1,7 @@
 use tempfile::TempDir;
 
 use super::super::fingerprint::{fingerprint_file, fingerprint_regular_file_blocking};
-use super::super::publication::publish_part_to_final;
+use super::super::publication::publish_path_to_final as publish_part_to_final;
 #[cfg(windows)]
 use super::finish_windows_repair_exchange_blocking;
 #[cfg(windows)]
@@ -186,25 +186,20 @@ fn windows_long_path_replacement_retains_backup_and_guarded_restore() {
     std::fs::write(&part, b"verified replacement").unwrap();
     let original = fingerprint_regular_file_blocking(&final_path).unwrap();
     let replacement = fingerprint_regular_file_blocking(&part).unwrap();
-    let backup = exchange_repair_files_blocking(&part, &final_path, original).unwrap();
+    let entries = super::Entries::open(&part, &final_path).unwrap();
+    let backup = exchange_repair_files_blocking(&entries, original).unwrap();
     assert_eq!(std::fs::read(&backup).unwrap(), b"owned previous bytes");
     assert_eq!(std::fs::read(&final_path).unwrap(), b"verified replacement");
     assert!(!part.exists());
     // A late writer must survive while the previous bytes remain in the backup.
     std::fs::write(&final_path, b"late foreign writer").unwrap();
-    assert!(
-        !restore_repair_target_if_unchanged_blocking(&part, &final_path, &backup, replacement)
-            .unwrap()
-    );
+    assert!(!restore_repair_target_if_unchanged_blocking(&entries, &backup, replacement).unwrap());
     assert_eq!(std::fs::read(&final_path).unwrap(), b"late foreign writer");
     assert_eq!(std::fs::read(&backup).unwrap(), b"owned previous bytes");
     assert!(!part.exists());
     // Restoring the exact installed bytes permits the owner's guarded rollback.
     std::fs::write(&final_path, b"verified replacement").unwrap();
-    assert!(
-        restore_repair_target_if_unchanged_blocking(&part, &final_path, &backup, replacement)
-            .unwrap()
-    );
+    assert!(restore_repair_target_if_unchanged_blocking(&entries, &backup, replacement).unwrap());
     assert_eq!(std::fs::read(&final_path).unwrap(), b"owned previous bytes");
     assert_eq!(std::fs::read(&part).unwrap(), b"verified replacement");
     assert!(!backup.exists());

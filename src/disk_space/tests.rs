@@ -70,7 +70,8 @@ async fn download_folder_probe_is_new_and_unique() {
         target
     };
 
-    check_download_folder(dir.path()).await.ok();
+    // Only the free-space check may fail here.
+    let _ = check_download_folder(dir.path()).await;
 
     assert_eq!(
         std::fs::read(&existing).expect("read existing"),

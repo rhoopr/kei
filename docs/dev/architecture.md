@@ -99,7 +99,7 @@ A file found at a planned path is adopted by name and size only while no other p
 
 #### `PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER`
 
-A folder inside the download folder that is a link (a symlink, or a junction on Windows) is never created through, and no download is staged or published through one: folders are created only when no folder on the way is a link, and the `.part` file is opened from the download folder without following links, which is checked again before publication. Sidecar reads and temporary file removal also open from the download folder, which each caller passes in. The download folder itself may be a link. The copy stays owed and fails with the link's name.
+A folder inside the download folder that is a link (a symlink, or a junction on Windows) is never created through, and no download is staged or published through one: folders are created only when no folder on the way is a link, and the `.part` file is opened from the download folder without following links, which is checked again before publication. On Unix each folder is created and opened in its parent's open handle, and the `.part` file is created (refusing any entry already at its name), published, compared and removed through its open folder, so no folder is looked up by path again after it was checked. Sidecar reads and temporary file removal also open from the download folder, which each caller passes in. The download folder itself may be a link. The copy stays owed and fails with the link's name.
 
 #### `DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES`
 

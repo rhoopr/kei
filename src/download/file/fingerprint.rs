@@ -175,6 +175,26 @@ pub(in crate::download) fn fingerprint_regular_file_snapshot_blocking(
     Ok(snapshot)
 }
 
+/// Fingerprint the regular file at `entry`, opened in its folder without
+/// following a link or waiting on a pipe, and give its identity where the
+/// filesystem has one.
+pub(super) fn fingerprint_entry_blocking(
+    entry: &crate::fs_util::ConfinedPath,
+) -> anyhow::Result<(
+    ExistingFileFingerprint,
+    Option<crate::fs_util::FileIdentity>,
+)> {
+    let mut file = entry.open_regular().with_context(|| {
+        format!(
+            "Could not open {} to check its contents",
+            entry.path().display()
+        )
+    })?;
+    let identity = crate::fs_util::file_identity(&file).ok();
+    let snapshot = fingerprint_open_file_snapshot_blocking(&mut file, entry.path())?;
+    Ok((snapshot.fingerprint, identity))
+}
+
 pub(super) fn fingerprint_regular_file_blocking(
     path: &Path,
 ) -> anyhow::Result<ExistingFileFingerprint> {
