@@ -235,10 +235,7 @@ fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
 #[cfg(unix)]
 fn read_only_copy(dir: &TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
-    let target = dir.path().join("copy.jpg");
-    let part = dir.path().join("copy.part");
-    std::fs::write(&target, b"local bytes").unwrap();
-    std::fs::write(&part, b"cloud bytes").unwrap();
+    let (target, part, _) = local_copy_with_mtime(dir);
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
     (target, part)
 }

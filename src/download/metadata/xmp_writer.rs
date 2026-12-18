@@ -5,7 +5,7 @@ use super::movie_layout::{
 };
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, copy_fingerprinted, create_embed_temp,
-    handle_identity, keep_source_mtime, lasting_unless_io,
+    finish_prepared_file, handle_identity, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -360,21 +360,9 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         .write(true)
         .open(&tmp_path)
         .with_context(|| format!("Could not reopen the updated copy of {}", path.display()))?;
-    keep_source_mtime(&temp, path);
-    // The toolkit's file has default permissions, so a `0600` copy would
-    // come back `0644`. Give it the source's again.
-    temp.set_permissions(source_permissions).with_context(|| {
-        format!(
-            "Could not copy the permissions of {} to its updated copy",
-            path.display()
-        )
-    })?;
-    temp.sync_all().with_context(|| {
-        format!(
-            "Could not save the updated copy of {} to disk",
-            path.display()
-        )
-    })?;
+    // The toolkit's file has default permissions, so it takes the source's
+    // here, after the toolkit is done with it.
+    finish_prepared_file(&temp, path, source_permissions)?;
     let temp_identity = handle_identity(&temp);
     let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
         .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;

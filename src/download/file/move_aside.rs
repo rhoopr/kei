@@ -127,8 +127,7 @@ pub(super) fn replace(
     // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
     // Checked on the file moved aside: the copy may have become read-only
     // after the caller's last look.
-    let read_only = super::replacement::displaced_read_only(&aside);
-    if !unchanged || read_only {
+    if !unchanged || super::replacement::displaced_read_only(&aside) {
         return match put_back(&aside, target) {
             Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
                 path: target.to_path_buf(),

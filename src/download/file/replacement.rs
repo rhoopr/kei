@@ -373,16 +373,14 @@ fn replace_file_if_unchanged_blocking(
     // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
     // Checked on the file the swap displaced: the copy may have become
     // read-only after the caller's last look.
-    let read_only = displaced_read_only(&displaced_path);
-    if read_only
-        || displaced != expected
-        || modified.is_some_and(|time| {
+    let unchanged = displaced == expected
+        && modified.is_none_or(|time| {
             std::fs::metadata(&displaced_path)
                 .and_then(|m| m.modified())
                 .ok()
-                != Some(time)
-        })
-    {
+                == Some(time)
+        });
+    if !unchanged || displaced_read_only(&displaced_path) {
         let restore_result = restore_repair_target_if_unchanged_blocking(
             part_path,
             final_path,
@@ -390,12 +388,10 @@ fn replace_file_if_unchanged_blocking(
             replacement,
         );
         return match restore_result {
-            Ok(true) if read_only && displaced == expected => {
-                Err(ConditionalPublishTargetReadOnly {
-                    path: final_path.to_path_buf(),
-                }
-                .into())
+            Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
+                path: final_path.to_path_buf(),
             }
+            .into()),
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: final_path.to_path_buf(),
             }

@@ -329,10 +329,10 @@ async fn visit(
                     // A copy that turned read-only during the write was put
                     // back as it was. Hold it now rather than fail it.
                     Outcome::Failed => {
-                        match super::drain::hold_for(row.may_replace, &path).await? {
-                            Some(hold) => embed_held = Some(hold),
-                            None => return Ok(Visit::Failed),
+                        if core_io::read_only(&path).await? != Some(true) {
+                            return Ok(Visit::Failed);
                         }
+                        embed_held = Some(Hold::ReadOnly);
                     }
                     Outcome::Unchanged | Outcome::Refused | Outcome::Deferred => {
                         return Ok(Visit::Failed);

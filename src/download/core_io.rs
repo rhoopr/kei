@@ -137,8 +137,9 @@ pub(crate) async fn fetch<C: DownloadClient>(
     };
     if request.replace.is_some() {
         // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
-        // Checked again just before the replacement: the copy may have
-        // become read-only since its batch was prepared.
+        // Checked again before anything is recorded for the replacement:
+        // the copy may have become read-only since its batch was prepared.
+        // Publication checks once more at the swap.
         if read_only(request.path).await.map_err(FetchError::Failed)? == Some(true) {
             downloaded.discard().await;
             return Err(FetchError::ReadOnly);
