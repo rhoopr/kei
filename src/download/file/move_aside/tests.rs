@@ -1,4 +1,4 @@
-use super::{aside_path, replace, settle};
+use super::{aside_path, move_aside, replace, settle};
 use crate::download::file::classify_conditional_publish_error;
 use crate::download::file::fingerprint::fingerprint_regular_file_blocking;
 use sha2::{Digest, Sha256};
@@ -367,4 +367,25 @@ fn unsupported_rename_flags_take_the_move_aside_route() {
             );
         }
     }
+}
+
+/// Moving the old version aside never replaces a file already at the aside
+/// name, even one that appeared after the check for it.
+#[test]
+fn moving_aside_keeps_a_file_already_at_the_aside_name() {
+    let f = fixture();
+    let aside = aside_path(&f.target).unwrap();
+    fs::write(&aside, b"earlier").unwrap();
+    let error = move_aside(&f.target).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("another file appeared"),
+        "{error:#}"
+    );
+    assert_eq!(fs::read(&aside).unwrap(), b"earlier");
+    assert_eq!(fs::read(&f.target).unwrap(), b"original");
+
+    fs::remove_file(&aside).unwrap();
+    assert_eq!(move_aside(&f.target).unwrap(), aside);
+    assert_eq!(fs::read(&aside).unwrap(), b"original");
+    assert!(!f.target.exists());
 }

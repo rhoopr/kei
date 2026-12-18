@@ -84,6 +84,23 @@ pub(super) fn blocking_entry(target: &Path) -> Result<Option<PathBuf>> {
     Ok(exists(&aside)?.then_some(aside))
 }
 
+/// Move `target` to its [`aside_path`] without replacing anything there: a
+/// file that appeared at that name after [`refuse_if_blocked`] looked, such
+/// as one another kei moved aside, is kept and the replacement refused.
+fn move_aside(target: &Path) -> Result<PathBuf> {
+    let aside = aside_path(target)?;
+    match super::platform::publish_no_replace_blocking(target, &aside)
+        .with_context(|| format!("Could not move {} aside to replace it", target.display()))?
+    {
+        PublishResult::Published => Ok(aside),
+        PublishResult::DestinationExists => anyhow::bail!(
+            "Did not replace {}: another file appeared at {} while kei was moving the old version aside. Check it, then delete it",
+            target.display(),
+            aside.display()
+        ),
+    }
+}
+
 /// Refuse to replace `target` while [`blocking_entry`] finds a file beside it.
 pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
     if let Some(aside) = blocking_entry(target)? {
@@ -111,9 +128,7 @@ pub(super) fn replace(
         "The new file must differ from the one it replaces"
     );
     refuse_if_blocked(target)?;
-    let aside = aside_path(target)?;
-    std::fs::rename(target, &aside)
-        .with_context(|| format!("Could not move {} aside to replace it", target.display()))?;
+    let aside = move_aside(target)?;
     sync(target).map_err(|error| retain(error, target, vec![aside.clone()]))?;
     crate::kill_point::reached("replacement-moved-aside");
 
