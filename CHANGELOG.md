@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One saved photo kei could not check, such as a file replaced by a link, no longer stops every later download in its library. That photo is marked failed and retried; the rest of the library keeps syncing.
 - A file where kei needs a folder, such as a file named `2023`, or a folder kei cannot read, no longer stops every sync. Only the photos that go there wait, and kei logs a warning naming one of their paths. They are saved once the path is clear.
 - After you change `[download].directory`, kei now also compares the bytes of photos it wrote metadata into or found in place, even when the other files have the right sizes. Before, a wrong folder could be taken for the moved backup when most of the library was such photos ([#1325](https://github.com/rhoopr/kei/issues/1325)).
+- On Windows, kei now notices when the drive or share holding the download folder is replaced during a sync, such as an unmounted volume mounted in a folder. Before, photos could be saved to the drive underneath, such as `C:`. kei now stops the cycle as it already did on Linux and macOS.
 - `kei sync --dry-run` no longer changes kei's state database. It used to rewrite a few bytes of the file's header without changing your records, so the file looked different to tools that compare files, such as backup checks ([#1334](https://github.com/rhoopr/kei/issues/1334)).
 
 ## [0.30.2] - 2026-12-13

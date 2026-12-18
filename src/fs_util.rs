@@ -16,6 +16,17 @@ pub(crate) enum FileIdentity {
     Legacy { volume: u32, index: u64 },
 }
 
+#[cfg(windows)]
+impl FileIdentity {
+    /// The serial number of the volume holding the file.
+    fn volume(&self) -> u64 {
+        match *self {
+            Self::Extended { volume, .. } => volume,
+            Self::Legacy { volume, .. } => u64::from(volume),
+        }
+    }
+}
+
 /// Absolute, extended-length Win32 paths without losing native UTF-16 units.
 #[cfg(windows)]
 pub(crate) fn windows_api_path(path: &Path) -> std::io::Result<Vec<u16>> {
@@ -1008,8 +1019,9 @@ fn create_dir_all_durable(path: &Path) -> std::io::Result<()> {
     create_dir_below(root, path, None)
 }
 
-/// The id of the filesystem holding `path` (`st_dev`), on Unix. `None`
-/// where it cannot be read, and always on Windows.
+/// The id of the filesystem holding `path`: `st_dev` on Unix, the volume
+/// serial number on Windows. A link is followed. `None` where it cannot be
+/// read.
 pub(crate) fn device_id(path: &Path) -> Option<u64> {
     #[cfg(test)]
     if let Some(device) = test_devices()
@@ -1024,7 +1036,24 @@ pub(crate) fn device_id(path: &Path) -> Option<u64> {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata(path).ok().map(|meta| meta.dev())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        // A folder opens only with backup semantics. Reading its attributes
+        // is enough for the volume serial number.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        file_identity(&file).ok().map(|identity| identity.volume())
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         None
@@ -1033,8 +1062,7 @@ pub(crate) fn device_id(path: &Path) -> Option<u64> {
 
 /// Test seam: report `device` as the filesystem of `path`, as if another
 /// filesystem were mounted there, or remove the override with `None`.
-/// Device ids are Unix-only, so only Unix tests use it.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn set_test_device(path: &Path, device: Option<u64>) {
     let mut devices = test_devices()
         .lock()
@@ -1521,7 +1549,19 @@ mod tests {
         assert_eq!(synced, [trip.clone(), trip]);
     }
 
-    #[cfg(unix)]
+    /// A folder's filesystem id is the one its folders share: the device
+    /// on Unix, the volume serial number on Windows.
+    #[test]
+    fn a_folder_has_the_filesystem_id_of_its_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        let device = device_id(root.path());
+        assert!(device.is_some());
+        assert_eq!(device_id(&photos), device);
+        assert_eq!(device_id(&root.path().join("missing")), None);
+    }
+
     #[test]
     fn nothing_is_created_once_the_root_is_on_another_filesystem() {
         let root = tempfile::tempdir().unwrap();

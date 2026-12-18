@@ -131,7 +131,7 @@ Before each cycle reads iCloud or touches the download folder, kei checks it whe
 - is missing;
 - exists with nothing in it at all, as an unmounted mount point or an empty Docker bind mount does;
 - cannot be read. A permission error says to check the user kei runs as; other errors say to check the drive or share;
-- is on another filesystem than the last cycle that was not stopped saw, and holds none of a sample of up to 8 saved copies spread across the backup. This catches a mount point that something wrote into after an unmount. kei compares the folder's filesystem id (`st_dev`), which exists on Linux, macOS and other Unix systems. Windows has no such id in the standard library, so there kei relies on the other rules only.
+- is on another filesystem than the last cycle that was not stopped saw, and holds none of a sample of up to 8 saved copies spread across the backup. This catches a mount point that something wrote into after an unmount. kei compares the folder's filesystem id: `st_dev` on Linux, macOS and other Unix systems, and the volume serial number on Windows.
 
 A folder with anything left in it on the same filesystem, such as the year or album folders an importer leaves behind after moving the photos out, is not stopped: syncing carries on and downloads only new photos, as before. A share mounted again under a new filesystem id, as NFS and FUSE mounts can be, still holds the saved copies, so syncing carries on and kei remembers the new id.
 
