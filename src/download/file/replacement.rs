@@ -27,6 +27,33 @@ pub(in crate::download) enum ConditionalPublishTargetChanged {
     Unverifiable { path: PathBuf },
 }
 
+/// The file a replacement displaced was read-only, so kei put it back.
+#[derive(Debug, thiserror::Error)]
+#[error("Did not replace {path}: it became read-only, and kei keeps it as it is")]
+pub(in crate::download) struct ConditionalPublishTargetReadOnly {
+    pub(in crate::download) path: PathBuf,
+}
+
+/// What a read-only file at the destination means for a replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadOnlyTarget {
+    /// A media copy: a read-only one is put back and never replaced.
+    Keep,
+    /// A sidecar: replaced like any other file, read-only or not.
+    // Sidecars are written only with the `xmp` feature.
+    #[cfg_attr(not(feature = "xmp"), allow(dead_code))]
+    Replace,
+}
+
+/// Whether the file at `path` must not be replaced because it is
+/// read-only. A file kei cannot check counts as read-only. Only media
+/// copies are kept this way; see [`ReadOnlyTarget`].
+pub(super) fn displaced_read_only(path: &Path, read_only: ReadOnlyTarget) -> bool {
+    read_only == ReadOnlyTarget::Keep
+        && std::fs::symlink_metadata(path)
+            .map_or(true, |meta| crate::download::core_io::is_read_only(&meta))
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("kei kept {} so nothing is lost", list_paths(paths))]
 pub(super) struct ConditionalPublishMustRetainPaths {
@@ -49,6 +76,8 @@ fn list_paths(paths: &[PathBuf]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::download) struct ConditionalPublishErrorDisposition {
     pub(in crate::download) target_changed: bool,
+    /// The file to replace was read-only at the swap and was put back.
+    pub(in crate::download) read_only: bool,
     /// The filesystem cannot swap two files; Linux then moves the old one
     /// aside instead.
     #[cfg(target_os = "linux")]
@@ -69,12 +98,16 @@ pub(in crate::download) fn classify_conditional_publish_error(
     let filesystem_unsupported = error
         .downcast_ref::<std::io::Error>()
         .is_some_and(super::platform::is_renameat2_unsupported);
+    let read_only = error
+        .downcast_ref::<ConditionalPublishTargetReadOnly>()
+        .is_some();
     let retained_paths = error
         .downcast_ref::<ConditionalPublishMustRetainPaths>()
         .map(|marker| marker.paths.clone())
         .unwrap_or_default();
     ConditionalPublishErrorDisposition {
         target_changed,
+        read_only,
         #[cfg(target_os = "linux")]
         filesystem_unsupported,
         retained_paths,
@@ -117,7 +150,14 @@ pub(in crate::download) async fn publish_file_if_unchanged(
     expected: Option<ExistingFileFingerprint>,
 ) -> anyhow::Result<()> {
     if let Some(expected) = expected {
-        return replace_file_if_unchanged(part_path, final_path, expected, None).await;
+        return replace_file_if_unchanged(
+            part_path,
+            final_path,
+            expected,
+            None,
+            ReadOnlyTarget::Replace,
+        )
+        .await;
     }
 
     match publish_part_no_replace(part_path, final_path).await {
@@ -140,18 +180,26 @@ pub(in crate::download) async fn publish_file_if_unchanged(
 }
 
 /// Replace `final_path` with `part_path` only while it still holds exactly
-/// `fingerprint`.
+/// `fingerprint`. `read_only` says whether a read-only `final_path` is kept.
 pub(super) async fn replace_file_if_unchanged(
     part_path: &Path,
     final_path: &Path,
     fingerprint: ExistingFileFingerprint,
     replacement: Option<ExistingFileFingerprint>,
+    read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     let part_path = part_path.to_path_buf();
     let final_path = final_path.to_path_buf();
     let replacement = replacement.map_or(NewBytes::Unmeasured, NewBytes::Known);
     tokio::task::spawn_blocking(move || {
-        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, replacement, None)
+        replace_file_if_unchanged_blocking(
+            &part_path,
+            &final_path,
+            fingerprint,
+            replacement,
+            None,
+            read_only,
+        )
     })
     .await?
 }
@@ -168,6 +216,7 @@ pub(in crate::download) fn publish_file_if_unchanged_blocking(
         expected,
         NewBytes::Approved(expected_replacement),
         None,
+        ReadOnlyTarget::Keep,
     )
 }
 
@@ -184,6 +233,7 @@ pub(in crate::download) fn publish_file_if_unchanged_at_mtime_blocking(
         expected,
         NewBytes::Approved(expected_replacement),
         Some(modified),
+        ReadOnlyTarget::Keep,
     )
 }
 
@@ -193,6 +243,7 @@ fn replace_file_if_unchanged_blocking(
     expected: ExistingFileFingerprint,
     new_bytes: NewBytes,
     modified: Option<std::time::SystemTime>,
+    read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     // A cheap look before the swap. The bytes are proven after it, on the
     // file the swap displaced, which is put back if they differ.
@@ -260,6 +311,7 @@ fn replace_file_if_unchanged_blocking(
             expected,
             expected_replacement,
             modified,
+            read_only,
         );
     }
     let displaced_path = match exchange_repair_files_blocking(part_path, final_path, expected) {
@@ -272,6 +324,7 @@ fn replace_file_if_unchanged_blocking(
                 expected,
                 expected_replacement,
                 modified,
+                read_only,
             );
         }
         Err(error) if classify_conditional_publish_error(&error).target_changed => {
@@ -350,14 +403,17 @@ fn replace_file_if_unchanged_blocking(
             };
         }
     };
-    if displaced != expected
-        || modified.is_some_and(|time| {
+    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+    // Checked on the file the swap displaced: the copy may have become
+    // read-only after the caller's last look.
+    let unchanged = displaced == expected
+        && modified.is_none_or(|time| {
             std::fs::metadata(&displaced_path)
                 .and_then(|m| m.modified())
                 .ok()
-                != Some(time)
-        })
-    {
+                == Some(time)
+        });
+    if !unchanged || displaced_read_only(&displaced_path, read_only) {
         let restore_result = restore_repair_target_if_unchanged_blocking(
             part_path,
             final_path,
@@ -365,6 +421,10 @@ fn replace_file_if_unchanged_blocking(
             replacement,
         );
         return match restore_result {
+            Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
+                path: final_path.to_path_buf(),
+            }
+            .into()),
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: final_path.to_path_buf(),
             }

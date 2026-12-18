@@ -1,8 +1,8 @@
 //! HEIF-family metadata preparation with media-preservation checks.
 
 use super::prepared::{
-    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, handle_identity,
-    keep_source_mtime, lasting_unless_io,
+    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, finish_prepared_file,
+    handle_identity, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -221,19 +221,7 @@ pub(super) fn prepare_metadata_heif<'a>(
                 rewritten_xmp.len()
             );
         }
-        keep_source_mtime(&file, path);
-        file.set_permissions(source_permissions).with_context(|| {
-            format!(
-                "Could not copy the permissions of {} to its updated copy",
-                path.display()
-            )
-        })?;
-        file.sync_all().with_context(|| {
-            format!(
-                "Could not save the permissions of the updated copy of {} to disk",
-                path.display()
-            )
-        })?;
+        finish_prepared_file(&file, path, source_permissions)?;
         drop(file);
         Ok(PreparedMetadataFile {
             required_mtime: None,

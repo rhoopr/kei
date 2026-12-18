@@ -632,7 +632,12 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
         Ok(Err(error)) => {
             crate::support::metadata_error(path, "metadata_publish", &error, None);
             let disposition = super::file::classify_conditional_publish_error(&error);
-            let (outcome, message) = if disposition.target_changed {
+            let (outcome, message) = if disposition.read_only {
+                (
+                    Outcome::Failed,
+                    "Did not save the metadata changes into the file because it became read-only; kei leaves it as it is until it is writable again",
+                )
+            } else if disposition.target_changed {
                 (
                     Outcome::Changed,
                     "Could not save the metadata changes into the file because it changed or kei could not check it; kei counts it as locally modified",
