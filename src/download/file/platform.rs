@@ -113,8 +113,22 @@ fn renameat2_blocking(
     }
 }
 
+/// Whether the filesystem refuses to swap two files, so a replacement
+/// moves the old file aside instead.
 #[cfg(target_os = "linux")]
-pub(super) fn is_renameat2_unsupported(e: &std::io::Error) -> bool {
+pub(super) fn is_exchange_unsupported(e: &std::io::Error) -> bool {
+    is_renameat2_unsupported(e)
+}
+
+/// Whether the filesystem refuses to swap two files, as some SMB shares
+/// do, so a replacement moves the old file aside instead.
+#[cfg(target_os = "macos")]
+pub(super) fn is_exchange_unsupported(e: &std::io::Error) -> bool {
+    is_renamex_unsupported(e)
+}
+
+#[cfg(target_os = "linux")]
+fn is_renameat2_unsupported(e: &std::io::Error) -> bool {
     matches!(
         e.raw_os_error(),
         Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
@@ -141,21 +155,39 @@ pub(super) async fn publish_part_no_replace(
     final_path: &Path,
 ) -> std::io::Result<PublishResult> {
     let part = part_path.to_path_buf();
-    let final_path_buf = final_path.to_path_buf();
-    let rename_result = tokio::task::spawn_blocking(move || {
-        renamex_blocking(&part, &final_path_buf, libc::RENAME_EXCL)
-    })
-    .await
-    .map_err(std::io::Error::other)?;
+    let final_path = final_path.to_path_buf();
+    tokio::task::spawn_blocking(move || publish_no_replace_blocking(&part, &final_path))
+        .await
+        .map_err(std::io::Error::other)?
+}
 
-    match rename_result {
+/// Move `part_path` to `final_path` unless something is already there.
+#[cfg(target_os = "macos")]
+pub(super) fn publish_no_replace_blocking(
+    part_path: &Path,
+    final_path: &Path,
+) -> std::io::Result<PublishResult> {
+    match renamex_blocking(part_path, final_path, libc::RENAME_EXCL) {
         Ok(()) => Ok(PublishResult::Published),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             Ok(PublishResult::DestinationExists)
         }
-        Err(e) if is_renamex_unsupported(&e) => publish_part_by_hard_link(part_path, final_path)
-            .await
-            .or_else(|link_err| destination_exists_or(link_err, final_path)),
+        Err(e) if is_renamex_unsupported(&e) => match std::fs::hard_link(part_path, final_path) {
+            Ok(()) => {
+                if let Err(rm_err) = std::fs::remove_file(part_path) {
+                    tracing::warn!(target: "kei::download::file",
+                        path = %part_path.display(),
+                        error = %rm_err,
+                        "Saved the file, but could not remove its temporary copy; it is safe to delete while kei is not running"
+                    );
+                }
+                Ok(PublishResult::Published)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Ok(PublishResult::DestinationExists)
+            }
+            Err(e) => destination_exists_or(e, final_path),
+        },
         Err(e) => destination_exists_or(e, final_path),
     }
 }
@@ -198,7 +230,7 @@ fn renamex_blocking(
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 async fn publish_part_by_hard_link(
     part_path: &Path,
     final_path: &Path,

@@ -1,4 +1,5 @@
-//! Linux replacement on a filesystem that cannot swap two files, such as NFS.
+//! Replacement on a filesystem that cannot swap two files, such as NFS on
+//! Linux or an SMB share on macOS.
 //!
 //! The old file is renamed aside to a fixed name beside it, checked, and the
 //! new file is published without replacing anything. Only then is the old

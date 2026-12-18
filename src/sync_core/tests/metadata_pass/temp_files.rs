@@ -308,7 +308,7 @@ async fn contract_temp_file_delete_requires_durable_ownership_an_unsettled_recei
 /// A file an interrupted replacement left beside the copy, that kei
 /// cannot identify, blocks the embedded rewrite: kei prepares nothing,
 /// still writes the sidecar, and writes into the file once it is gone.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn an_embedded_write_waits_while_an_unidentified_file_blocks_replacing_the_copy() {
     use sha2::Digest as _;
@@ -338,7 +338,7 @@ async fn an_embedded_write_waits_while_an_unidentified_file_blocks_replacing_the
 /// A file an interrupted replacement left beside a sidecar, that kei
 /// cannot identify, keeps the sidecar's update due without failing it.
 /// Once the file is gone, the next cycle writes the sidecar.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_sidecar_update_waits_while_an_unidentified_file_blocks_replacing_it() {
     use sha2::Digest as _;

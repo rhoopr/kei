@@ -49,9 +49,9 @@ fn list_paths(paths: &[PathBuf]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::download) struct ConditionalPublishErrorDisposition {
     pub(in crate::download) target_changed: bool,
-    /// The filesystem cannot swap two files; Linux then moves the old one
-    /// aside instead.
-    #[cfg(target_os = "linux")]
+    /// The filesystem cannot swap two files; Linux and macOS then move the
+    /// old one aside instead.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(in crate::download) filesystem_unsupported: bool,
     pub(in crate::download) retained_paths: Vec<PathBuf>,
 }
@@ -65,17 +65,17 @@ pub(in crate::download) fn classify_conditional_publish_error(
         || error
             .downcast_ref::<std::io::Error>()
             .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let filesystem_unsupported = error
         .downcast_ref::<std::io::Error>()
-        .is_some_and(super::platform::is_renameat2_unsupported);
+        .is_some_and(super::platform::is_exchange_unsupported);
     let retained_paths = error
         .downcast_ref::<ConditionalPublishMustRetainPaths>()
         .map(|marker| marker.paths.clone())
         .unwrap_or_default();
     ConditionalPublishErrorDisposition {
         target_changed,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         filesystem_unsupported,
         retained_paths,
     }
@@ -250,7 +250,7 @@ fn replace_file_if_unchanged_blocking(
     // A file an interrupted replacement left beside the copy, and that kei
     // could not identify, blocks every route, not only the one that made
     // it: the user is told kei does not replace the copy until it is gone.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     super::move_aside::refuse_if_blocked(final_path)?;
     #[cfg(target_os = "linux")]
     if crate::kill_point::force_move_aside() {
@@ -264,7 +264,7 @@ fn replace_file_if_unchanged_blocking(
     }
     let displaced_path = match exchange_repair_files_blocking(part_path, final_path, expected) {
         Ok(displaced_path) => displaced_path,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Err(error) if classify_conditional_publish_error(&error).filesystem_unsupported => {
             return super::move_aside::replace(
                 part_path,
@@ -469,12 +469,55 @@ fn retained_restore_paths(part_path: &Path, displaced_path: &Path) -> Vec<PathBu
     paths
 }
 
+/// Test seam: swaps below these folders fail as on a filesystem that
+/// cannot swap two files, such as an SMB share on macOS.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+static REFUSED_SWAPS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Make swaps below `directory` fail as unsupported until the guard drops.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn refuse_swaps_for_tests(directory: &Path) -> RefusedSwaps {
+    REFUSED_SWAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(directory.to_path_buf());
+    RefusedSwaps(directory.to_path_buf())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) struct RefusedSwaps(PathBuf);
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+impl Drop for RefusedSwaps {
+    fn drop(&mut self) {
+        REFUSED_SWAPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|directory| directory != &self.0);
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+fn swap_refused_for_tests(path: &Path) -> std::io::Result<()> {
+    let refused = REFUSED_SWAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|directory| path.starts_with(directory));
+    if refused {
+        return Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn exchange_repair_files_blocking(
     part_path: &Path,
     final_path: &Path,
     _expected: ExistingFileFingerprint,
 ) -> anyhow::Result<PathBuf> {
+    #[cfg(test)]
+    swap_refused_for_tests(final_path)?;
     renameat2_exchange_blocking(part_path, final_path)?;
     Ok(part_path.to_path_buf())
 }
@@ -494,6 +537,8 @@ fn exchange_repair_files_blocking(
     final_path: &Path,
     _expected: ExistingFileFingerprint,
 ) -> anyhow::Result<PathBuf> {
+    #[cfg(test)]
+    swap_refused_for_tests(final_path)?;
     rename_exchange_blocking(part_path, final_path)?;
     Ok(part_path.to_path_buf())
 }

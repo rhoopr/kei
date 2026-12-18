@@ -245,6 +245,7 @@ fn settle_leaves_an_earlier_versions_folder_alone() {
     assert_eq!(fs::read(&f.target).unwrap(), b"original");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn unsupported_filesystem_classification_preserves_the_error_chain() {
     for code in [libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS] {
@@ -263,6 +264,7 @@ fn unsupported_filesystem_classification_preserves_the_error_chain() {
 
 /// Runs real replacement routes in a child whose `renameat2` refuses every
 /// flag, as NFS does, so they take the move-aside path.
+#[cfg(target_os = "linux")]
 #[test]
 fn unsupported_rename_flags_take_the_move_aside_route() {
     use std::os::unix::process::CommandExt;
