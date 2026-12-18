@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. kei now blanks the old metadata. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
 - kei now checks JPEG and TIFF files after writing metadata into them, as it already did for PNG, HEIC and videos. A write that would change anything but the metadata is refused and the photo kept as it was; its sidecar is still written.
 - Upgrading from v0.26 or earlier, or running `kei reset state`, while the drive or share with your photos was unmounted no longer downloads the whole library again. The first sync after the upgrade now stops until the drive is back, and `kei reset state` stops without changing anything. Changing `[download].directory` afterwards is checked the same way. If you deleted the backup on purpose, run `kei reconcile`, then sync.
 - kei no longer saves burst frames nobody picked, or duplicates merged into another photo, when iCloud reports it is still indexing your library. They wait until a sync can read iCloud's index, then are left out as the Photos app does. If they wait more than a week, kei logs a warning once a day. The first sync after upgrading checks frames saved earlier again. Their files stay on disk, and `kei verify` lists the ones kei no longer saves as files you can remove ([#1372](https://github.com/rhoopr/kei/issues/1372)).
