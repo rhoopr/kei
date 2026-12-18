@@ -82,6 +82,32 @@ fn folder_of(relative: &str) -> &str {
     relative.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
+/// Check the folders of `relative` below `directory`, down to the first
+/// that does not exist yet: none may be a file. A link is left for the
+/// download to refuse.
+async fn folders_on_the_way(directory: &Path, relative: &str) -> std::io::Result<()> {
+    let mut path = directory.to_path_buf();
+    for part in folder_of(relative)
+        .split('/')
+        .filter(|part| !part.is_empty())
+    {
+        path.push(part);
+        match tokio::fs::symlink_metadata(&path).await {
+            Ok(meta) if meta.is_file() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotADirectory,
+                    format!("{} is a file where kei needs a folder", path.display()),
+                ));
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// What a path another photo's copy holds means for a new photo.
 enum Contest {
     Free,
@@ -174,6 +200,12 @@ pub(super) async fn choose_path(
         }
         match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Windows reports a path below a file as not found, not as
+                // below a file, so the folders on the way are checked.
+                if let Err(error) = folders_on_the_way(directory, &candidate).await {
+                    let why = taken.unreadable(folder, &error);
+                    return Ok(taken.wait(relative, why));
+                }
                 return Ok(Some((candidate, false)));
             }
             Err(error) => {
@@ -326,4 +358,24 @@ pub(super) fn relative_path(directory: &Path, path: &Path) -> anyhow::Result<Str
         .collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(!parts.is_empty(), "Planned path is empty");
     Ok(parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    /// A file where a folder of the path goes blocks it on every platform,
+    /// also where the filesystem reports the path below it as not found.
+    #[tokio::test]
+    async fn a_file_on_the_way_blocks_a_path() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("2022")).unwrap();
+        std::fs::write(root.path().join("2023"), b"stray").unwrap();
+        let check = |relative: &'static str| super::folders_on_the_way(root.path(), relative);
+
+        let error = check("2023/IMG_0001.JPG").await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
+        assert!(check("2023/Trip/IMG_0001.JPG").await.is_err());
+        check("2022/IMG_0001.JPG").await.unwrap();
+        check("2024/Trip/IMG_0001.JPG").await.unwrap();
+        check("IMG_0001.JPG").await.unwrap();
+    }
 }
