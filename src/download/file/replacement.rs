@@ -40,6 +40,8 @@ pub(super) enum ReadOnlyTarget {
     /// A media copy: a read-only one is put back and never replaced.
     Keep,
     /// A sidecar: replaced like any other file, read-only or not.
+    // Sidecars are written only with the `xmp` feature.
+    #[cfg_attr(not(feature = "xmp"), allow(dead_code))]
     Replace,
 }
 
