@@ -28,6 +28,7 @@ KILL_RECOVERY = (
     "contract_metadata_completes_after_restart_killed_after_a_metadata_receipt",
     "contract_metadata_completes_after_restart_killed_after_an_embedded_publish",
     "contract_restart_resumes_owed_work_killed_between_listing_pages",
+    "contract_temp_file_delete_requires_durable_ownership_killed_after_swapping_in_a_metadata_rewrite",
 )
 # A test that reads the maintenance guide (tests/behavioral/validation.rs).
 DOCS = ("validation::maintenance_refresh_example_accepts_complete_sweep",)

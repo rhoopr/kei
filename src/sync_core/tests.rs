@@ -36,6 +36,8 @@ mod metadata_pass_without_xmp;
 mod paths;
 mod replacement;
 mod reset;
+/// `kei reset state` while a watch-mode sync waits between cycles.
+mod reset_while_watching;
 mod selection;
 /// iCloud refuses the session during a cycle; the runner signs in again.
 mod session_refusal;
@@ -881,6 +883,145 @@ fn reset_lock(location: &access::Location) -> access::AccountLock<'_> {
         cookie_dir: location.current.parent().expect("state folder"),
         username: "me@example.invalid",
         realm: "com",
+    }
+}
+
+/// A signed-in `kei sync` against the harness, as `runner::run` enters it:
+/// a saved session, iCloud's sign-in endpoints on `apple`, whose
+/// `/validate` answers with HTTP `validate` (200 accepts the session), and
+/// the config the runner reads.
+/// A test adjusts `config` before it calls [`SyncRun::run`].
+struct SyncRun {
+    apple: MockServer,
+    data: tempfile::TempDir,
+    username: &'static str,
+    owner: AccountOwner,
+    session: crate::auth::SharedSession,
+    config: crate::config::Config,
+    password: crate::password::PasswordProvider,
+    notifier: crate::notifications::Notifier,
+    shutdown: CancellationToken,
+}
+
+impl SyncRun {
+    async fn new(h: &Harness, username: &'static str, validate: u16) -> Self {
+        use wiremock::matchers::method;
+
+        let apple = MockServer::start().await;
+        let account_data: crate::auth::AccountLoginResponse = serde_json::from_value(json!({
+            "dsInfo": {"dsid": "synthetic-principal"},
+            "webservices": {"ckdatabasews": {"url": apple.uri()}},
+            "hsaChallengeRequired": false,
+            "hsaTrustedBrowser": true,
+            "hasError": false,
+            "serviceErrors": [],
+            "iCDPEnabled": false,
+        }))
+        .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            crate::auth::session_file_path(data.path(), username, "com"),
+            serde_json::to_vec(&json!({
+                "session_token": "synthetic-session-token",
+                "trust_token": "synthetic-trust-token",
+                "client_id": "synthetic-client",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        Mock::given(method("POST"))
+            .and(url_path("/setup/ws/1/validate"))
+            .respond_with(if validate == 200 {
+                ResponseTemplate::new(200).set_body_json(&account_data)
+            } else {
+                ResponseTemplate::new(validate).set_body_string("{}")
+            })
+            .mount(&apple)
+            .await;
+        Mock::given(method("POST"))
+            .and(url_path("/setup/ws/1/accountLogin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&account_data))
+            .mount(&apple)
+            .await;
+
+        let owner = AccountOwner::authenticated(username, "com", &account_data).unwrap();
+        let mut session = crate::auth::session::Session::new(
+            data.path(),
+            username,
+            "https://www.icloud.com",
+            None,
+        )
+        .await
+        .unwrap();
+        session.bind_principal(&account_data, None).unwrap();
+
+        let globals = crate::config::GlobalArgs {
+            config_source: Default::default(),
+            username: Some(username.to_owned()),
+            domain: None,
+            data_dir: Some(data.path().to_string_lossy().into_owned()),
+        };
+        let mut config = crate::config::Config::build(
+            &globals,
+            &crate::cli::PasswordArgs::default(),
+            crate::cli::SyncArgs::default(),
+            None,
+        )
+        .unwrap();
+        config.download.directory = h.photos();
+        config.auth.cookie_directory = data.path().to_path_buf();
+        config.runtime.dry_run = false;
+        Self {
+            apple,
+            data,
+            username,
+            owner,
+            session: Arc::new(tokio::sync::RwLock::new(session)),
+            config,
+            password: Arc::new(|| panic!("the saved session is used; no password is read")),
+            notifier: crate::notifications::Notifier::new(None),
+            shutdown: CancellationToken::new(),
+        }
+    }
+
+    /// Run `kei sync` until it finishes, or in watch mode until `shutdown`.
+    async fn run(&self, h: &Harness) -> anyhow::Result<()> {
+        let uri = self.apple.uri();
+        let run = runner::run(runner::Run {
+            config: &self.config,
+            libraries: h.libraries(),
+            session: self.session.clone(),
+            owner: &self.owner,
+            retry: RetryConfig {
+                max_retries: 0,
+                base_delay_secs: 0,
+                max_delay_secs: 0,
+            },
+            shutdown: &self.shutdown,
+            notifier: &self.notifier,
+            metrics: None,
+            password: &self.password,
+            input_mode: crate::InputMode::NoInput,
+            systemd: crate::systemd::SystemdNotifier::new(false),
+            service_mode: false,
+        });
+        Box::pin(crate::auth::endpoints::with_test_endpoint(&uri, run)).await
+    }
+
+    /// The account's state files.
+    async fn location(&self) -> access::Location {
+        access::Location::resolve(self.data.path(), self.username, "com")
+            .await
+            .unwrap()
+    }
+
+    /// The account lock, as an offline command takes it.
+    fn lock(&self) -> access::AccountLock<'_> {
+        access::AccountLock {
+            cookie_dir: self.data.path(),
+            username: self.username,
+            realm: "com",
+        }
     }
 }
 

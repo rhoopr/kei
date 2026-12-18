@@ -103,12 +103,27 @@ fn holds_nothing(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
 }
 
 /// Where a command that runs without the account lock, such as `kei
-/// status`, takes it before it removes a state file.
+/// status`, takes it before it upgrades, replaces or removes a state file.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AccountLock<'a> {
     pub(crate) cookie_dir: &'a Path,
     pub(crate) username: &'a str,
     pub(crate) realm: &'a str,
+}
+
+impl AccountLock<'_> {
+    /// Take the account lock, or refuse while another kei holds it. The
+    /// lock is released when the returned guard is dropped.
+    pub(super) async fn take(
+        self,
+    ) -> anyhow::Result<std::sync::Arc<crate::auth::session::SessionStateGuard>> {
+        Ok(crate::auth::session::SessionStateGuard::acquire(
+            self.cookie_dir,
+            self.username,
+            self.realm,
+        )
+        .await?)
+    }
 }
 
 /// Open the account's state, upgrading a previous-engine file first if
@@ -124,7 +139,7 @@ pub(crate) async fn open(
 }
 
 /// [`open`] for a command that runs without the account lock. It takes the
-/// lock only to remove a file a stopped first sync left, and refuses while
+/// lock only to upgrade a previous release's state, and refuses while
 /// another kei holds it.
 pub(crate) async fn open_unlocked(
     location: &Location,
@@ -148,11 +163,18 @@ async fn open_as(
         let directory = directory.context(
             "Set [download].directory in the config file so kei can upgrade the previous state.",
         )?;
-        // A file a stopped first sync left holds nothing, and the upgrade
-        // builds the state only where none is, so it goes first.
-        discard_unfinished(location, lock).await?;
-        if let Some(import) =
-            super::upgrade::prepare(&location.legacy, &location.current, owner, directory).await?
+        // CONTRACT: RESTART_RESUMES_OWED_WORK
+        // The upgrade removes a file a stopped first sync left and puts new
+        // state in place, so a command without the account lock takes it
+        // for the whole upgrade. Otherwise a sync could put its own state at
+        // the path in between, and the upgrade would remove or replace it.
+        let _guard = match lock {
+            Some(lock) => Some(lock.take().await?),
+            None => None,
+        };
+        // A sync may have upgraded the state before the lock was taken.
+        if !location.current_exists()
+            && let Some(import) = upgrade(location, owner, directory).await?
         {
             tracing::info!(
                 recorded = import.recorded,
@@ -169,6 +191,32 @@ async fn open_as(
     let state = State::open(&location.current).await?;
     check(&state, owner).await?;
     Ok(Some(state))
+}
+
+/// Build the account's state from the previous release's, when there is no
+/// state in the current format. The caller holds the account lock.
+pub(super) async fn upgrade(
+    location: &Location,
+    owner: &AccountOwner,
+    directory: &Path,
+) -> anyhow::Result<Option<super::upgrade::ImportReport>> {
+    // A file a stopped first sync left holds nothing, and the upgrade builds
+    // the state only where none is, so it goes first.
+    discard_unfinished(location).await?;
+    super::upgrade::prepare(&location.legacy, &location.current, owner, directory).await
+}
+
+/// Open the account's state, or create it when there is none. The caller
+/// holds the account lock, as `kei sync` and `kei import-existing` do.
+pub(crate) async fn open_or_create(
+    location: &Location,
+    owner: &AccountOwner,
+    directory: &Path,
+) -> anyhow::Result<State> {
+    match open(location, owner, Some(directory)).await? {
+        Some(state) => Ok(state),
+        None => create(location, owner).await,
+    }
 }
 
 /// Open the account's state file read-only, without upgrading or binding
@@ -313,32 +361,13 @@ pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow:
 /// Remove the state file, and its log, when a first sync left it before it
 /// recorded the account (see [`unfinished`]). Anything else is kept.
 ///
-/// The check and the removal run under the account lock: a caller without
-/// it passes `lock`, and this takes the lock first, or refuses while another
-/// kei holds it. Otherwise a sync could put its upgraded state at the path
-/// between the two, and this would remove it.
+/// The caller holds the account lock, so a sync cannot put its upgraded
+/// state at the path between the check and the removal.
 // CONTRACT: RESTART_RESUMES_OWED_WORK
 // Only a file that records no account and nothing else is removed. Such a
 // file holds no owed work, and the upgrade that follows rebuilds the state
 // from the previous release's file, which is kept.
-pub(super) async fn discard_unfinished(
-    location: &Location,
-    lock: Option<AccountLock<'_>>,
-) -> anyhow::Result<()> {
-    if !tokio::fs::try_exists(&location.current).await? {
-        return Ok(());
-    }
-    let _guard = match lock {
-        Some(lock) => Some(
-            crate::auth::session::SessionStateGuard::acquire(
-                lock.cookie_dir,
-                lock.username,
-                lock.realm,
-            )
-            .await?,
-        ),
-        None => None,
-    };
+async fn discard_unfinished(location: &Location) -> anyhow::Result<()> {
     let current = location.current.clone();
     if tokio::task::spawn_blocking(move || unfinished(&current)).await? {
         super::upgrade::remove_sqlite_files(&location.current).await?;
@@ -664,6 +693,85 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(state);
+        assert!(mine.current_exists() && mine.legacy.exists());
+    }
+
+    /// An offline command upgrades the previous release's state, and `kei
+    /// reset state` replaces the state, only while no other kei holds the
+    /// account lock. While a sync holds it, both refuse and change nothing.
+    #[tokio::test]
+    async fn contract_restart_resumes_owed_work_offline_upgrade_and_reset_wait_for_the_account_lock()
+     {
+        let root = crate::test_helpers::state_dir();
+        let owner = AccountOwner::configured("me@example.invalid", "com");
+        let mine = location(root.path(), "me@example.invalid").await;
+        crate::test_helpers::legacy_state_db(&mine.legacy, &signed_in("me@example.invalid", "1"));
+        let held = lock(root.path(), "me@example.invalid");
+
+        let sync = held.take().await.unwrap();
+        let before = names(root.path());
+        let error = open_unlocked(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Another kei instance is running"),
+            "{error:#}"
+        );
+        assert_eq!(names(root.path()), before, "the upgrade waited");
+        drop(sync);
+
+        drop(
+            open_unlocked(&mine, &owner, Some(root.path()), held)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        let upgraded = std::fs::read(&mine.current).unwrap();
+
+        let sync = held.take().await.unwrap();
+        let error = super::super::upgrade::reset(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Another kei instance is running"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(&mine.current).unwrap(), upgraded);
+        assert!(mine.legacy.exists(), "the reset waited");
+        drop(sync);
+
+        super::super::upgrade::reset(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap();
+        assert!(mine.current_exists() && !mine.legacy.exists());
+    }
+
+    /// A command that signed in already holds the account lock, as `kei
+    /// list albums` does. It upgrades the previous release's state through
+    /// [`open`]; [`open_unlocked`] would take the lock a second time and
+    /// refuse the command itself.
+    #[tokio::test]
+    async fn a_command_holding_the_account_lock_upgrades_through_open() {
+        let root = crate::test_helpers::state_dir();
+        let owner = AccountOwner::configured("me@example.invalid", "com");
+        let mine = location(root.path(), "me@example.invalid").await;
+        crate::test_helpers::legacy_state_db(&mine.legacy, &signed_in("me@example.invalid", "1"));
+        let held = lock(root.path(), "me@example.invalid");
+
+        let signed_in_session = held.take().await.unwrap();
+        let error = open_unlocked(&mine, &owner, Some(root.path()), held)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Another kei instance is running"),
+            "{error:#}"
+        );
+        let state = open(&mine, &owner, Some(root.path()))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(state);
+        drop(signed_in_session);
         assert!(mine.current_exists() && mine.legacy.exists());
     }
 

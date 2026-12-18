@@ -50,7 +50,7 @@ pub(crate) fn remove_displaced_copies_blocking(
 ) -> anyhow::Result<usize> {
     let mut removed = 0;
     for candidate in super::staging::displaced_candidates(path, suffix)? {
-        match remove_checked(root, &candidate, |actual| actual.sha256 == recorded, None) {
+        match remove_displaced_copy_blocking(root, &candidate, recorded) {
             Ok(RecordedTemp::Removed) => {
                 tracing::info!(target: "kei::download::file",
                     path = %candidate.display(),
@@ -67,6 +67,17 @@ pub(crate) fn remove_displaced_copies_blocking(
         }
     }
     Ok(removed)
+}
+
+/// Remove the regular file at `path`, a copy a finished replacement
+/// displaced there, only while it holds `recorded`, the bytes the copy's
+/// row recorded before the replacement.
+pub(crate) fn remove_displaced_copy_blocking(
+    root: &Path,
+    path: &Path,
+    recorded: [u8; 32],
+) -> anyhow::Result<RecordedTemp> {
+    remove_checked(root, path, |actual| actual.sha256 == recorded, None)
 }
 
 /// Remove the regular file at `path` while `accept` takes its bytes and,

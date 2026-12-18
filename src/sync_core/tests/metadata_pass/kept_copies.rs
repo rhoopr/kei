@@ -95,6 +95,70 @@ async fn contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until
     assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
 }
 
+/// A copy made read-only while its embedded metadata is being written is
+/// put back as it was at the swap and held, not replaced.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_an_embedded_write()
+ {
+    let h = Harness::new().await;
+    let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+    h.push(m1);
+    h.push(favorite("A1", "M1", true));
+    h.run().await;
+    let path = h.photos().join("2023/IMG_0001.JPG");
+
+    *h.tweak.lock().unwrap() = Some(rating);
+    crate::download::metadata::after_toolkit_write(
+        &path,
+        Box::new(|destination, _| set_mode(destination, 0o444)),
+    );
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let m = report.zones[0].metadata;
+    assert_eq!((m.held, m.failed, m.written), (1, 0, 0), "{report:?}");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG"],
+        "the prepared copy is removed"
+    );
+    assert_eq!(held(&h).await.read_only, 1);
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+
+    set_mode(&path, 0o644);
+    let report = h.run().await;
+    assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+    assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+}
+
+/// The XMP Toolkit writes a new file; the updated copy keeps the
+/// original's permissions.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_embedded_write_keeps_the_copy_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = Harness::new().await;
+    let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+    h.push(m1);
+    h.push(favorite("A1", "M1", true));
+    h.run().await;
+    let path = h.photos().join("2023/IMG_0001.JPG");
+    set_mode(&path, 0o600);
+
+    *h.tweak.lock().unwrap() = Some(rating);
+    let report = h.run().await;
+    assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+    assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
 /// #1048: a copy kept from an iCloud update leaves the backup
 /// incomplete with `needs_you`, and the recorded run follows. A copy
 /// whose embedded metadata was held stays complete: metadata never

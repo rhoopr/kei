@@ -79,8 +79,19 @@ pub(crate) async fn run_list(
         }
         cli::ListCommand::Albums => {
             // Album names come from the local catalog, which every sync keeps
-            // current; listing them needs no extra iCloud queries.
-            let (_location, state) = super::core_state(globals, toml).await?;
+            // current; listing them needs no extra iCloud queries. Signing
+            // in took the account lock, so the state opens as a sync opens
+            // it: taking the lock again would refuse this command itself.
+            let location = crate::sync_core::access::Location::resolve(
+                &cookie_directory,
+                &username,
+                domain.as_str(),
+            )
+            .await?;
+            let owner = crate::account::AccountOwner::configured(&username, domain.as_str());
+            let directory = super::download_directory(toml);
+            let state =
+                crate::sync_core::access::open(&location, &owner, directory.as_deref()).await?;
             let Some(state) = state else {
                 println!("No albums are known yet. Run `kei sync` once, then list them again.");
                 return Ok(());

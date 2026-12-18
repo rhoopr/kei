@@ -89,7 +89,7 @@ After you change `[download].directory`, `kei reconcile` also makes the new fold
 
 ## Temporary metadata files
 
-With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `.kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync removes it when it can prove the file is the one kei wrote.
+With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `.kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync removes it when it can prove the file is the one kei wrote. If kei stopped right after swapping the new version in, the file holds the photo's previous version, and the next sync removes that too.
 
 kei cannot prove that for a copy it was still writing when it stopped, and it never deletes a file it cannot prove is its own. It keeps the file and logs a warning. `kei status` counts these files as `Temporary files:`, and `kei status --leftovers` lists them. The photo itself is correct and recorded.
 

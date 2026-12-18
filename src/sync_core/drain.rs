@@ -682,8 +682,7 @@ async fn prepare_row(
                 state,
                 &config.directory,
                 &path,
-                row.id,
-                &row.path,
+                (row.id, &row.path, row.sha256.as_deref()),
                 receipt,
             )
             .await

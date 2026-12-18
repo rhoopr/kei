@@ -48,11 +48,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let state =
-        match super::access::open(&location, run.owner, Some(&config.download.directory)).await? {
-            Some(state) => state,
-            None => super::access::create(&location, run.owner).await?,
-        };
+    let mut state =
+        super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
     let core = core_config(config, run.retry);
     anyhow::ensure!(!run.libraries.is_empty(), "No library is selected.");
 
@@ -92,7 +89,9 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                 metrics.record_session_expiration();
             }
             // Everything observed so far is recorded; sign in again and
-            // repeat the cycle from the saved positions.
+            // repeat the cycle from the saved positions. Signing in again
+            // lets the account lock go, so the state is closed until then.
+            close_before_letting_go(state).await;
             if !crate::startup::session::recover_cycle_unless_stopped(&run, &mut reauth_attempts)
                 .await?
             {
@@ -100,6 +99,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                     config.watch.interval.is_some() || run.service_mode,
                 );
             }
+            state = super::access::open_or_create(&location, run.owner, &config.download.directory)
+                .await?;
             continue;
         }
         reauth_attempts = 0;
@@ -132,6 +133,12 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             return one_shot_end(&report);
         };
         // Let another kei process use the session while this one sleeps.
+        // CONTRACT: RESTART_RESUMES_OWED_WORK
+        // A command that takes the lock meanwhile, such as `kei reset
+        // state`, may replace the state file and remove its log. The state
+        // is closed first, with everything recorded, and opened again once
+        // the lock is back, so no record goes to a file that was replaced.
+        close_before_letting_go(state).await;
         if let Err(error) = run.session.read().await.release_lock() {
             tracing::warn!(error = %error, "Could not release the session lock before waiting");
         }
@@ -145,6 +152,22 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
             return Ok(());
         }
+        state =
+            super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
+    }
+}
+
+/// Close the state before the sync lets the account lock go. Every record
+/// is already committed, so a close that fails, for example because `kei
+/// verify` has the file open and SQLite cannot fold its log in, is not
+/// fatal: the connection is dropped either way and the next cycle opens the
+/// state again.
+async fn close_before_letting_go(state: super::State) {
+    if let Err(error) = state.close().await {
+        tracing::warn!(
+            error = %format!("{error:#}"),
+            "Could not tidy up the state database before waiting, usually because another kei command has it open. Nothing is lost; kei opens it again for the next sync"
+        );
     }
 }
 

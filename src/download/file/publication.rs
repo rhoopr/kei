@@ -40,6 +40,7 @@ pub(in crate::download) async fn publish_part_to_final(
             final_path,
             fingerprint,
             Some(replacement),
+            super::replacement::ReadOnlyTarget::Keep,
         )
         .await
         .map(|()| PublicationOutcome::Installed);
