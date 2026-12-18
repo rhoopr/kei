@@ -1495,16 +1495,18 @@ fn create_dir_in(
     // SAFETY: the parent descriptor and NUL-terminated name remain live for
     // the call. mkdirat creates the entry in that directory without
     // following a link at the name.
-    let created = if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) } == 0 {
-        true
+    let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) } == 0;
+    // It existed, or another download created it a moment ago. Some
+    // filesystems, such as a read-only mount or a share, refuse to create
+    // a folder that already exists with an error other than `EEXIST`, so
+    // what is there, the open below decides, and the creation error is
+    // returned only when nothing usable is there.
+    let (created, mkdir_error) = if made {
+        (true, None)
     } else {
         let error = std::io::Error::last_os_error();
-        // It existed, or another download created it a moment ago. What it
-        // is, the open below decides.
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(error);
-        }
-        false
+        let refused = (error.kind() != std::io::ErrorKind::AlreadyExists).then_some(error);
+        (false, refused)
     };
     // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
     // A link below the root is never followed, so no folder or copy lands
@@ -1519,7 +1521,7 @@ fn create_dir_in(
         Err(_) if std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_symlink()) => {
             Err(linked_folder_error(folder))
         }
-        Err(error) => Err(error),
+        Err(error) => Err(mkdir_error.unwrap_or(error)),
     }
 }
 

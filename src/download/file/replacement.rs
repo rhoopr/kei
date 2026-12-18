@@ -368,19 +368,49 @@ fn stage_for_swap(
 
 /// After a replacement that did not happen, put the new file back at its
 /// staging name, where the download that owns it removes it, while the swap
-/// name still holds its bytes and the staging name is free. Anything else
-/// stays where it is.
+/// name still holds its bytes and the staging name is free. When it cannot
+/// go back, it is removed: it is the file the download created, and nothing
+/// else looks for it at the swap name. Anything else stays where it is.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unstage(staged: &ConfinedPath, part: &ConfinedPath, replacement: ExistingFileFingerprint) {
-    let holds_new = super::fingerprint::fingerprint_entry_blocking(staged)
-        .is_ok_and(|(fingerprint, _)| fingerprint == replacement);
-    if holds_new && let Err(error) = super::platform::publish_entry_no_replace(staged, part) {
-        tracing::debug!(target: "kei::download::file",
-            path = %staged.path().display(),
-            %error,
-            "Could not move the new version back after the replacement did not happen"
+    use super::platform::{PublishResult, publish_entry_no_replace};
+
+    let identity = match super::fingerprint::fingerprint_entry_blocking(staged) {
+        Ok((fingerprint, identity)) if fingerprint == replacement => identity,
+        // Something else is there, such as the old copy a failed restore
+        // left: the error that brought kei here names it.
+        Ok(_) => return,
+        Err(error) => {
+            warn_left_at_swap(staged, &error);
+            return;
+        }
+    };
+    let moved_back = match publish_entry_no_replace(staged, part) {
+        Ok(PublishResult::Published) => return,
+        Ok(PublishResult::DestinationExists) => {
+            anyhow::anyhow!("another file appeared at {}", part.path().display())
+        }
+        Err(error) => error.into(),
+    };
+    let removed = match identity {
+        Some(identity) => staged.remove_regular(identity).map_err(anyhow::Error::from),
+        None => Err(anyhow::anyhow!("its file identity is unknown")),
+    };
+    if let Err(error) = removed {
+        warn_left_at_swap(
+            staged,
+            &anyhow::anyhow!("could not move it back ({moved_back:#}) or remove it ({error:#})"),
         );
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn warn_left_at_swap(staged: &ConfinedPath, error: &anyhow::Error) {
+    tracing::warn!(target: "kei::download::file",
+        path = %staged.path().display(),
+        error = %format!("{error:#}"),
+        "Left a downloaded file kei did not use; it is safe to delete while kei is not running"
+    );
 }
 
 fn replace_entries_if_unchanged_blocking(
@@ -453,8 +483,7 @@ fn replace_entries_if_unchanged_blocking(
     #[cfg(target_os = "linux")]
     if crate::kill_point::force_move_aside() {
         return super::move_aside::replace(
-            part_path,
-            final_path,
+            entries,
             expected,
             expected_replacement,
             modified,
@@ -466,8 +495,7 @@ fn replace_entries_if_unchanged_blocking(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Err(error) if classify_conditional_publish_error(&error).filesystem_unsupported => {
             return super::move_aside::replace(
-                part_path,
-                final_path,
+                entries,
                 expected,
                 expected_replacement,
                 modified,

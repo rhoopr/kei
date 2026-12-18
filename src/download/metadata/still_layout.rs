@@ -223,6 +223,10 @@ const IMAGE_TAGS: &[u16] = &[
     34675, // ICC profile
 ];
 
+/// The tag listing the sub-image directories, such as a full-size image
+/// beside a reduced main one.
+const SUB_IFDS: u16 = 330;
+
 /// Offset tags and the tags that give the length at each offset: strips,
 /// tiles and the JPEG thumbnail.
 const DATA_TAGS: &[(u16, u16)] = &[(273, 279), (324, 325), (513, 514)];
@@ -245,11 +249,38 @@ fn type_size(kind: u16) -> Option<u64> {
     }
 }
 
+/// The images of a TIFF: the main chain of image directories from the
+/// header, then the chains each `SubIFDs` tag lists, in the order they are
+/// listed, so a full-size image stored in a sub-IFD is checked too.
 fn parse_tiff(bytes: &[u8]) -> Result<(Endian, Vec<Vec<Entry<'_>>>)> {
     let endian = tiff_endian(bytes).context("it does not start like a TIFF")?;
-    let mut next = endian.u32(bytes, 4).context("its header is cut off")?;
+    let first = endian.u32(bytes, 4).context("its header is cut off")?;
     let mut ifds = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    parse_ifd_chain(bytes, endian, first, &mut seen, &mut ifds)?;
+    let mut index = 0;
+    while let Some(ifd) = ifds.get(index) {
+        let sub_ifds = match find(ifd, SUB_IFDS) {
+            Some(entry) => numbers(endian, entry)?,
+            None => Vec::new(),
+        };
+        for offset in sub_ifds {
+            let offset = u32::try_from(offset).context("a sub-image offset overflows")?;
+            parse_ifd_chain(bytes, endian, offset, &mut seen, &mut ifds)?;
+        }
+        index += 1;
+    }
+    Ok((endian, ifds))
+}
+
+/// Append the chain of image directories that starts at `next` to `ifds`.
+fn parse_ifd_chain<'a>(
+    bytes: &'a [u8],
+    endian: Endian,
+    mut next: u32,
+    seen: &mut std::collections::HashSet<u32>,
+    ifds: &mut Vec<Vec<Entry<'a>>>,
+) -> Result<()> {
     while next != 0 {
         anyhow::ensure!(
             ifds.len() < MAX_PARTS,
@@ -292,10 +323,17 @@ fn parse_tiff(bytes: &[u8]) -> Result<(Endian, Vec<Vec<Entry<'_>>>)> {
                                 .context("an image directory is cut off")?,
                         )?
                     };
-                    start
+                    let value = start
                         .checked_add(length)
-                        .and_then(|end| bytes.get(start..end))
-                        .with_context(|| format!("tag {tag} runs past the end of the file"))?
+                        .and_then(|end| bytes.get(start..end));
+                    // Only the tags compared below must be readable; a tag
+                    // nothing reads, such as a damaged maker note, is not a
+                    // reason to refuse the file.
+                    if compared(tag) {
+                        value.with_context(|| format!("tag {tag} runs past the end of the file"))?
+                    } else {
+                        value.unwrap_or_default()
+                    }
                 }
                 None => &[],
             };
@@ -311,7 +349,16 @@ fn parse_tiff(bytes: &[u8]) -> Result<(Endian, Vec<Vec<Entry<'_>>>)> {
             .context("an image directory is cut off")?;
         ifds.push(entries);
     }
-    Ok((endian, ifds))
+    Ok(())
+}
+
+/// Whether [`validate_tiff`] reads tag `tag`'s value.
+fn compared(tag: u16) -> bool {
+    tag == SUB_IFDS
+        || IMAGE_TAGS.contains(&tag)
+        || DATA_TAGS
+            .iter()
+            .any(|&(offsets, lengths)| tag == offsets || tag == lengths)
 }
 
 fn find<'e, 'a>(entries: &'e [Entry<'a>], tag: u16) -> Option<&'e Entry<'a>> {
@@ -532,6 +579,46 @@ pub(super) mod tests {
         }
         bytes[strip_at..strip_at + 2].copy_from_slice(pixels);
         bytes
+    }
+
+    /// A little-endian TIFF whose IFD0 lists one sub-IFD with a 2-byte
+    /// strip holding `pixels`, and a private tag whose value points past
+    /// the end of the file.
+    fn tiff_with_sub_ifd(pixels: &[u8; 2]) -> Vec<u8> {
+        fn ifd(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+            let mut bytes = u16::try_from(entries.len()).unwrap().to_le_bytes().to_vec();
+            for &(tag, kind, count, value) in entries {
+                bytes.extend(tag.to_le_bytes());
+                bytes.extend(kind.to_le_bytes());
+                bytes.extend(count.to_le_bytes());
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend(0u32.to_le_bytes());
+            bytes
+        }
+        let mut bytes = b"II*\0".to_vec();
+        bytes.extend(8u32.to_le_bytes());
+        bytes.extend(ifd(&[
+            (256, 3, 1, 1),
+            (330, 4, 1, 100),
+            (50000, 7, 64, 60_000),
+        ]));
+        bytes.resize(100, 0);
+        bytes.extend(ifd(&[(256, 3, 1, 1), (273, 4, 1, 200), (279, 4, 1, 2)]));
+        bytes.resize(200, 0);
+        bytes.extend(pixels);
+        bytes
+    }
+
+    #[test]
+    fn a_tiff_rewrite_checks_its_sub_images_and_ignores_unread_tags() {
+        let source = tiff_with_sub_ifd(b"px");
+        validate_rewrite(&source, &source).unwrap();
+        let error = format!(
+            "{:#}",
+            validate_rewrite(&source, &tiff_with_sub_ifd(b"pz")).unwrap_err()
+        );
+        assert!(error.contains("image data"), "{error}");
     }
 
     #[test]

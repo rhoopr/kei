@@ -347,8 +347,7 @@ fn a_copy_read_only_when_moved_aside_is_put_back() {
     let dir = TempDir::new().unwrap();
     let (target, part) = read_only_copy(&dir);
     let error = super::super::move_aside::replace(
-        &part,
-        &target,
+        &super::Entries::open(&part, &target).unwrap(),
         fingerprint_regular_file_blocking(&target).unwrap(),
         Some(fingerprint_regular_file_blocking(&part).unwrap()),
         None,
@@ -376,4 +375,35 @@ fn a_read_only_sidecar_is_still_replaced() {
     .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"cloud bytes");
     assert!(!part.exists());
+}
+
+/// After a replacement that did not happen, the new file goes back to its
+/// staging name, or is removed when something took that name; a file with
+/// other bytes at the swap name is kept.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_new_file_left_at_the_swap_name_goes_back_or_is_removed() {
+    use crate::fs_util::ConfinedPath;
+
+    let dir = TempDir::new().unwrap();
+    let part = dir.path().join("copy.kei-tmp");
+    let swap = super::swap_path(&part);
+    std::fs::write(&swap, b"new").unwrap();
+    let replacement = fingerprint_regular_file_blocking(&swap).unwrap();
+    let staged = ConfinedPath::in_folder(&swap).unwrap();
+    let part_entry = staged.sibling(&part).unwrap();
+
+    super::unstage(&staged, &part_entry, replacement);
+    assert_eq!(std::fs::read(&part).unwrap(), b"new");
+    assert!(!swap.exists());
+
+    std::fs::write(&swap, b"new").unwrap();
+    std::fs::write(&part, b"other").unwrap();
+    super::unstage(&staged, &part_entry, replacement);
+    assert!(!swap.exists());
+    assert_eq!(std::fs::read(&part).unwrap(), b"other");
+
+    std::fs::write(&swap, b"user").unwrap();
+    super::unstage(&staged, &part_entry, replacement);
+    assert_eq!(std::fs::read(&swap).unwrap(), b"user");
 }

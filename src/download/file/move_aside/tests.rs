@@ -1,4 +1,4 @@
-use super::{ReadOnlyTarget, aside_path, move_aside, replace, settle};
+use super::{Entries, ReadOnlyTarget, aside_path, move_aside, replace, settle};
 use crate::download::file::classify_conditional_publish_error;
 use crate::download::file::fingerprint::fingerprint_regular_file_blocking;
 use sha2::{Digest, Sha256};
@@ -42,8 +42,7 @@ fn replace_installs_the_new_version_and_removes_the_old() {
     let expected = fingerprint(&f.target);
     let new = fingerprint(&f.part);
     replace(
-        &f.part,
-        &f.target,
+        &Entries::open(&f.part, &f.target).unwrap(),
         expected,
         Some(new),
         None,
@@ -80,8 +79,7 @@ fn a_changed_file_is_put_back() {
             fs::write(&f.target, b"user edt").unwrap();
         }
         let error = replace(
-            &f.part,
-            &f.target,
+            &Entries::open(&f.part, &f.target).unwrap(),
             expected,
             None,
             Some(time),
@@ -109,8 +107,7 @@ fn a_changed_new_version_keeps_the_old_one() {
     let approved = fingerprint(&f.part);
     fs::write(&f.part, b"tampered").unwrap();
     let error = replace(
-        &f.part,
-        &f.target,
+        &Entries::open(&f.part, &f.target).unwrap(),
         expected,
         Some(approved),
         None,
@@ -131,8 +128,7 @@ fn replace_refuses_while_an_earlier_file_is_moved_aside() {
     let expected = fingerprint(&f.target);
     assert!(
         replace(
-            &f.part,
-            &f.target,
+            &Entries::open(&f.part, &f.target).unwrap(),
             expected,
             None,
             None,
@@ -186,8 +182,7 @@ fn replace_refuses_the_target_as_its_new_version() {
     let expected = fingerprint(&f.target);
     assert!(
         replace(
-            &f.target,
-            &f.target,
+            &Entries::open(&f.target, &f.target).unwrap(),
             expected,
             None,
             None,
