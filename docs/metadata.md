@@ -112,8 +112,8 @@ filename: `IMG_0001.HEIC.xmp`.
 
 | Format | Embedded writer | Where XMP goes | Other changes the writer makes |
 | --- | --- | --- | --- |
-| JPEG, TIFF | XMP Toolkit | XMP packet | Reconciles matching native EXIF and IPTC fields |
-| JPEG, TIFF without `xmp` | little_exif | No XMP | Native EXIF date, offset, GPS, description, rating and orientation |
+| JPEG, TIFF | XMP Toolkit | XMP packet | Reconciles matching native EXIF and IPTC fields; in a JPEG every segment but EXIF, XMP and IPTC and all image data, in a TIFF the image data and the tags that decode it, are checked byte for byte |
+| JPEG, TIFF without `xmp` | little_exif | No XMP | Native EXIF date, offset, GPS, description, rating and orientation; checked like the XMP Toolkit writes |
 | PNG | XMP Toolkit | XMP text chunk | Every non-XMP chunk is compared byte for byte; trailing data after `IEND`, duplicate XMP chunks and an unreadable XMP packet refuse the embed but keep the sidecar |
 | HEIC, HEIF, AVIF | kei's item writer | XMP item of the primary image | Native Exif capture time only under capture repair; every other item is checked byte for byte; existing XMP that is not UTF-8 refuses the embed but keeps the sidecar |
 | MOV | XMP Toolkit | `moov/udta/XMP_` | May move `moov` to the end of the file; `Cr8r` and `cprt` follow `xmp:CreatorTool` and `dc:rights` |
@@ -122,7 +122,7 @@ filename: `IMG_0001.HEIC.xmp`.
 
 Formats are recognised by their first bytes before their extension, except
 that raw extensions always mean sidecar only, even though those files are TIFF
-inside. PNG and movie rewrites are compared with the original before
+inside. JPEG, TIFF, PNG and movie rewrites are compared with the original before
 publication; anything outside the changes listed above refuses the write and
 keeps the original (see [metadata write
 boundaries](dev/architecture/metadata.md#movie-preparation)).

@@ -38,6 +38,7 @@ mod probe;
 mod sidecar;
 #[cfg(feature = "xmp")]
 mod source_gps;
+mod still_layout;
 #[cfg(test)]
 mod test_support;
 mod values;

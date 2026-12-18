@@ -195,10 +195,11 @@ pub(super) fn prepare_metadata_native<'a>(
         ));
     }
 
-    let mut output = input;
+    let mut output = input.clone();
     metadata
         .write_to_vec(&mut output, file_type)
         .with_context(|| format!("Could not write EXIF metadata into {}", path.display()))?;
+    super::still_layout::validate_rewrite(&input, &output).map_err(lasting_unless_io)?;
     let output_fingerprint = fingerprint_bytes(&output)?;
     let (file, tmp_path) = create_embed_temp(path, temp.into())?;
     let temp_identity = handle_identity(&file);

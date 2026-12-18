@@ -316,6 +316,28 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     } else {
         None
     };
+    let still_output = if png || movie {
+        None
+    } else {
+        // The comparison reads the live destination, as the movie check does.
+        let source = std::fs::read(path)
+            .with_context(|| format!("Could not read {} to check the update", path.display()))?;
+        let rewritten = std::fs::read(&tmp_path).with_context(|| {
+            format!("Could not read back the updated copy of {}", path.display())
+        })?;
+        if let Err(error) = super::still_layout::validate_rewrite(&source, &rewritten) {
+            if super::prepared::fingerprint_bytes(&source).ok() != Some(expected) {
+                return Err(
+                    crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
+                        path: path.to_path_buf(),
+                    }
+                    .into(),
+                );
+            }
+            return Err(lasting_unless_io(error));
+        }
+        Some(super::prepared::fingerprint_bytes(&rewritten)?)
+    };
     let checked_output = if movie {
         match validate_movie_rewrite_preserves_media(path, &tmp_path) {
             Ok(checked) => checked,
@@ -338,7 +360,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             }
         }
     } else {
-        png_output
+        png_output.or(still_output)
     };
     let mut embedded_fields = write.ownership_after(&before, &after);
     if native_unreadable {
@@ -371,7 +393,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
         .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
     drop(temp);
-    // Nothing writes the temp file's bytes after the movie check hashed them.
+    // Nothing writes the temp file's bytes after the format check hashed them.
     anyhow::ensure!(
         checked_output.is_none_or(|checked| checked == output),
         "The updated copy of {} changed while kei was checking it",
@@ -1658,5 +1680,75 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
+    /// A toolkit rewrite of a real JPEG passes the structure check, and
+    /// one that damages anything but metadata is refused for good, with
+    /// the photo left as it was.
+    #[test]
+    fn jpeg_rewrites_keep_everything_but_metadata() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/media");
+        for name in ["pattern.jpg", "metadata.jpg"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            fs::copy(fixture.join(name), &path).unwrap();
+            let write = MetadataWrite {
+                description: Some("A caption".into()),
+                ..MetadataWrite::default()
+            };
+            apply_metadata(&path, &write, ".meta-tmp").unwrap();
+
+            let original = fs::read(&path).unwrap();
+            super::after_toolkit_write(
+                &path,
+                Box::new(|_destination, temp| {
+                    let mut bytes = fs::read(temp).unwrap();
+                    let last = bytes.len() - 3;
+                    bytes[last] ^= 0xFF;
+                    fs::write(temp, bytes).unwrap();
+                }),
+            );
+            let write = MetadataWrite {
+                description: Some("Another caption".into()),
+                ..MetadataWrite::default()
+            };
+            let error = match prepare_metadata_xmp_toolkit(
+                &path,
+                &write,
+                ".meta-tmp",
+                current_fingerprint(&path),
+            ) {
+                Ok(_) => panic!("{name}: damaged rewrite was accepted"),
+                Err(error) => error,
+            };
+            assert!(
+                format!("{error:#}").contains("would change its image data"),
+                "{name}: {error:#}"
+            );
+            assert!(super::super::is_lasting_refusal(&error), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), original, "{name}");
+            assert!(
+                embed_temp_entries(dir.path(), ".meta-tmp").is_empty(),
+                "{name}"
+            );
+        }
+    }
+
+    /// A toolkit rewrite of a TIFF keeps its strip, wherever it puts it.
+    #[test]
+    fn tiff_rewrites_keep_their_image_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.tif");
+        fs::write(
+            &path,
+            super::super::still_layout::tests::tiff(b"caption", 100, b"px", 2),
+        )
+        .unwrap();
+        let write = MetadataWrite {
+            description: Some("A much longer caption than before".into()),
+            ..MetadataWrite::default()
+        };
+        apply_metadata(&path, &write, ".meta-tmp").unwrap();
+        assert!(read_meta(&path).contains_property(xmp_ns::DC, "description"));
     }
 }
