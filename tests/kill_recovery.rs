@@ -752,6 +752,52 @@ async fn contract_metadata_completes_after_restart_killed_after_an_embedded_publ
     .unwrap();
 }
 
+/// Killed after an embedded rewrite was swapped in, on Linux or macOS, and
+/// before the photo's previous bytes were removed from the temporary path:
+/// the next run proves the copy holds the bytes kei wrote and the file the
+/// bytes the row recorded before the rewrite, removes the file and records
+/// the copy, instead of reporting it as a file kei did not write.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_temp_file_delete_requires_durable_ownership_killed_after_swapping_in_a_metadata_rewrite()
+ {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("replacement-swapped", |_| true);
+        let downloaded = fixture.photo("one").bytes.clone();
+        let rows = fixture.rows();
+        let row = &rows[0];
+        let (temporary, media): (Vec<_>, Vec<_>) = fixture
+            .files()
+            .into_iter()
+            .partition(|(path, _)| is_temporary(path));
+        assert_eq!(media.len(), 1, "{media:?}");
+        let published = &media[0].1;
+        assert_ne!(published, &downloaded, "the rewrite was swapped in");
+        assert_eq!(row.pending_sha, Some(sha256_hex(published)));
+        // The previous bytes are at the path the receipt names.
+        assert_eq!(temporary.len(), 1, "{temporary:?}");
+        let (temp_path, temp_bytes) = &temporary[0];
+        assert_eq!(temp_bytes, &downloaded);
+        let receipt: Value = serde_json::from_str(row.meta_temp.as_deref().unwrap()).unwrap();
+        assert_eq!(receipt["path"], json!(temp_path));
+
+        let media_before = fixture.media_requests();
+        fixture.sync();
+        assert_eq!(fixture.media_requests(), media_before);
+        // Only recorded copies are on disk: the previous bytes are gone.
+        let settled = fixture.assert_settled();
+        assert_ne!(
+            settled[row.path.as_str()],
+            downloaded,
+            "the rating stays embedded"
+        );
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
 /// The file a replacement moves aside on a Linux filesystem that cannot
 /// swap two files, such as NFS.
 #[cfg(target_os = "linux")]

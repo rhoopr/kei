@@ -446,6 +446,7 @@ fn replace_file_if_unchanged_blocking(
         };
     }
 
+    crate::kill_point::reached("replacement-swapped");
     if let Err(error) = std::fs::remove_file(&displaced_path) {
         tracing::warn!(target: "kei::download::file",
             path = %displaced_path.display(),

@@ -61,7 +61,14 @@ async fn downloaded_photo(h: &Harness) {
 async fn killed_after_preparing(h: &Harness, bytes: &[u8]) -> PathBuf {
     let temp = h.photos().join(KILLED_TEMP);
     std::fs::write(&temp, bytes).unwrap();
-    let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
+    record_receipt(h, &temp, bytes).await;
+    temp
+}
+
+/// Record the receipt a run that prepared `bytes` in the file now at
+/// `prepared` writes, as `set_pending_embed` writes it.
+async fn record_receipt(h: &Harness, prepared: &Path, bytes: &[u8]) {
+    let identity = crate::fs_util::file_identity(&std::fs::File::open(prepared).unwrap()).unwrap();
     let receipt = json!({
         "path": KILLED_TEMP,
         "written": {"size": bytes.len(), "sha256": sha256_hex(bytes), "identity": identity},
@@ -72,7 +79,6 @@ async fn killed_after_preparing(h: &Harness, bytes: &[u8]) -> PathBuf {
         .set_pending_embed(row.id, &sha256_hex(bytes), "{}".into(), receipt.to_string())
         .await
         .unwrap();
-    temp
 }
 
 fn prepared() -> Vec<u8> {
@@ -176,6 +182,71 @@ async fn contract_temp_file_delete_requires_durable_ownership_another_file_at_th
             [(KILLED_TEMP.to_owned(), size)],
             "#1296: status lists the kept file"
         );
+    }
+}
+
+/// What a run killed right after swapping an embedded rewrite in, on Linux
+/// or macOS, left: the copy holds `published`, the bytes kei wrote, and the
+/// temporary path holds the photo's previous bytes, which its row records.
+async fn killed_after_swapping(h: &Harness, published: &[u8]) -> PathBuf {
+    let copy = h.photos().join("2023/IMG_0001.JPG");
+    let temp = h.photos().join(KILLED_TEMP);
+    std::fs::rename(&copy, &temp).unwrap();
+    std::fs::write(&copy, published).unwrap();
+    record_receipt(h, &copy, published).await;
+    temp
+}
+
+/// A run killed after swapping an embedded rewrite in, before removing the
+/// photo's previous bytes from the temporary path, left a full-size copy
+/// of the photo there. The copy holds the bytes kei wrote and the file
+/// holds the bytes the row recorded before the rewrite, so the next sync
+/// removes it instead of listing it as a file kei did not write.
+#[tokio::test]
+async fn contract_temp_file_delete_requires_durable_ownership_the_previous_version_a_swap_left_is_removed()
+ {
+    let h = Harness::new().await;
+    downloaded_photo(&h).await;
+    let temp = killed_after_swapping(&h, &prepared()).await;
+
+    *h.tweak.lock().unwrap() = Some(rating);
+    let report = h.run().await;
+    assert!(!temp.exists(), "the previous version is removed");
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+    assert_written_then_quiet(&h, &report).await;
+    assert_eq!(listed_temps(&h).await, [], "nothing to list");
+}
+
+/// The previous version a swap left stays when the copy no longer holds
+/// the bytes kei wrote, since kei cannot tell the swap finished, and when
+/// the file no longer holds the bytes the row recorded.
+#[tokio::test]
+async fn contract_temp_file_delete_requires_durable_ownership_the_previous_version_stays_unless_the_swap_is_proven()
+ {
+    fn copy_edited(h: &Harness, _temp: &Path) {
+        std::fs::write(h.photos().join("2023/IMG_0001.JPG"), b"edited by the user").unwrap();
+    }
+    fn previous_edited(_h: &Harness, temp: &Path) {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new().append(true).open(temp).unwrap();
+        file.write_all(b" and edited").unwrap();
+    }
+    for change in [copy_edited as fn(&Harness, &Path), previous_edited] {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = killed_after_swapping(&h, &prepared()).await;
+        change(&h, &temp);
+        let kept = std::fs::read(&temp).unwrap();
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        h.run().await;
+        assert_eq!(
+            std::fs::read(&temp).unwrap(),
+            kept,
+            "the file is left alone"
+        );
+        let size = u64::try_from(kept.len()).unwrap();
+        assert_eq!(listed_temps(&h).await, [(KILLED_TEMP.to_owned(), size)]);
     }
 }
 

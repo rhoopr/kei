@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `[metadata].embed` set, a crash right after kei saved metadata into a photo could leave the photo's previous version beside it as a hidden `.kei-metadata-*.kei-tmp` file, which kei then reported as a file it did not write. The next sync now removes it.
 - With `[metadata].embed` set, a photo made read-only while kei writes its metadata is now left as it is and reported as read-only, instead of being replaced. Photos kei writes metadata into also keep their file permissions: before, a JPEG or video set to `0600` came back `0644`.
 - With `[metadata].embed` set, kei no longer writes metadata into photos through a symlinked folder inside the download folder, as downloads already did not. kei now leaves those photos as they are and writes their metadata once the link is replaced with a real folder. See [linked folders](docs/storage.md#linked-folders).
 - Upgrading from v0.26 or earlier, or running `kei reset state`, while the drive or share with your photos was unmounted no longer downloads the whole library again. The first sync after the upgrade now stops until the drive is back, and `kei reset state` stops without changing anything. Changing `[download].directory` afterwards is checked the same way. If you deleted the backup on purpose, run `kei reconcile`, then sync.

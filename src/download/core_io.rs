@@ -276,6 +276,25 @@ pub(crate) async fn remove_displaced_copies(
     .await?
 }
 
+/// Remove the file at `path`, where a finished replacement displaced the
+/// copy's old version, only while it holds `recorded` (lowercase hex
+/// SHA-256), the bytes the copy's row recorded before the replacement.
+/// `root` is the download folder `path` is below.
+pub(crate) async fn remove_displaced_copy(
+    root: &Path,
+    path: &Path,
+    recorded: &str,
+) -> anyhow::Result<RecordedTemp> {
+    let Some(recorded) = parse_sha256(recorded) else {
+        return Ok(RecordedTemp::Kept("its recorded SHA-256 is malformed"));
+    };
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        super::file::remove_displaced_copy_blocking(&root, &path, recorded)
+    })
+    .await?
+}
+
 /// SHA-256 and size of a regular file kei is about to adopt or replace.
 pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String)>> {
     match tokio::fs::symlink_metadata(path).await {
