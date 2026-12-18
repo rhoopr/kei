@@ -224,26 +224,22 @@ enum Probe {
     Untested(String),
 }
 
-/// Modification times that tell the two empty test files apart, far enough
-/// apart for any filesystem's time resolution.
-const FIRST_MARK: std::time::Duration = std::time::Duration::from_secs(1_000_000_000);
-const SECOND_MARK: std::time::Duration = std::time::Duration::from_secs(1_100_000_000);
-
 /// With a test file published at `target`, check that publishing another
 /// at `part` refuses to replace it, and, where kei swaps files to replace a
 /// copy, that a swap really swaps them. A filesystem that ignores either
 /// request, as some FUSE and SMB servers can, would let kei lose a file.
-/// Both files stay empty, so a crash leaves only empty test files.
+/// Both files stay empty, so a crash leaves only empty test files. They are
+/// told apart by file identity, which needs only read access.
 async fn probe_refusals(part: &Path, target: &Path) -> Result<(), Probe> {
     let untested = |error: std::io::Error| Probe::Untested(error.to_string());
-    mark(target, FIRST_MARK).await.map_err(untested)?;
+    let first = identity(target).await.map_err(untested)?;
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(part)
         .await
         .map_err(untested)?;
-    mark(part, SECOND_MARK).await.map_err(untested)?;
+    let second = identity(part).await.map_err(untested)?;
     match probe_publish(part, target).await {
         Ok(PublishResult::DestinationExists) => {}
         Ok(PublishResult::Published) => {
@@ -258,21 +254,26 @@ async fn probe_refusals(part: &Path, target: &Path) -> Result<(), Probe> {
         }
         Err(error) => return Err(untested(error)),
     }
-    if marked(target).await.map_err(untested)? != FIRST_MARK
-        || marked(part).await.map_err(untested)? != SECOND_MARK
+    if identity(target).await.map_err(untested)? != first
+        || identity(part).await.map_err(untested)? != second
     {
         return Err(Probe::Unsupported(
             "a test file changed when kei saved another one next to it".to_owned(),
         ));
     }
-    probe_swap(part, target).await
+    probe_swap(part, target, first, second).await
 }
 
 /// Swap the test files at `part` and `target` the way a replacement does,
 /// and check that they swapped. A filesystem that refuses the swap is
 /// fine: kei then replaces copies another way.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn probe_swap(part: &Path, target: &Path) -> Result<(), Probe> {
+async fn probe_swap(
+    part: &Path,
+    target: &Path,
+    first: crate::fs_util::FileIdentity,
+    second: crate::fs_util::FileIdentity,
+) -> Result<(), Probe> {
     #[cfg(test)]
     let fake = matches!(probe_fault_for_tests(part), Some(ProbeFault::FakeSwap));
     #[cfg(not(test))]
@@ -295,8 +296,8 @@ async fn probe_swap(part: &Path, target: &Path) -> Result<(), Probe> {
         Err(error) if operation_unsupported(&error) => return Ok(()),
         Err(error) => return Err(Probe::Untested(error.to_string())),
     }
-    match (marked(target).await, marked(part).await) {
-        (Ok(at_target), Ok(at_part)) if at_target == SECOND_MARK && at_part == FIRST_MARK => Ok(()),
+    match (identity(target).await, identity(part).await) {
+        (Ok(at_target), Ok(at_part)) if at_target == second && at_part == first => Ok(()),
         _ => Err(Probe::Unsupported(
             "the filesystem said it swapped two test files, but it did not".to_owned(),
         )),
@@ -304,26 +305,22 @@ async fn probe_swap(part: &Path, target: &Path) -> Result<(), Probe> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-async fn probe_swap(_part: &Path, _target: &Path) -> Result<(), Probe> {
+async fn probe_swap(
+    _part: &Path,
+    _target: &Path,
+    _first: crate::fs_util::FileIdentity,
+    _second: crate::fs_util::FileIdentity,
+) -> Result<(), Probe> {
     Ok(())
 }
 
-/// Give the test file at `path` the modification time `mark` after 1970.
-async fn mark(path: &Path, mark: std::time::Duration) -> std::io::Result<()> {
-    let file = fs::OpenOptions::new().write(true).open(path).await?;
-    let file = file.into_std().await;
-    tokio::task::spawn_blocking(move || file.set_modified(std::time::UNIX_EPOCH + mark))
+/// The identity of the test file at `path`: its inode, or its file id on
+/// Windows.
+async fn identity(path: &Path) -> std::io::Result<crate::fs_util::FileIdentity> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::fs_util::file_identity(&std::fs::File::open(&path)?))
         .await
         .map_err(std::io::Error::other)?
-}
-
-/// The modification time of the test file at `path`, after 1970.
-async fn marked(path: &Path) -> std::io::Result<std::time::Duration> {
-    fs::symlink_metadata(path)
-        .await?
-        .modified()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(std::io::Error::other)
 }
 
 fn untested(directory: &Path, error: &dyn std::fmt::Display) -> FolderPublication {

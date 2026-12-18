@@ -115,12 +115,10 @@ pub(crate) struct PageRecords {
     pub(crate) from_start: bool,
 }
 
-/// `kv` keys of skipped records start with this, then the zone, `:` and the
-/// record name.
-const SKIPPED_RECORD_PREFIX: &str = "skipped_record:";
-
+/// `kv` keys of skipped records: the prefix, the zone, `:` and the record
+/// name.
 fn skipped_record_key(zone: &str, name: &str) -> String {
-    format!("{SKIPPED_RECORD_PREFIX}{zone}:{name}")
+    format!("skipped_record:{zone}:{name}")
 }
 
 /// The keys from `prefix`, which ends in `:`, up to the first key past every
@@ -264,16 +262,22 @@ impl State {
         .await
     }
 
-    /// Records iCloud sent that kei skipped as malformed and has not read
-    /// since, across zones.
-    pub(crate) async fn skipped_records(&self) -> anyhow::Result<u64> {
-        self.with(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2",
-                key_range(SKIPPED_RECORD_PREFIX),
-                |row| row.get(0),
-            )?;
-            Ok(u64::try_from(count)?)
+    /// Records iCloud sent in `zones` that kei skipped as malformed and has
+    /// not read since.
+    pub(crate) async fn skipped_records(&self, zones: &[String]) -> anyhow::Result<u64> {
+        let ranges: Vec<[String; 2]> = zones
+            .iter()
+            .map(|zone| key_range(&skipped_record_key(zone, "")))
+            .collect();
+        self.with(move |conn| {
+            let mut count =
+                conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2")?;
+            let mut total = 0;
+            for range in ranges {
+                let zone: i64 = count.query_row(range, |row| row.get(0))?;
+                total += u64::try_from(zone)?;
+            }
+            Ok(total)
         })
         .await
     }

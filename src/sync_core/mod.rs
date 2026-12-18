@@ -670,12 +670,13 @@ async fn cycle(
     }
 
     report.completeness = state.completeness().await?;
-    report.skipped_records = state.skipped_records().await?;
     report.shared_album_folders = u64::try_from(plan::shared_album_folders(state).await?.len())?;
     let selected: Vec<String> = libraries
         .iter()
         .map(|library| library.zone_name().to_owned())
         .collect();
+    // A library no longer selected is not part of this backup.
+    report.skipped_records = state.skipped_records(&selected).await?;
     if count_unselected {
         for (path, size) in state.untaken_outside(selected.clone()).await? {
             // Only a file still there, as the upgrade recorded it, is worth
