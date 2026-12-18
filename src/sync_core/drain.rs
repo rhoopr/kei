@@ -179,6 +179,10 @@ pub(crate) async fn drain_zone(
                         stats.tick();
                     }
                     Ok(Adopted::Failed) => stats.fail(&row),
+                    Ok(Adopted::Held) => {
+                        stats.held += 1;
+                        stats.tick();
+                    }
                     Ok(Adopted::Missing) => {}
                     Err(error) => {
                         failure.get_or_insert(error);
@@ -322,6 +326,9 @@ struct Prepared {
 
 enum Adopted {
     Done,
+    /// The file no longer has the size iCloud gives: kept as not written
+    /// by kei.
+    Held,
     Failed,
     /// The file went away; the copy is downloaded instead.
     Missing,
@@ -364,7 +371,7 @@ async fn next_batch(
         source.after = last.id;
         let mut downloads = Vec::new();
         for row in rows {
-            if row.state == FileState::Adopt {
+            if row.state == FileState::Adopt || found_claim(&row) {
                 ready.push_back(Work::Adopt(row));
             } else if transfer == super::Transfer::All {
                 downloads.push(row);
@@ -465,6 +472,14 @@ impl std::ops::DerefMut for Tally {
     }
 }
 
+/// Whether `row` claims a file found at its path that kei has not hashed
+/// yet: planning took the file by name and size, and nothing recorded its
+/// bytes since. Such a row stays a claim when a new version arrives first,
+/// and is adopted, never downloaded over the file.
+fn found_claim(row: &FileRow) -> bool {
+    row.sha256.is_none() && !row.may_replace
+}
+
 /// Hash a file already at a new copy's path and take ownership of it.
 /// `kei import-existing` also lets kei replace or rewrite it later; a file
 /// sync finds on its own stays the user's.
@@ -476,11 +491,15 @@ async fn adopt(state: &State, config: &CoreConfig, row: &FileRow) -> anyhow::Res
                 state.mark_adopted(row.id, &sha256, grant).await?;
                 Adopted::Done
             }
-            Ok(Some(_)) => {
-                state
-                    .mark_failed(row.id, "A different file now occupies this path")
-                    .await?;
-                Adopted::Failed
+            // CONTRACT: ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT
+            // The file no longer has the size iCloud gives, as when a new
+            // version arrived before kei hashed the file it found. It is
+            // kept and recorded as not written by kei, as a found file with
+            // a new version is, instead of failing a download over it every
+            // cycle. Only the user hands it to kei.
+            Ok(Some((_size, sha256))) => {
+                state.hold_found(row.id, &sha256).await?;
+                Adopted::Held
             }
             Ok(None) => {
                 // The file went away; download it instead.

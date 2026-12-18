@@ -15,6 +15,40 @@ async fn an_existing_file_with_the_same_size_is_adopted() {
     assert_eq!(report.zones[0].drain.downloaded, 1);
 }
 
+/// A file found in place that kei had not hashed yet when a new version
+/// arrived, as when the cycle that found it stopped first, is kept and
+/// reported as not written by kei, like an adopted file with a new version.
+/// It is never downloaded over and does not fail every cycle.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_a_new_version_before_adoption_keeps_the_found_file()
+ {
+    let h = Harness::new().await;
+    found_in_place(&h).await;
+    edit_state(
+        &h,
+        "UPDATE files SET state = 'adopt', sha256 = NULL WHERE path = ?1",
+        ["2023/IMG_0001.JPG"],
+    );
+    new_version_of_the_first_photo(&h).await;
+    let media = media_requests(&h).await;
+
+    for _ in 0..2 {
+        let report = h.run().await;
+        assert_eq!(backup_reasons(&report), [("needs_you", 1)], "{report:?}");
+        assert_eq!(report.zones[0].drain.failed, 0, "{report:?}");
+        assert_eq!(media_requests(&h).await, media, "nothing was downloaded");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("uno"));
+        let row = row_at(&h, "2023/IMG_0001.JPG").await;
+        assert_eq!(row.state, state::FileState::Modified);
+        assert!(!row.may_replace);
+        assert_eq!(
+            row.sha256.as_deref(),
+            Some(sha256_hex(&jpeg("uno")).as_str())
+        );
+    }
+    assert_eq!(held(&h).await.not_written_by_kei, 1);
+}
+
 /// #1048: a file sync found in place keeps its bytes when iCloud publishes a
 /// new version. Nothing is downloaded for it, then or on later cycles, it is
 /// not a failure, and every restart reports it as not written by kei.

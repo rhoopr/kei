@@ -163,6 +163,25 @@ impl State {
         .await
     }
 
+    /// Record the bytes of a file found in place that no longer has the
+    /// size of the version iCloud has, and keep it as not written by kei,
+    /// in one write: it is the user's until they hand it over.
+    pub(crate) async fn hold_found(&self, id: i64, sha256: &str) -> anyhow::Result<()> {
+        let sha256 = sha256.to_owned();
+        self.with(move |conn| {
+            conn.execute(
+                "UPDATE files SET state = 'modified', sha256 = ?2, source_sha = NULL,
+                     last_error = NULL, pending_sha = NULL, pending_fields = NULL,
+                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
+                     may_replace = 0, held = ?3
+                 WHERE id = ?1",
+                params![id, sha256, Hold::NotWritten.as_str()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) async fn mark_modified(&self, id: i64) -> anyhow::Result<()> {
         self.with(move |conn| {
             conn.execute(
@@ -406,9 +425,14 @@ impl State {
         .await
     }
 
+    /// Owe a copy whose found file went away as a download. The copy kei
+    /// downloads is kei's, so it is not taken for a found file again.
     pub(crate) async fn mark_pending(&self, id: i64) -> anyhow::Result<()> {
         self.with(move |conn| {
-            conn.execute("UPDATE files SET state = 'pending' WHERE id = ?1", [id])?;
+            conn.execute(
+                "UPDATE files SET state = 'pending', may_replace = 1 WHERE id = ?1",
+                [id],
+            )?;
             Ok(())
         })
         .await
