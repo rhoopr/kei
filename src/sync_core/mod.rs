@@ -122,6 +122,9 @@ pub(crate) struct CycleReport {
     /// Folders that more than one live album shares. An earlier beta fixed
     /// same-named albums to one folder; kei reports it and moves nothing.
     pub(crate) shared_album_folders: u64,
+    /// Records iCloud sent that kei skipped as malformed and has not read
+    /// since, in any cycle.
+    pub(crate) skipped_records: u64,
     /// iCloud refused the session. Sign in again and repeat the cycle;
     /// everything already observed stays recorded.
     pub(crate) session_expired: bool,
@@ -260,7 +263,9 @@ impl CycleReport {
 
     /// The backup is complete when the cycle ran to the end, every zone
     /// finished its listing without an error and is not waiting on iCloud's
-    /// index, and no wanted copy is owed, failed or kept from an iCloud
+    /// index, no photo still in iCloud waits to be planned, such as one whose
+    /// master record iCloud has not sent, no record iCloud sent was skipped as malformed
+    /// since, and no wanted copy is owed, failed or kept from an iCloud
     /// update (a newer version, or an edit that would take over its plain
     /// filename with `edited_as_primary`) until the user acts. A copy whose metadata rewrite was held
     /// does not count: metadata never affects completeness. A held copy is
@@ -273,6 +278,11 @@ impl CycleReport {
             ("interrupted", u64::from(self.interrupted)),
             ("listing_unfinished", count(|zone| !zone.listed_to_end())),
             ("indexing", count(|zone| zone.indexing)),
+            (
+                "waiting",
+                self.zones.iter().map(|zone| zone.plan.waiting_live).sum(),
+            ),
+            ("skipped_records", self.skipped_records),
             ("owed", self.completeness.pending),
             ("failed", self.completeness.failed),
             ("needs_you", self.completeness.needs_you),
@@ -660,6 +670,7 @@ async fn cycle(
     }
 
     report.completeness = state.completeness().await?;
+    report.skipped_records = state.skipped_records().await?;
     report.shared_album_folders = u64::try_from(plan::shared_album_folders(state).await?.len())?;
     let selected: Vec<String> = libraries
         .iter()
@@ -1689,6 +1700,7 @@ async fn observe(
         if cancel.is_cancelled() {
             return Ok(());
         }
+        let from_start = position.is_none();
         let page = match library.feed_page(position.as_deref()).await {
             Ok(page) => page,
             Err(FeedError::PositionRejected(reason)) if !reset => {
@@ -1709,10 +1721,21 @@ async fn observe(
         );
         let caught_up = !page.more_coming;
         let next = page.sync_token.clone();
-        report.records += u64::try_from(page.observations.len())? + page.skipped;
-        report.skipped_records += page.skipped;
+        let skipped = u64::try_from(page.skipped.len())?;
+        report.records += u64::try_from(page.observations.len())? + skipped;
+        report.skipped_records += skipped;
         state
-            .commit_page(zone, page.observations, page.sync_token, caught_up)
+            .commit_listing_page(
+                zone,
+                page.observations,
+                page.sync_token,
+                caught_up,
+                state::PageRecords {
+                    skipped: page.skipped,
+                    read: page.read,
+                    from_start,
+                },
+            )
             .await?;
         report.pages += 1;
         position = Some(next);

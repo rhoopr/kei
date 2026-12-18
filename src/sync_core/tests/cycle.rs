@@ -686,21 +686,58 @@ async fn queried_smart_folders_wait_for_indexing_before_new_photos_are_placed() 
     );
 }
 
+/// A malformed record is skipped and the rest of the library syncs, but
+/// the backup stays incomplete, in later cycles too, until iCloud sends
+/// that record in a form kei can read.
 #[tokio::test]
-async fn a_malformed_record_does_not_hold_up_the_library() {
+async fn a_malformed_record_does_not_hold_up_the_library_but_leaves_the_backup_incomplete() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.push(json!({"recordName": "BROKEN", "recordType": "CPLContainerRelation", "fields": {}}));
 
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].skipped_records, 1);
+    assert_eq!(
+        report.backup().reasons,
+        [BackupReason {
+            reason: "skipped_records",
+            count: 1
+        }]
+    );
     assert_eq!(
         sorted_files(&h.photos()),
         ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
     );
     let quiet = h.run().await;
     assert_eq!(quiet.zones[0].skipped_records, 0);
+    assert!(!quiet.complete(), "{quiet:?}");
+
+    h.push(album("BROKEN", "Fixed"));
+    let fixed = h.run().await;
+    assert!(fixed.complete(), "{fixed:?}");
+}
+
+/// A photo whose master record iCloud has not sent waits, and the backup
+/// is incomplete until it arrives and is saved.
+#[tokio::test]
+async fn a_photo_waiting_for_its_master_record_leaves_the_backup_incomplete() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.push(asset("A3", "M3"));
+
+    let report = h.run().await;
+    assert_eq!(
+        report.backup().reasons,
+        [BackupReason {
+            reason: "waiting",
+            count: 1
+        }]
+    );
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(h.file("2023/IMG_0003.JPG").unwrap(), jpeg("three"));
 }
 
 #[test]

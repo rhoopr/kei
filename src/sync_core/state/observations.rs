@@ -106,6 +106,23 @@ pub(crate) struct AlbumRow {
     pub(crate) folder: Option<Vec<String>>,
 }
 
+/// Which records on a page kei skipped as malformed and which it read.
+#[derive(Debug, Default)]
+pub(crate) struct PageRecords {
+    pub(crate) skipped: Vec<String>,
+    pub(crate) read: Vec<String>,
+    /// The page starts a listing from the start of the zone.
+    pub(crate) from_start: bool,
+}
+
+/// `kv` keys of skipped records start with this, then the zone, `:` and the
+/// record name.
+const SKIPPED_RECORD_PREFIX: &str = "skipped_record:";
+
+fn skipped_record_key(zone: &str, name: &str) -> String {
+    format!("{SKIPPED_RECORD_PREFIX}{zone}:{name}")
+}
+
 impl State {
     /// Saved position for a zone, or `None` when a full listing is owed.
     pub(crate) async fn position(&self, zone: &str) -> anyhow::Result<Option<String>> {
@@ -163,10 +180,8 @@ impl State {
         .await
     }
 
-    /// Store one page's observations and the position after it, atomically.
-    // CONTRACT: POSITION_COMMITS_WITH_OBSERVATIONS
-    // The zone position moves only in the transaction that records the page
-    // it covers; downloads stay owed rows that survive a restart.
+    /// [`Self::commit_listing_page`] for a page with no skipped records.
+    #[cfg(test)]
     pub(crate) async fn commit_page(
         &self,
         zone: &str,
@@ -174,11 +189,57 @@ impl State {
         position: String,
         caught_up: bool,
     ) -> anyhow::Result<()> {
+        self.commit_listing_page(
+            zone,
+            observations,
+            position,
+            caught_up,
+            PageRecords::default(),
+        )
+        .await
+    }
+
+    /// Store one page's observations and the position after it, atomically,
+    /// with which records on the page kei skipped as malformed, so the
+    /// backup stays incomplete until iCloud sends them in a form kei can
+    /// read.
+    // CONTRACT: POSITION_COMMITS_WITH_OBSERVATIONS
+    // The zone position moves only in the transaction that records the page
+    // it covers; downloads stay owed rows that survive a restart.
+    pub(crate) async fn commit_listing_page(
+        &self,
+        zone: &str,
+        observations: Vec<Observation>,
+        position: String,
+        caught_up: bool,
+        records: PageRecords,
+    ) -> anyhow::Result<()> {
         let zone = zone.to_owned();
         self.with(move |conn| {
             let tx = conn.transaction()?;
             for observation in observations {
                 apply_observation(&tx, &zone, observation)?;
+            }
+            // A listing from the start reads every record again, so the
+            // records skipped in earlier listings are counted afresh.
+            if records.from_start {
+                let prefix = skipped_record_key(&zone, "");
+                tx.execute(
+                    "DELETE FROM kv WHERE substr(key, 1, length(?1)) = ?1",
+                    [&prefix],
+                )?;
+            }
+            for name in &records.read {
+                tx.execute(
+                    "DELETE FROM kv WHERE key = ?1",
+                    [skipped_record_key(&zone, name)],
+                )?;
+            }
+            for name in records.skipped.iter().filter(|name| !name.is_empty()) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO kv (key, value) VALUES (?1, '')",
+                    [skipped_record_key(&zone, name)],
+                )?;
             }
             tx.execute(
                 "INSERT INTO zones (zone, position, listed) VALUES (?1, ?2, ?3)
@@ -188,6 +249,20 @@ impl State {
             )?;
             tx.commit()?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Records iCloud sent that kei skipped as malformed and has not read
+    /// since, across zones.
+    pub(crate) async fn skipped_records(&self) -> anyhow::Result<u64> {
+        self.with(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM kv WHERE substr(key, 1, length(?1)) = ?1",
+                [SKIPPED_RECORD_PREFIX],
+                |row| row.get(0),
+            )?;
+            Ok(u64::try_from(count)?)
         })
         .await
     }

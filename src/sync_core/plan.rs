@@ -48,6 +48,9 @@ pub(crate) struct PlanStats {
     /// Assets that cannot be planned yet, such as one whose master or album
     /// iCloud has not reported. They stay marked and are retried.
     pub(crate) waiting: u64,
+    /// Of those, the ones not deleted in iCloud. The backup is incomplete
+    /// while any of these wait.
+    pub(crate) waiting_live: u64,
     /// Merged duplicates and unpicked burst frames the Photos app does not
     /// show, whose photo another saved record holds. They get no copies;
     /// copies already saved stay on disk.
@@ -71,9 +74,18 @@ pub(crate) struct PlanStats {
 }
 
 impl PlanStats {
+    /// Count an asset that cannot be planned yet.
+    fn wait(&mut self, asset: &DirtyAsset) {
+        self.waiting += 1;
+        if !asset.deleted && !asset.purged {
+            self.waiting_live += 1;
+        }
+    }
+
     pub(crate) fn add(&mut self, other: Self) {
         self.planned += other.planned;
         self.waiting += other.waiting;
+        self.waiting_live += other.waiting_live;
         self.folded += other.folded;
         self.unmatched += other.unmatched;
         self.deferred += other.deferred;
@@ -282,7 +294,7 @@ impl Walk<'_> {
                             }
                             Stood::Not => unmatched = true,
                             Stood::Unknown => {
-                                stats.waiting += 1;
+                                stats.wait(&asset);
                                 continue;
                             }
                         }
@@ -305,7 +317,7 @@ impl Walk<'_> {
                         stats.unmatched += u64::from(unmatched);
                         plans.push((asset.name, planned.wanted, planned.again));
                     }
-                    None => stats.waiting += 1,
+                    None => stats.wait(&asset),
                 }
             }
             stats.planned += plans.len() as u64;
