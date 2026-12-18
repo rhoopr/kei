@@ -21,6 +21,10 @@ pub(super) struct Taken {
     /// photos share. No photo adopts them.
     pub(super) contested: HashMap<String, u64>,
     pub(super) given_up: Vec<GivenUp>,
+    /// Paths whose candidates could not be checked, such as one below a
+    /// file named like a folder kei needs, with the first error. Their
+    /// photos wait.
+    pub(super) blocked: Vec<(String, String)>,
 }
 
 /// A photo's claim, made earlier in the batch, to a file found at its
@@ -81,13 +85,18 @@ pub(super) fn size_suffix_first(config: &CoreConfig, rendition: &str) -> bool {
 /// file it could own as much as another photo: one that adopted it (see
 /// [`contests_claim`]), or one that left it alone earlier and has a copy
 /// with the same size at one of the candidate's collision names.
+///
+/// A candidate kei cannot check, such as one below a file where a folder
+/// should be, or in a folder kei cannot read, is skipped. `None` means no
+/// candidate was free: the photo waits and is planned again next cycle,
+/// and the path is noted in `taken.blocked`.
 pub(super) async fn choose_path(
     state: &State,
     directory: &Path,
     relative: &str,
     collision: Collision<'_>,
     taken: &mut Taken,
-) -> anyhow::Result<(String, bool)> {
+) -> anyhow::Result<Option<(String, bool)>> {
     let Collision {
         zone,
         asset,
@@ -97,6 +106,7 @@ pub(super) async fn choose_path(
         size_suffix,
     } = collision;
     let mut contests = false;
+    let mut blocked: Option<String> = None;
     let candidates = std::iter::once(relative.to_owned())
         .chain(size_suffix.then(|| paths::insert_suffix(relative, &size.to_string())))
         .chain(std::iter::once(paths::insert_asset_identity_suffix(
@@ -118,9 +128,11 @@ pub(super) async fn choose_path(
         }
         match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((candidate, false));
+                return Ok(Some((candidate, false)));
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                blocked.get_or_insert_with(|| error.to_string());
+            }
             // A file found under another spelling is another path's file on
             // storage that ignores case or Unicode form, such as a leftover:
             // it is not adopted, and the next candidate is tried.
@@ -138,14 +150,24 @@ pub(super) async fn choose_path(
                     taken.contested.insert(candidate.clone(), size);
                 }
                 let components: Vec<&str> = candidate.split('/').collect();
-                if !contests && listed_as_written(directory, &components).await? {
-                    return Ok((candidate, true));
+                if !contests {
+                    match listed_as_written(directory, &components).await {
+                        Ok(true) => return Ok(Some((candidate, true))),
+                        Ok(false) => {}
+                        Err(error) => {
+                            blocked.get_or_insert_with(|| error.to_string());
+                        }
+                    }
                 }
             }
             Ok(_) => {}
         }
     }
-    anyhow::bail!("Could not find a free file name for {relative} in the download folder")
+    taken.blocked.push((
+        relative.to_owned(),
+        blocked.unwrap_or_else(|| "every collision name is taken".to_owned()),
+    ));
+    Ok(None)
 }
 
 /// Whether the file at `candidate`, a path another photo's copy holds, could
@@ -225,10 +247,11 @@ async fn own_name(
         if taken.keys.contains(&key) || state.path_key_taken(&key).await? {
             continue;
         }
-        match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
+        // A name kei cannot check is skipped like a taken one.
+        if let Err(error) = tokio::fs::symlink_metadata(directory.join(&candidate)).await
+            && error.kind() == std::io::ErrorKind::NotFound
+        {
+            return Ok(candidate);
         }
     }
     anyhow::bail!("Could not find a free file name for {path} in the download folder")

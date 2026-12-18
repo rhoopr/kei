@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Photos and videos saved to an NFS share now get the time they were taken as their file date. Before, they got the time they were downloaded, so apps that sort by file date showed them in download order. Files saved earlier keep the download time ([#1348](https://github.com/rhoopr/kei/issues/1348)).
 - After an upgrade, kei no longer finishes its cleanup while the download folder is unmounted, including when the drive goes away during a sync. That cleanup lost the list of files `kei status --leftovers` shows. kei now waits until a sync completes with the folder in place.
 - One saved photo kei could not check, such as a file replaced by a link, no longer stops every later download in its library. That photo is marked failed and retried; the rest of the library keeps syncing.
+- A file where kei needs a folder, such as a file named `2023`, or a folder kei cannot read, no longer stops every sync. Only the photos that go there wait, and kei logs a warning naming one of their paths. They are saved once the path is clear.
 - `kei sync --dry-run` no longer changes kei's state database. It used to rewrite a few bytes of the file's header without changing your records, so the file looked different to tools that compare files, such as backup checks ([#1334](https://github.com/rhoopr/kei/issues/1334)).
 
 ## [0.30.2] - 2026-12-13

@@ -310,6 +310,18 @@ impl Walk<'_> {
             }
             stats.planned += plans.len() as u64;
             stats.contested += taken.contested.len() as u64;
+            if let Some((path, error)) = taken.blocked.first() {
+                tracing::warn!(
+                    zone,
+                    photos = taken.blocked.len(),
+                    example = %path,
+                    error = %error,
+                    "kei could not find a free name in the download folder for some photos, so \
+                     they wait. Check that nothing is in the way, such as a file with the name \
+                     of a folder kei needs, and that kei can read the folder. kei tries again \
+                     next sync."
+                );
+            }
             // A claim given up earlier in this batch is not in the state
             // yet: its copy is planned at its new name instead.
             let mut given_up = Vec::new();
@@ -527,7 +539,7 @@ async fn plan_asset(
                     imported = Some(copy);
                     (path, false)
                 } else {
-                    choose_path(
+                    let Some(chosen) = choose_path(
                         state,
                         &config.directory,
                         &relative,
@@ -542,6 +554,10 @@ async fn plan_asset(
                         taken,
                     )
                     .await?
+                    else {
+                        return Ok(None);
+                    };
+                    chosen
                 };
             taken.insert(&path);
             if adopt {
