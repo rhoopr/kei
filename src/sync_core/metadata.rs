@@ -299,6 +299,7 @@ async fn visit(
                     prepared.output_size(),
                     output.clone(),
                     prepared.temp_identity(),
+                    (size, sha256.clone()),
                 );
                 state
                     .set_pending_embed(row.id, &output, fields.clone(), receipt.to_json()?)
@@ -499,6 +500,18 @@ struct TempWritten {
     /// gives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<crate::fs_util::FileIdentity>,
+    /// The copy's bytes the rewrite replaces. On Linux and macOS the swap
+    /// leaves them at the temporary file's path until kei removes them.
+    /// Receipts from earlier releases have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<TempBytes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct TempBytes {
+    size: u64,
+    /// Lowercase hex.
+    sha256: String,
 }
 
 impl TempReceipt {
@@ -523,13 +536,19 @@ impl TempReceipt {
         size: u64,
         sha256: String,
         identity: Option<crate::fs_util::FileIdentity>,
+        replaces: (u64, String),
     ) -> Self {
+        let (replaced_size, replaced_sha256) = replaces;
         Self {
             path: self.path.clone(),
             written: Some(TempWritten {
                 size,
                 sha256,
                 identity,
+                replaces: Some(TempBytes {
+                    size: replaced_size,
+                    sha256: replaced_sha256,
+                }),
             }),
         }
     }
@@ -635,15 +654,35 @@ async fn settle_receipt(
             if !matches!(tokio::fs::symlink_metadata(copy).await, Ok(meta) if meta.is_file()) {
                 return Ok(Settled::Waiting);
             }
-            match core_io::remove_recorded_temp(
+            let mut settled = core_io::remove_recorded_temp(
                 root,
                 &temp,
                 written.size,
                 &written.sha256,
                 written.identity,
             )
-            .await?
+            .await?;
+            // CONTRACT: TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP
+            // A swap that finished before kei stopped leaves the copy's
+            // previous bytes at the temporary path. They go only while the
+            // copy holds the bytes kei wrote and the file still holds the
+            // bytes the copy's row recorded before the rewrite.
+            if matches!(settled, core_io::RecordedTemp::Kept(_))
+                && let Some(replaced) = &written.replaces
+                && core_io::hash_file(copy)
+                    .await?
+                    .is_some_and(|(size, sha256)| size == written.size && sha256 == written.sha256)
             {
+                settled = core_io::remove_recorded_temp(
+                    root,
+                    &temp,
+                    replaced.size,
+                    &replaced.sha256,
+                    None,
+                )
+                .await?;
+            }
+            match settled {
                 core_io::RecordedTemp::Removed => {
                     tracing::debug!(path = %receipt.path, "Removed the temporary file of an interrupted metadata write");
                 }
@@ -752,7 +791,7 @@ mod tests {
         );
 
         for identity in [Some(identity), None] {
-            let written = reserved.written(8, "ab".repeat(32), identity);
+            let written = reserved.written(8, "ab".repeat(32), identity, (6, "cd".repeat(32)));
             let parsed: TempReceipt = serde_json::from_str(&written.to_json().unwrap()).unwrap();
             assert_eq!(parsed, written);
             assert_eq!(
