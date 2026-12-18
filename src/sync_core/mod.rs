@@ -1143,14 +1143,26 @@ impl ByteSample {
         self.rest.saturating_mul(self.matched) / self.compared
     }
 
-    /// Whether to stop before hashing another copy, after `hashed` copies.
+    /// How many of the copies left unhashed are expected to differ.
+    fn expected_to_differ(&self) -> usize {
+        self.rest - self.expected()
+    }
+
+    /// Whether the folder's files that match, with the unhashed ones
+    /// expected to match, are at least as many as those that differ.
+    fn looks_moved(&self, look: &FolderLook) -> bool {
+        look.matched + self.expected() >= look.changed.len() + self.expected_to_differ()
+    }
+
+    /// Whether to stop before hashing another copy, after `hashed` copies
+    /// with `self.rest` left.
     fn enough(&self, hashed: usize, look: &FolderLook) -> bool {
         if hashed < HASH_SAMPLE {
             return false;
         }
         let unanimous = self.matched == 0 || self.matched == self.compared;
         unanimous
-            || look.matched >= look.changed.len()
+            || self.looks_moved(look)
             || hashed >= HASH_LIMIT_FILES
             || self.read >= HASH_LIMIT_BYTES
     }
@@ -1221,17 +1233,18 @@ async fn directory_change(
             ));
         }
     };
-    // The lengths alone would stop the cycle, maybe because kei rewrote
-    // most copies with embedded metadata or found them in place: compare
-    // the bytes of some of those, smallest first, so a slow share is not
-    // read through.
+    // Copies kei rewrote with embedded metadata or found in place have no
+    // length to compare, so a sample of them is always hashed, smallest
+    // first so a slow share is not read through. Lengths alone cannot
+    // vouch for them: the unhashed ones count at the sample's rate.
     let mut sample = ByteSample::default();
-    if look.matched == 0 || look.changed.len() > look.matched {
+    if !look.unchecked.is_empty() {
         let mut unchecked = std::mem::take(&mut look.unchecked);
         unchecked.sort_unstable();
         let total = unchecked.len();
         let mut hashed = 0;
         for copy in unchecked {
+            sample.rest = total - hashed;
             if sample.enough(hashed, &look) {
                 break;
             }
@@ -1284,7 +1297,7 @@ async fn directory_change(
         ));
     }
     let expected = sample.expected();
-    if changed > look.matched + expected {
+    if !sample.looks_moved(&look) {
         let matched = look.matched;
         let verb = if matched == 1 { "matches" } else { "match" };
         let mut problem = format!(
