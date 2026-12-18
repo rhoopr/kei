@@ -137,8 +137,9 @@ pub(crate) async fn fetch<C: DownloadClient>(
     };
     if request.replace.is_some() {
         // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
-        // Checked again just before the replacement: the copy may have
-        // become read-only since its batch was prepared.
+        // Checked again before anything is recorded for the replacement:
+        // the copy may have become read-only since its batch was prepared.
+        // Publication checks once more at the swap.
         if read_only(request.path).await.map_err(FetchError::Failed)? == Some(true) {
             downloaded.discard().await;
             return Err(FetchError::ReadOnly);
@@ -147,10 +148,15 @@ pub(crate) async fn fetch<C: DownloadClient>(
     }
     // Installed and identical-existing bytes both leave exactly the verified
     // content at the path; the recorded hash is the same either way.
-    let outcome = downloaded
-        .publish(request.path, publication)
-        .await
-        .map_err(FetchError::Failed)?;
+    let outcome = match downloaded.publish(request.path, publication).await {
+        Ok(outcome) => outcome,
+        // The copy turned read-only at the swap and was put back.
+        Err(error) if super::file::classify_conditional_publish_error(&error).read_only => {
+            downloaded.discard().await;
+            return Err(FetchError::ReadOnly);
+        }
+        Err(error) => return Err(FetchError::Failed(error)),
+    };
     if matches!(outcome, PublicationOutcome::Installed) {
         // Publication closed the write handle, which on NFS resets the file's
         // time to the current time (#1348). Set the capture time again on the
@@ -270,6 +276,25 @@ pub(crate) async fn remove_displaced_copies(
     .await?
 }
 
+/// Remove the file at `path`, where a finished replacement displaced the
+/// copy's old version, only while it holds `recorded` (lowercase hex
+/// SHA-256), the bytes the copy's row recorded before the replacement.
+/// `root` is the download folder `path` is below.
+pub(crate) async fn remove_displaced_copy(
+    root: &Path,
+    path: &Path,
+    recorded: &str,
+) -> anyhow::Result<RecordedTemp> {
+    let Some(recorded) = parse_sha256(recorded) else {
+        return Ok(RecordedTemp::Kept("its recorded SHA-256 is malformed"));
+    };
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        super::file::remove_displaced_copy_blocking(&root, &path, recorded)
+    })
+    .await?
+}
+
 /// SHA-256 and size of a regular file kei is about to adopt or replace.
 pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String)>> {
     match tokio::fs::symlink_metadata(path).await {
@@ -297,14 +322,20 @@ pub(crate) async fn read_only(path: &Path) -> anyhow::Result<Option<bool>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    Ok(Some(is_read_only(&meta)))
+}
+
+/// Whether `meta` describes a read-only file, as [`read_only`] judges it.
+pub(crate) fn is_read_only(meta: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
-    let read_only = {
+    {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o200 == 0
-    };
+    }
     #[cfg(not(unix))]
-    let read_only = meta.permissions().readonly();
-    Ok(Some(read_only))
+    {
+        meta.permissions().readonly()
+    }
 }
 
 pub(crate) fn parse_sha256(value: &str) -> Option<[u8; 32]> {

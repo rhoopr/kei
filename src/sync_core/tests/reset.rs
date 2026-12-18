@@ -418,7 +418,7 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_canno
 
     // A file an interrupted replacement moved aside that kei cannot
     // identify, and a folder an earlier kei left, are kept.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use sha2::Digest as _;
         let h = Harness::new().await;

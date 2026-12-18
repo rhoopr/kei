@@ -218,29 +218,6 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
 /// patterns (which complete within minutes) without the long exposure.
 const STALE_PART_FILE_SECS: u64 = 3600;
 
-/// Name the linked folder when opening the `.part` file failed because a
-/// folder between `root` and it is a link; the error from the open alone
-/// (`ENOTDIR` or `ELOOP`, or a reparse point on Windows) does not say so.
-fn linked_folder_context(error: std::io::Error, root: &Path, part: &Path) -> std::io::Error {
-    let linked = part
-        .ancestors()
-        .skip(1)
-        .take_while(|folder| *folder != root && folder.starts_with(root))
-        .find(|folder| {
-            std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
-        });
-    match linked {
-        Some(folder) => std::io::Error::new(
-            error.kind(),
-            format!(
-                "{} is a link; kei does not create folders or save copies through links inside the download folder: {error}",
-                folder.display()
-            ),
-        ),
-        None => error,
-    }
-}
-
 /// Single download attempt with resume support.
 ///
 /// If a .part file already exists, sends a Range request to resume from where
@@ -265,8 +242,16 @@ async fn attempt_download<C: DownloadClient>(
         // Rooted at the download folder, every folder below it is opened
         // without following links, here and again before publication.
         let confined = match &root {
-            Some(root) => ConfinedPath::open(root, &part_owned, ConfinedRoot::Trusted)
-                .map_err(|error| linked_folder_context(error, root, &part_owned))?,
+            Some(root) => {
+                ConfinedPath::open(root, &part_owned, ConfinedRoot::Trusted).map_err(|error| {
+                    crate::fs_util::linked_folder_context(
+                        error,
+                        root,
+                        &part_owned,
+                        "create folders or save copies",
+                    )
+                })?
+            }
             None => {
                 let parent = part_owned.parent().unwrap_or_else(|| Path::new("."));
                 ConfinedPath::open(parent, &part_owned, ConfinedRoot::Exact)?

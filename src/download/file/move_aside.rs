@@ -1,4 +1,5 @@
-//! Linux replacement on a filesystem that cannot swap two files, such as NFS.
+//! Replacement on a filesystem that cannot swap two files, such as NFS on
+//! Linux or an SMB share on macOS.
 //!
 //! The old file is renamed aside to a fixed name beside it, checked, and the
 //! new file is published without replacing anything. Only then is the old
@@ -15,7 +16,10 @@ use sha2::{Digest, Sha256};
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_regular_file_blocking};
 use super::platform::PublishResult;
 use super::reconciliation::{RecordedTemp, remove_checked};
-use super::replacement::{ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged};
+use super::replacement::{
+    ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged,
+    ConditionalPublishTargetReadOnly, ReadOnlyTarget,
+};
 use crate::fs_util::ConfinedPath;
 
 const ASIDE_PREFIX: &str = ".kei-moved-aside-";
@@ -138,6 +142,7 @@ pub(super) fn replace(
     expected: ExistingFileFingerprint,
     expected_replacement: Option<ExistingFileFingerprint>,
     modified: Option<SystemTime>,
+    read_only: ReadOnlyTarget,
 ) -> Result<()> {
     anyhow::ensure!(
         part != target,
@@ -157,8 +162,15 @@ pub(super) fn replace(
     // that would be lost.
     let unchanged = fingerprint_regular_file_blocking(&aside).ok() == Some(expected)
         && modified_matches(&aside, modified);
-    if !unchanged {
+    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+    // Checked on the file moved aside: the copy may have become read-only
+    // after the caller's last look.
+    if !unchanged || super::replacement::displaced_read_only(&aside, read_only) {
         return match put_back(&aside_entry, &target_entry) {
+            Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
+                path: target.to_path_buf(),
+            }
+            .into()),
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: target.to_path_buf(),
             }

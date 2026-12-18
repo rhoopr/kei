@@ -5,7 +5,7 @@ use super::movie_layout::{
 };
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, copy_fingerprinted, create_embed_temp,
-    handle_identity, keep_source_mtime, lasting_unless_io,
+    finish_prepared_file, handle_identity, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
@@ -81,7 +81,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
     // One read of the source both copies and fingerprints it, so the copy is
     // exactly the bytes that are checked against the approved fingerprint.
-    let expected = copy_fingerprinted(path, &mut file)?;
+    let (expected, source_permissions) = copy_fingerprinted(path, &mut file)?;
     drop(file);
     if expected_fingerprint != expected {
         return Err(
@@ -382,13 +382,9 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         .write(true)
         .open(&tmp_path)
         .with_context(|| format!("Could not reopen the updated copy of {}", path.display()))?;
-    keep_source_mtime(&temp, path);
-    temp.sync_all().with_context(|| {
-        format!(
-            "Could not save the updated copy of {} to disk",
-            path.display()
-        )
-    })?;
+    // The toolkit's file has default permissions, so it takes the source's
+    // here, after the toolkit is done with it.
+    finish_prepared_file(&temp, path, source_permissions)?;
     let temp_identity = handle_identity(&temp);
     let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
         .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
@@ -704,6 +700,30 @@ mod tests {
             "configured metadata temp path must be installed or cleaned up"
         );
         fs::remove_file(&default_tmp).ok();
+        fs::remove_file(&path).ok();
+    }
+
+    /// The toolkit saves a new file; the update keeps the source's mode.
+    #[cfg(unix)]
+    #[test]
+    fn apply_metadata_jpeg_preserves_unix_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = test_tmp_dir("meta_tests");
+        let path = fresh_jpeg(&dir, "mode.jpg");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        apply_metadata_with_default_suffix(
+            &path,
+            &MetadataWrite {
+                rating: Some(5),
+                ..MetadataWrite::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_file(&path).ok();
     }
 

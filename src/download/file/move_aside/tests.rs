@@ -1,4 +1,4 @@
-use super::{aside_path, move_aside, replace, settle};
+use super::{ReadOnlyTarget, aside_path, move_aside, replace, settle};
 use crate::download::file::classify_conditional_publish_error;
 use crate::download::file::fingerprint::fingerprint_regular_file_blocking;
 use sha2::{Digest, Sha256};
@@ -41,7 +41,15 @@ fn replace_installs_the_new_version_and_removes_the_old() {
     let f = fixture();
     let expected = fingerprint(&f.target);
     let new = fingerprint(&f.part);
-    replace(&f.part, &f.target, expected, Some(new), None).unwrap();
+    replace(
+        &f.part,
+        &f.target,
+        expected,
+        Some(new),
+        None,
+        ReadOnlyTarget::Keep,
+    )
+    .unwrap();
     assert_eq!(fs::read(&f.target).unwrap(), b"replaced");
     assert!(!f.part.exists());
     assert!(!aside_path(&f.target).unwrap().exists());
@@ -71,7 +79,15 @@ fn a_changed_file_is_put_back() {
         } else {
             fs::write(&f.target, b"user edt").unwrap();
         }
-        let error = replace(&f.part, &f.target, expected, None, Some(time)).unwrap_err();
+        let error = replace(
+            &f.part,
+            &f.target,
+            expected,
+            None,
+            Some(time),
+            ReadOnlyTarget::Keep,
+        )
+        .unwrap_err();
         assert!(classify_conditional_publish_error(&error).target_changed);
         let kept: &[u8] = if change_time {
             b"original"
@@ -92,7 +108,15 @@ fn a_changed_new_version_keeps_the_old_one() {
     let expected = fingerprint(&f.target);
     let approved = fingerprint(&f.part);
     fs::write(&f.part, b"tampered").unwrap();
-    let error = replace(&f.part, &f.target, expected, Some(approved), None).unwrap_err();
+    let error = replace(
+        &f.part,
+        &f.target,
+        expected,
+        Some(approved),
+        None,
+        ReadOnlyTarget::Keep,
+    )
+    .unwrap_err();
     let disposition = classify_conditional_publish_error(&error);
     let aside = aside_path(&f.target).unwrap();
     assert!(disposition.retained_paths.contains(&aside));
@@ -105,7 +129,17 @@ fn replace_refuses_while_an_earlier_file_is_moved_aside() {
     let aside = aside_path(&f.target).unwrap();
     fs::write(&aside, b"earlier").unwrap();
     let expected = fingerprint(&f.target);
-    assert!(replace(&f.part, &f.target, expected, None, None).is_err());
+    assert!(
+        replace(
+            &f.part,
+            &f.target,
+            expected,
+            None,
+            None,
+            ReadOnlyTarget::Keep
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&f.target).unwrap(), b"original");
     assert_eq!(fs::read(&aside).unwrap(), b"earlier");
     assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
@@ -150,7 +184,17 @@ fn every_replacement_route_refuses_while_an_earlier_file_is_moved_aside() {
 fn replace_refuses_the_target_as_its_new_version() {
     let f = fixture();
     let expected = fingerprint(&f.target);
-    assert!(replace(&f.target, &f.target, expected, None, None).is_err());
+    assert!(
+        replace(
+            &f.target,
+            &f.target,
+            expected,
+            None,
+            None,
+            ReadOnlyTarget::Keep
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&f.target).unwrap(), b"original");
 }
 
@@ -245,6 +289,7 @@ fn settle_leaves_an_earlier_versions_folder_alone() {
     assert_eq!(fs::read(&f.target).unwrap(), b"original");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn unsupported_filesystem_classification_preserves_the_error_chain() {
     for code in [libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS] {
@@ -263,6 +308,7 @@ fn unsupported_filesystem_classification_preserves_the_error_chain() {
 
 /// Runs real replacement routes in a child whose `renameat2` refuses every
 /// flag, as NFS does, so they take the move-aside path.
+#[cfg(target_os = "linux")]
 #[test]
 fn unsupported_rename_flags_take_the_move_aside_route() {
     use std::os::unix::process::CommandExt;

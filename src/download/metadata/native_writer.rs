@@ -3,7 +3,7 @@
 use super::formats::native_file_type;
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, fingerprint_bytes,
-    handle_identity, keep_source_mtime, lasting_unless_io,
+    finish_prepared_file, handle_identity, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use anyhow::{Context, Result};
@@ -222,19 +222,7 @@ pub(super) fn prepare_metadata_native<'a>(
             path.display()
         )
     })?;
-    keep_source_mtime(&file, path);
-    file.set_permissions(source_permissions).with_context(|| {
-        format!(
-            "Could not copy the permissions of {} to its updated copy",
-            path.display()
-        )
-    })?;
-    file.sync_all().with_context(|| {
-        format!(
-            "Could not save the updated copy of {} to disk",
-            path.display()
-        )
-    })?;
+    finish_prepared_file(&file, path, source_permissions)?;
     drop(file);
     Ok(PreparedMetadataFile {
         required_mtime: None,

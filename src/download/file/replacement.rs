@@ -48,6 +48,33 @@ pub(in crate::download) enum ConditionalPublishTargetChanged {
     Unverifiable { path: PathBuf },
 }
 
+/// The file a replacement displaced was read-only, so kei put it back.
+#[derive(Debug, thiserror::Error)]
+#[error("Did not replace {path}: it became read-only, and kei keeps it as it is")]
+pub(in crate::download) struct ConditionalPublishTargetReadOnly {
+    pub(in crate::download) path: PathBuf,
+}
+
+/// What a read-only file at the destination means for a replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadOnlyTarget {
+    /// A media copy: a read-only one is put back and never replaced.
+    Keep,
+    /// A sidecar: replaced like any other file, read-only or not.
+    // Sidecars are written only with the `xmp` feature.
+    #[cfg_attr(not(feature = "xmp"), allow(dead_code))]
+    Replace,
+}
+
+/// Whether the file at `path` must not be replaced because it is
+/// read-only. A file kei cannot check counts as read-only. Only media
+/// copies are kept this way; see [`ReadOnlyTarget`].
+pub(super) fn displaced_read_only(path: &Path, read_only: ReadOnlyTarget) -> bool {
+    read_only == ReadOnlyTarget::Keep
+        && std::fs::symlink_metadata(path)
+            .map_or(true, |meta| crate::download::core_io::is_read_only(&meta))
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("kei kept {} so nothing is lost", list_paths(paths))]
 pub(super) struct ConditionalPublishMustRetainPaths {
@@ -70,9 +97,11 @@ fn list_paths(paths: &[PathBuf]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::download) struct ConditionalPublishErrorDisposition {
     pub(in crate::download) target_changed: bool,
-    /// The filesystem cannot swap two files; Linux then moves the old one
-    /// aside instead.
-    #[cfg(target_os = "linux")]
+    /// The file to replace was read-only at the swap and was put back.
+    pub(in crate::download) read_only: bool,
+    /// The filesystem cannot swap two files; Linux and macOS then move the
+    /// old one aside instead.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(in crate::download) filesystem_unsupported: bool,
     pub(in crate::download) retained_paths: Vec<PathBuf>,
 }
@@ -86,17 +115,21 @@ pub(in crate::download) fn classify_conditional_publish_error(
         || error
             .downcast_ref::<std::io::Error>()
             .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let filesystem_unsupported = error
         .downcast_ref::<std::io::Error>()
         .is_some_and(crate::fs_util::is_flagged_rename_unsupported);
+    let read_only = error
+        .downcast_ref::<ConditionalPublishTargetReadOnly>()
+        .is_some();
     let retained_paths = error
         .downcast_ref::<ConditionalPublishMustRetainPaths>()
         .map(|marker| marker.paths.clone())
         .unwrap_or_default();
     ConditionalPublishErrorDisposition {
         target_changed,
-        #[cfg(target_os = "linux")]
+        read_only,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         filesystem_unsupported,
         retained_paths,
     }
@@ -125,10 +158,8 @@ enum NewBytes {
     /// after it is installed.
     Approved(ExistingFileFingerprint),
     /// Measured here. Only an XMP sidecar publication leaves them unmeasured.
-    #[cfg_attr(
-        not(feature = "xmp"),
-        expect(dead_code, reason = "only XMP sidecars publish unmeasured bytes")
-    )]
+    // Only XMP sidecars publish unmeasured bytes.
+    #[cfg_attr(not(feature = "xmp"), allow(dead_code))]
     Unmeasured,
 }
 
@@ -150,6 +181,7 @@ pub(in crate::download) async fn publish_file_if_unchanged(
                 expected,
                 NewBytes::Unmeasured,
                 None,
+                ReadOnlyTarget::Replace,
             )
         })
         .await?;
@@ -176,7 +208,8 @@ pub(in crate::download) async fn publish_file_if_unchanged(
 
 /// Replace `entries.target` with `entries.part` only while it still holds
 /// exactly `fingerprint`. `replacement` is the new file's bytes, as the
-/// caller measured them from the file it holds open.
+/// caller measured them from the file it holds open. The target is a media
+/// copy, so a read-only one is kept.
 pub(super) async fn replace_file_if_unchanged(
     entries: Entries,
     fingerprint: ExistingFileFingerprint,
@@ -194,6 +227,7 @@ pub(super) async fn replace_file_if_unchanged(
                 fingerprint,
                 NewBytes::Known(replacement),
                 None,
+                ReadOnlyTarget::Keep,
             );
             if result.is_err() {
                 unstage(&staged.part, &entries.part, replacement);
@@ -207,6 +241,7 @@ pub(super) async fn replace_file_if_unchanged(
             fingerprint,
             NewBytes::Known(replacement),
             None,
+            ReadOnlyTarget::Keep,
         )
     })
     .await?
@@ -224,6 +259,7 @@ pub(in crate::download) fn publish_file_if_unchanged_blocking(
         expected,
         NewBytes::Approved(expected_replacement),
         None,
+        ReadOnlyTarget::Keep,
     )
 }
 
@@ -240,6 +276,7 @@ pub(in crate::download) fn publish_file_if_unchanged_at_mtime_blocking(
         expected,
         NewBytes::Approved(expected_replacement),
         Some(modified),
+        ReadOnlyTarget::Keep,
     )
 }
 
@@ -249,13 +286,14 @@ fn replace_file_if_unchanged_blocking(
     expected: ExistingFileFingerprint,
     new_bytes: NewBytes,
     modified: Option<std::time::SystemTime>,
+    read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     let entries = Entries::open(part_path, final_path).context(
         ConditionalPublishTargetChanged::Unverifiable {
             path: final_path.to_path_buf(),
         },
     )?;
-    replace_entries_if_unchanged_blocking(&entries, expected, new_bytes, modified)
+    replace_entries_if_unchanged_blocking(&entries, expected, new_bytes, modified, read_only)
 }
 
 /// The name beside the staging file `part` where a download's replacement
@@ -359,6 +397,7 @@ fn replace_entries_if_unchanged_blocking(
     expected: ExistingFileFingerprint,
     new_bytes: NewBytes,
     modified: Option<std::time::SystemTime>,
+    read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     let part_path = entries.part.path();
     let final_path = entries.target.path();
@@ -418,7 +457,7 @@ fn replace_entries_if_unchanged_blocking(
     // A file an interrupted replacement left beside the copy, and that kei
     // could not identify, blocks every route, not only the one that made
     // it: the user is told kei does not replace the copy until it is gone.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     super::move_aside::refuse_if_blocked(final_path)?;
     #[cfg(target_os = "linux")]
     if crate::kill_point::force_move_aside() {
@@ -428,11 +467,12 @@ fn replace_entries_if_unchanged_blocking(
             expected,
             expected_replacement,
             modified,
+            read_only,
         );
     }
     let displaced_path = match exchange_repair_files_blocking(entries, expected) {
         Ok(displaced_path) => displaced_path,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Err(error) if classify_conditional_publish_error(&error).filesystem_unsupported => {
             return super::move_aside::replace(
                 part_path,
@@ -440,6 +480,7 @@ fn replace_entries_if_unchanged_blocking(
                 expected,
                 expected_replacement,
                 modified,
+                read_only,
             );
         }
         Err(error) if classify_conditional_publish_error(&error).target_changed => {
@@ -514,17 +555,24 @@ fn replace_entries_if_unchanged_blocking(
             };
         }
     };
-    if displaced != expected
-        || modified.is_some_and(|time| {
+    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+    // Checked on the file the swap displaced: the copy may have become
+    // read-only after the caller's last look.
+    let unchanged = displaced == expected
+        && modified.is_none_or(|time| {
             std::fs::metadata(&displaced_path)
                 .and_then(|m| m.modified())
                 .ok()
-                != Some(time)
-        })
-    {
+                == Some(time)
+        });
+    if !unchanged || displaced_read_only(&displaced_path, read_only) {
         let restore_result =
             restore_repair_target_if_unchanged_blocking(entries, &displaced_path, replacement);
         return match restore_result {
+            Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
+                path: final_path.to_path_buf(),
+            }
+            .into()),
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: final_path.to_path_buf(),
             }
@@ -546,6 +594,7 @@ fn replace_entries_if_unchanged_blocking(
         };
     }
 
+    crate::kill_point::reached("replacement-swapped");
     if let Err(error) = entries
         .part
         .sibling(&displaced_path)
@@ -632,11 +681,32 @@ fn retained_restore_paths(part_path: &Path, displaced_path: &Path) -> Vec<PathBu
     paths
 }
 
+/// Test seam: swaps below these folders fail as on a filesystem that
+/// cannot swap two files, such as an SMB share on macOS.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+static REFUSED_SWAPS: crate::fs_util::PathFaults<()> = crate::fs_util::PathFaults::new();
+
+/// Make swaps below `directory` fail as unsupported until the guard drops.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn refuse_swaps_for_tests(directory: &Path) -> crate::fs_util::FaultGuard<()> {
+    REFUSED_SWAPS.add(directory.to_path_buf(), ())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+fn swap_refused_for_tests(path: &Path) -> std::io::Result<()> {
+    if REFUSED_SWAPS.below(path).is_some() {
+        return Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn exchange_repair_files_blocking(
     entries: &Entries,
     _expected: ExistingFileFingerprint,
 ) -> anyhow::Result<PathBuf> {
+    #[cfg(test)]
+    swap_refused_for_tests(entries.target.path())?;
     entries.part.exchange_with(&entries.target)?;
     Ok(entries.part.path().to_path_buf())
 }

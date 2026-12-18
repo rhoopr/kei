@@ -171,7 +171,14 @@ async fn visit(
     let mut temp_unsettled =
         writers::embeds_into(settings, &path) && core_io::replacement_blocked(&path).await?;
     if let Some(receipt) = row.meta_temp.take()
-        && let Err(error) = settle_temp(state, directory, &path, row.id, &row.path, &receipt).await
+        && let Err(error) = settle_temp(
+            state,
+            directory,
+            &path,
+            (row.id, &row.path, row.sha256.as_deref()),
+            &receipt,
+        )
+        .await
     {
         tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again next cycle and updates this file's embedded metadata once it is cleaned up");
         temp_unsettled = true;
@@ -308,9 +315,15 @@ async fn visit(
                 if matches!(published, Outcome::Written(_)) {
                     // Publication took the file; only something else can be
                     // there now.
-                    if let Err(error) =
-                        settle_receipt(state, directory, &path, row.id, &row.path, &receipt, true)
-                            .await
+                    if let Err(error) = settle_receipt(
+                        state,
+                        directory,
+                        &path,
+                        (row.id, &row.path, row.sha256.as_deref()),
+                        &receipt,
+                        true,
+                    )
+                    .await
                     {
                         tracing::warn!(path = %row.path, error = %format!("{error:#}"), "Could not clean up a temporary metadata file beside this file; kei checks it again later");
                     }
@@ -325,7 +338,16 @@ async fn visit(
                         state.mark_modified(row.id).await?;
                         return Ok(Visit::Modified);
                     }
-                    Outcome::Unchanged | Outcome::Failed | Outcome::Refused | Outcome::Deferred => {
+                    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
+                    // A copy that turned read-only during the write was put
+                    // back as it was. Hold it now rather than fail it.
+                    Outcome::Failed => {
+                        if core_io::read_only(&path).await? != Some(true) {
+                            return Ok(Visit::Failed);
+                        }
+                        embed_held = Some(Hold::ReadOnly);
+                    }
+                    Outcome::Unchanged | Outcome::Refused | Outcome::Deferred => {
                         return Ok(Visit::Failed);
                     }
                 }
@@ -418,16 +440,16 @@ async fn prepare_recorded(
     copy_rel: &str,
     planned: writers::PlannedEmbed,
 ) -> anyhow::Result<Outcome<(writers::PreparedEmbed, TempReceipt)>> {
-    let temp = match writers::reserve_embed_temp(settings, path).await {
+    let temp = match writers::reserve_embed_temp(settings, root, path).await {
         Ok(temp) => temp,
         Err(error) => {
-            tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not choose a temporary file for a metadata write");
+            tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not write metadata into this file; kei tries again on the next sync");
             return Ok(Outcome::Failed);
         }
     };
-    let receipt = TempReceipt::new(copy_rel, &temp)?;
+    let receipt = TempReceipt::new(copy_rel, temp.path())?;
     state.set_meta_temp(id, Some(receipt.to_json()?)).await?;
-    Ok(match writers::prepare_embed(path, planned, &temp).await {
+    Ok(match writers::prepare_embed(path, planned, temp).await {
         Outcome::Written(prepared) => Outcome::Written((prepared, receipt)),
         other => {
             // The writer removes its own file when it fails.
@@ -553,21 +575,26 @@ impl TempReceipt {
     }
 }
 
-/// Settle the temporary-file receipt `receipt` on the copy at `copy`
-/// (`copy_rel` relative to the download folder `root`), after any interrupted
-/// replacement of the copy was settled. The file is removed only while it
+/// A copy's row id, its path relative to the download folder, and the
+/// SHA-256 (lowercase hex) its row records, from before any rewrite kei has
+/// not recorded yet.
+pub(super) type CopyRow<'a> = (i64, &'a str, Option<&'a str>);
+
+/// Settle the temporary-file receipt `receipt` on the copy at `copy` (`row`,
+/// below the download folder `root`), after any interrupted replacement of
+/// the copy was settled. The file is removed only while it
 /// is the one kei recorded; anything else there is left and logged, and the
 /// receipt is forgotten. An error keeps the receipt for a later visit.
 pub(super) async fn settle_temp(
     state: &State,
     root: &std::path::Path,
     copy: &std::path::Path,
-    id: i64,
-    copy_rel: &str,
+    row: CopyRow<'_>,
     receipt: &str,
 ) -> anyhow::Result<Settled> {
+    let (id, copy_rel, _) = row;
     match serde_json::from_str::<TempReceipt>(receipt) {
-        Ok(receipt) => settle_receipt(state, root, copy, id, copy_rel, &receipt, true).await,
+        Ok(receipt) => settle_receipt(state, root, copy, row, &receipt, true).await,
         Err(error) => {
             tracing::warn!(path = %copy_rel, %error, "Could not read kei's record of a temporary metadata file beside this file; nothing was removed");
             state.set_meta_temp(id, None).await?;
@@ -606,7 +633,9 @@ async fn forget_temp_if_gone(
     copy_rel: &str,
     receipt: &TempReceipt,
 ) {
-    if let Err(error) = settle_receipt(state, root, copy, id, copy_rel, receipt, false).await {
+    if let Err(error) =
+        settle_receipt(state, root, copy, (id, copy_rel, None), receipt, false).await
+    {
         tracing::warn!(path = %copy_rel, error = %format!("{error:#}"), "Could not check a temporary metadata file beside this file; kei checks it again later");
     }
 }
@@ -615,8 +644,7 @@ async fn settle_receipt(
     state: &State,
     root: &std::path::Path,
     copy: &std::path::Path,
-    id: i64,
-    copy_rel: &str,
+    (id, copy_rel, recorded): CopyRow<'_>,
     receipt: &TempReceipt,
     remove: bool,
 ) -> anyhow::Result<Settled> {
@@ -632,18 +660,33 @@ async fn settle_receipt(
         Some(written) if remove => {
             // Nothing beside a missing copy is removed; the receipt waits
             // until the copy is back.
-            if !matches!(tokio::fs::symlink_metadata(copy).await, Ok(meta) if meta.is_file()) {
-                return Ok(Settled::Waiting);
-            }
-            match core_io::remove_recorded_temp(
+            let copy_len = match tokio::fs::symlink_metadata(copy).await {
+                Ok(meta) if meta.is_file() => meta.len(),
+                _ => return Ok(Settled::Waiting),
+            };
+            let mut settled = core_io::remove_recorded_temp(
                 root,
                 &temp,
                 written.size,
                 &written.sha256,
                 written.identity,
             )
-            .await?
+            .await?;
+            // CONTRACT: TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP
+            // A swap that finished before kei stopped leaves the copy's
+            // previous bytes at the temporary path. They go only while the
+            // copy holds the bytes kei wrote and the file still holds the
+            // bytes the copy's row recorded before the rewrite.
+            if matches!(settled, core_io::RecordedTemp::Kept(_))
+                && let Some(recorded) = recorded
+                && copy_len == written.size
+                && core_io::hash_file(copy)
+                    .await?
+                    .is_some_and(|(_, sha256)| sha256 == written.sha256)
             {
+                settled = core_io::remove_displaced_copy(root, &temp, recorded).await?;
+            }
+            match settled {
                 core_io::RecordedTemp::Removed => {
                     tracing::debug!(path = %receipt.path, "Removed the temporary file of an interrupted metadata write");
                 }

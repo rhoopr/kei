@@ -643,3 +643,28 @@ fn the_planning_fingerprint_changes_only_on_purpose() {
         assert_eq!(config.plan_fingerprint(), fingerprint);
     }
 }
+
+/// A file where kei needs a folder, here one named `2023`, leaves only the
+/// photos that go below it waiting. Other photos are planned and saved,
+/// the stray file is left as it is, and the waiting photo is saved once
+/// the file is gone.
+#[tokio::test]
+async fn a_file_where_a_folder_goes_leaves_only_its_photos_waiting() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    std::fs::create_dir_all(h.photos()).unwrap();
+    std::fs::write(h.photos().join("2023"), b"stray").unwrap();
+
+    for _ in 0..2 {
+        let report = h.run().await;
+        assert!(report.zones[0].error.is_none(), "{report:?}");
+        assert_eq!(report.zones[0].plan.waiting, 1, "{report:?}");
+        assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two"));
+        assert_eq!(h.file("2023").unwrap(), b"stray");
+    }
+
+    std::fs::remove_file(h.photos().join("2023")).unwrap();
+    let report = h.run().await;
+    assert_eq!(report.zones[0].plan.waiting, 0, "{report:?}");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+}
