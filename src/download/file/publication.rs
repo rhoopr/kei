@@ -236,17 +236,13 @@ const SECOND_MARK: std::time::Duration = std::time::Duration::from_secs(1_100_00
 /// Both files stay empty, so a crash leaves only empty test files.
 async fn probe_refusals(part: &Path, target: &Path) -> Result<(), Probe> {
     let untested = |error: std::io::Error| Probe::Untested(error.to_string());
-    if let Err(error) = mark(target, FIRST_MARK).await {
-        return Err(untested(error));
-    }
-    if let Err(error) = fs::OpenOptions::new()
+    mark(target, FIRST_MARK).await.map_err(untested)?;
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(part)
         .await
-    {
-        return Err(untested(error));
-    }
+        .map_err(untested)?;
     mark(part, SECOND_MARK).await.map_err(untested)?;
     match probe_publish(part, target).await {
         Ok(PublishResult::DestinationExists) => {}
@@ -299,8 +295,7 @@ async fn probe_swap(part: &Path, target: &Path) -> Result<(), Probe> {
         Err(error) if operation_unsupported(&error) => return Ok(()),
         Err(error) => return Err(Probe::Untested(error.to_string())),
     }
-    let marks = (marked(target).await, marked(part).await);
-    match marks {
+    match (marked(target).await, marked(part).await) {
         (Ok(at_target), Ok(at_part)) if at_target == SECOND_MARK && at_part == FIRST_MARK => Ok(()),
         _ => Err(Probe::Unsupported(
             "the filesystem said it swapped two test files, but it did not".to_owned(),
@@ -411,7 +406,7 @@ async fn remove_probe(path: &Path) {
 /// A fault for the publication probe below a folder.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy)]
-enum ProbeFault {
+pub(crate) enum ProbeFault {
     /// Publishing fails with this error.
     Fail(std::io::ErrorKind),
     /// Publishing reports that the destination exists.
@@ -423,47 +418,28 @@ enum ProbeFault {
 }
 
 #[cfg(test)]
-static PROBE_FAULTS: std::sync::Mutex<Vec<(PathBuf, ProbeFault)>> =
-    std::sync::Mutex::new(Vec::new());
+static PROBE_FAULTS: crate::fs_util::PathFaults<ProbeFault> = crate::fs_util::PathFaults::new();
 
 /// Make the publication probe below `directory` fail, as on a filesystem
 /// with neither hard links nor a no-replace rename, until the guard drops.
 #[cfg(test)]
-pub(crate) fn refuse_publication_for_tests(directory: &Path) -> RefusedPublication {
+pub(crate) fn refuse_publication_for_tests(
+    directory: &Path,
+) -> crate::fs_util::FaultGuard<ProbeFault> {
     fault_probe_for_tests(directory, ProbeFault::Fail(std::io::ErrorKind::Unsupported))
 }
 
 #[cfg(test)]
-fn fault_probe_for_tests(directory: &Path, fault: ProbeFault) -> RefusedPublication {
-    let directory = std::fs::canonicalize(directory).unwrap();
-    PROBE_FAULTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((directory.clone(), fault));
-    RefusedPublication(directory)
-}
-
-#[cfg(test)]
-pub(crate) struct RefusedPublication(PathBuf);
-
-#[cfg(test)]
-impl Drop for RefusedPublication {
-    fn drop(&mut self) {
-        PROBE_FAULTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(directory, _)| directory != &self.0);
-    }
+fn fault_probe_for_tests(
+    directory: &Path,
+    fault: ProbeFault,
+) -> crate::fs_util::FaultGuard<ProbeFault> {
+    PROBE_FAULTS.add(std::fs::canonicalize(directory).unwrap(), fault)
 }
 
 #[cfg(test)]
 fn probe_fault_for_tests(path: &Path) -> Option<ProbeFault> {
-    PROBE_FAULTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(directory, _)| path.starts_with(directory))
-        .map(|(_, fault)| *fault)
+    PROBE_FAULTS.below(path)
 }
 
 #[cfg(test)]

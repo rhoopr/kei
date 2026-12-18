@@ -54,6 +54,13 @@ pub(crate) struct HeldCopies {
     pub(crate) read_only: u64,
 }
 
+/// The columns a file found in place sets when its bytes (`?2`) are
+/// recorded: not as bytes kei downloaded, with nothing pending and its
+/// metadata owed again.
+const FOUND_BYTES: &str = "sha256 = ?2, source_sha = NULL, last_error = NULL,
+    pending_sha = NULL, pending_fields = NULL,
+    meta_dirty = 1, meta_hash = NULL, meta_fields = NULL";
+
 impl State {
     /// Wanted copies of `zone` that still need work.
     pub(crate) async fn owed(&self, zone: &str) -> anyhow::Result<u64> {
@@ -151,11 +158,11 @@ impl State {
         let sha256 = sha256.to_owned();
         self.with(move |conn| {
             conn.execute(
-                "UPDATE files SET state = 'done', sha256 = ?2, source_sha = NULL, last_error = NULL,
-                     pending_sha = NULL, pending_fields = NULL,
-                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
-                     may_replace = CASE WHEN ?3 THEN 1 ELSE may_replace END, held = NULL
-                 WHERE id = ?1",
+                &format!(
+                    "UPDATE files SET state = 'done', {FOUND_BYTES},
+                         may_replace = CASE WHEN ?3 THEN 1 ELSE may_replace END, held = NULL
+                     WHERE id = ?1"
+                ),
                 params![id, sha256, grant],
             )?;
             Ok(())
@@ -170,11 +177,11 @@ impl State {
         let sha256 = sha256.to_owned();
         self.with(move |conn| {
             conn.execute(
-                "UPDATE files SET state = 'modified', sha256 = ?2, source_sha = NULL,
-                     last_error = NULL, pending_sha = NULL, pending_fields = NULL,
-                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
-                     may_replace = 0, held = ?3
-                 WHERE id = ?1",
+                &format!(
+                    "UPDATE files SET state = 'modified', {FOUND_BYTES},
+                         may_replace = 0, held = ?3
+                     WHERE id = ?1"
+                ),
                 params![id, sha256, Hold::NotWritten.as_str()],
             )?;
             Ok(())

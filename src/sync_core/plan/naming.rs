@@ -21,10 +21,14 @@ pub(super) struct Taken {
     /// photos share. No photo adopts them.
     pub(super) contested: HashMap<String, u64>,
     pub(super) given_up: Vec<GivenUp>,
-    /// Paths whose candidates could not be checked, such as one below a
-    /// file named like a folder kei needs, with the first error. Their
-    /// photos wait.
-    pub(super) blocked: Vec<(String, String)>,
+    /// Photos that wait because no candidate was free, with the first
+    /// one's path and why.
+    pub(super) blocked: u64,
+    pub(super) first_blocked: Option<(String, String)>,
+    /// Folders kei could not check in this batch, such as one below a file
+    /// named like a folder kei needs, with the error. Every photo below one
+    /// waits without trying its candidates again.
+    unreadable: HashMap<String, String>,
 }
 
 /// A photo's claim, made earlier in the batch, to a file found at its
@@ -51,6 +55,39 @@ impl Taken {
         self.keys.insert(paths::path_key(path));
         self.paths.insert(path.to_owned());
     }
+
+    /// Note that the photo planned at `relative` waits, and why.
+    fn wait(&mut self, relative: &str, why: String) -> Option<(String, bool)> {
+        self.blocked += 1;
+        self.first_blocked.get_or_insert((relative.to_owned(), why));
+        None
+    }
+
+    /// Note that a check below `folder` failed. Errors that come from the
+    /// folder itself are kept, so the batch's later photos there wait.
+    fn unreadable(&mut self, folder: &str, error: &std::io::Error) -> String {
+        let why = error.to_string();
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotADirectory | std::io::ErrorKind::PermissionDenied
+        ) {
+            self.unreadable.insert(folder.to_owned(), why.clone());
+        }
+        why
+    }
+}
+
+/// The folder part of a relative path.
+fn folder_of(relative: &str) -> &str {
+    relative.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// What a path another photo's copy holds means for a new photo.
+enum Contest {
+    Free,
+    Contested,
+    /// The copy that holds the file has no name it can move to.
+    Blocked(String),
 }
 
 /// What a planned file needs when its preferred path is taken.
@@ -86,10 +123,11 @@ pub(super) fn size_suffix_first(config: &CoreConfig, rendition: &str) -> bool {
 /// [`contests_claim`]), or one that left it alone earlier and has a copy
 /// with the same size at one of the candidate's collision names.
 ///
-/// A candidate kei cannot check, such as one below a file where a folder
-/// should be, or in a folder kei cannot read, is skipped. `None` means no
-/// candidate was free: the photo waits and is planned again next cycle,
-/// and the path is noted in `taken.blocked`.
+/// `None` means no candidate was free, or one could not be checked, such
+/// as one below a file where a folder should be, or in a folder kei cannot
+/// read. The candidates share a folder, so the others would fail the same
+/// way. The photo waits and is planned again next cycle, and it is counted
+/// in `taken.blocked`.
 pub(super) async fn choose_path(
     state: &State,
     directory: &Path,
@@ -105,8 +143,12 @@ pub(super) async fn choose_path(
         asset_id,
         size_suffix,
     } = collision;
+    let folder = folder_of(relative);
+    if let Some(why) = taken.unreadable.get(folder) {
+        let why = why.clone();
+        return Ok(taken.wait(relative, why));
+    }
     let mut contests = false;
-    let mut blocked: Option<String> = None;
     let candidates = std::iter::once(relative.to_owned())
         .chain(size_suffix.then(|| paths::insert_suffix(relative, &size.to_string())))
         .chain(std::iter::once(paths::insert_asset_identity_suffix(
@@ -123,7 +165,11 @@ pub(super) async fn choose_path(
         // photo takes it over.
         let key = paths::path_key(&candidate);
         if taken.keys.contains(&key) || state.path_key_taken(&key).await? {
-            contests |= contests_claim(state, directory, &candidate, &collision, taken).await?;
+            match contests_claim(state, directory, &candidate, &collision, taken).await? {
+                Contest::Free => {}
+                Contest::Contested => contests = true,
+                Contest::Blocked(why) => return Ok(taken.wait(relative, why)),
+            }
             continue;
         }
         match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
@@ -131,7 +177,8 @@ pub(super) async fn choose_path(
                 return Ok(Some((candidate, false)));
             }
             Err(error) => {
-                blocked.get_or_insert_with(|| error.to_string());
+                let why = taken.unreadable(folder, &error);
+                return Ok(taken.wait(relative, why));
             }
             // A file found under another spelling is another path's file on
             // storage that ignores case or Unicode form, such as a leftover:
@@ -155,7 +202,8 @@ pub(super) async fn choose_path(
                         Ok(true) => return Ok(Some((candidate, true))),
                         Ok(false) => {}
                         Err(error) => {
-                            blocked.get_or_insert_with(|| error.to_string());
+                            let why = taken.unreadable(folder, &error);
+                            return Ok(taken.wait(relative, why));
                         }
                     }
                 }
@@ -163,11 +211,7 @@ pub(super) async fn choose_path(
             Ok(_) => {}
         }
     }
-    taken.blocked.push((
-        relative.to_owned(),
-        blocked.unwrap_or_else(|| "every collision name is taken".to_owned()),
-    ));
-    Ok(None)
+    Ok(taken.wait(relative, "every collision name is taken".to_owned()))
 }
 
 /// Whether the file at `candidate`, a path another photo's copy holds, could
@@ -190,7 +234,7 @@ async fn contests_claim(
     candidate: &str,
     collision: &Collision<'_>,
     taken: &mut Taken,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Contest> {
     let Collision {
         zone,
         asset,
@@ -199,7 +243,7 @@ async fn contests_claim(
         ..
     } = *collision;
     if taken.contested.get(candidate) == Some(&size) {
-        return Ok(true);
+        return Ok(Contest::Contested);
     }
     let holder = match taken.adopted.get(candidate) {
         Some(claim) if claim.size == size && claim.checksum != checksum && claim.asset != asset => {
@@ -213,9 +257,12 @@ async fn contests_claim(
             .map(|(id, asset_id)| (Some(id), asset_id)),
     };
     let Some((row, asset_id)) = holder else {
-        return Ok(false);
+        return Ok(Contest::Free);
     };
-    let to = own_name(state, directory, candidate, &asset_id, taken).await?;
+    let to = match own_name(state, directory, candidate, &asset_id, taken).await? {
+        Ok(to) => to,
+        Err(why) => return Ok(Contest::Blocked(why)),
+    };
     taken.insert(&to);
     taken.adopted.remove(candidate);
     taken.contested.insert(candidate.to_owned(), size);
@@ -224,20 +271,21 @@ async fn contests_claim(
         to,
         row,
     });
-    Ok(true)
+    Ok(Contest::Contested)
 }
 
 /// A name of its own for a copy that gives up `path`: the photo's id is
 /// added, then a number, until no path taken in this batch, no copy row, no
 /// carried-over copy and nothing in the download folder has the name.
-/// Nothing is adopted there; the copy is downloaded.
+/// Nothing is adopted there; the copy is downloaded. With no such name, or
+/// a folder kei cannot check, the claim stands and the other photo waits.
 async fn own_name(
     state: &State,
     directory: &Path,
     path: &str,
     asset_id: &str,
-    taken: &Taken,
-) -> anyhow::Result<String> {
+    taken: &mut Taken,
+) -> anyhow::Result<Result<String, String>> {
     let candidates = std::iter::once(paths::insert_asset_identity_suffix(path, asset_id)).chain(
         (2..=MAX_ORDINAL)
             .map(|ordinal| paths::insert_asset_identity_ordinal_suffix(path, asset_id, ordinal)),
@@ -247,14 +295,13 @@ async fn own_name(
         if taken.keys.contains(&key) || state.path_key_taken(&key).await? {
             continue;
         }
-        // A name kei cannot check is skipped like a taken one.
-        if let Err(error) = tokio::fs::symlink_metadata(directory.join(&candidate)).await
-            && error.kind() == std::io::ErrorKind::NotFound
-        {
-            return Ok(candidate);
+        match tokio::fs::symlink_metadata(directory.join(&candidate)).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(candidate)),
+            Err(error) => return Ok(Err(taken.unreadable(folder_of(path), &error))),
+            Ok(_) => {}
         }
     }
-    anyhow::bail!("Could not find a free file name for {path} in the download folder")
+    Ok(Err("every collision name is taken".to_owned()))
 }
 
 pub(super) fn relative_path(directory: &Path, path: &Path) -> anyhow::Result<String> {

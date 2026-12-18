@@ -68,7 +68,7 @@ pub(in crate::download) fn classify_conditional_publish_error(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let filesystem_unsupported = error
         .downcast_ref::<std::io::Error>()
-        .is_some_and(super::platform::is_exchange_unsupported);
+        .is_some_and(super::platform::is_rename_flag_unsupported);
     let retained_paths = error
         .downcast_ref::<ConditionalPublishMustRetainPaths>()
         .map(|marker| marker.paths.clone())
@@ -472,39 +472,17 @@ fn retained_restore_paths(part_path: &Path, displaced_path: &Path) -> Vec<PathBu
 /// Test seam: swaps below these folders fail as on a filesystem that
 /// cannot swap two files, such as an SMB share on macOS.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-static REFUSED_SWAPS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static REFUSED_SWAPS: crate::fs_util::PathFaults<()> = crate::fs_util::PathFaults::new();
 
 /// Make swaps below `directory` fail as unsupported until the guard drops.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn refuse_swaps_for_tests(directory: &Path) -> RefusedSwaps {
-    REFUSED_SWAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(directory.to_path_buf());
-    RefusedSwaps(directory.to_path_buf())
-}
-
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) struct RefusedSwaps(PathBuf);
-
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-impl Drop for RefusedSwaps {
-    fn drop(&mut self) {
-        REFUSED_SWAPS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|directory| directory != &self.0);
-    }
+pub(crate) fn refuse_swaps_for_tests(directory: &Path) -> crate::fs_util::FaultGuard<()> {
+    REFUSED_SWAPS.add(directory.to_path_buf(), ())
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 fn swap_refused_for_tests(path: &Path) -> std::io::Result<()> {
-    let refused = REFUSED_SWAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .any(|directory| path.starts_with(directory));
-    if refused {
+    if REFUSED_SWAPS.below(path).is_some() {
         return Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP));
     }
     Ok(())

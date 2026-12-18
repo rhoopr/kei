@@ -322,10 +322,10 @@ impl Walk<'_> {
             }
             stats.planned += plans.len() as u64;
             stats.contested += taken.contested.len() as u64;
-            if let Some((path, error)) = taken.blocked.first() {
+            if let Some((path, error)) = &taken.first_blocked {
                 tracing::warn!(
                     zone,
-                    photos = taken.blocked.len(),
+                    photos = taken.blocked,
                     example = %path,
                     error = %error,
                     "kei could not find a free name in the download folder for some photos, so \

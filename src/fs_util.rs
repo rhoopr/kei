@@ -907,13 +907,10 @@ where
 /// drop it themselves.
 pub(crate) fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
-    if path.parent().is_some_and(|parent| {
-        FAILED_SYNCS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|failed| failed == parent)
-    }) {
+    if FAILED_SYNCS
+        .find(|failed| path.parent() == Some(failed))
+        .is_some()
+    {
         return Err(std::io::Error::other("injected folder sync failure"));
     }
     #[cfg(unix)]
@@ -935,28 +932,69 @@ pub(crate) fn fsync_parent_dir(path: &Path) -> std::io::Result<()> {
 
 /// Test seam: folders whose sync fails, as on a drive that went away.
 #[cfg(test)]
-static FAILED_SYNCS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static FAILED_SYNCS: PathFaults<()> = PathFaults::new();
 
 /// Make syncing the folder `directory` fail until the guard drops.
 #[cfg(test)]
-pub(crate) fn fail_folder_syncs_for_tests(directory: &Path) -> FailedSyncs {
-    FAILED_SYNCS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(directory.to_path_buf());
-    FailedSyncs(directory.to_path_buf())
+pub(crate) fn fail_folder_syncs_for_tests(directory: &Path) -> FaultGuard<()> {
+    FAILED_SYNCS.add(directory.to_path_buf(), ())
+}
+
+/// Test seam registry: faults injected for paths, each until its guard
+/// drops.
+#[cfg(test)]
+pub(crate) struct PathFaults<T: 'static>(std::sync::Mutex<Vec<(PathBuf, T)>>);
+
+#[cfg(test)]
+impl<T: Copy + 'static> PathFaults<T> {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::Mutex::new(Vec::new()))
+    }
+
+    fn entries(&self) -> std::sync::MutexGuard<'_, Vec<(PathBuf, T)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Inject `fault` for `directory` until the guard drops.
+    pub(crate) fn add(&'static self, directory: PathBuf, fault: T) -> FaultGuard<T> {
+        self.entries().push((directory.clone(), fault));
+        FaultGuard {
+            faults: self,
+            directory,
+        }
+    }
+
+    /// The fault of the first registered folder `hit` accepts.
+    pub(crate) fn find(&self, hit: impl Fn(&Path) -> bool) -> Option<T> {
+        self.entries()
+            .iter()
+            .find(|(directory, _)| hit(directory))
+            .map(|(_, fault)| *fault)
+    }
+
+    /// The fault of a registered folder that holds `path`.
+    pub(crate) fn below(&self, path: &Path) -> Option<T> {
+        self.find(|directory| path.starts_with(directory))
+    }
+}
+
+/// Removes its fault when dropped.
+#[cfg(test)]
+pub(crate) struct FaultGuard<T: 'static> {
+    faults: &'static PathFaults<T>,
+    directory: PathBuf,
 }
 
 #[cfg(test)]
-pub(crate) struct FailedSyncs(PathBuf);
-
-#[cfg(test)]
-impl Drop for FailedSyncs {
+impl<T: 'static> Drop for FaultGuard<T> {
     fn drop(&mut self) {
-        FAILED_SYNCS
+        self.faults
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|directory| directory != &self.0);
+            .retain(|(directory, _)| directory != &self.directory);
     }
 }
 

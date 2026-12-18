@@ -1155,14 +1155,10 @@ impl ByteSample {
     }
 
     /// How many of the copies left unhashed are expected to differ.
-    fn expected_to_differ(&self) -> usize {
-        self.rest - self.expected()
-    }
-
     /// Whether the folder's files that match, with the unhashed ones
     /// expected to match, are at least as many as those that differ.
     fn looks_moved(&self, look: &FolderLook) -> bool {
-        look.matched + self.expected() >= look.changed.len() + self.expected_to_differ()
+        look.matched + self.expected() >= look.changed.len() + (self.rest - self.expected())
     }
 
     /// Whether to stop before hashing another copy, after `hashed` copies
@@ -1249,44 +1245,42 @@ async fn directory_change(
     // first so a slow share is not read through. Lengths alone cannot
     // vouch for them: the unhashed ones count at the sample's rate.
     let mut sample = ByteSample::default();
-    if !look.unchecked.is_empty() {
-        let mut unchecked = std::mem::take(&mut look.unchecked);
-        unchecked.sort_unstable();
-        let total = unchecked.len();
-        let mut hashed = 0;
-        for copy in unchecked {
-            sample.rest = total - hashed;
-            if sample.enough(hashed, &look) {
-                break;
+    let mut unchecked = std::mem::take(&mut look.unchecked);
+    unchecked.sort_unstable();
+    let total = unchecked.len();
+    let mut hashed = 0;
+    for copy in unchecked {
+        sample.rest = total - hashed;
+        if sample.enough(hashed, &look) {
+            break;
+        }
+        hashed += 1;
+        sample.read = sample.read.saturating_add(copy.size);
+        let path = directory.join(&copy.path);
+        let result = tokio::select! {
+            () = cancel.cancelled() => return Ok(FolderChange::Interrupted),
+            result = crate::download::core_io::hash_file(&path) => result,
+        };
+        match result {
+            Ok(None) => look.missing.push(copy.path),
+            Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
+                look.matched += 1;
+                sample.matched += 1;
+                sample.compared += 1;
             }
-            hashed += 1;
-            sample.read = sample.read.saturating_add(copy.size);
-            let path = directory.join(&copy.path);
-            let result = tokio::select! {
-                () = cancel.cancelled() => return Ok(FolderChange::Interrupted),
-                result = crate::download::core_io::hash_file(&path) => result,
-            };
-            match result {
-                Ok(None) => look.missing.push(copy.path),
-                Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
-                    look.matched += 1;
-                    sample.matched += 1;
-                    sample.compared += 1;
-                }
-                Ok(Some(_)) => {
-                    look.changed.push(copy.path);
-                    sample.compared += 1;
-                }
-                Err(error) => {
-                    return Ok(stop(
-                        &cannot_check(directory, &copy.path, error.root_cause()),
-                        Some(&unreachable_file_advice(&previous)),
-                    ));
-                }
+            Ok(Some(_)) => {
+                look.changed.push(copy.path);
+                sample.compared += 1;
+            }
+            Err(error) => {
+                return Ok(stop(
+                    &cannot_check(directory, &copy.path, error.root_cause()),
+                    Some(&unreachable_file_advice(&previous)),
+                ));
             }
         }
-        sample.rest = total - hashed;
     }
+    sample.rest = total - hashed;
     let found = count - look.missing.len();
     let changed = look.changed.len();
     let changed_advice = changed_folder_advice(directory, &previous);

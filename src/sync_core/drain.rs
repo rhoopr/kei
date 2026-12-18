@@ -126,10 +126,7 @@ pub(crate) async fn drain_zone(
                         stats.held += prepared.held;
                         stats.downloaded += prepared.accepted;
                         for was in prepared.failed {
-                            stats.failed += 1;
-                            if was != FileState::Failed {
-                                stats.newly_failed += 1;
-                            }
+                            stats.fail(was);
                         }
                         ready.extend(prepared.jobs.into_iter().map(Work::Download));
                     }
@@ -155,7 +152,7 @@ pub(crate) async fn drain_zone(
                         {
                             failure.get_or_insert(error);
                         } else {
-                            stats.fail(&row);
+                            stats.fail(row.state);
                         }
                     }
                     Ok(Err(FetchError::Interrupted)) => {}
@@ -164,7 +161,7 @@ pub(crate) async fn drain_zone(
                         stats.tick();
                     }
                     Ok(Err(FetchError::Failed(_))) => {
-                        stats.fail(&row);
+                        stats.fail(row.state);
                         stats.tick();
                     }
                     Err(error) => {
@@ -179,7 +176,7 @@ pub(crate) async fn drain_zone(
                         stats.adopted += 1;
                         stats.tick();
                     }
-                    Ok(Adopted::Failed) => stats.fail(&row),
+                    Ok(Adopted::Failed) => stats.fail(row.state),
                     Ok(Adopted::Held) => {
                         stats.held += 1;
                         stats.tick();
@@ -422,10 +419,10 @@ impl Tally {
         }
     }
 
-    /// Count a copy that failed this cycle.
-    fn fail(&mut self, row: &FileRow) {
+    /// Count a copy that failed this cycle, given its state before.
+    fn fail(&mut self, was: FileState) {
         self.stats.failed += 1;
-        if row.state != FileState::Failed {
+        if was != FileState::Failed {
             self.stats.newly_failed += 1;
         }
     }

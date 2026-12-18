@@ -123,6 +123,13 @@ fn skipped_record_key(zone: &str, name: &str) -> String {
     format!("{SKIPPED_RECORD_PREFIX}{zone}:{name}")
 }
 
+/// The keys from `prefix`, which ends in `:`, up to the first key past every
+/// key that starts with it, so a range query uses the `kv` index.
+fn key_range(prefix: &str) -> [String; 2] {
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    [prefix.to_owned(), end]
+}
+
 impl State {
     /// Saved position for a zone, or `None` when a full listing is owed.
     pub(crate) async fn position(&self, zone: &str) -> anyhow::Result<Option<String>> {
@@ -222,18 +229,22 @@ impl State {
             }
             // A listing from the start reads every record again, so the
             // records skipped in earlier listings are counted afresh.
+            let range = key_range(&skipped_record_key(&zone, ""));
             if records.from_start {
-                let prefix = skipped_record_key(&zone, "");
-                tx.execute(
-                    "DELETE FROM kv WHERE substr(key, 1, length(?1)) = ?1",
-                    [&prefix],
-                )?;
+                tx.execute("DELETE FROM kv WHERE key >= ?1 AND key < ?2", range.clone())?;
             }
-            for name in &records.read {
-                tx.execute(
-                    "DELETE FROM kv WHERE key = ?1",
-                    [skipped_record_key(&zone, name)],
-                )?;
+            // Skipped records are rare, so a page's records are looked up
+            // only when the zone has one.
+            let any_skipped: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM kv WHERE key >= ?1 AND key < ?2)",
+                range,
+                |row| row.get(0),
+            )?;
+            if any_skipped {
+                let mut delete = tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
+                for name in &records.read {
+                    delete.execute([skipped_record_key(&zone, name)])?;
+                }
             }
             for name in records.skipped.iter().filter(|name| !name.is_empty()) {
                 tx.execute(
@@ -258,8 +269,8 @@ impl State {
     pub(crate) async fn skipped_records(&self) -> anyhow::Result<u64> {
         self.with(|conn| {
             let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM kv WHERE substr(key, 1, length(?1)) = ?1",
-                [SKIPPED_RECORD_PREFIX],
+                "SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2",
+                key_range(SKIPPED_RECORD_PREFIX),
                 |row| row.get(0),
             )?;
             Ok(u64::try_from(count)?)
