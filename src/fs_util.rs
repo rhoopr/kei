@@ -579,37 +579,30 @@ impl ConfinedPath {
         }
     }
 
-    /// Give this file a second name, `to`, refusing an existing `to`. On
-    /// Unix it is `linkat` in the open folders without following a link at
-    /// this name.
+    /// Give this file a second name, `to`, refusing an existing `to`:
+    /// `linkat` in the open folders without following a link at this name.
+    #[cfg(unix)]
     pub(crate) fn hard_link_to(&self, to: &Self) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
+        use std::os::fd::AsRawFd;
 
-            self.validate_namespace()?;
-            to.validate_namespace()?;
-            // SAFETY: both retained directory descriptors and NUL-terminated
-            // names remain live for the call. Flags 0 links the entry itself,
-            // never a link's target.
-            let result = unsafe {
-                libc::linkat(
-                    self.parent_dir.as_raw_fd(),
-                    self.name.as_ptr(),
-                    to.parent_dir.as_raw_fd(),
-                    to.name.as_ptr(),
-                    0,
-                )
-            };
-            if result != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
+        self.validate_namespace()?;
+        to.validate_namespace()?;
+        // SAFETY: both retained directory descriptors and NUL-terminated
+        // names remain live for the call. Flags 0 links the entry itself,
+        // never a link's target.
+        let result = unsafe {
+            libc::linkat(
+                self.parent_dir.as_raw_fd(),
+                self.name.as_ptr(),
+                to.parent_dir.as_raw_fd(),
+                to.name.as_ptr(),
+                0,
+            )
+        };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error());
         }
-        #[cfg(windows)]
-        {
-            std::fs::hard_link(&self.path, &to.path)
-        }
+        Ok(())
     }
 
     pub(crate) fn validate_identity(
