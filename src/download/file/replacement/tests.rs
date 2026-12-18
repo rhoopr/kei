@@ -284,7 +284,28 @@ fn a_copy_read_only_when_moved_aside_is_put_back() {
         fingerprint_regular_file_blocking(&target).unwrap(),
         Some(fingerprint_regular_file_blocking(&part).unwrap()),
         None,
+        super::ReadOnlyTarget::Keep,
     )
     .unwrap_err();
     assert_kept_read_only(&error, &target, &part);
+}
+
+/// A read-only sidecar is replaced like any other file: only media copies
+/// are kept for being read-only.
+#[cfg(unix)]
+#[test]
+fn a_read_only_sidecar_is_still_replaced() {
+    let dir = TempDir::new().unwrap();
+    let (target, part) = read_only_copy(&dir);
+    super::replace_file_if_unchanged_blocking(
+        &part,
+        &target,
+        fingerprint_regular_file_blocking(&target).unwrap(),
+        super::NewBytes::Unmeasured,
+        None,
+        super::ReadOnlyTarget::Replace,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"cloud bytes");
+    assert!(!part.exists());
 }
