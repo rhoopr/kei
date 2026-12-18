@@ -282,28 +282,31 @@ pub(crate) async fn copy_unchanged(
         if !location.current_exists() {
             return Ok(false);
         }
-        let found_log = has_log(&location.current);
-        // Opened read-write without `State::open`'s setup: a read-only
-        // connection could neither remove a log it creates nor complete a
-        // pending rollback.
-        let conn = rusqlite::Connection::open(&location.current).with_context(|| {
-            format!(
-                "Could not open the state database {}",
-                location.current.display()
-            )
-        })?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        if found_log {
-            conn.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
-        }
+        let conn = open_unchanged(&location.current)?;
         check_without_binding(&conn, &owner)?;
         super::state::copy_database(&conn, &target)?;
         Ok(true)
     })
     .await?
+}
+
+/// Open the state file at `path` so that reading it leaves it
+/// byte-identical, as [`copy_unchanged`] describes.
+fn open_unchanged(path: &Path) -> anyhow::Result<rusqlite::Connection> {
+    let found_log = has_log(path);
+    // Opened read-write without `State::open`'s setup: a read-only
+    // connection could neither remove a log it creates nor complete a
+    // pending rollback.
+    let conn = rusqlite::Connection::open(path)
+        .with_context(|| format!("Could not open the state database {}", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    if found_log {
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
+    }
+    Ok(conn)
 }
 
 /// Whether SQLite's write-ahead log is beside the database at `path`.
@@ -420,15 +423,18 @@ pub(super) async fn check(state: &State, owner: &AccountOwner) -> anyhow::Result
 }
 
 /// Refuse unless every existing state file, previous and current, belongs
-/// to the account. Reads only.
+/// to the account. Reads only: both files stay byte-identical, and state a
+/// sync has not bound to a provider identity stays unbound.
 pub(crate) async fn check_existing(
     location: &Location,
     owner: &AccountOwner,
 ) -> anyhow::Result<()> {
     if location.current_exists() {
-        let state = State::open(&location.current).await?;
-        check(&state, owner).await?;
-        state.close().await?;
+        let (current, owner) = (location.current.clone(), owner.clone());
+        tokio::task::spawn_blocking(move || {
+            check_without_binding(&open_unchanged(&current)?, &owner)
+        })
+        .await??;
     }
     if location.legacy.exists() {
         let legacy = location.legacy.clone();
@@ -880,6 +886,36 @@ mod tests {
         let theirs = location(root.path(), "them@example.invalid").await;
         assert!(!copy_unchanged(&theirs, &owner, &refused).await.unwrap());
         assert!(!refused.exists());
+    }
+
+    /// The account check `kei reset state` runs before it asks for
+    /// confirmation, and `kei import-existing` before it signs in, only
+    /// reads: the state stays byte-identical, also when the reset is then
+    /// cancelled, and an unbound provider identity stays unbound (#1334).
+    #[tokio::test]
+    async fn the_account_check_leaves_the_state_files_byte_identical() {
+        let root = crate::test_helpers::state_dir();
+        let owner = AccountOwner::configured("me@example.invalid", "com");
+        let mine = location(root.path(), "me@example.invalid").await;
+        let state = create(&mine, &owner).await.unwrap();
+        state.set_kv("recorded", "before").await.unwrap();
+        // Closed the way a killed or older sync leaves it: still in WAL mode.
+        drop(state);
+        let before = snapshot(root.path());
+
+        check_existing(&mine, &owner).await.unwrap();
+        check_existing(&mine, &signed_in("me@example.invalid", "1"))
+            .await
+            .unwrap();
+        assert_eq!(snapshot(root.path()), before);
+        let error = check_existing(
+            &mine,
+            &AccountOwner::configured("them@example.invalid", "com"),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("belongs to a different Apple ID"));
+        assert_eq!(snapshot(root.path()), before);
     }
 
     /// A write stopped while the state was in rollback-journal mode leaves

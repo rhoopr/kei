@@ -8,7 +8,7 @@
 //! these policies. Child dependencies are one-way.
 
 mod fingerprint;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod move_aside;
 mod platform;
 mod publication;
@@ -52,6 +52,8 @@ pub(super) use replacement::classify_conditional_publish_error;
 pub(super) use replacement::publish_file_if_unchanged;
 pub(super) use replacement::publish_file_if_unchanged_at_mtime_blocking;
 pub(super) use replacement::publish_file_if_unchanged_blocking;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) use replacement::refuse_swaps_for_tests;
 pub(super) use transfer::DownloadClient;
 pub(super) use transfer::DownloadLimits;
 pub(super) use transfer::DownloadOpts;
@@ -65,11 +67,11 @@ pub(crate) use validation::is_heif_content;
 /// [`settle_replacement_blocking`], which removes or puts back every such
 /// file it can identify.
 pub(super) fn replacement_blocked_blocking(path: &std::path::Path) -> anyhow::Result<bool> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         Ok(move_aside::blocking_entry(path)?.is_some())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
         Ok(false)
@@ -78,13 +80,14 @@ pub(super) fn replacement_blocked_blocking(path: &std::path::Path) -> anyhow::Re
 
 /// Finish a replacement of `path` that kei stopped during, before `path`
 /// is read: see `move_aside::settle`. `root` is the download folder.
-/// Only Linux has a replacement that a stop can leave half done.
+/// Only Linux and macOS have a replacement that a stop can leave half
+/// done.
 pub(super) fn settle_replacement_blocking(
     root: &std::path::Path,
     path: &std::path::Path,
     recorded: Option<[u8; 32]>,
 ) -> anyhow::Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use anyhow::Context;
         move_aside::settle(root, path, recorded).with_context(|| {
@@ -94,7 +97,7 @@ pub(super) fn settle_replacement_blocking(
             )
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (root, path, recorded);
         Ok(())

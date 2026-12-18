@@ -7,7 +7,7 @@ use anyhow::Context;
 use rusqlite::Connection;
 
 use super::migrate::migrate;
-use super::{SCHEMA_VERSION, State, copy_database};
+use super::{SCHEMA_VERSION, State};
 
 impl State {
     /// The sync core's database file for an account's legacy state path.
@@ -58,9 +58,11 @@ impl State {
     }
 
     /// Write a consistent copy of the database to `path`.
+    #[cfg(all(test, unix))]
     pub(crate) async fn copy_to(&self, path: &Path) -> anyhow::Result<()> {
         let path = path.to_path_buf();
-        self.with(move |conn| copy_database(conn, &path)).await
+        self.with(move |conn| super::copy_database(conn, &path))
+            .await
     }
 
     /// Check the database file's integrity.

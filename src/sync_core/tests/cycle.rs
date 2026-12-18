@@ -244,6 +244,58 @@ async fn contract_failed_copy_never_blocks_others_due_failures_and_new_work_shar
     assert_eq!(h.file("2023/IMG_N4.JPG").unwrap(), jpeg("n4"));
 }
 
+/// A saved copy that cannot be checked, here because a link took its
+/// file's place, fails on its own. The other copies in its batch, and the
+/// ones after it, still get their new versions and new photos, every cycle.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_failed_copy_never_blocks_others_when_a_saved_copy_cannot_be_checked() {
+    let h = Harness::new().await;
+    for index in 1..=2 {
+        let master = h
+            .master(
+                &format!("M0G{index}"),
+                &format!("IMG_G{index}.JPG"),
+                &jpeg(&format!("g{index}")),
+            )
+            .await;
+        h.push(master);
+        h.push(asset(&format!("A0G{index}"), &format!("M0G{index}")));
+    }
+    assert_eq!(h.run().await.zones[0].drain.downloaded, 2);
+
+    // A link takes the place of the first saved copy.
+    let elsewhere = h.root.path().join("elsewhere.jpg");
+    std::fs::write(&elsewhere, b"not kei's").unwrap();
+    let linked = h.photos().join("2023/IMG_G1.JPG");
+    std::fs::remove_file(&linked).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+
+    for index in 1..=2 {
+        let master = h
+            .master(
+                &format!("M0G{index}"),
+                &format!("IMG_G{index}.JPG"),
+                &jpeg(&format!("g{index} v2")),
+            )
+            .await;
+        h.push(master);
+    }
+    let master = h.master("M1N1", "IMG_N1.JPG", &jpeg("n1")).await;
+    h.push(master);
+    h.push(asset("A1N1", "M1N1"));
+
+    for _ in 0..2 {
+        let report = h.run().await;
+        assert!(report.zones[0].error.is_none(), "{report:?}");
+        assert_eq!(h.file("2023/IMG_G2.JPG").unwrap(), jpeg("g2 v2"));
+        assert_eq!(h.file("2023/IMG_N1.JPG").unwrap(), jpeg("n1"));
+        assert!(std::fs::symlink_metadata(&linked).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"not kei's");
+        assert_eq!(row_states(&h, "IMG_G1")[0].1, "failed");
+    }
+}
+
 /// Downloads stopped part way, as a stop request does, stay owed in the
 /// state file: the next cycle, on a reopened state file, saves exactly the
 /// copies still owed, and the one after downloads nothing.
@@ -634,21 +686,58 @@ async fn queried_smart_folders_wait_for_indexing_before_new_photos_are_placed() 
     );
 }
 
+/// A malformed record is skipped and the rest of the library syncs, but
+/// the backup stays incomplete, in later cycles too, until iCloud sends
+/// that record in a form kei can read.
 #[tokio::test]
-async fn a_malformed_record_does_not_hold_up_the_library() {
+async fn a_malformed_record_does_not_hold_up_the_library_but_leaves_the_backup_incomplete() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.push(json!({"recordName": "BROKEN", "recordType": "CPLContainerRelation", "fields": {}}));
 
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].skipped_records, 1);
+    assert_eq!(
+        report.backup().reasons,
+        [BackupReason {
+            reason: "skipped_records",
+            count: 1
+        }]
+    );
     assert_eq!(
         sorted_files(&h.photos()),
         ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
     );
     let quiet = h.run().await;
     assert_eq!(quiet.zones[0].skipped_records, 0);
+    assert!(!quiet.complete(), "{quiet:?}");
+
+    h.push(album("BROKEN", "Fixed"));
+    let fixed = h.run().await;
+    assert!(fixed.complete(), "{fixed:?}");
+}
+
+/// A photo whose master record iCloud has not sent waits, and the backup
+/// is incomplete until it arrives and is saved.
+#[tokio::test]
+async fn a_photo_waiting_for_its_master_record_leaves_the_backup_incomplete() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.push(asset("A3", "M3"));
+
+    let report = h.run().await;
+    assert_eq!(
+        report.backup().reasons,
+        [BackupReason {
+            reason: "waiting",
+            count: 1
+        }]
+    );
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(h.file("2023/IMG_0003.JPG").unwrap(), jpeg("three"));
 }
 
 #[test]
