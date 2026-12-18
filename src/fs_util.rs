@@ -770,6 +770,25 @@ pub(crate) fn log_remove(path: &Path) {
     }
 }
 
+/// Open `path` to read its bytes, refusing anything but a regular file. On
+/// Unix the open does not wait: a named pipe or device swapped in at the
+/// path would otherwise block the open, or the read, until another process
+/// writes to it. A link at `path` is followed, as `File::open` does.
+pub(crate) fn open_regular_for_reading(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(non_regular_error(path));
+    }
+    Ok(file)
+}
+
 /// A name for a new temporary file in `dir` that no other writer uses: two
 /// processes can share a folder, and two containers can both be pid 1.
 pub(crate) fn unique_temp_name(dir: &Path, prefix: &str, suffix: &str) -> PathBuf {

@@ -41,7 +41,7 @@ fn fingerprint_file_blocking(path: &Path) -> anyhow::Result<ExistingFileFingerpr
 }
 
 fn fingerprint_file_snapshot_blocking(path: &Path) -> anyhow::Result<ExistingFileSnapshot> {
-    let mut file = std::fs::File::open(path)
+    let mut file = crate::fs_util::open_regular_for_reading(path)
         .with_context(|| format!("Could not open {} to check its contents", path.display()))?;
     fingerprint_open_file_snapshot_blocking(&mut file, path)
 }

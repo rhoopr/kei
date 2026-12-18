@@ -499,7 +499,7 @@ pub(super) fn copy_fingerprinted(
         Ok(metadata)
     };
     let metadata = regular("")?;
-    let mut input = std::fs::File::open(source)
+    let mut input = crate::fs_util::open_regular_for_reading(source)
         .with_context(|| format!("Could not open {} to update its metadata", source.display()))?;
     let mut sha256 = Sha256::new();
     let mut size = 0_u64;

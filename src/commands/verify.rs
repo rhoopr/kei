@@ -314,8 +314,9 @@ fn owns_its_file(file: &crate::sync_core::state::ListedFile) -> bool {
 /// same, so it is never listed for removal.
 async fn may_be_same_file(path: PathBuf, others: Vec<PathBuf>) -> bool {
     tokio::task::spawn_blocking(move || {
-        let identity =
-            |path: &Path| std::fs::File::open(path).and_then(|file| fs_util::file_identity(&file));
+        let identity = |path: &Path| {
+            fs_util::open_regular_for_reading(path).and_then(|file| fs_util::file_identity(&file))
+        };
         let Ok(this) = identity(&path) else {
             return true;
         };

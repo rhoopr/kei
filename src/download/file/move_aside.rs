@@ -263,7 +263,7 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
             .and_then(|file| crate::fs_util::file_identity(&file).ok())
     };
     let same = current.is_some_and(|current| {
-        std::fs::File::open(&aside)
+        crate::fs_util::open_regular_for_reading(&aside)
             .and_then(|file| crate::fs_util::file_identity(&file))
             .is_ok_and(|aside| aside.same_file_number(current))
     });
