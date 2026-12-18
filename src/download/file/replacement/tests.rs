@@ -226,3 +226,76 @@ fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
     );
     assert_eq!(std::fs::read(&first).unwrap(), b"left by an earlier run");
 }
+
+/// A download's replacement never leaves the copy it displaces at the
+/// download's staging name, where a later download of the same version
+/// resumes. A copy a stopped run left at the swap name with bytes this
+/// replacement is between is cleared; anything else there stops it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_replaced_download_never_leaves_the_old_copy_at_its_staging_name() {
+    use super::swap_path;
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("copy.jpg");
+    let part = dir.path().join("copy.kei-tmp");
+    let swap = swap_path(&part);
+    assert_eq!(swap, dir.path().join("copy.swap.kei-tmp"));
+
+    let replace = |old: &'static [u8], new: &'static [u8], left: Option<&'static [u8]>| {
+        std::fs::write(&target, old).unwrap();
+        std::fs::write(&part, new).unwrap();
+        if let Some(left) = left {
+            std::fs::write(&swap, left).unwrap();
+        }
+        let fingerprint = fingerprint_regular_file_blocking(&target).unwrap();
+        let replacement = fingerprint_regular_file_blocking(&part).unwrap();
+        publish_part_to_final(
+            &part,
+            &target,
+            FinalPublication::ReplaceLocal {
+                fingerprint,
+                replacement,
+            },
+        )
+    };
+
+    // No leftover, the old copy left over, and the new copy left over.
+    for left in [None, Some(&b"old"[..]), Some(&b"new"[..])] {
+        assert_eq!(
+            replace(b"old", b"new", left).await.unwrap(),
+            super::super::publication::PublicationOutcome::Installed
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!part.exists(), "nothing is left at the staging name");
+        assert!(!swap.exists());
+    }
+
+    // Bytes kei cannot place stay, and the copy is not replaced.
+    let error = replace(b"old", b"new", Some(b"user")).await.unwrap_err();
+    assert!(format!("{error:#}").contains("is in the way"), "{error:#}");
+    assert!(
+        classify_conditional_publish_error(&error)
+            .retained_paths
+            .contains(&part)
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(std::fs::read(&part).unwrap(), b"new");
+    assert_eq!(std::fs::read(&swap).unwrap(), b"user");
+}
+
+/// The cleanup after a stopped replacement finds the old copy at the swap
+/// name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_displaced_copy_at_the_swap_name_is_a_cleanup_candidate() {
+    let dir = TempDir::new().unwrap();
+    let copy = dir.path().join("IMG_0001.JPG");
+    let part = super::super::staging::staging_path(&copy, b"v2", ".kei-tmp").unwrap();
+    let swap = super::swap_path(&part);
+    std::fs::write(&swap, b"old").unwrap();
+    assert_eq!(
+        super::super::staging::displaced_candidates(&copy, ".kei-tmp").unwrap(),
+        [swap]
+    );
+}

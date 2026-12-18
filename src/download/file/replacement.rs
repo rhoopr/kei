@@ -183,6 +183,25 @@ pub(super) async fn replace_file_if_unchanged(
     replacement: ExistingFileFingerprint,
 ) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
+        // The swap leaves the old copy where the new one was. A download's
+        // staging name is where a later download of the same version
+        // resumes, so the new file first moves to a name of its own.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let staged = stage_for_swap(&entries, fingerprint, replacement)?;
+            let result = replace_entries_if_unchanged_blocking(
+                &staged,
+                fingerprint,
+                NewBytes::Known(replacement),
+                None,
+            );
+            if result.is_err() {
+                unstage(&staged.part, &entries.part, replacement);
+            }
+            result
+        }
+        // Windows leaves the displaced copy at a backup name of its own.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         replace_entries_if_unchanged_blocking(
             &entries,
             fingerprint,
@@ -237,6 +256,102 @@ fn replace_file_if_unchanged_blocking(
         },
     )?;
     replace_entries_if_unchanged_blocking(&entries, expected, new_bytes, modified)
+}
+
+/// The name beside the staging file `part` where a download's replacement
+/// keeps the new file for the swap, and where the swap leaves the copy it
+/// displaced: `<name>.swap.<ext>`, so it keeps the staging prefix and suffix
+/// that [`super::staging::displaced_candidates`] looks for.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn swap_path(part: &Path) -> PathBuf {
+    match part.extension() {
+        Some(extension) => {
+            let mut swap = std::ffi::OsString::from("swap.");
+            swap.push(extension);
+            part.with_extension(swap)
+        }
+        None => {
+            let mut name = part.as_os_str().to_os_string();
+            name.push(".swap");
+            PathBuf::from(name)
+        }
+    }
+}
+
+/// Move the new file from its download staging name to [`swap_path`], so
+/// the swap leaves the displaced copy there and never at the name a later
+/// download of the same version opens to resume. A file a stopped run left
+/// at that name is removed only while it holds the bytes this replacement
+/// is between (`expected` or `replacement`), and then only that file;
+/// anything else is kept and the replacement refused.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stage_for_swap(
+    entries: &Entries,
+    expected: ExistingFileFingerprint,
+    replacement: ExistingFileFingerprint,
+) -> anyhow::Result<Entries> {
+    use super::platform::{PublishResult, publish_entry_no_replace};
+    use super::reconciliation::{RecordedTemp, remove_checked};
+
+    let part_path = entries.part.path();
+    let staged = entries.part.sibling(&swap_path(part_path))?;
+    let retain = || ConditionalPublishMustRetainPaths {
+        paths: vec![part_path.to_path_buf()],
+    };
+    for _ in 0..2 {
+        match publish_entry_no_replace(&entries.part, &staged)
+            .with_context(|| format!("Could not get {} ready to swap in", part_path.display()))
+            .with_context(retain)?
+        {
+            PublishResult::Published => {
+                return Ok(Entries {
+                    part: staged,
+                    target: entries.target.try_clone()?,
+                });
+            }
+            PublishResult::DestinationExists => {
+                let folder = staged.path().parent().unwrap_or_else(|| Path::new("."));
+                let left = remove_checked(
+                    folder,
+                    staged.path(),
+                    |actual| *actual == expected || *actual == replacement,
+                    None,
+                )
+                .with_context(retain)?;
+                if let RecordedTemp::Kept(reason) = left {
+                    return Err(anyhow::anyhow!(
+                        "Did not replace {}: {} is in the way and kei keeps it ({reason}). Check it, then delete it",
+                        entries.target.path().display(),
+                        staged.path().display()
+                    ))
+                    .context(retain());
+                }
+            }
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Did not replace {}: a file kept appearing at {}",
+        entries.target.path().display(),
+        staged.path().display()
+    ))
+    .context(retain())
+}
+
+/// After a replacement that did not happen, put the new file back at its
+/// staging name, where the download that owns it removes it, while the swap
+/// name still holds its bytes and the staging name is free. Anything else
+/// stays where it is.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unstage(staged: &ConfinedPath, part: &ConfinedPath, replacement: ExistingFileFingerprint) {
+    let holds_new = super::fingerprint::fingerprint_entry_blocking(staged)
+        .is_ok_and(|(fingerprint, _)| fingerprint == replacement);
+    if holds_new && let Err(error) = super::platform::publish_entry_no_replace(staged, part) {
+        tracing::debug!(target: "kei::download::file",
+            path = %staged.path().display(),
+            %error,
+            "Could not move the new version back after the replacement did not happen"
+        );
+    }
 }
 
 fn replace_entries_if_unchanged_blocking(
