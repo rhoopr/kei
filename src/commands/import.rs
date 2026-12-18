@@ -99,13 +99,10 @@ pub(crate) async fn run_import_existing(
         Some(scratch) => {
             // Preview against a copy of the current state, as sync's dry
             // run does, so only the changes since the last listing are read.
-            if location.current_exists() {
-                let current = crate::sync_core::access::open(&location, &owner, Some(&directory))
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("Sync state disappeared"))?;
-                current.copy_to(scratch).await?;
-                current.close().await?;
-            } else if location.legacy.exists() {
+            // The real state is only read: it stays byte-identical.
+            let copied =
+                crate::sync_core::access::copy_unchanged(&location, &owner, scratch).await?;
+            if !copied && location.legacy.exists() {
                 crate::sync_core::upgrade::prepare(&location.legacy, scratch, &owner, &directory)
                     .await?;
             }

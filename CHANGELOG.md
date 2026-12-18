@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On macOS, a new iCloud version of a photo saved on a share that cannot swap two files, such as some SMB shares, is now saved. Before, it was downloaded and failed on every sync. kei now moves the old copy aside first, as it already did on Linux.
 - The backup is no longer reported as complete while photos wait for details iCloud has not sent yet, or after kei skipped items iCloud sent that it could not read. The report's `backup_reasons` now include `waiting` and `skipped_records` for these. Scripts that treat any unknown reason as a problem need no change.
 - `kei sync --dry-run` no longer changes kei's state database. It used to rewrite a few bytes of the file's header without changing your records, so the file looked different to tools that compare files, such as backup checks ([#1334](https://github.com/rhoopr/kei/issues/1334)).
+- `kei import-existing --dry-run` no longer changes kei's state database, as its message already said. Neither does `kei reset state` before you confirm it, so cancelling the reset leaves the file as it was ([#1334](https://github.com/rhoopr/kei/issues/1334)).
 
 ## [0.30.2] - 2026-12-13
 
