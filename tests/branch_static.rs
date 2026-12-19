@@ -531,6 +531,8 @@ fn local_runner_source_package_uses_fresh_archive_and_preserves_shared_cache() {
         root.join("scripts/full-test"),
         root.join("fuzz/seeds/heif_rewrite"),
         root.join("tests/data/heif-rewrite"),
+        root.join("fuzz/seeds/jpeg_rewrite"),
+        root.join("tests/data/jpeg-rewrite"),
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -550,6 +552,13 @@ fn local_runner_source_package_uses_fresh_archive_and_preserves_shared_cache() {
         for dir in ["fuzz/seeds/heif_rewrite", "tests/data/heif-rewrite"] {
             std::fs::write(root.join(dir).join(seed), "fixture").unwrap();
         }
+    }
+    for dir in ["fuzz/seeds/jpeg_rewrite", "tests/data/jpeg-rewrite"] {
+        std::fs::write(
+            root.join(dir).join("regression-unreadable-xmp.jpg"),
+            "fixture",
+        )
+        .unwrap();
     }
     std::fs::write(root.join("Cargo.toml"), "version = \"0.0.0\"\n").unwrap();
     std::fs::write(root.join("Cargo.lock"), "# workspace lockfile\n").unwrap();
