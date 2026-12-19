@@ -64,7 +64,6 @@ async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadat
 
 /// #1048: kei does not embed metadata into a read-only copy, even one it
 /// downloaded, until the copy is writable again.
-#[cfg(unix)]
 #[tokio::test]
 async fn contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable() {
     let h = Harness::new().await;
@@ -73,7 +72,7 @@ async fn contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until
     h.push(favorite("A1", "M1", true));
     h.run().await;
     let path = h.photos().join("2023/IMG_0001.JPG");
-    set_mode(&path, 0o444);
+    set_read_only(&path, true);
 
     *h.tweak.lock().unwrap() = Some(rating);
     let report = h.run().await;
@@ -86,7 +85,7 @@ async fn contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until
     assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
 
-    set_mode(&path, 0o644);
+    set_read_only(&path, false);
     let report = h.run().await;
     assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
     assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());

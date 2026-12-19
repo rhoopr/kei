@@ -96,6 +96,50 @@ pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
     apart
 }
 
+/// Make `link` a link to the folder `target`: a symlink on Unix, a
+/// junction on Windows. A junction needs no administrator rights, unlike a
+/// Windows symlink, and is the link a user there is most likely to make.
+pub(crate) fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mklink /J {} {} failed: {}{}",
+            link.display(),
+            target.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        std::fs::symlink_metadata(link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "{} is not a link",
+        link.display()
+    );
+}
+
+/// Remove a link [`link_folder`] made, leaving its target as it is.
+pub(crate) fn remove_folder_link(link: &Path) {
+    // Windows removes a junction as a folder, Unix a symlink as a file.
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(link).unwrap();
+}
+
 /// A Unix socket listening at `path`. A socket address holds at most 108
 /// bytes, which a deep `TMPDIR` exceeds, so on Linux the socket is bound
 /// through `/proc/self/fd/<parent>/<name>`, which is always short. Its

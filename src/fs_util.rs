@@ -1659,6 +1659,39 @@ mod tests {
         assert!(ConfinedPath::open(&photos, &linked, ConfinedRoot::Trusted).is_err());
     }
 
+    /// A link inside a download folder that is a real folder (a symlink, or
+    /// a junction on Windows) is refused: no folder is created through it,
+    /// and no copy below it is opened, while a copy in a real folder is.
+    #[test]
+    fn contract_publish_stays_below_download_folder_refuses_links_below_a_real_folder() {
+        use crate::test_helpers::link_folder;
+
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(outside.path().join("Trip")).unwrap();
+        let photos = base.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        link_folder(outside.path(), &photos.join("Albums"));
+        std::fs::write(photos.join("IMG.JPG"), b"copy").unwrap();
+        std::fs::write(outside.path().join("Trip/IMG.JPG"), b"outside").unwrap();
+        let copy = photos.join("IMG.JPG");
+        let linked = photos.join("Albums/Trip/IMG.JPG");
+
+        let confined = ConfinedPath::open(&photos, &copy, ConfinedRoot::Trusted).unwrap();
+        assert!(confined.open_regular().is_ok());
+        assert!(ConfinedPath::open(&photos, &linked, ConfinedRoot::Trusted).is_err());
+        for target in [photos.join("Albums"), photos.join("Albums/Trip/2023")] {
+            let error = create_dir_below(&photos, &target, None).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+            assert!(error.to_string().contains("is a link"), "{error}");
+        }
+        assert!(!outside.path().join("Trip/2023").exists());
+        assert_eq!(
+            std::fs::read(outside.path().join("Trip/IMG.JPG")).unwrap(),
+            b"outside"
+        );
+    }
+
     /// A download folder that is itself a link is followed only when the
     /// root is trusted; the folders below it are still checked.
     #[cfg(unix)]

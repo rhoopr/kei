@@ -314,15 +314,16 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_replacement_publ
 }
 
 /// #1048: a read-only copy is never replaced, even one kei downloaded. It
-/// waits without downloading anything until it is writable again.
-#[cfg(unix)]
+/// waits without downloading anything until it is writable again. A copy
+/// is read-only without its owner write bit on Unix, and with the
+/// read-only attribute on Windows.
 #[tokio::test]
 async fn contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     assert_eq!(downloads(&h.run().await), 2);
     let path = h.photos().join("2023/IMG_0001.JPG");
-    set_mode(&path, 0o444);
+    set_read_only(&path, true);
 
     new_version_of_the_first_photo(&h).await;
     let media = media_requests(&h).await;
@@ -342,7 +343,7 @@ async fn contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_
     assert_quiet(&h, 1).await;
     assert_eq!(held(&h).await.read_only, 1);
 
-    set_mode(&path, 0o644);
+    set_read_only(&path, false);
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].drain.downloaded, 1);
@@ -402,7 +403,6 @@ async fn a_kept_file_that_is_deleted_is_downloaded_again() {
 
 /// #1048: a copy made read-only while its new version downloads is kept;
 /// the download is discarded rather than published over it.
-#[cfg(unix)]
 #[tokio::test]
 async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_its_download() {
     let h = Harness::new().await;
@@ -427,7 +427,7 @@ async fn contract_read_only_copy_is_never_replaced_once_it_turns_read_only_durin
             assert!(tokio::time::Instant::now() < deadline, "a download starts");
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        set_mode(&path, 0o444);
+        set_read_only(&path, true);
     };
     let (report, ()) = tokio::join!(h.run(), chmod);
     assert_eq!(backup_reasons(&report), [("needs_you", 1)], "{report:?}");

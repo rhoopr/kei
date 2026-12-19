@@ -30,11 +30,11 @@ tests = ["contract_adoption_needs_one_claimant_a_copy_kei_downloaded_is_not_cont
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "A folder inside the download folder that is a link (a symlink, or a junction on Windows) is never created through, and no download is staged or published through one: folders are created only when no folder on the way is a link, and the `.part` file is opened from the download folder without following links, which is checked again before publication."
-tests = ["contract_publish_stays_below_download_folder_linked_folders_are_never_followed", "nothing_is_created_through_a_linked_folder", "a_linked_folder_below_the_root_is_refused_before_downloading", "confined_path_uses_retained_parent_and_detects_replacement"]
+tests = ["contract_publish_stays_below_download_folder_linked_folders_are_never_followed", "nothing_is_created_through_a_linked_folder", "a_linked_folder_below_the_root_is_refused_before_downloading", "confined_path_uses_retained_parent_and_detects_replacement", "contract_publish_stays_below_download_folder_refuses_links_below_a_real_folder"]
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "Sidecar reads and temporary file removal also open from the download folder, which each caller passes in."
-tests = ["identical_sidecar_refuses_links_replacement_parent_and_in_place_mutation", "contract_temp_file_delete_requires_durable_ownership_never_follows_a_link", "contract_publish_stays_below_download_folder_refuses_links_below_it"]
+tests = ["identical_sidecar_refuses_links_replacement_parent_and_in_place_mutation", "contract_temp_file_delete_requires_durable_ownership_never_follows_a_link", "contract_publish_stays_below_download_folder_refuses_links_below_it", "contract_publish_stays_below_download_folder_temp_files_are_never_removed_through_a_link"]
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "The download folder itself may be a link."

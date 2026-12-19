@@ -1041,18 +1041,31 @@ async fn assert_quiet(h: &Harness, needs_you: u64) {
     assert_eq!(media_requests(h).await, media);
 }
 
-#[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    // exFAT accepts a mode it cannot keep and leaves the file writable.
-    let kept = std::fs::metadata(path).unwrap().permissions().mode();
+/// Make the copy at `path` read-only, or writable again: on Unix by its
+/// owner write bit, on Windows by its read-only attribute, the two marks
+/// kei reads.
+fn set_read_only(path: &Path, read_only: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if read_only { 0o444 } else { 0o644 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let mut permissions = std::fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+    // exFAT on Linux accepts a mode it cannot keep and leaves the file
+    // writable. With the modes above, no write bit is the owner's clear.
+    let kept = std::fs::metadata(path).unwrap().permissions().readonly();
     assert_eq!(
-        kept & 0o200,
-        mode & 0o200,
-        "the filesystem did not keep mode {mode:o} on {} (it has {:o}), so it cannot hold a read-only copy",
-        path.display(),
-        kept & 0o777
+        kept,
+        read_only,
+        "the filesystem did not keep {} {}, so it cannot hold a read-only copy",
+        if read_only { "read-only" } else { "writable" },
+        path.display()
     );
 }
 
