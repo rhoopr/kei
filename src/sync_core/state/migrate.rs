@@ -113,6 +113,7 @@ fn run_steps(
         tx.pragma_update(None, "user_version", step.version)?;
         #[cfg(test)]
         fail_step(step.version, true)?;
+        crate::kill_point::reached("schema-step-before-commit");
         tx.commit()?;
         #[cfg(test)]
         fail_step(step.version, false)?;

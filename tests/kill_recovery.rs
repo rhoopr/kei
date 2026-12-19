@@ -39,6 +39,7 @@ const ZONE: &str = "PrimarySync";
 /// 2023-11-14 UTC.
 const CAPTURED_MS: i64 = 1_700_000_000_000;
 
+#[derive(Clone)]
 struct Photo {
     name: &'static str,
     filename: &'static str,
@@ -80,15 +81,41 @@ struct Served {
     unexpected: Vec<String>,
 }
 
-/// One zone, one record pair (master and asset) per listing page.
+/// One zone, one record pair (master and asset) per listing page. A new
+/// version of a photo is a later page with the same record names; lookups
+/// and downloads serve the latest version.
 #[derive(Clone)]
 struct FakeICloud {
     base: String,
-    photos: Arc<Vec<Photo>>,
+    photos: Arc<Mutex<Vec<Photo>>>,
     served: Arc<Mutex<Served>>,
 }
 
 impl FakeICloud {
+    /// The latest version of the photo called `name`.
+    fn latest(&self, name: &str) -> Option<Photo> {
+        let photos = self.photos.lock().unwrap();
+        photos
+            .iter()
+            .rev()
+            .find(|photo| photo.name == name)
+            .cloned()
+    }
+
+    /// How many photos there are, counting each version once.
+    fn photo_count(&self) -> usize {
+        let photos = self.photos.lock().unwrap();
+        let names: std::collections::BTreeSet<_> = photos.iter().map(|photo| photo.name).collect();
+        names.len()
+    }
+
+    /// List a new version of `name` with these bytes on the next page.
+    fn new_version(&self, name: &str, bytes: Vec<u8>) {
+        let mut photo = self.latest(name).unwrap();
+        photo.bytes = bytes;
+        self.photos.lock().unwrap().push(photo);
+    }
+
     fn records(&self, photo: &Photo) -> [Value; 2] {
         let zone = json!({"zoneName": ZONE, "ownerRecordName": "_defaultOwner"});
         let checksum =
@@ -119,6 +146,7 @@ impl FakeICloud {
         let path = request.url.path();
         let kind = body.pointer("/query/recordType").and_then(Value::as_str);
         let zone = json!({"zoneName": ZONE, "ownerRecordName": "_defaultOwner"});
+        let photos = self.photos.lock().unwrap().clone();
         let mut served = self.served.lock().unwrap();
         if path.ends_with("/zones/list") {
             let zones = if path.contains("/private/") {
@@ -141,14 +169,13 @@ impl FakeICloud {
                 .as_deref()
                 .and_then(|token| token.strip_prefix("page-"))
                 .map_or(0, |n| n.parse::<usize>().unwrap());
-            let records = self
-                .photos
+            let records = photos
                 .get(start)
                 .map(|photo| self.records(photo).to_vec())
                 .unwrap_or_default();
-            let end = (start + 1).min(self.photos.len());
+            let end = (start + 1).min(photos.len());
             json!({"zones": [{"zoneID": zone, "records": records,
-                "syncToken": format!("page-{end}"), "moreComing": end < self.photos.len()}]})
+                "syncToken": format!("page-{end}"), "moreComing": end < photos.len()}]})
         } else if path.ends_with("/records/lookup") {
             served.lookups += 1;
             let names: Vec<&str> = body["records"]
@@ -160,8 +187,9 @@ impl FakeICloud {
             let records: Vec<Value> = names
                 .iter()
                 .map(|name| {
-                    self.photos
+                    photos
                         .iter()
+                        .rev()
                         .flat_map(|photo| self.records(photo))
                         .find(|record| record["recordName"] == *name)
                         .unwrap_or_else(|| {
@@ -171,7 +199,12 @@ impl FakeICloud {
                 .collect();
             json!({"records": records})
         } else if path.ends_with("/internal/records/query/batch") {
-            json!({"batch": [{"records": [{"fields": {"itemCount": {"value": self.photos.len()}}}]}]})
+            let count = photos
+                .iter()
+                .map(|photo| photo.name)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            json!({"batch": [{"records": [{"fields": {"itemCount": {"value": count}}}]}]})
         } else if path.ends_with("/records/query") {
             json!({"records": []})
         } else {
@@ -184,6 +217,7 @@ impl FakeICloud {
 impl Respond for FakeICloud {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         if let Some(name) = request.url.path().strip_prefix("/media/") {
+            let latest = self.latest(name);
             let mut served = self.served.lock().unwrap();
             *served.media.entry(name.to_owned()).or_default() += 1;
             let range = request
@@ -192,7 +226,7 @@ impl Respond for FakeICloud {
                 .and_then(|value| value.to_str().ok())
                 .map(ToOwned::to_owned);
             served.ranges.push(range.clone());
-            let Some(photo) = self.photos.iter().find(|photo| photo.name == name) else {
+            let Some(photo) = latest else {
                 return ResponseTemplate::new(404);
             };
             // Like iCloud's CDN, answer `bytes=N-` with the rest of the file.
@@ -220,6 +254,18 @@ impl Respond for FakeICloud {
     }
 }
 
+/// The fingerprint of the synthetic iCloud account the validation cache names.
+fn provider_key() -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"authenticated-provider-v1");
+    for value in ["com", "synthetic-kill-test-provider"] {
+        hash.update(value.len().to_string().as_bytes());
+        hash.update(b":");
+        hash.update(value.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
 /// The account namespace kei uses for file names, for the com realm.
 fn namespace(username: &str) -> String {
     let mut hash = Sha256::new();
@@ -237,6 +283,9 @@ struct Fixture {
     data: PathBuf,
     photos_dir: PathBuf,
     config: PathBuf,
+    /// The password file and metadata setting the config is written with.
+    password: PathBuf,
+    metadata: bool,
     marker: PathBuf,
     fake: FakeICloud,
     _server: MockServer,
@@ -253,7 +302,7 @@ impl Fixture {
         let server = MockServer::start().await;
         let fake = FakeICloud {
             base: server.uri(),
-            photos: Arc::new(photos),
+            photos: Arc::new(Mutex::new(photos)),
             served: Arc::default(),
         };
         Mock::given(method("POST"))
@@ -272,36 +321,109 @@ impl Fixture {
         .unwrap();
         let password = root.path().join("empty-password");
         std::fs::write(&password, "").unwrap();
-        let config = root.path().join("kei.toml");
-        let metadata = if metadata {
+        let fixture = Self {
+            marker: root.path().join("kill-point-reached"),
+            config: root.path().join("kei.toml"),
+            _root: root,
+            data,
+            photos_dir,
+            password,
+            metadata,
+            fake,
+            _server: server,
+            move_aside: false,
+        };
+        fixture.write_config();
+        fixture.refresh_validation();
+        fixture
+    }
+
+    /// Write the config, with `photos_dir` as the download folder.
+    fn write_config(&self) {
+        let metadata = if self.metadata {
             "[metadata]\nembed = [\"rating\"]\n"
         } else {
             ""
         };
         std::fs::write(
-            &config,
+            &self.config,
             format!(
                 "config_version = 2\n[auth]\nusername = {}\npassword_file = {}\n\
                  [download]\ndirectory = {}\nthreads = 1\n\
                  [ui]\nfriendly = false\nprogress_bar = false\n{metadata}",
                 common::toml_string(USERNAME),
-                common::toml_string(password.to_str().unwrap()),
-                common::toml_string(photos_dir.to_str().unwrap()),
+                common::toml_string(self.password.to_str().unwrap()),
+                common::toml_string(self.photos_dir.to_str().unwrap()),
             ),
         )
         .unwrap();
-        let fixture = Self {
-            marker: root.path().join("kill-point-reached"),
-            _root: root,
-            data,
-            photos_dir,
-            config,
-            fake,
-            _server: server,
-            move_aside: false,
-        };
-        fixture.refresh_validation();
-        fixture
+    }
+
+    /// The state file, and the previous release's state file beside it.
+    fn state_path(&self) -> PathBuf {
+        self.data.join(format!("{}.sync.db", namespace(USERNAME)))
+    }
+
+    fn legacy_path(&self) -> PathBuf {
+        self.data.join(format!("{}.db", namespace(USERNAME)))
+    }
+
+    /// Replace the state with a previous release's state file recording the
+    /// copies the state records now, as `kei migrate-state` leaves it bound
+    /// to this account.
+    fn downgrade_to_previous_release(&self) {
+        let rows = self.rows();
+        let state = self.state_path();
+        for suffix in ["", "-wal", "-shm"] {
+            let mut path = state.clone().into_os_string();
+            path.push(suffix);
+            let _ = std::fs::remove_file(path);
+        }
+        let conn = Connection::open(self.legacy_path()).unwrap();
+        conn.execute_batch(include_str!("data/released-v0240-schema.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE account_owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                 version INTEGER NOT NULL, account_key TEXT NOT NULL, provider_key TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO account_owner VALUES (1, 1, ?1, ?2)",
+            rusqlite::params![namespace(USERNAME), provider_key()],
+        )
+        .unwrap();
+        for row in &rows {
+            let photo = self
+                .fake
+                .photos
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|photo| row.path.ends_with(photo.filename))
+                .cloned()
+                .unwrap();
+            let checksum =
+                base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&photo.bytes));
+            let local = self.photos_dir.join(&row.path);
+            conn.execute(
+                "INSERT INTO assets(library, id, version_size, checksum, filename, created_at,
+                     size_bytes, media_type, status, local_path, last_seen_at, local_checksum,
+                     download_checksum)
+                 VALUES (?1, ?2, 'original', ?3, ?4, 1000, ?5, 'photo', 'downloaded', ?6, 1000,
+                     ?7, ?7)",
+                rusqlite::params![
+                    ZONE,
+                    photo.name,
+                    checksum,
+                    photo.filename,
+                    photo.bytes.len() as i64,
+                    local.to_str().unwrap(),
+                    sha256_hex(&photo.bytes),
+                ],
+            )
+            .unwrap();
+        }
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
     }
 
     /// A validation cache younger than kei's grace period, naming the local
@@ -321,7 +443,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn command(&self) -> Command {
+    fn command_for(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kei"));
         for (key, _) in std::env::vars_os() {
             let key = key.to_string_lossy();
@@ -334,15 +456,21 @@ impl Fixture {
         }
         command
             .env("KEI_DATA_DIR", &self.data)
-            .args(["--config", self.config.to_str().unwrap(), "sync"])
+            .args(["--config", self.config.to_str().unwrap()])
+            .args(args)
             .stdin(Stdio::null());
         command
     }
 
     /// Run `kei sync` to the end and require success.
     fn sync(&self) -> String {
+        self.run(&["sync"])
+    }
+
+    /// Run kei with `args` to the end and require success.
+    fn run(&self, args: &[&str]) -> String {
         self.refresh_validation();
-        let output = self.command().output().unwrap();
+        let output = self.command_for(args).output().unwrap();
         let text = format!(
             "status={:?}\nstdout={}\nstderr={}",
             output.status,
@@ -360,11 +488,16 @@ impl Fixture {
     /// reaches the point. `ready` is checked while kei waits at the point,
     /// before the kill.
     fn kill_at(&self, point: &str, ready: impl Fn(&Self) -> bool) {
+        self.kill_running(&["sync"], point, ready);
+    }
+
+    /// Run kei with `args` until it reaches `point`, then kill it.
+    fn kill_running(&self, args: &[&str], point: &str, ready: impl Fn(&Self) -> bool) {
         self.refresh_validation();
         let dir = self.marker.parent().unwrap();
         let (stdout, stderr) = (dir.join("killed-run.stdout"), dir.join("killed-run.stderr"));
         let mut child = self
-            .command()
+            .command_for(args)
             .env("KEI_TEST_KILL_AT", point)
             .env("KEI_TEST_KILL_MARKER", &self.marker)
             .stdout(std::fs::File::create(&stdout).unwrap())
@@ -401,8 +534,22 @@ impl Fixture {
     }
 
     fn state(&self) -> Connection {
-        let path = self.data.join(format!("{}.sync.db", namespace(USERNAME)));
-        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        Connection::open_with_flags(
+            self.state_path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap()
+    }
+
+    /// A `kv` value from the state.
+    fn kv(&self, key: &str) -> Option<String> {
+        use rusqlite::OptionalExtension as _;
+        self.state()
+            .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .unwrap()
     }
 
     /// Every copy row: path, state, recorded SHA-256, pending receipt and
@@ -461,7 +608,7 @@ impl Fixture {
     fn assert_settled(&self) -> BTreeMap<String, Vec<u8>> {
         let files = self.files();
         let rows = self.rows();
-        assert_eq!(rows.len(), self.fake.photos.len(), "{rows:?}");
+        assert_eq!(rows.len(), self.fake.photo_count(), "{rows:?}");
         for row in &rows {
             assert_eq!(row.state, "done", "{row:?}");
             assert_eq!(row.pending_sha, None, "{row:?}");
@@ -510,12 +657,9 @@ impl Fixture {
             .collect()
     }
 
-    fn photo(&self, name: &str) -> &Photo {
-        self.fake
-            .photos
-            .iter()
-            .find(|photo| photo.name == name)
-            .unwrap()
+    /// The latest version of the photo called `name`.
+    fn photo(&self, name: &str) -> Photo {
+        self.fake.latest(name).unwrap()
     }
 }
 
@@ -927,6 +1071,436 @@ async fn contract_restart_resumes_owed_work_after_an_empty_state_file() {
         let settled = fixture.assert_settled();
         assert_eq!(settled.len(), 1);
         fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// The bytes of every file in the download folder that is not at `path`.
+fn others(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Vec<Vec<u8>> {
+    files
+        .iter()
+        .filter(|(other, _)| other.as_str() != path)
+        .map(|(_, bytes)| bytes.clone())
+        .collect()
+}
+
+/// A library a previous release saved, whose state is now that release's
+/// file: the next run upgrades it.
+async fn previous_release() -> Fixture {
+    let fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+        ],
+        false,
+    )
+    .await;
+    fixture.sync();
+    fixture.downgrade_to_previous_release();
+    fixture
+}
+
+/// After a killed upgrade and one normal run: no copy was downloaded again,
+/// the previous release's file is gone, and a repeat run is quiet.
+fn assert_upgraded(
+    fixture: &Fixture,
+    media_before: usize,
+    files_before: &BTreeMap<String, Vec<u8>>,
+) {
+    fixture.sync();
+    assert_eq!(
+        fixture.media_requests(),
+        media_before,
+        "no saved copy is downloaded again"
+    );
+    let settled = fixture.assert_settled();
+    assert_eq!(&settled, files_before, "no saved copy changed");
+    assert!(
+        !fixture.legacy_path().exists(),
+        "the previous state is removed"
+    );
+    assert_eq!(fixture.kv("legacy_state"), None);
+    fixture.assert_quiet_repeat(&settled);
+}
+
+/// Killed while the upgrade was carrying the previous release's copies into
+/// the new state: nothing is at the state path and the previous file is
+/// unchanged, so the next run upgrades again and takes every copy over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_upgrade_keeps_saved_copies_killed_while_carrying_copies_over() {
+    let fixture = previous_release().await;
+    tokio::task::spawn_blocking(move || {
+        let (media, files) = (fixture.media_requests(), fixture.files());
+        let previous = std::fs::read(fixture.legacy_path()).unwrap();
+        fixture.kill_at("upgrade-copies-carried", |_| true);
+        assert!(!fixture.state_path().exists(), "no state at the state path");
+        assert_eq!(std::fs::read(fixture.legacy_path()).unwrap(), previous);
+        assert_eq!(fixture.files(), files);
+        assert_upgraded(&fixture, media, &files);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after the upgraded state was built and checked, before it was
+/// renamed into place: the same as above, at the last moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_upgrade_keeps_saved_copies_killed_before_installing_the_upgraded_state() {
+    let fixture = previous_release().await;
+    tokio::task::spawn_blocking(move || {
+        let (media, files) = (fixture.media_requests(), fixture.files());
+        let previous = std::fs::read(fixture.legacy_path()).unwrap();
+        fixture.kill_at("upgrade-built-before-installed", |_| true);
+        assert!(!fixture.state_path().exists(), "no state at the state path");
+        assert_eq!(std::fs::read(fixture.legacy_path()).unwrap(), previous);
+        assert_eq!(fixture.files(), files);
+        assert_upgraded(&fixture, media, &files);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after the cleanup removed the previous release's file, before it
+/// recorded that: the state still waits for the cleanup, and the next run
+/// finishes it without downloading or changing anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_upgrade_cleanup_requires_validated_state_killed_after_removing_the_previous_state()
+ {
+    let fixture = previous_release().await;
+    tokio::task::spawn_blocking(move || {
+        let (media, files) = (fixture.media_requests(), fixture.files());
+        fixture.kill_at("upgrade-previous-removed", |_| true);
+        assert!(!fixture.legacy_path().exists());
+        assert!(
+            fixture.kv("legacy_state").is_some(),
+            "the cleanup is still recorded as pending"
+        );
+        assert_eq!(fixture.media_requests(), media);
+        assert_eq!(fixture.files(), files);
+        assert_upgraded(&fixture, media, &files);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed in `kei reset state` at `point`: the state is the one before the
+/// reset, a second reset finishes, and the next sync takes every copy over.
+fn reset_killed_at(fixture: &Fixture, point: &str) {
+    fixture.sync();
+    let (media, files) = (fixture.media_requests(), fixture.files());
+    let position = fixture.kv("download_directory");
+    let rows = format!("{:?}", fixture.rows());
+    fixture.kill_running(&["reset", "state", "--yes"], point, |_| true);
+    assert_eq!(
+        format!("{:?}", fixture.rows()),
+        rows,
+        "the state is unchanged"
+    );
+    assert_eq!(fixture.kv("download_directory"), position);
+    assert_eq!(fixture.files(), files);
+
+    fixture.run(&["reset", "state", "--yes"]);
+    fixture.sync();
+    assert_eq!(
+        fixture.media_requests(),
+        media,
+        "nothing is downloaded again"
+    );
+    let settled = fixture.assert_settled();
+    assert_eq!(settled, files);
+    fixture.assert_quiet_repeat(&settled);
+}
+
+/// Killed after the reset built its new state, before it replaced anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_while_resetting_before_installing() {
+    let fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || reset_killed_at(&fixture, "reset-built-before-installed"))
+        .await
+        .unwrap();
+}
+
+/// Killed after the reset removed the old state's companion files, just
+/// before it renamed the new state into place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_while_resetting_before_the_rename() {
+    let fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || reset_killed_at(&fixture, "reset-previous-removed"))
+        .await
+        .unwrap();
+}
+
+/// Killed inside a schema step, before it committed: the file keeps its
+/// earlier version, and the next run takes the step again and syncs quietly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_in_a_schema_step() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "pattern.jpg")], false).await;
+    tokio::task::spawn_blocking(move || {
+        fixture.sync();
+        let version = |fixture: &Fixture| -> i64 {
+            fixture
+                .state()
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap()
+        };
+        let current = version(&fixture);
+        // Each step only adds what is missing, so a file put back one version
+        // runs the last step again.
+        Connection::open(fixture.state_path())
+            .unwrap()
+            .pragma_update(None, "user_version", current - 1)
+            .unwrap();
+        let (media, files) = (fixture.media_requests(), fixture.files());
+        fixture.kill_at("schema-step-before-commit", |_| true);
+        assert_eq!(version(&fixture), current - 1, "the step did not commit");
+        assert_eq!(fixture.files(), files);
+
+        fixture.sync();
+        assert_eq!(version(&fixture), current);
+        assert_eq!(
+            fixture.media_requests(),
+            media,
+            "nothing is downloaded again"
+        );
+        let settled = fixture.assert_settled();
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// A saved photo with a new version in iCloud, killed at `point` while the
+/// new version replaced the copy: the next run records the new version
+/// without downloading it again and removes the old version it displaced.
+fn new_version_killed_at(fixture: &Fixture, point: &str, recorded_before_kill: bool) {
+    fixture.sync();
+    let old = fixture.photo("one").bytes;
+    let new = corpus("metadata.jpg");
+    assert_ne!(old, new);
+    fixture.fake.new_version("one", new.clone());
+    let path = fixture.rows()[0].path.clone();
+
+    fixture.kill_at(point, |_| true);
+    let files = fixture.files();
+    assert_eq!(files.get(&path), Some(&new), "the new version is in place");
+    let row = &fixture.rows()[0];
+    assert_eq!(
+        row.sha256,
+        Some(sha256_hex(&old)),
+        "the old version is still recorded"
+    );
+    assert_eq!(row.pending_sha, Some(sha256_hex(&new)), "{row:?}");
+    let displaced = others(&files, &path);
+    if recorded_before_kill {
+        assert_eq!(displaced, [old], "the old version waits to be removed");
+    } else {
+        assert!(displaced.is_empty(), "{:?}", files.keys());
+    }
+
+    let media = fixture.media_requests();
+    fixture.sync();
+    assert_eq!(
+        fixture.media_requests(),
+        media,
+        "the new version is not downloaded again"
+    );
+    let settled = fixture.assert_settled();
+    assert_eq!(settled.get(&path), Some(&new));
+    fixture.assert_quiet_repeat(&settled);
+}
+
+/// Killed after the new version was swapped in, with the old version still
+/// beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_replace_requires_recorded_bytes_killed_after_swapping_in_a_new_version() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "pattern.jpg")], false).await;
+    tokio::task::spawn_blocking(move || {
+        new_version_killed_at(&fixture, "replacement-swapped", true)
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after the new version replaced the copy and the old one was
+/// removed, before the copy's row recorded it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_replace_requires_recorded_bytes_killed_after_replacing_before_recording() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "pattern.jpg")], false).await;
+    tokio::task::spawn_blocking(move || {
+        new_version_killed_at(&fixture, "published-before-recorded", false);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after an embedded rewrite was swapped in, before the old version
+/// it displaced was removed. The swap leaves the old version at the
+/// temporary file's name. It holds the bytes the row recorded, not the ones
+/// the receipt names, so the next run keeps it and lists it as a leftover,
+/// records the rewrite, and downloads nothing. Windows keeps the old version
+/// in a `.repair-backup` file instead, so this runs on Unix.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_metadata_completes_after_restart_killed_after_swapping_before_removing_the_old_version()
+ {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("replacement-swapped", |_| true);
+        let downloaded = fixture.photo("one").bytes;
+        let files = fixture.files();
+        let row = &fixture.rows()[0];
+        let published = files[&row.path].clone();
+        assert_ne!(published, downloaded, "the rewrite was swapped in");
+        assert_eq!(row.pending_sha, Some(sha256_hex(&published)));
+        let receipt: Value = serde_json::from_str(row.meta_temp.as_deref().unwrap()).unwrap();
+        let temp = receipt["path"].as_str().unwrap().to_owned();
+        assert_eq!(
+            files.get(&temp),
+            Some(&downloaded),
+            "the old version is at the temporary name"
+        );
+
+        let media = fixture.media_requests();
+        let check = |fixture: &Fixture| {
+            assert_eq!(
+                fixture.media_requests(),
+                media,
+                "nothing is downloaded again"
+            );
+            let files = fixture.files();
+            assert_eq!(files.len(), 2, "{:?}", files.keys());
+            // As after any interrupted embedded write, kei may write the
+            // same values once more; the copy is never taken for a local edit.
+            let current = &files[&row.path];
+            assert_ne!(current, &downloaded, "the rating stays embedded");
+            assert_eq!(files[&temp], downloaded, "the old version is kept");
+            let rows = fixture.rows();
+            assert_eq!(rows[0].state, "done");
+            assert_eq!(rows[0].sha256, Some(sha256_hex(current)));
+            assert_eq!((&rows[0].pending_sha, &rows[0].meta_temp), (&None, &None));
+            let listed: Vec<String> = fixture
+                .state()
+                .prepare("SELECT path FROM leftovers")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(
+                listed,
+                std::slice::from_ref(&temp),
+                "status lists the kept file"
+            );
+        };
+        fixture.sync();
+        check(&fixture);
+        let times = fixture.modified_times();
+        fixture.sync();
+        check(&fixture);
+        assert_eq!(
+            fixture.modified_times(),
+            times,
+            "a repeat run changes nothing"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+/// Two saved photos, then the download folder moved by hand to a new place
+/// without one of them, and the setting changed to it. Killed at `point`
+/// while the cycle recorded the move: the next run owes and downloads only
+/// the missing copy.
+fn folder_move_killed_at(fixture: &mut Fixture, point: &str, recorded_before_kill: bool) {
+    fixture.sync();
+    let old = fixture.photos_dir.clone();
+    let moved = old.with_file_name("moved-photos");
+    std::fs::rename(&old, &moved).unwrap();
+    let rows = fixture.rows();
+    std::fs::remove_file(moved.join(&rows[1].path)).unwrap();
+    fixture.photos_dir = moved.clone();
+    fixture.write_config();
+
+    fixture.kill_at(point, |_| true);
+    let recorded = fixture.kv("download_directory").map(PathBuf::from);
+    let states: Vec<String> = fixture.rows().into_iter().map(|row| row.state).collect();
+    if recorded_before_kill {
+        assert_eq!(recorded.as_deref(), Some(moved.as_path()));
+        assert_eq!(states, ["done", "pending"]);
+    } else {
+        assert_eq!(
+            recorded.as_deref(),
+            Some(old.as_path()),
+            "nothing was recorded"
+        );
+        assert_eq!(states, ["done", "done"]);
+    }
+    assert!(!old.exists(), "the old folder is not created again");
+
+    let media = fixture.media_requests();
+    fixture.sync();
+    assert_eq!(
+        fixture.media_requests(),
+        media + 1,
+        "only the missing copy is downloaded"
+    );
+    assert_eq!(
+        fixture.kv("download_directory").map(PathBuf::from),
+        Some(moved)
+    );
+    let settled = fixture.assert_settled();
+    assert_eq!(settled.len(), 2);
+    fixture.assert_quiet_repeat(&settled);
+}
+
+/// Killed inside the transaction that records the move, before it
+/// committed: nothing of the move is recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_download_folder_must_hold_saved_copies_killed_while_recording_a_moved_folder() {
+    let mut fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        folder_move_killed_at(&mut fixture, "folder-move-before-commit", false);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed just after the move was recorded: the missing copy is owed, and
+/// the new folder is the one recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_download_folder_must_hold_saved_copies_killed_after_recording_a_moved_folder() {
+    let mut fixture = Fixture::new(
+        vec![
+            photo("one", "IMG_0001.JPG", "pattern.jpg"),
+            photo("two", "IMG_0002.PNG", "pattern.png"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        folder_move_killed_at(&mut fixture, "folder-move-recorded", true);
     })
     .await
     .unwrap();

@@ -503,6 +503,7 @@ impl State {
                     set.execute(params![key, value])?;
                 }
             }
+            crate::kill_point::reached("folder-move-before-commit");
             tx.commit()?;
             Ok(owed)
         })
