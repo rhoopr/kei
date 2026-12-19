@@ -76,6 +76,53 @@ async fn copies_to_look_for_says_which_lengths_are_known() {
     );
 }
 
+/// A carried-over copy's size is matched by length alone only while its
+/// recorded hash is still the downloaded bytes' hash, or it has no hash.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_carried_over_copies_say_which_lengths_are_known()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(&dir.path().join("a.sync.db")).await.unwrap();
+    let copy = |path: &str, sha256: Option<&str>, source_sha: Option<&str>| ImportedCopy {
+        path: path.into(),
+        zone: "Z".into(),
+        master: path.into(),
+        rendition: "original".into(),
+        size: 4,
+        sha256: sha256.map(Into::into),
+        checksum: "c".into(),
+        source_sha: source_sha.map(Into::into),
+        meta_fields: None,
+        meta_hash: None,
+        may_replace: true,
+    };
+    state
+        .insert_imported(vec![
+            copy("downloaded", Some("x"), Some("x")),
+            copy("rewritten", Some("y"), Some("x")),
+            copy("unhashed", None, None),
+            copy("found", Some("z"), None),
+        ])
+        .await
+        .unwrap();
+    let copies: Vec<(String, bool)> = state
+        .carried_over_to_look_for()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|copy| (copy.path, copy.downloaded))
+        .collect();
+    assert_eq!(
+        copies,
+        [
+            ("downloaded".to_owned(), true),
+            ("found".to_owned(), false),
+            ("rewritten".to_owned(), false),
+            ("unhashed".to_owned(), true),
+        ]
+    );
+}
+
 fn asset(name: &str, master: &str) -> Observation {
     Observation::Asset {
         name: name.into(),

@@ -269,6 +269,42 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"prepared");
     }
 
+    /// A temporary file is removed only from the download folder: not
+    /// through a linked folder inside it (a symlink, or a junction on
+    /// Windows), even when the file there is the one kei recorded.
+    #[test]
+    fn contract_publish_stays_below_download_folder_temp_files_are_never_removed_through_a_link() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let photos = base.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        crate::test_helpers::link_folder(outside.path(), &photos.join("Trip"));
+        let target = outside.path().join(".kei-metadata-1-0.kei-tmp");
+        std::fs::write(&target, b"prepared").unwrap();
+        let temp = photos.join("Trip/.kei-metadata-1-0.kei-tmp");
+
+        assert!(
+            remove_recorded_temp_blocking(
+                &photos,
+                &temp,
+                fingerprint(b"prepared"),
+                Some(identity(&target))
+            )
+            .is_err()
+        );
+        let recorded: [u8; 32] = Sha256::digest(b"prepared").into();
+        let copy = photos.join("Trip/IMG_0001.JPG");
+        let displaced =
+            crate::download::file::staging::staging_path(&copy, b"v2", ".kei-part").unwrap();
+        std::fs::write(&displaced, b"prepared").unwrap();
+        assert_eq!(
+            remove_displaced_copies_blocking(&photos, &copy, ".kei-part", recorded).unwrap(),
+            0
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"prepared");
+        assert_eq!(std::fs::read(&displaced).unwrap(), b"prepared");
+    }
+
     /// Only staging files of this copy that hold the recorded old bytes go:
     /// not one with other bytes, not a link to the old bytes, and not the
     /// copy itself.

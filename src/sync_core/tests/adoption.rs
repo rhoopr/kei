@@ -572,6 +572,22 @@ async fn contract_adoption_needs_one_claimant_two_records_of_one_version_still_a
     assert_quiet(&h, 0).await;
 }
 
+/// The first photo kept its copy at the plain name, uncontested, and the
+/// second photo was downloaded under another name.
+fn assert_kept_and_new_photo_renamed(h: &Harness, report: &CycleReport, kept: &[u8]) {
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(report), 1, "only the new photo");
+    assert_eq!(report.zones[0].plan.contested, 0);
+    assert_eq!(
+        row_paths(h),
+        [
+            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
+            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
+        ]
+    );
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), kept);
+}
+
 /// A copy the previous release recorded for its photo is not a claim by
 /// name and size, so a new photo with the same name and size leaves it
 /// saved (`UPGRADE_KEEPS_SAVED_COPIES`).
@@ -607,15 +623,51 @@ async fn contract_adoption_needs_one_claimant_a_carried_over_copy_is_not_contest
     drop(state);
 
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(downloads(&report), 1, "only the new photo");
-    assert_eq!(report.zones[0].plan.contested, 0);
-    assert_eq!(
-        row_paths(&h),
-        [
-            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
-            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
-        ]
-    );
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), a);
+    assert_kept_and_new_photo_renamed(&h, &report, &a);
+}
+
+/// A copy kei downloaded is not a claim by name and size, so a photo listed
+/// later with the same name and size takes another name and leaves it.
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_a_copy_kei_downloaded_is_not_contested() {
+    let h = Harness::new().await;
+    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+    let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    let first = h.run().await;
+    assert_eq!(first.zones[0].drain.downloaded, 1, "{first:?}");
+
+    let m2 = h.master("M2", "IMG_0001.JPG", &b).await;
+    h.push(m2);
+    h.push(asset("A2", "M2"));
+    let report = h.run().await;
+    assert_kept_and_new_photo_renamed(&h, &report, &a);
+    assert_eq!(h.file("2023/IMG_0001-8.JPG").unwrap(), b);
+    assert_quiet(&h, 0).await;
+}
+
+/// A file sync found in place and the user then handed to kei with
+/// `kei import-existing` is not a claim by name and size either.
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_a_copy_the_user_handed_over_is_not_contested() {
+    let h = Harness::new().await;
+    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+    let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    write_files(&h, &[("2023/IMG_0001.JPG", a.clone())]);
+    let first = h.run().await;
+    assert_eq!(first.zones[0].drain.adopted, 1, "{first:?}");
+    assert!(!row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+    let (_, granted) = import_existing(&h).await;
+    assert_eq!(granted.copies, 1);
+    assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+
+    let m2 = h.master("M2", "IMG_0001.JPG", &b).await;
+    h.push(m2);
+    h.push(asset("A2", "M2"));
+    let report = h.run().await;
+    assert_kept_and_new_photo_renamed(&h, &report, &a);
+    assert_quiet(&h, 0).await;
 }

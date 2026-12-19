@@ -72,7 +72,7 @@ fn fingerprint_input(kind: &str, values: &[&str]) -> Vec<u8> {
     bytes
 }
 
-fn fingerprint(kind: &str, values: &[&str]) -> String {
+pub fn fingerprint(kind: &str, values: &[&str]) -> String {
     use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
@@ -80,7 +80,7 @@ fn fingerprint(kind: &str, values: &[&str]) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn account_namespace(username: &str, realm: &str) -> String {
+pub fn account_namespace(username: &str, realm: &str) -> String {
     format!(
         "account-v1-{}",
         fingerprint("configured-account-v1", &[realm, username])

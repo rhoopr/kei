@@ -88,6 +88,7 @@ pub(crate) async fn prepare(
     let state = State::open(&building).await?;
     super::access::bind(&state, owner.key(), Some(&provider)).await?;
     report.imported = state.insert_imported(copies).await?;
+    crate::kill_point::reached("upgrade-copies-carried");
     state.set_kv(LEGACY_KEY, &legacy.to_string_lossy()).await?;
     // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
     // The carried-over paths are relative to this folder. Recording it lets
@@ -99,6 +100,7 @@ pub(crate) async fn prepare(
         .await?;
     state.validate().await?;
     state.close().await?;
+    crate::kill_point::reached("upgrade-built-before-installed");
     tokio::fs::rename(&building, target)
         .await
         .with_context(|| format!("Could not install upgraded state at {}", target.display()))?;
@@ -165,6 +167,7 @@ pub(crate) async fn finish(
     if let Some(legacy) = &legacy {
         freed += remove_sqlite_files(legacy).await?;
         freed += remove_backups(legacy).await?;
+        crate::kill_point::reached("upgrade-previous-removed");
     }
     // Only a file still there is worth reporting; a missing one has nothing
     // to clean up.
@@ -302,6 +305,7 @@ pub(crate) async fn reset(
     }
     state.validate().await?;
     state.close().await?;
+    crate::kill_point::reached("reset-built-before-installed");
 
     // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
     // The reset removes the previous release's state file, as asked, once the
@@ -312,6 +316,7 @@ pub(crate) async fn reset(
     // file's, so the companions go first.
     remove_sqlite_files(&location.legacy).await?;
     remove_companions(&location.current).await?;
+    crate::kill_point::reached("reset-previous-removed");
     tokio::fs::rename(&building, &location.current)
         .await
         .with_context(|| {

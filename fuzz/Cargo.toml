@@ -24,6 +24,11 @@ serde_json = "1"
 base64 = "0.22"
 xmp_toolkit = "1"
 
+# Build the XMP Toolkit kei ships, as kei's own manifest patches it: a fuzz
+# package is its own workspace, so that patch does not reach it.
+[patch.crates-io]
+xmp_toolkit = { git = "https://github.com/teh-hippo/xmp-toolkit-rs", rev = "0b0327852c69b9e4d9ef5d1cf7d6b708a445c118" }
+
 [[bin]]
 name = "cloudkit_json"
 path = "fuzz_targets/cloudkit_json.rs"
@@ -97,6 +102,41 @@ bench = false
 [[bin]]
 name = "state_enums_from_str"
 path = "fuzz_targets/state_enums_from_str.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "movie_rewrite"
+path = "fuzz_targets/movie_rewrite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png_rewrite"
+path = "fuzz_targets/png_rewrite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg_rewrite"
+path = "fuzz_targets/jpeg_rewrite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tiff_rewrite"
+path = "fuzz_targets/tiff_rewrite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sidecar_merge"
+path = "fuzz_targets/sidecar_merge.rs"
 test = false
 doc = false
 bench = false

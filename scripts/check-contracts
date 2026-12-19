@@ -1,32 +1,102 @@
 #!/usr/bin/env python3
 """Check lightweight data-safety contract traceability.
 
-Each contract is listed in docs/dev/architecture.md, named by a production owner
-comment with `CONTRACT: SOME_ID`, and covered by at least one `contract_` test
-whose name includes the same ID in lower snake case.
+Each contract is listed in docs/dev/architecture.md with its owner files, named
+by a `CONTRACT: SOME_ID` comment in every one of those files (and in no other),
+and covered by at least one `contract_` test whose name includes the same ID in
+lower snake case.
+
+Each clause (sentence) under "Contract details" is listed in
+docs/dev/contract-clauses.toml with the tests that check it, and each of those
+tests exists.
+
+The catalog and the tests are read through scripts/ci/contracts.py, which
+routing.py and named_tests.py share.
 """
 
 from __future__ import annotations
 
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts" / "ci"))
+import contracts
+
 ARCHITECTURE = REPO / "docs" / "dev" / "architecture.md"
+CLAUSES = REPO / "docs" / "dev" / "contract-clauses.toml"
 CONTRACT_RE = re.compile(r"\bCONTRACT:\s+([A-Z][A-Z0-9_]+)\b")
-CATALOG_RE = re.compile(r"(?m)^\| `([A-Z][A-Z0-9_]*)` \|")
-TEST_RE = re.compile(r"(?m)^\s*(?:async\s+)?fn\s+(contract_[a-zA-Z0-9_]+)\s*\(")
 VALID_ID_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+DETAILS_HEADING = "### Contract details"
+DETAIL_RE = re.compile(r"(?m)^#### `([A-Z][A-Z0-9_]*)`\s*$")
+# A clause ends at a full stop. The contract details use no abbreviations
+# such as "e.g." and no sentence ending in "?" or "!".
+CLAUSE_END_RE = re.compile(r"(?<=\.)\s+")
 
 
-def rust_files_under(*roots: str) -> list[Path]:
-    files: list[Path] = []
-    for root in roots:
-        root_path = REPO / root
-        if root_path.exists():
-            files.extend(sorted(root_path.rglob("*.rs")))
-    return files
+def detail_clauses(architecture: str) -> dict[str, list[str]]:
+    """The clauses of each contract's details, in order."""
+    if DETAILS_HEADING not in architecture:
+        return {}
+    details = architecture.split(DETAILS_HEADING, 1)[1].split("\n## ", 1)[0]
+    headings = list(DETAIL_RE.finditer(details))
+    clauses: dict[str, list[str]] = {}
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(details)
+        text = " ".join(details[heading.end() : end].split())
+        clauses[heading.group(1)] = [clause for clause in CLAUSE_END_RE.split(text) if clause]
+    return clauses
+
+
+def check_clauses(clauses: dict[str, list[str]], catalog: set[str], test_names: set[str]) -> list[str]:
+    """Problems linking each contract-detail clause to its tests."""
+    if not CLAUSES.is_file():
+        return [f"{rel(CLAUSES)} is missing; it links each contract-detail clause to its tests"] if clauses else []
+    try:
+        links = tomllib.loads(CLAUSES.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as error:
+        return [f"{rel(CLAUSES)}: {error}"]
+    errors: list[str] = []
+    for contract_id in sorted(clauses.keys() - catalog):
+        errors.append(f"{contract_id}: has contract details but no catalog row")
+    for contract_id in sorted(links.keys() - clauses.keys()):
+        errors.append(f"{rel(CLAUSES)}: {contract_id} has no contract details")
+    for contract_id, texts in clauses.items():
+        entries = links.get(contract_id, [])
+        if not isinstance(entries, list):
+            errors.append(f"{rel(CLAUSES)}: {contract_id} must be a list of [[{contract_id}]] entries")
+            continue
+        # Entries are matched by text, so one reworded clause names only itself.
+        by_text: dict[str, dict] = {}
+        for entry in entries:
+            text = " ".join(str(entry.get("clause", "")).split())
+            if text in by_text:
+                errors.append(f"{contract_id}: {rel(CLAUSES)} lists a clause twice: {text[:100]!r}")
+            elif text not in texts:
+                errors.append(f"{contract_id}: entry in {rel(CLAUSES)} matches no clause: {text[:100]!r}")
+            by_text[text] = entry
+        for number, text in enumerate(texts, start=1):
+            entry = by_text.get(text)
+            if entry is None:
+                errors.append(
+                    f"{contract_id}: clause {number} has no matching entry in {rel(CLAUSES)}: {text[:100]!r}"
+                )
+                continue
+            tests = entry.get("tests")
+            if not isinstance(tests, list) or not tests:
+                errors.append(f"{contract_id}: clause {number} lists no tests")
+                continue
+            for test in tests:
+                if test not in test_names:
+                    errors.append(f"{contract_id}: clause {number} names {test!r}, which is not a test")
+            for step in entry.get("ci_steps", []):
+                workflow, _, name = str(step).partition(": ")
+                path = REPO / workflow
+                if not path.is_file() or f"- name: {name}\n" not in path.read_text(encoding="utf-8"):
+                    errors.append(f"{contract_id}: clause {number} names {step!r}, which is not a workflow step")
+    return errors
 
 
 def rel(path: Path) -> str:
@@ -34,15 +104,18 @@ def rel(path: Path) -> str:
 
 
 def main() -> int:
-    production_files = rust_files_under("src")
-    test_files = rust_files_under("src", "tests")
+    production_files = sorted((REPO / "src").rglob("*.rs"))
+    test_files = contracts.rust_files(REPO)
     contract_locations: dict[str, list[str]] = {}
     contract_tests: dict[str, list[str]] = {}
+    test_names: set[str] = set()
     errors: list[str] = []
 
     architecture = ARCHITECTURE.read_text(encoding="utf-8")
-    catalog_ids = CATALOG_RE.findall(architecture)
+    catalog = contracts.catalog(architecture)
+    catalog_ids = [contract_id for contract_id, _ in catalog]
     catalog_set = set(catalog_ids)
+    owners = dict(catalog)
     if len(catalog_ids) != len(catalog_set):
         errors.append("docs/dev/architecture.md contains duplicate safety contract ids")
 
@@ -58,16 +131,29 @@ def main() -> int:
 
     for path in test_files:
         text = path.read_text(encoding="utf-8")
-        for match in TEST_RE.finditer(text):
-            test_name = match.group(1)
+        for test_name, offset in contracts.test_functions(text):
+            test_names.add(test_name)
+            if not test_name.startswith("contract_"):
+                continue
             for contract_id in contract_locations:
-                normalized_id = contract_id.lower()
-                if normalized_id in test_name:
-                    line = text.count("\n", 0, match.start()) + 1
+                if contract_id.lower() in test_name:
+                    line = text.count("\n", 0, offset) + 1
                     contract_tests.setdefault(contract_id, []).append(f"{rel(path)}:{line}")
 
     for contract_id in sorted(catalog_set - contract_locations.keys()):
         errors.append(f"{contract_id}: documented contract has no production owner marker")
+
+    for contract_id, files in sorted(owners.items()):
+        if not files:
+            errors.append(f"{contract_id}: documented contract lists no owner file")
+        marked = {location.rsplit(":", 1)[0] for location in contract_locations.get(contract_id, [])}
+        for owner in files:
+            if not (REPO / owner).is_file():
+                errors.append(f"{contract_id}: owner {owner} does not exist")
+            elif owner not in marked:
+                errors.append(f"{contract_id}: owner {owner} has no `CONTRACT: {contract_id}` marker")
+        for path in sorted(marked - set(files)):
+            errors.append(f"{contract_id}: {path} has a marker but is not listed as an owner")
 
     for contract_id in sorted(contract_locations.keys() - catalog_set):
         locations = ", ".join(contract_locations[contract_id])
@@ -86,15 +172,20 @@ def main() -> int:
     if not catalog_ids:
         errors.append("no safety contracts found in docs/dev/architecture.md")
 
+    clauses = detail_clauses(architecture)
+    errors.extend(check_clauses(clauses, catalog_set, test_names))
+
     if errors:
         print("contract check failed:", file=sys.stderr)
         for error in errors:
             print(f"  - {error}", file=sys.stderr)
         return 1
 
+    clause_count = sum(len(texts) for texts in clauses.values())
     print(
         f"contract check passed: {len(catalog_set)} documented contract(s), "
-        f"{sum(len(v) for v in contract_tests.values())} matching test(s)"
+        f"{sum(len(v) for v in contract_tests.values())} matching test(s), "
+        f"{clause_count} detail clause(s) linked to tests"
     )
     return 0
 

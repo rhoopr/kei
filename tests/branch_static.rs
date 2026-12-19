@@ -779,14 +779,19 @@ fn state_transition_policy_links_resolve() {
 #[test]
 fn safety_contract_checker_rejects_missing_links() {
     let temp = tempfile::tempdir().expect("contract checker fixture");
-    for directory in ["scripts", "docs/dev", "src", "tests"] {
+    for directory in ["scripts/ci", "docs/dev", "src", "tests"] {
         std::fs::create_dir_all(temp.path().join(directory)).unwrap();
     }
     let checker = temp.path().join("scripts/check-contracts");
     std::fs::copy(repo_path("scripts/check-contracts"), &checker).unwrap();
-    let catalog = "| `FILE_PUBLISH_NO_OVERWRITE` | owner | rule |\n";
+    std::fs::copy(
+        repo_path("scripts/ci/contracts.py"),
+        temp.path().join("scripts/ci/contracts.py"),
+    )
+    .unwrap();
+    let catalog = "| `FILE_PUBLISH_NO_OVERWRITE` | `src/lib.rs` | rule |\n";
     let owner = "// CONTRACT: FILE_PUBLISH_NO_OVERWRITE\n";
-    let test = "fn contract_file_publish_no_overwrite() {}\n";
+    let test = "#[test]\nfn contract_file_publish_no_overwrite() {}\n";
     let run = |catalog: &str, owner: &str, test: &str| {
         std::fs::write(temp.path().join("docs/dev/architecture.md"), catalog).unwrap();
         std::fs::write(temp.path().join("src/lib.rs"), owner).unwrap();
@@ -798,6 +803,12 @@ fn safety_contract_checker_rejects_missing_links() {
         ("", owner, test, "production marker is not documented"),
         (catalog, "", test, "no production owner marker"),
         (catalog, owner, "", "missing contract_ test name"),
+        (
+            "| `FILE_PUBLISH_NO_OVERWRITE` | `src/other.rs` | rule |\n",
+            owner,
+            test,
+            "has a marker but is not listed as an owner",
+        ),
     ] {
         let output = run(catalog, owner, test);
         assert_eq!(output.status.code(), Some(1));

@@ -101,6 +101,45 @@ pub fn heif_rewrite_xmp_preserves(bytes: &[u8]) {
     crate::download::heif::fuzz_rewrite_xmp_preserves(bytes);
 }
 
+/// Drive the movie (MP4 / MOV) XMP Toolkit rewrite and its `movie_layout`
+/// checks, and assert `MOVIE_EMBED_REWRITE_PRESERVES_MEDIA`: an accepted
+/// rewrite keeps every box outside the XMP packet, padding and the toolkit's
+/// user data, and every top-level box its offset.
+#[cfg(feature = "xmp")]
+pub fn movie_rewrite_preserves_media(bytes: &[u8]) {
+    crate::download::metadata::fuzz_movie_rewrite(bytes);
+}
+
+/// Drive the PNG XMP Toolkit rewrite and its `png_layout` checks, and
+/// assert that an accepted rewrite keeps every non-XMP chunk's bytes, in
+/// order, beside exactly one XMP chunk.
+#[cfg(feature = "xmp")]
+pub fn png_rewrite_preserves_chunks(bytes: &[u8]) {
+    crate::download::metadata::fuzz_png_rewrite(bytes);
+}
+
+/// Drive the JPEG XMP Toolkit rewrite and assert that an accepted rewrite
+/// stays a JPEG and holds the metadata kei records as written.
+#[cfg(feature = "xmp")]
+pub fn jpeg_rewrite_round_trips(bytes: &[u8]) {
+    crate::download::metadata::fuzz_jpeg_rewrite(bytes);
+}
+
+/// Drive the TIFF XMP Toolkit rewrite and assert that an accepted rewrite
+/// stays a TIFF and holds the metadata kei records as written.
+#[cfg(feature = "xmp")]
+pub fn tiff_rewrite_round_trips(bytes: &[u8]) {
+    crate::download::metadata::fuzz_tiff_rewrite(bytes);
+}
+
+/// Merge kei's fields into arbitrary existing XMP sidecar bytes and assert
+/// that the merge refuses, or yields a sidecar that parses, holds kei's
+/// fields and keeps every property kei neither wrote nor owned.
+#[cfg(feature = "xmp")]
+pub fn sidecar_merge_keeps_other_fields(bytes: &[u8]) {
+    crate::download::metadata::fuzz_sidecar_merge(bytes);
+}
+
 /// Run the `AssetVersionSize` string parser. It is an inherent `from_str`
 /// method, not the `FromStr` trait, returning `Option<Self>`.
 pub fn state_enums_from_str(s: &str) {

@@ -305,6 +305,29 @@ fn properties(meta: &XmpMeta) -> Vec<(String, String, xmp_toolkit::XmpValue<Stri
     found
 }
 
+/// Fuzz-only: prepare the sidecar merge for `media_path` the way
+/// [`write_sidecar`] does, without publishing it. Returns the staged file, or
+/// `None` when the existing sidecar already holds the merged packet.
+#[cfg(feature = "__fuzz_internals")]
+pub(super) fn fuzz_prepare_sidecar(
+    root: &Path,
+    media_path: &Path,
+    write: &MetadataWrite,
+) -> Result<Option<PathBuf>> {
+    Ok(
+        match prepare_sidecar_write(root, media_path, write, ".kei-tmp")? {
+            Some(PreparedSidecar::Publish(prepared)) => Some(prepared.tmp_path),
+            Some(PreparedSidecar::Unchanged(_)) | None => None,
+        },
+    )
+}
+
+/// kei's reader for an existing sidecar, which a later merge parses.
+#[cfg(feature = "__fuzz_internals")]
+pub(super) fn fuzz_parse_sidecar(existing: &str) -> Result<XmpMeta> {
+    parse_existing_sidecar(existing)
+}
+
 fn parse_existing_sidecar(existing: &str) -> Result<XmpMeta> {
     match XmpMeta::from_str_with_options(existing, FromStrOptions::default().require_xmp_meta()) {
         Ok(parsed) => Ok(parsed),

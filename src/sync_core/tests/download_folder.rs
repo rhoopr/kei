@@ -200,11 +200,11 @@ async fn contract_download_folder_must_hold_saved_copies_an_empty_mount_point_st
 /// album folder a copy goes straight into, and not a year folder whose
 /// month folder kei would create through it. The copies stay owed and
 /// fail each cycle, nothing lands outside, and once real folders take the
-/// links' place the next cycle saves them.
-#[cfg(unix)]
+/// links' place the next cycle saves them. The links are symlinks on Unix
+/// and junctions on Windows.
 #[tokio::test]
 async fn contract_publish_stays_below_download_folder_linked_folders_are_never_followed() {
-    use std::os::unix::fs::symlink;
+    use crate::test_helpers::{link_folder, remove_folder_link};
 
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y/%m".into());
@@ -213,8 +213,8 @@ async fn contract_publish_stays_below_download_folder_linked_folders_are_never_f
     std::fs::create_dir(outside.path().join("year")).unwrap();
     std::fs::create_dir(outside.path().join("album")).unwrap();
     std::fs::create_dir(h.photos()).unwrap();
-    symlink(outside.path().join("year"), h.photos().join("2023")).unwrap();
-    symlink(outside.path().join("album"), h.photos().join("Trip")).unwrap();
+    link_folder(&outside.path().join("year"), &h.photos().join("2023"));
+    link_folder(&outside.path().join("album"), &h.photos().join("Trip"));
 
     for _cycle in 0..2 {
         let report = h.run().await;
@@ -239,8 +239,8 @@ async fn contract_publish_stays_below_download_folder_linked_folders_are_never_f
         state.close().await.unwrap();
     }
 
-    std::fs::remove_file(h.photos().join("2023")).unwrap();
-    std::fs::remove_file(h.photos().join("Trip")).unwrap();
+    remove_folder_link(&h.photos().join("2023"));
+    remove_folder_link(&h.photos().join("Trip"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].drain.downloaded, 2);

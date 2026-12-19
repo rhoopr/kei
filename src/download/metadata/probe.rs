@@ -188,7 +188,7 @@ pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) 
     let Some(file_type) = native_orientation_type(bytes) else {
         return Ok(false);
     };
-    let metadata = match Metadata::new_from_vec(bytes, file_type) {
+    let metadata = match super::exif_bounds::decode_native(bytes, file_type) {
         Ok(metadata) => metadata,
         Err(error)
             if file_type == FileExtension::JPEG && super::is_missing_native_metadata(&error) =>
@@ -322,16 +322,23 @@ fn probe_exif_xmp(path: &Path) -> Result<ExifProbe> {
 #[cfg(feature = "xmp")]
 fn probe_exif_xmp_toolkit(path: &Path) -> Result<ExifProbe> {
     let mut file = XmpFile::new().context("Could not create XMP handle")?;
-    if file
-        .open_file(path, OpenFileOptions::default().for_read().only_xmp())
-        .is_err()
-    {
-        return Ok(ExifProbe::default());
-    }
-    let Some(meta) = file.xmp() else {
-        return Ok(ExifProbe::default());
-    };
-    Ok(probe_from_meta(&meta))
+    Ok(read_xmp_packet_with(&mut file, path)
+        .map(|meta| probe_from_meta(&meta))
+        .unwrap_or_default())
+}
+
+/// A file's XMP packet as the probe reads it, without reconciling native
+/// metadata into it; `None` when the file has none or cannot be read.
+#[cfg(all(feature = "xmp", feature = "__fuzz_internals"))]
+pub(super) fn read_xmp_packet(path: &Path) -> Option<XmpMeta> {
+    read_xmp_packet_with(&mut XmpFile::new().ok()?, path)
+}
+
+#[cfg(feature = "xmp")]
+pub(super) fn read_xmp_packet_with(file: &mut XmpFile, path: &Path) -> Option<XmpMeta> {
+    file.open_file(path, OpenFileOptions::default().for_read().only_xmp())
+        .ok()?;
+    file.xmp()
 }
 
 #[cfg(feature = "xmp")]
@@ -373,7 +380,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
         }
     }
     match layout.tiff(&mut source) {
-        Ok(Some(tiff)) => match Metadata::new_from_vec(&tiff, FileExtension::TIFF) {
+        Ok(Some(tiff)) => match super::exif_bounds::decode_native(&tiff, FileExtension::TIFF) {
             Ok(metadata) => {
                 let exif_probe = probe_from_native_metadata(&metadata);
                 merge_probe(&mut probe, exif_probe);
@@ -522,7 +529,7 @@ fn probe_exif_native(path: &Path) -> ExifProbe {
     let Some(file_type) = native_file_type(&input, path) else {
         return ExifProbe::default();
     };
-    let Ok(meta) = Metadata::new_from_vec(&input, file_type) else {
+    let Ok(meta) = super::exif_bounds::decode_native(&input, file_type) else {
         return ExifProbe::default();
     };
     probe_from_native_metadata(&meta)

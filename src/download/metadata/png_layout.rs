@@ -5,8 +5,8 @@ use std::path::Path;
 
 const MAX_MEDIA_CHUNKS: usize = 65_536;
 const MAX_XMP_BYTES: u32 = 16 * 1024 * 1024;
-const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-const XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp\0";
+pub(super) const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(super) const XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp\0";
 
 #[derive(Debug)]
 struct Chunk {

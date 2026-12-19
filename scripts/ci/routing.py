@@ -21,6 +21,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
+import contracts
 from gate import check
 
 # File publication and replacement, the shared filesystem helpers, the drain
@@ -36,8 +37,6 @@ PLATFORM_FILES = frozenset({
     "src/download/file.rs",
     "src/download/metadata.rs",
     "src/download/heif.rs",
-    "src/fs_util.rs",
-    "src/sync_core/drain.rs",
     # The Windows job registers the Task Scheduler task this guide documents.
     "docs/background-sync.md",
     "scripts/ci/check-task-scheduler.ps1",
@@ -101,11 +100,15 @@ def has_platform_cfg(text: str) -> bool:
     return False
 
 
-def platform_reason(path: str, sources: list[str]) -> str | None:
+def platform_reason(path: str, sources: list[str], owners: frozenset[str] = frozenset()) -> str | None:
     """Why a changed path needs the platform tests. `sources` holds the file's
-    text before and after the change, where each exists."""
+    text before and after the change, where each exists; `owners` the safety
+    contract owner files."""
     if path.startswith(PLATFORM_TREES) or path in PLATFORM_FILES:
         return f"{path} is platform-sensitive"
+    # The contracts are what the macOS and Windows suites exist to keep true.
+    if path in owners:
+        return f"{path} owns a safety contract"
     if path.rsplit("/", 1)[-1] in PLATFORM_NAMES:
         return f"{path} is a build input"
     if path.endswith(".rs") and any(has_platform_cfg(text) for text in sources):
@@ -113,9 +116,10 @@ def platform_reason(path: str, sources: list[str]) -> str | None:
     return None
 
 
-def classify(changes: list[tuple[str, str]], sources) -> Route:
+def classify(changes: list[tuple[str, str]], sources, owners: frozenset[str] = frozenset()) -> Route:
     """`changes` is (status, path) from `git diff --name-status --no-renames`;
-    `sources(path)` returns the texts of that path before and after."""
+    `sources(path)` returns the texts of that path before and after, and
+    `owners` holds the safety contract owner files before and after."""
     route = Route()
     if not changes:
         # Nothing to compare is not proof of a docs-only change.
@@ -125,13 +129,18 @@ def classify(changes: list[tuple[str, str]], sources) -> Route:
         # A deleted or renamed document can break code that includes it.
         if not is_docs(path) or status.startswith("D"):
             route.build = True
-        reason = platform_reason(path, sources(path) if path.endswith(".rs") else [])
+        reason = platform_reason(path, sources(path) if path.endswith(".rs") else [], owners)
         if reason:
             route.build = route.platform = True
             route.reasons.append(reason)
         elif path in DOC_TEST_INPUTS:
             route.build = True
             route.reasons.append(f"{path} is read by the Rust doc tests")
+        elif path == contracts.CLAUSES:
+            # named_tests.py requires every test this file links to pass in
+            # the Linux suite, so a change to it runs that suite.
+            route.build = True
+            route.reasons.append(f"{path} names tests the Linux suite must pass")
     return route
 
 
@@ -160,7 +169,10 @@ def revision_text(rev: str, path: str) -> list[str]:
 
 def route_main() -> None:
     base = base_commit()
-    route = classify(changed(base), lambda path: revision_text(base, path) + revision_text("HEAD", path))
+    owners = contracts.owners(revision_text(base, contracts.CATALOG) + revision_text("HEAD", contracts.CATALOG))
+    if not owners:
+        raise ValueError(f"no safety contract owners were found in {contracts.CATALOG}")
+    route = classify(changed(base), lambda path: revision_text(base, path) + revision_text("HEAD", path), owners)
     outputs = {"build": route.build, "platform": route.platform}
     lines = [f"{name}={str(value).lower()}" for name, value in outputs.items()]
     print("\n".join(lines + route.reasons))

@@ -21,7 +21,10 @@
 //! conversion stays in this file so its `UNSAFE.md` entry stays valid.
 
 mod embedded;
+mod exif_bounds;
 mod formats;
+#[cfg(all(feature = "__fuzz_internals", feature = "xmp"))]
+mod fuzz;
 #[cfg(all(test, feature = "xmp"))]
 mod heif_memory_tests;
 #[cfg(feature = "xmp")]
@@ -112,6 +115,10 @@ fn unescape_debug_str(escaped: &str) -> String {
     out
 }
 
+#[cfg(all(feature = "__fuzz_internals", feature = "xmp"))]
+pub(crate) use fuzz::{
+    fuzz_jpeg_rewrite, fuzz_movie_rewrite, fuzz_png_rewrite, fuzz_sidecar_merge, fuzz_tiff_rewrite,
+};
 pub(in crate::download) use probe::original_orientation_missing;
 pub(crate) use probe::{ExifProbe, probe_exif};
 #[cfg(all(test, feature = "xmp"))]

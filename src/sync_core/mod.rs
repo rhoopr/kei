@@ -1542,6 +1542,7 @@ async fn follow_directory_change(
     let missing = look.missing.len();
     let changed = look.changed.len();
     use_folder(state, directory, look.missing, look.changed).await?;
+    crate::kill_point::reached("folder-move-recorded");
     if moved {
         tracing::info!(
             missing,
