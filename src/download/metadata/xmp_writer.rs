@@ -1795,7 +1795,7 @@ mod tests {
         let path = dir.path().join("cut.jpg");
         let original = fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("fuzz/seeds/jpeg_rewrite/regression-unreadable-xmp.jpg"),
+                .join("tests/data/jpeg-rewrite/regression-unreadable-xmp.jpg"),
         )
         .unwrap();
         fs::write(&path, &original).unwrap();

@@ -14,6 +14,8 @@ trap 'rm -rf "$work"' EXIT
 for seed in replacement-fits replacement-grows multi-xmp conflicting-tmap-xmp; do
     cmp "fuzz/seeds/heif_rewrite/$seed" "tests/data/heif-rewrite/$seed"
 done
+cmp fuzz/seeds/jpeg_rewrite/regression-unreadable-xmp.jpg \
+    tests/data/jpeg-rewrite/regression-unreadable-xmp.jpg
 
 # Repackaging can retain trailing bytes from an older, larger archive.
 # Generate the source archive in fresh scratch space, retaining build caches.

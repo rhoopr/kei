@@ -167,6 +167,16 @@
       "source_url": "https://github.com/rhoopr/kei/blob/a4e89dfd73d04028ad357a9c9a487aa39df6824c/fuzz/seeds/heif_rewrite/conflicting-tmap-xmp"
     },
     {
+      "path": "jpeg-rewrite/regression-unreadable-xmp.jpg",
+      "bytes": 354,
+      "sha256": "fddef0bfa7fb59aabbad295a2d95b82cd7fa9ebf35887a96b1e3041540766580",
+      "origin": "existing kei structural fuzz seed; package copy, not independently encoded media",
+      "license": "MIT",
+      "license_file": "../../LICENSE",
+      "coverage": "JPEG XMP rewrite that cannot be read back is refused",
+      "source_url": "https://github.com/rhoopr/kei/blob/04547d53273f99aa72de2d178aebdccd969552d8/fuzz/seeds/jpeg_rewrite/regression-unreadable-xmp.jpg"
+    },
+    {
       "path": "media/icloud-still.heic",
       "bytes": 2218151,
       "sha256": "7aaa1d5f87a58ea68827b9e5e0798a92b7ad128d26d05e6163304fdd6fef8ca0",

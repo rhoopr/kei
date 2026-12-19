@@ -372,7 +372,10 @@ async fn the_media_corpus_is_saved_byte_for_byte_then_stays_quiet() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|file| !file["path"].as_str().unwrap().starts_with("heif-rewrite/"))
+        .filter(|file| {
+            let path = file["path"].as_str().unwrap();
+            !path.starts_with("heif-rewrite/") && !path.starts_with("jpeg-rewrite/")
+        })
         .map(|file| {
             let path = file["path"].as_str().unwrap();
             let name = path.rsplit('/').next().unwrap().to_owned();

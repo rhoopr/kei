@@ -20,8 +20,8 @@ bytes. The enforced budget for all 17 files is 8 MiB.
 `src/sync_core/tests/cycle.rs` runs a full sync cycle over all 13 media files, with
 `media/apple-live.mov` served as the Live Photo video of `media/apple-live.heic`.
 It checks each saved file's SHA-256 against the manifest and its row, then
-checks that a repeat run downloads nothing. The four `heif-rewrite/` seeds are
-not part of it.
+checks that a repeat run downloads nothing. The `heif-rewrite/` and
+`jpeg-rewrite/` seeds are not part of it.
 
 `tests/media_fixtures.rs` verifies file sizes, SHA-256 hashes, the corpus budget,
 manifest completeness, packaged licences and recipes, and the shared Live Photo
@@ -130,7 +130,8 @@ with all features and without default features. Cargo includes fixtures,
 licences, the manifest, and generation recipes in the source package.
 
 Cargo excludes the nested `fuzz/` package. Four existing HEIF owner tests'
-inputs are therefore copied to `heif-rewrite/`, with hashes in the manifest.
+inputs are therefore copied to `heif-rewrite/`, and one JPEG writer test's input
+to `jpeg-rewrite/`, with hashes in the manifest.
 The package check compares these copies with their fuzz seeds before packing.
 These small structural cases complement the independent media; they are not
 valid-camera-media samples. No existing regression test is removed.
