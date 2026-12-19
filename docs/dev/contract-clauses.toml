@@ -47,8 +47,12 @@ clause = "Sidecar reads and temporary file removal also open from the download f
 tests = ["identical_sidecar_refuses_links_replacement_parent_and_in_place_mutation", "contract_temp_file_delete_requires_durable_ownership_never_follows_a_link", "contract_publish_stays_below_download_folder_refuses_links_below_it", "contract_publish_stays_below_download_folder_temp_files_are_never_removed_through_a_link"]
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
-clause = "The download folder itself may be a link."
+clause = "On Unix the download folder itself may be a link."
 tests = ["a_download_folder_that_is_a_link_is_followed", "a_trusted_root_may_be_a_link", "contract_temp_file_delete_requires_durable_ownership_works_in_a_linked_download_folder"]
+
+[[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
+clause = "On Windows neither the download folder nor a folder above it may be a link, and nothing is opened below one."
+tests = ["contract_publish_stays_below_download_folder_a_linked_download_folder_is_refused_on_windows"]
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "The copy stays owed and fails with the link's name."

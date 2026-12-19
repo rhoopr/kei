@@ -32,6 +32,7 @@ NAMED = LIBRARY + DOCS
 # Required tests compiled only for another platform, with that platform.
 NOT_ON_LINUX = {
     "contract_download_folder_must_hold_saved_copies_a_drive_removed_mid_cycle_is_not_recreated": "windows",
+    "contract_publish_stays_below_download_folder_a_linked_download_folder_is_refused_on_windows": "windows",
 }
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
