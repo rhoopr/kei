@@ -89,11 +89,21 @@ class PullRequestTests(unittest.TestCase):
             checker = root / "scripts/check-contracts"
             shutil.copyfile(ROOT / "scripts/check-contracts", checker)
             catalog = root / "docs/dev/architecture.md"
-            catalog.write_text("| `SAFE_MEDIA` | synthetic contract |\n")
+            catalog.write_text("| `SAFE_MEDIA` | `src/owner.rs` | synthetic contract |\n")
             (root / "src/owner.rs").write_text("// CONTRACT: SAFE_MEDIA\nfn contract_safe_media() {}\n")
+            (root / "src/other.rs").write_text("fn other() {}\n")
             command = ["python3", str(checker)]
-            self.assertEqual(subprocess.run(command, capture_output=True, check=False).returncode, 0)
-            catalog.write_text("| `MISSING_OWNER` | invalid synthetic contract |\n")
             result = subprocess.run(command, capture_output=True, text=True, check=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("documented contract has no production owner marker", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for row, message in [
+                ("| `MISSING_OWNER` | `src/owner.rs` | invalid |", "documented contract has no production owner marker"),
+                ("| `SAFE_MEDIA` | `src/owner.rs`, `src/other.rs` | invalid |",
+                 "owner src/other.rs has no `CONTRACT: SAFE_MEDIA` marker"),
+                ("| `SAFE_MEDIA` | `src/gone.rs`, `src/owner.rs` | invalid |", "owner src/gone.rs does not exist"),
+                ("| `SAFE_MEDIA` | `src/other.rs` | invalid |", "src/owner.rs has a marker but is not listed"),
+            ]:
+                with self.subTest(row=row):
+                    catalog.write_text(row + "\n")
+                    result = subprocess.run(command, capture_output=True, text=True, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)

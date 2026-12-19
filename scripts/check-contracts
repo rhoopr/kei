@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check lightweight data-safety contract traceability.
 
-Each contract is listed in docs/dev/architecture.md, named by a production owner
-comment with `CONTRACT: SOME_ID`, and covered by at least one `contract_` test
-whose name includes the same ID in lower snake case.
+Each contract is listed in docs/dev/architecture.md with its owner files, named
+by a `CONTRACT: SOME_ID` comment in every one of those files (and in no other),
+and covered by at least one `contract_` test whose name includes the same ID in
+lower snake case.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 ARCHITECTURE = REPO / "docs" / "dev" / "architecture.md"
 CONTRACT_RE = re.compile(r"\bCONTRACT:\s+([A-Z][A-Z0-9_]+)\b")
-CATALOG_RE = re.compile(r"(?m)^\| `([A-Z][A-Z0-9_]*)` \|")
+CATALOG_RE = re.compile(r"(?m)^\| `([A-Z][A-Z0-9_]*)` \| ([^|]*) \|")
+OWNER_RE = re.compile(r"`([^`\s]+\.rs)`")
 TEST_RE = re.compile(r"(?m)^\s*(?:async\s+)?fn\s+(contract_[a-zA-Z0-9_]+)\s*\(")
 VALID_ID_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
@@ -41,8 +43,10 @@ def main() -> int:
     errors: list[str] = []
 
     architecture = ARCHITECTURE.read_text(encoding="utf-8")
-    catalog_ids = CATALOG_RE.findall(architecture)
+    catalog = CATALOG_RE.findall(architecture)
+    catalog_ids = [contract_id for contract_id, _ in catalog]
     catalog_set = set(catalog_ids)
+    owners = {contract_id: OWNER_RE.findall(cell) for contract_id, cell in catalog}
     if len(catalog_ids) != len(catalog_set):
         errors.append("docs/dev/architecture.md contains duplicate safety contract ids")
 
@@ -68,6 +72,18 @@ def main() -> int:
 
     for contract_id in sorted(catalog_set - contract_locations.keys()):
         errors.append(f"{contract_id}: documented contract has no production owner marker")
+
+    for contract_id, files in sorted(owners.items()):
+        if not files:
+            errors.append(f"{contract_id}: documented contract lists no owner file")
+        marked = {location.rsplit(":", 1)[0] for location in contract_locations.get(contract_id, [])}
+        for owner in files:
+            if not (REPO / owner).is_file():
+                errors.append(f"{contract_id}: owner {owner} does not exist")
+            elif owner not in marked:
+                errors.append(f"{contract_id}: owner {owner} has no `CONTRACT: {contract_id}` marker")
+        for path in sorted(marked - set(files)):
+            errors.append(f"{contract_id}: {path} has a marker but is not listed as an owner")
 
     for contract_id in sorted(contract_locations.keys() - catalog_set):
         locations = ", ".join(contract_locations[contract_id])

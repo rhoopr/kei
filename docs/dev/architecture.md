@@ -52,7 +52,7 @@ Keep secrets and provider identifiers out of logs and reports. See [diagnostic e
 ## Safety contract catalog
 
 Stable IDs connect safety rules to production owners and focused tests.
-`scripts/check-contracts` rejects missing links in that chain.
+`scripts/check-contracts` rejects missing links in that chain: every owner file a row lists carries the contract's `CONTRACT:` marker, and no other file does.
 
 | Contract | Owner | Required behavior |
 |----------|-------|-------------------|

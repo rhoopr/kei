@@ -784,7 +784,7 @@ fn safety_contract_checker_rejects_missing_links() {
     }
     let checker = temp.path().join("scripts/check-contracts");
     std::fs::copy(repo_path("scripts/check-contracts"), &checker).unwrap();
-    let catalog = "| `FILE_PUBLISH_NO_OVERWRITE` | owner | rule |\n";
+    let catalog = "| `FILE_PUBLISH_NO_OVERWRITE` | `src/lib.rs` | rule |\n";
     let owner = "// CONTRACT: FILE_PUBLISH_NO_OVERWRITE\n";
     let test = "fn contract_file_publish_no_overwrite() {}\n";
     let run = |catalog: &str, owner: &str, test: &str| {
@@ -798,6 +798,12 @@ fn safety_contract_checker_rejects_missing_links() {
         ("", owner, test, "production marker is not documented"),
         (catalog, "", test, "no production owner marker"),
         (catalog, owner, "", "missing contract_ test name"),
+        (
+            "| `FILE_PUBLISH_NO_OVERWRITE` | `src/other.rs` | rule |\n",
+            owner,
+            test,
+            "has a marker but is not listed as an owner",
+        ),
     ] {
         let output = run(catalog, owner, test);
         assert_eq!(output.status.code(), Some(1));

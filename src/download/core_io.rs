@@ -128,6 +128,9 @@ pub(crate) async fn fetch<C: DownloadClient>(
         .await
         .map_err(FetchError::Failed)?;
     let sha256 = data_encoding::HEXLOWER.encode(&fingerprint.sha256);
+    // CONTRACT: FILE_PUBLISH_NO_OVERWRITE
+    // Replacement is asked for only with the bytes the caller recorded;
+    // every other download publishes without replacing.
     let publication = match request.replace {
         Some(recorded) => FinalPublication::ReplaceLocal {
             fingerprint: recorded,
