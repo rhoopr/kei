@@ -69,4 +69,4 @@ A partial `.kei-tmp` file is kept. If the next sync starts within an hour, kei r
 
 ## When the backup is complete
 
-A cycle can be healthy while copies are still owed. The backup is complete when the cycle ran to the end, every library finished its listing and is not waiting on iCloud's index, and no copy is owed, failed, or kept from an iCloud update until you act. `kei status` and `backup` in the JSON report say which. See [Unfinished work and health](backup-maintenance.md#unfinished-work-and-health).
+A cycle can be healthy while copies are still owed. The backup is complete when the cycle ran to the end, every library finished its listing and is not waiting on iCloud's index, no photo waits for details iCloud has not sent yet, no item iCloud sent was skipped as unreadable, and no copy is owed, failed, or kept from an iCloud update until you act. `kei status` and `backup` in the JSON report say which. See [Unfinished work and health](backup-maintenance.md#unfinished-work-and-health).

@@ -33,6 +33,14 @@ clause = "A folder inside the download folder that is a link (a symlink, or a ju
 tests = ["contract_publish_stays_below_download_folder_linked_folders_are_never_followed", "nothing_is_created_through_a_linked_folder", "a_linked_folder_below_the_root_is_refused_before_downloading", "confined_path_uses_retained_parent_and_detects_replacement", "contract_publish_stays_below_download_folder_refuses_links_below_a_real_folder"]
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
+clause = "On Unix each folder is created and opened in its parent's open handle, and the `.part` file is created (refusing any entry already at its name), published, compared and removed through its open folder, so no folder is looked up by path again after it was checked."
+tests = ["publication_never_follows_a_folder_swapped_for_a_link", "confined_path_uses_retained_parent_and_detects_replacement", "exchange_swaps_two_files_in_their_open_folder"]
+
+[[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
+clause = "An embedded metadata rewrite creates its temporary file the same way, through the copy's folder opened from the download folder, checks the folders and the temporary file again just before publication, and is published, and its folder synced, through that open folder; a failed check leaves the copy and the temporary file as they are, and the write stays owed."
+tests = ["contract_publish_stays_below_download_folder_metadata_publishes_through_the_open_folder", "contract_publish_stays_below_download_folder_embedded_metadata_checks_again_before_publishing", "contract_publish_stays_below_download_folder_embedded_metadata_skips_linked_folders", "an_embedded_write_whose_folder_was_replaced_stays_owed"]
+
+[[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "Sidecar reads and temporary file removal also open from the download folder, which each caller passes in."
 tests = ["identical_sidecar_refuses_links_replacement_parent_and_in_place_mutation", "contract_temp_file_delete_requires_durable_ownership_never_follows_a_link", "contract_publish_stays_below_download_folder_refuses_links_below_it", "contract_publish_stays_below_download_folder_temp_files_are_never_removed_through_a_link"]
 
@@ -65,7 +73,7 @@ clause = "`kei reconcile` forgets carried-over copies whose file is gone, so a b
 tests = ["contract_download_folder_must_hold_saved_copies_reconcile_lets_an_emptied_upgraded_backup_sync"]
 
 [[DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES]]
-clause = "While the state records saved copies in the configured download folder, a cycle stops before reading iCloud or touching the folder when the folder is missing, unreadable or has no entries at all, or (on Unix) is on another filesystem than the last cycle saw and holds none of a sample of saved copies."
+clause = "While the state records saved copies in the configured download folder, a cycle stops before reading iCloud or touching the folder when the folder is missing, unreadable or has no entries at all, or is on another filesystem than the last cycle saw (by device id on Unix, by volume serial number on Windows) and holds none of a sample of saved copies."
 tests = ["contract_download_folder_must_hold_saved_copies_a_missing_folder_stops_the_cycle", "contract_download_folder_must_hold_saved_copies_an_empty_mount_point_stops_the_cycle", "contract_download_folder_must_hold_saved_copies_a_mount_point_on_another_filesystem_stops_the_cycle"]
 
 [[DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES]]
@@ -81,11 +89,11 @@ clause = "When the folder setting changed, the cycle first looks for every saved
 tests = ["a_new_download_folder_gets_every_copy_not_moved_along", "contract_download_folder_must_hold_saved_copies_lets_a_moved_backup_sync_on"]
 
 [[DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES]]
-clause = "A file at a copy's path matches only when it is a regular file with the length iCloud gave, for a copy whose recorded hash is still the downloaded bytes' hash; when the lengths match no copy, or fewer copies than they show to differ, the other found copies match only by their recorded SHA-256."
-tests = ["copies_to_look_for_says_which_lengths_are_known", "contract_download_folder_must_hold_saved_copies_checks_copies_kei_rewrote_by_their_bytes", "contract_download_folder_must_hold_saved_copies_compares_rewritten_copies_before_refusing"]
+clause = "A file at a copy's path matches only when it is a regular file with the length iCloud gave, for a copy whose recorded hash is still the downloaded bytes' hash; the other found copies, such as ones kei rewrote with metadata or found in place, match only by their recorded SHA-256, however many lengths match."
+tests = ["copies_to_look_for_says_which_lengths_are_known", "contract_download_folder_must_hold_saved_copies_checks_copies_kei_rewrote_by_their_bytes", "contract_download_folder_must_hold_saved_copies_compares_rewritten_copies_before_refusing", "contract_download_folder_must_hold_saved_copies_hashes_copies_found_in_place_even_when_lengths_match"]
 
 [[DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES]]
-clause = "kei hashes 8 of them, smallest by file length first, and more while some match and some differ and the matches are still fewer than the differences, up to 256 files or 256 MiB; the unhashed ones count as matching at the hashed ones' rate."
+clause = "kei always hashes 8 of them, smallest by file length first, and more while some match and some differ and the matches are still fewer than the differences, up to 256 files or 256 MiB; the unhashed ones count as matching, and as differing, at the hashed ones' rates."
 tests = ["hashing_a_changed_folder_stops_when_it_can_tell_or_at_its_limits", "contract_download_folder_must_hold_saved_copies_hashes_more_rewritten_copies_when_the_sample_is_mixed", "contract_download_folder_must_hold_saved_copies_counts_unhashed_rewritten_copies_at_the_sampled_rate"]
 
 [[DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES]]
@@ -105,8 +113,8 @@ clause = "`kei reconcile` against a changed configured folder applies that same 
 tests = ["reconcile_confirms_a_changed_download_folder", "contract_download_folder_must_hold_saved_copies_a_changed_folder_with_other_photos_at_the_saved_paths_stops"]
 
 [[DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING]]
-clause = "When a test file cannot be published in the download folder (or, before the folder exists, its nearest existing parent) through the no-replace route downloads use because the filesystem refuses it as unsupported, as exFAT and FAT on macOS do, a one-time sync stops before signing in, creating the folder or writing state, with exit status 1, and a cycle stops before reading iCloud."
-tests = ["contract_download_folder_must_publish_without_replacing_stops_the_cycle", "only_an_unsupported_publish_gets_the_filesystem_advice"]
+clause = "When a test file cannot be published in the download folder (or, before the folder exists, its nearest existing parent) through the no-replace route downloads use because the filesystem refuses it as unsupported, as exFAT and FAT on macOS do, or when a second test file published onto the first replaces it, or, on Linux and macOS, a swap of the two that the filesystem reports as done leaves them unswapped, a one-time sync stops before signing in, creating the folder or writing state, with exit status 1, and a cycle stops before reading iCloud."
+tests = ["contract_download_folder_must_publish_without_replacing_stops_the_cycle", "only_an_unsupported_publish_gets_the_filesystem_advice", "a_filesystem_that_ignores_no_replace_or_fakes_a_swap_fails_the_test"]
 ci_steps = [".github/workflows/platform-tests.yml: Sync refuses an exFAT download folder (macOS)"]
 
 [[DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING]]
@@ -135,6 +143,10 @@ clause = "A metadata rewrite's temporary file left by a stopped run is removed o
 tests = ["contract_metadata_completes_after_restart_killed_after_a_metadata_receipt", "contract_temp_file_delete_requires_durable_ownership_a_file_kei_stopped_writing_is_kept", "contract_metadata_completes_after_restart_killed_after_moving_the_old_version_aside"]
 
 [[TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP]]
+clause = "When the rewrite was swapped in before kei stopped, the file at that path holds the copy's previous bytes: it is removed only while the copy holds the bytes the receipt says kei wrote and the file holds the bytes the copy's row recorded before the rewrite."
+tests = ["contract_temp_file_delete_requires_durable_ownership_the_previous_version_a_swap_left_is_removed", "contract_temp_file_delete_requires_durable_ownership_the_previous_version_stays_unless_the_swap_is_proven", "contract_temp_file_delete_requires_durable_ownership_killed_after_swapping_in_a_metadata_rewrite"]
+
+[[TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP]]
 clause = "A regular file kept at that path when the receipt is forgotten is recorded on the leftover list in the same transaction, so status reports it."
 tests = ["contract_temp_file_delete_requires_durable_ownership_another_file_at_the_recorded_path_is_kept", "contract_temp_file_delete_requires_durable_ownership_a_file_kei_stopped_writing_is_kept", "status_lists_temporary_metadata_files_kei_kept_apart_from_leftovers"]
 
@@ -143,20 +155,24 @@ clause = "A device or volume number that changed with a remount is not a differe
 tests = ["contract_temp_file_delete_requires_durable_ownership_survives_a_new_device_number"]
 
 [[TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP]]
-clause = "A copy a replacement displaced to a staging path for its destination (the `.part` path, or a `.repair-backup` beside it on Windows) and that a stopped run left is removed, when the next cycle finds the replacement finished, only while it holds the bytes its row recorded before the replacement."
-tests = ["contract_temp_file_delete_requires_durable_ownership_a_replacement_published_before_a_crash_settles_its_displaced_copy", "contract_temp_file_delete_requires_durable_ownership_removes_only_displaced_recorded_bytes", "contract_replace_requires_recorded_bytes_killed_after_swapping_in_a_new_version"]
+clause = "A copy a replacement displaced to a staging path for its destination (the `.swap` name beside the `.part` path, never the `.part` path a later download resumes from, or a `.repair-backup` beside it on Windows) and that a stopped run left is removed, when the next cycle finds the replacement finished, only while it holds the bytes its row recorded before the replacement."
+tests = ["contract_temp_file_delete_requires_durable_ownership_a_replacement_published_before_a_crash_settles_its_displaced_copy", "contract_temp_file_delete_requires_durable_ownership_removes_only_displaced_recorded_bytes", "contract_replace_requires_recorded_bytes_killed_after_swapping_in_a_new_version", "a_replaced_download_never_leaves_the_old_copy_at_its_staging_name", "a_displaced_copy_at_the_swap_name_is_a_cleanup_candidate"]
 
 [[TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP]]
-clause = "On a Linux filesystem that cannot swap two files, the old version a stopped replacement moved aside (`.kei-moved-aside-…` beside the copy) is put back when nothing is at the copy's path, and otherwise removed only while it holds the bytes the copy's row recorded before the replacement, or is the file now at the copy's path."
-tests = ["settle_puts_back_a_file_moved_aside_when_nothing_took_its_place", "contract_temp_file_delete_requires_durable_ownership_of_a_file_moved_aside", "contract_metadata_completes_after_restart_killed_before_removing_the_old_version"]
+clause = "A new download a refused replacement cannot move back from the `.swap` name to its `.part` name is removed while it is the file the download created and holds the bytes it downloaded."
+tests = ["a_new_file_left_at_the_swap_name_goes_back_or_is_removed"]
+
+[[TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP]]
+clause = "On a Linux or macOS filesystem that cannot swap two files, the old version a stopped replacement moved aside (`.kei-moved-aside-…` beside the copy) is put back when nothing is at the copy's path, and otherwise removed only while it holds the bytes the copy's row recorded before the replacement, or is the file now at the copy's path."
+tests = ["settle_puts_back_a_file_moved_aside_when_nothing_took_its_place", "contract_temp_file_delete_requires_durable_ownership_of_a_file_moved_aside", "contract_metadata_completes_after_restart_killed_before_removing_the_old_version", "contract_replace_requires_recorded_bytes_without_swaps_a_new_version_moves_the_old_aside"]
 
 [[TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP]]
 clause = "A file with no such receipt, or anything else at its path, is kept."
 tests = ["contract_temp_file_delete_requires_durable_ownership_a_file_kei_stopped_writing_is_kept", "contract_temp_file_delete_requires_durable_ownership_another_file_at_the_recorded_path_is_kept", "contract_temp_file_delete_requires_durable_ownership_never_follows_a_link"]
 
 [[RESTART_RESUMES_OWED_WORK]]
-clause = "A copy stops being owed only after its file was verified, published and its folder synced."
-tests = ["contract_restart_resumes_owed_work_killed_after_publication_keeps_and_records_the_file", "contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy", "contract_replace_requires_recorded_bytes_killed_after_replacing_before_recording"]
+clause = "A copy stops being owed only after its file was verified, published and its folder synced, also when the next run finds a replacement a stopped run had finished."
+tests = ["contract_restart_resumes_owed_work_killed_after_publication_keeps_and_records_the_file", "contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy", "contract_replace_requires_recorded_bytes_killed_after_replacing_before_recording", "contract_restart_resumes_owed_work_a_finished_replacement_is_recorded_after_its_folder_syncs"]
 
 [[RESTART_RESUMES_OWED_WORK]]
 clause = "A run that stops or is killed at any point leaves the rest owed, the next run finishes it without a partial file at a final path, and the run after that downloads nothing."
@@ -173,3 +189,11 @@ tests = ["contract_restart_resumes_owed_work_killed_while_creating_the_state", "
 [[RESTART_RESUMES_OWED_WORK]]
 clause = "A file an older first sync left before it recorded the account is removed only when it records nothing, and only under the account lock."
 tests = ["state_a_first_sync_left_is_removed_only_under_the_account_lock", "contract_restart_resumes_owed_work_after_an_empty_state_file", "unbound_state_with_a_record_is_still_refused"]
+
+[[RESTART_RESUMES_OWED_WORK]]
+clause = "`kei reset state`, and an upgrade an offline command starts, hold the account lock from start to end and refuse while a sync holds it, so they never replace a state file or remove a log a sync has open."
+tests = ["contract_restart_resumes_owed_work_offline_upgrade_and_reset_wait_for_the_account_lock", "a_command_holding_the_account_lock_upgrades_through_open"]
+
+[[RESTART_RESUMES_OWED_WORK]]
+clause = "A watch-mode sync closes the state before it lets the lock go, between cycles or to sign in again, and opens it again once the lock is back."
+tests = ["contract_restart_resumes_owed_work_reset_while_a_watch_waits_keeps_the_next_cycle", "watch_reacquire_waits_for_a_command_that_lets_the_lock_go"]

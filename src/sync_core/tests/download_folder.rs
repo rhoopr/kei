@@ -5,7 +5,6 @@ use super::*;
 
 /// Wait until the file server has received `count` media downloads, so a
 /// test can act while they are in flight instead of after a guessed sleep.
-#[cfg(unix)]
 async fn media_requests_reach(h: &Harness, count: usize) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -703,7 +702,6 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_gone_after_eve
 
 /// An empty mount point replaces the drive while downloads run: the folder
 /// still exists, but on another filesystem, so no folder is created in it.
-#[cfg(unix)]
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_a_folder_on_another_filesystem_mid_cycle_gets_nothing()
  {
@@ -740,7 +738,6 @@ async fn contract_download_folder_must_hold_saved_copies_a_folder_on_another_fil
 /// Something wrote into the mount point after an unmount, so the folder is
 /// not empty, but it is on another filesystem than the last cycle saw and
 /// holds none of the saved copies: the cycle stops.
-#[cfg(unix)]
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_a_mount_point_on_another_filesystem_stops_the_cycle()
  {
@@ -769,7 +766,6 @@ async fn contract_download_folder_must_hold_saved_copies_a_mount_point_on_anothe
 /// A share mounted again under a new filesystem id, as NFS and FUSE mounts
 /// can be, still holds the saved copies, so syncing carries on and the new
 /// id is remembered.
-#[cfg(unix)]
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_a_remount_with_a_new_id_keeps_syncing() {
     let h = Harness::new().await;

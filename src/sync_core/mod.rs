@@ -122,6 +122,9 @@ pub(crate) struct CycleReport {
     /// Folders that more than one live album shares. An earlier beta fixed
     /// same-named albums to one folder; kei reports it and moves nothing.
     pub(crate) shared_album_folders: u64,
+    /// Records iCloud sent that kei skipped as malformed and has not read
+    /// since, in any cycle.
+    pub(crate) skipped_records: u64,
     /// iCloud refused the session. Sign in again and repeat the cycle;
     /// everything already observed stays recorded.
     pub(crate) session_expired: bool,
@@ -260,7 +263,9 @@ impl CycleReport {
 
     /// The backup is complete when the cycle ran to the end, every zone
     /// finished its listing without an error and is not waiting on iCloud's
-    /// index, and no wanted copy is owed, failed or kept from an iCloud
+    /// index, no photo still in iCloud waits to be planned, such as one whose
+    /// master record iCloud has not sent, no record iCloud sent was skipped as malformed
+    /// since, and no wanted copy is owed, failed or kept from an iCloud
     /// update (a newer version, or an edit that would take over its plain
     /// filename with `edited_as_primary`) until the user acts. A copy whose metadata rewrite was held
     /// does not count: metadata never affects completeness. A held copy is
@@ -273,6 +278,11 @@ impl CycleReport {
             ("interrupted", u64::from(self.interrupted)),
             ("listing_unfinished", count(|zone| !zone.listed_to_end())),
             ("indexing", count(|zone| zone.indexing)),
+            (
+                "waiting",
+                self.zones.iter().map(|zone| zone.plan.waiting_live).sum(),
+            ),
+            ("skipped_records", self.skipped_records),
             ("owed", self.completeness.pending),
             ("failed", self.completeness.failed),
             ("needs_you", self.completeness.needs_you),
@@ -665,6 +675,8 @@ async fn cycle(
         .iter()
         .map(|library| library.zone_name().to_owned())
         .collect();
+    // A library no longer selected is not part of this backup.
+    report.skipped_records = state.skipped_records(&selected).await?;
     if count_unselected {
         for (path, size) in state.untaken_outside(selected.clone()).await? {
             // Only a file still there, as the upgrade recorded it, is worth
@@ -1143,14 +1155,22 @@ impl ByteSample {
         self.rest.saturating_mul(self.matched) / self.compared
     }
 
-    /// Whether to stop before hashing another copy, after `hashed` copies.
+    /// How many of the copies left unhashed are expected to differ.
+    /// Whether the folder's files that match, with the unhashed ones
+    /// expected to match, are at least as many as those that differ.
+    fn looks_moved(&self, look: &FolderLook) -> bool {
+        look.matched + self.expected() >= look.changed.len() + (self.rest - self.expected())
+    }
+
+    /// Whether to stop before hashing another copy, after `hashed` copies
+    /// with `self.rest` left.
     fn enough(&self, hashed: usize, look: &FolderLook) -> bool {
         if hashed < HASH_SAMPLE {
             return false;
         }
         let unanimous = self.matched == 0 || self.matched == self.compared;
         unanimous
-            || look.matched >= look.changed.len()
+            || self.looks_moved(look)
             || hashed >= HASH_LIMIT_FILES
             || self.read >= HASH_LIMIT_BYTES
     }
@@ -1221,48 +1241,47 @@ async fn directory_change(
             ));
         }
     };
-    // The lengths alone would stop the cycle, maybe because kei rewrote
-    // most copies with embedded metadata or found them in place: compare
-    // the bytes of some of those, smallest first, so a slow share is not
-    // read through.
+    // Copies kei rewrote with embedded metadata or found in place have no
+    // length to compare, so a sample of them is always hashed, smallest
+    // first so a slow share is not read through. Lengths alone cannot
+    // vouch for them: the unhashed ones count at the sample's rate.
     let mut sample = ByteSample::default();
-    if look.matched == 0 || look.changed.len() > look.matched {
-        let mut unchecked = std::mem::take(&mut look.unchecked);
-        unchecked.sort_unstable();
-        let total = unchecked.len();
-        let mut hashed = 0;
-        for copy in unchecked {
-            if sample.enough(hashed, &look) {
-                break;
+    let mut unchecked = std::mem::take(&mut look.unchecked);
+    unchecked.sort_unstable();
+    let total = unchecked.len();
+    let mut hashed = 0;
+    for copy in unchecked {
+        sample.rest = total - hashed;
+        if sample.enough(hashed, &look) {
+            break;
+        }
+        hashed += 1;
+        sample.read = sample.read.saturating_add(copy.size);
+        let path = directory.join(&copy.path);
+        let result = tokio::select! {
+            () = cancel.cancelled() => return Ok(FolderChange::Interrupted),
+            result = crate::download::core_io::hash_file(&path) => result,
+        };
+        match result {
+            Ok(None) => look.missing.push(copy.path),
+            Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
+                look.matched += 1;
+                sample.matched += 1;
+                sample.compared += 1;
             }
-            hashed += 1;
-            sample.read = sample.read.saturating_add(copy.size);
-            let path = directory.join(&copy.path);
-            let result = tokio::select! {
-                () = cancel.cancelled() => return Ok(FolderChange::Interrupted),
-                result = crate::download::core_io::hash_file(&path) => result,
-            };
-            match result {
-                Ok(None) => look.missing.push(copy.path),
-                Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
-                    look.matched += 1;
-                    sample.matched += 1;
-                    sample.compared += 1;
-                }
-                Ok(Some(_)) => {
-                    look.changed.push(copy.path);
-                    sample.compared += 1;
-                }
-                Err(error) => {
-                    return Ok(stop(
-                        &cannot_check(directory, &copy.path, error.root_cause()),
-                        Some(&unreachable_file_advice(&previous)),
-                    ));
-                }
+            Ok(Some(_)) => {
+                look.changed.push(copy.path);
+                sample.compared += 1;
+            }
+            Err(error) => {
+                return Ok(stop(
+                    &cannot_check(directory, &copy.path, error.root_cause()),
+                    Some(&unreachable_file_advice(&previous)),
+                ));
             }
         }
-        sample.rest = total - hashed;
     }
+    sample.rest = total - hashed;
     let found = count - look.missing.len();
     let changed = look.changed.len();
     let changed_advice = changed_folder_advice(directory, &previous);
@@ -1284,7 +1303,7 @@ async fn directory_change(
         ));
     }
     let expected = sample.expected();
-    if changed > look.matched + expected {
+    if !sample.looks_moved(&look) {
         let matched = look.matched;
         let verb = if matched == 1 { "matches" } else { "match" };
         let mut problem = format!(
@@ -1677,6 +1696,7 @@ async fn observe(
         if cancel.is_cancelled() {
             return Ok(());
         }
+        let from_start = position.is_none();
         let page = match library.feed_page(position.as_deref()).await {
             Ok(page) => page,
             Err(FeedError::PositionRejected(reason)) if !reset => {
@@ -1697,10 +1717,21 @@ async fn observe(
         );
         let caught_up = !page.more_coming;
         let next = page.sync_token.clone();
-        report.records += u64::try_from(page.observations.len())? + page.skipped;
-        report.skipped_records += page.skipped;
+        let skipped = u64::try_from(page.skipped.len())?;
+        report.records += u64::try_from(page.observations.len())? + skipped;
+        report.skipped_records += skipped;
         state
-            .commit_page(zone, page.observations, page.sync_token, caught_up)
+            .commit_listing_page(
+                zone,
+                page.observations,
+                page.sync_token,
+                caught_up,
+                state::PageRecords {
+                    skipped: page.skipped,
+                    read: page.read,
+                    from_start,
+                },
+            )
             .await?;
         report.pages += 1;
         position = Some(next);

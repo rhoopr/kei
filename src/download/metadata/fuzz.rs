@@ -19,6 +19,7 @@ use super::xmp_fields::{
     KEI_MANAGED_FIELDS, KEI_XMP_NS, embedded_fields, ensure_initialized, owned_sidecar_properties,
 };
 use super::xmp_writer::prepare_metadata_xmp_toolkit;
+use crate::fs_util::{ConfinedPath, ConfinedRoot};
 use std::fs;
 use std::path::{Path, PathBuf};
 use xmp_toolkit::{IterOptions, OpenFileOptions, XmpFile, XmpMeta, xmp_ns};
@@ -80,10 +81,13 @@ fn rewrite_embedded(
     let temp = dir.join(format!("{EMBED_TEMP_PREFIX}fuzz.kei-tmp"));
     fs::write(&source, input).expect("write the fuzz input");
     let approved = fingerprint_bytes(input).expect("fingerprint the fuzz input");
+    let reserved = ConfinedPath::open(&dir, &source, ConfinedRoot::Trusted)
+        .and_then(|copy| copy.sibling(&temp))
+        .expect("open the scratch folder");
     let result = prepare_metadata_xmp_toolkit(
         &source,
         &fuzz_write(true),
-        EmbedTemp::Reserved(&temp),
+        EmbedTemp::Reserved(&reserved),
         approved,
     );
     assert!(

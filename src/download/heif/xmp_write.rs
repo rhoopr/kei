@@ -166,12 +166,12 @@ pub(super) fn plan_xmp<R: Read + Seek>(
             u64::try_from(location.extent_length)
                 .map_err(|_| invalid_layout("existing XMP length overflows"))?,
         );
-        let in_mdat = layout.in_mdat(source, location.extent_start, location.extent_length)?;
-        if xmp.len() <= location.extent_length
-            && location.extent_length <= super::stream::MAX_RETAINED_DATA_BYTES
+        // Nothing else uses the old packet's bytes, they are item data
+        // inside an `mdat`, and they are small enough to have been read.
+        let rewritable = location.extent_length <= super::stream::MAX_RETAINED_DATA_BYTES
             && !shared
-            && in_mdat
-        {
+            && layout.in_mdat(source, location.extent_start, location.extent_length)?;
+        if rewritable && xmp.len() <= location.extent_length {
             let mut packet = xmp.to_vec();
             packet.resize(location.extent_length, b' ');
             return Ok(vec![Patch {
@@ -191,13 +191,24 @@ pub(super) fn plan_xmp<R: Read + Seek>(
             new_data_offset,
             u64::try_from(xmp.len()).map_err(|_| invalid_layout("XMP packet is too large"))?,
         )?;
-        return Ok(vec![
+        let mut patches = vec![
             layout.meta_patch(iloc.start..iloc.end(), new_iloc)?,
             Patch {
                 range: file_len..file_len,
                 bytes: box_with_body(*b"mdat", xmp)?,
             },
-        ]);
+        ];
+        // The old packet would stay in the file, unreferenced but readable,
+        // with any location or caption kei removed from it (#1320). Blank it
+        // when the in-place path could have rewritten it.
+        if rewritable {
+            patches.push(Patch {
+                range: location.extent_start..end,
+                bytes: vec![b' '; location.extent_length],
+            });
+        }
+        patches.sort_by_key(|patch| patch.range.start);
+        return Ok(patches);
     }
 
     if xmp_item_id.is_some() {
@@ -437,6 +448,117 @@ mod tests {
         );
         #[cfg(feature = "__fuzz_internals")]
         fuzz_rewrite_xmp_preserves(conflicting);
+    }
+
+    /// #1320: a packet too large for its extent moves to a new `mdat`, and
+    /// the old one is blanked, so a location or caption kei removed is not
+    /// left in the file. Every other item keeps its bytes.
+    #[test]
+    fn a_larger_packet_blanks_the_old_one() {
+        let first: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><exif:GPSLatitude xmlns:exif='http://ns.adobe.com/exif/1.0/'>51,30.4N</exif:GPSLatitude></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let input = include_bytes!("../../../tests/data/heif-rewrite/replacement-grows");
+        let mut with_gps = Vec::new();
+        rewrite_xmp(input, first, &mut with_gps).expect("first rewrite");
+        assert_eq!(extract_xmp_raw(&with_gps).as_deref(), Some(first));
+
+        let mut larger = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><dc:subject xmlns:dc='http://purl.org/dc/elements/1.1/'>".to_vec();
+        larger.extend(b"keyword ".repeat(64));
+        larger.extend(b"</dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>");
+        let mut output = Vec::new();
+        rewrite_xmp(&with_gps, &larger, &mut output).expect("larger rewrite");
+
+        assert!(
+            output.len() > with_gps.len(),
+            "the packet moved to a new mdat"
+        );
+        assert_eq!(extract_xmp_raw(&output).as_deref(), Some(larger.as_slice()));
+        assert!(
+            !output.windows(8).any(|window| window == b"51,30.4N"),
+            "the old packet's location is gone"
+        );
+        assert!(
+            !output.windows(first.len()).any(|window| window == first),
+            "the old packet is gone"
+        );
+        validate_rewrite_preserves_non_xmp_items(&with_gps, &output)
+            .expect("only the XMP item changed");
+    }
+
+    /// #1320: a real iPhone capture with a `grid` primary image stored in
+    /// `idat`, 48 tiles, a thumbnail and Exif, and no XMP, takes the
+    /// insertion path. Every item keeps its bytes, the grid's `idat`
+    /// location is unchanged, the new packet describes the grid, and a
+    /// smaller packet then replaces it in place.
+    #[test]
+    fn xmp_insertion_into_an_iphone_grid_capture_keeps_every_item() {
+        let input = include_bytes!("../../../tests/data/media/apple-live.heic");
+        assert_eq!(extract_xmp_raw(input), None, "the fixture has no XMP");
+        let packet = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><dc:description xmlns:dc='http://purl.org/dc/elements/1.1/'>A grid capture with a caption long enough</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let mut output = Vec::new();
+        rewrite_xmp(input, packet, &mut output).expect("insertion into the iPhone capture");
+        assert_eq!(extract_xmp_raw(&output).as_deref(), Some(packet.as_slice()));
+        validate_rewrite_preserves_non_xmp_items(input, &output)
+            .expect("every item keeps its bytes");
+
+        let items = |bytes: &[u8]| {
+            let (_, _, iloc, _, primary, _) = find_meta_layout(bytes).unwrap();
+            (parse_iloc(bytes, iloc).unwrap().items, primary)
+        };
+        let (before, primary) = items(input);
+        let (after, _) = items(&output);
+        assert_eq!(after.len(), before.len() + 1, "one item was added");
+        let mut stored_in_file = 0;
+        for item in &before {
+            let rewritten = after
+                .iter()
+                .find(|other| other.item_id == item.item_id)
+                .expect("every item is kept");
+            assert_eq!(rewritten.construction_method, item.construction_method);
+            if item.construction_method == 0 {
+                stored_in_file += 1;
+                assert_eq!(
+                    resolve_item_data(&output, item.item_id),
+                    resolve_item_data(input, item.item_id),
+                    "item {} keeps its bytes",
+                    item.item_id
+                );
+            } else {
+                // The grid descriptor lives in `idat`, which moves with
+                // `meta`; its location inside `idat` does not change.
+                assert_eq!(
+                    rewritten
+                        .extents
+                        .iter()
+                        .map(|extent| (extent.offset, extent.length))
+                        .collect::<Vec<_>>(),
+                    item.extents
+                        .iter()
+                        .map(|extent| (extent.offset, extent.length))
+                        .collect::<Vec<_>>(),
+                    "item {} keeps its idat location",
+                    item.item_id
+                );
+            }
+        }
+        assert_eq!(stored_in_file, 50, "48 tiles, the thumbnail and Exif");
+        assert_eq!(
+            meta_child_bytes(&output, b"idat"),
+            meta_child_bytes(input, b"idat")
+        );
+        let (xmp_item_id, described) = xmp_and_primary_item_ids(&output);
+        assert_eq!(described, primary);
+        assert!(cdsc_references(&output).contains(&(xmp_item_id, primary)));
+
+        let smaller = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
+        let mut in_place = Vec::new();
+        rewrite_xmp(&output, smaller, &mut in_place).expect("smaller packet");
+        assert_eq!(
+            in_place.len(),
+            output.len(),
+            "a smaller packet is replaced in place"
+        );
+        validate_rewrite_preserves_non_xmp_items(&output, &in_place)
+            .expect("every item keeps its bytes");
     }
 
     #[test]

@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use tokio::fs;
 
-use super::fingerprint::fingerprint_regular_file;
-use super::platform::{PublishResult, publish_part_no_replace};
-use super::replacement::FinalPublication;
+use super::fingerprint::fingerprint_entry_blocking;
+use super::platform::{
+    PublishResult, publish_entry_no_replace, publish_part_no_replace, sync_folder_best_effort,
+};
+use super::replacement::{Entries, FinalPublication};
 
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -25,9 +27,10 @@ pub(in crate::download) enum PublicationOutcome {
 }
 
 /// Publish a verified `.part` file according to the task's explicit policy.
+/// Every rename, comparison and removal goes through the entries' open
+/// folders, not a path looked up again after the download was checked.
 pub(in crate::download) async fn publish_part_to_final(
-    part_path: &Path,
-    final_path: &Path,
+    entries: Entries,
     publication: FinalPublication,
 ) -> anyhow::Result<PublicationOutcome> {
     if let FinalPublication::ReplaceLocal {
@@ -35,50 +38,52 @@ pub(in crate::download) async fn publish_part_to_final(
         replacement,
     } = publication
     {
-        return super::replacement::replace_file_if_unchanged(
-            part_path,
-            final_path,
-            fingerprint,
-            Some(replacement),
-        )
-        .await
-        .map(|()| PublicationOutcome::Installed);
+        return super::replacement::replace_file_if_unchanged(entries, fingerprint, replacement)
+            .await
+            .map(|()| PublicationOutcome::Installed);
     }
+    crate::fs_util::run_blocking(move || publish_no_replace_blocking(&entries)).await?
+}
 
-    match publish_part_no_replace(part_path, final_path).await {
+fn publish_no_replace_blocking(entries: &Entries) -> anyhow::Result<PublicationOutcome> {
+    let (part, final_entry) = (&entries.part, &entries.target);
+    match publish_entry_no_replace(part, final_entry) {
         Ok(PublishResult::Published) => {
             // ext4 default `data=ordered` does not guarantee directory
             // entry durability after `rename` returns Ok: a power loss
             // between rename and the kernel committing the dir block
-            // can leave `final_path` absent on reboot. Best-effort
-            // fsync the parent so the worst case is one redundant
+            // can leave the final path absent on reboot. Best-effort
+            // fsync the folder so the worst case is one redundant
             // re-download next sync, not silent loss.
-            crate::fs_util::fsync_parent_dir_async_best_effort(final_path).await;
+            sync_folder_best_effort(final_entry);
             Ok(PublicationOutcome::Installed)
         }
         Ok(PublishResult::DestinationExists) => {
             // CONTRACT: FILE_PUBLISH_NO_OVERWRITE
-            let part_fingerprint = fingerprint_regular_file(part_path)
-                .await
+            let (part_fingerprint, part_identity) = fingerprint_entry_blocking(part)
                 .context("Could not check the new download before saving it")?;
-            let final_fingerprint = fingerprint_regular_file(final_path)
-                .await
+            let (final_fingerprint, _) = fingerprint_entry_blocking(final_entry)
                 .context("Could not compare the download with the file already at its name")?;
             if part_fingerprint != final_fingerprint {
                 return Err(FinalPathCollision {
-                    final_path: final_path.to_path_buf(),
+                    final_path: final_entry.path().to_path_buf(),
                 }
                 .into());
             }
 
             tracing::debug!(target: "kei::download::file",
-                path = %final_path.display(),
+                path = %final_entry.path().display(),
                 "Destination has identical bytes, removing redundant .part file"
             );
-            fs::remove_file(part_path).await.with_context(|| {
+            // Only the file just compared is removed.
+            match part_identity {
+                Some(identity) => part.remove_regular(identity),
+                None => part.remove_entry(),
+            }
+            .with_context(|| {
                 format!(
                     "The same file is already saved, but kei could not remove the temporary copy {}",
-                    part_path.display()
+                    part.path().display()
                 )
             })?;
             Ok(PublicationOutcome::IdenticalExisting)
@@ -86,11 +91,21 @@ pub(in crate::download) async fn publish_part_to_final(
         Err(e) => Err(e).with_context(|| {
             format!(
                 "Could not move completed download from {} to {}",
-                part_path.display(),
-                final_path.display()
+                part.path().display(),
+                final_entry.path().display()
             )
         }),
     }
+}
+
+/// Publish `part` to `final_path` the way [`publish_part_to_final`] does.
+#[cfg(test)]
+pub(in crate::download) async fn publish_path_to_final(
+    part: &Path,
+    final_path: &Path,
+    publication: FinalPublication,
+) -> anyhow::Result<PublicationOutcome> {
+    publish_part_to_final(Entries::open(part, final_path)?, publication).await
 }
 
 /// What to do about a download folder kei cannot publish into.
@@ -186,33 +201,139 @@ async fn probe_publication(directory: &Path) -> FolderPublication {
     {
         return untested(directory, &error);
     }
-    match probe_publish(&part, &target).await {
-        Ok(PublishResult::Published) => {
-            remove_probe(&target).await;
-            FolderPublication::Publishable
-        }
-        Ok(PublishResult::DestinationExists) => {
-            remove_probe(&part).await;
-            untested(directory, &"a file already had the test file's name")
-        }
-        Err(error) if operation_unsupported(&error) => {
-            remove_probe(&part).await;
+    let first = probe_publish(&part, &target).await;
+    let found = match first {
+        Ok(PublishResult::Published) => probe_refusals(&part, &target).await,
+        Ok(PublishResult::DestinationExists) => Err(Probe::Untested(
+            "a file already had the test file's name".to_owned(),
+        )),
+        Err(error) if operation_unsupported(&error) => Err(Probe::Unsupported(format!(
+            "publishing a test file failed ({error})"
+        ))),
+        Err(error) => Err(Probe::Untested(error.to_string())),
+    };
+    remove_probe(&part).await;
+    remove_probe(&target).await;
+    match found {
+        Ok(()) => FolderPublication::Publishable,
+        Err(Probe::Untested(error)) => untested(directory, &error),
+        Err(Probe::Unsupported(what)) => {
             let on = crate::fs_util::filesystem_type(&parent).map_or_else(
                 || "a filesystem".to_owned(),
                 |fstype| format!("a filesystem of type {fstype}"),
             );
             FolderPublication::Unsupported(format!(
                 "The download folder {} is on {on}, where kei cannot save a file without \
-                 risking replacing one already there: publishing a test file failed \
-                 ({error}). {UNPUBLISHABLE_ADVICE}",
+                 risking replacing one already there: {what}. {UNPUBLISHABLE_ADVICE}",
                 directory.display()
             ))
         }
-        Err(error) => {
-            remove_probe(&part).await;
-            untested(directory, &error)
-        }
     }
+}
+
+/// Why a publication test did not pass.
+enum Probe {
+    /// The filesystem does not keep the promise kei relies on.
+    Unsupported(String),
+    /// No answer, such as a transient error.
+    Untested(String),
+}
+
+/// With a test file published at `target`, check that publishing another
+/// at `part` refuses to replace it, and, where kei swaps files to replace a
+/// copy, that a swap really swaps them. A filesystem that ignores either
+/// request, as some FUSE and SMB servers can, would let kei lose a file.
+/// Both files stay empty, so a crash leaves only empty test files. They are
+/// told apart by file identity, which needs only read access.
+async fn probe_refusals(part: &Path, target: &Path) -> Result<(), Probe> {
+    let untested = |error: std::io::Error| Probe::Untested(error.to_string());
+    let first = identity(target).await.map_err(untested)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(part)
+        .await
+        .map_err(untested)?;
+    let second = identity(part).await.map_err(untested)?;
+    match probe_publish(part, target).await {
+        Ok(PublishResult::DestinationExists) => {}
+        Ok(PublishResult::Published) => {
+            return Err(Probe::Unsupported(
+                "saving a test file replaced another one kei asked it to keep".to_owned(),
+            ));
+        }
+        Err(error) if operation_unsupported(&error) => {
+            return Err(Probe::Unsupported(format!(
+                "saving a test file next to another failed ({error})"
+            )));
+        }
+        Err(error) => return Err(untested(error)),
+    }
+    if identity(target).await.map_err(untested)? != first
+        || identity(part).await.map_err(untested)? != second
+    {
+        return Err(Probe::Unsupported(
+            "a test file changed when kei saved another one next to it".to_owned(),
+        ));
+    }
+    probe_swap(part, target, first, second).await
+}
+
+/// Swap the test files at `part` and `target` the way a replacement does,
+/// and check that they swapped. A filesystem that refuses the swap is
+/// fine: kei then replaces copies another way.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn probe_swap(
+    part: &Path,
+    target: &Path,
+    first: crate::fs_util::FileIdentity,
+    second: crate::fs_util::FileIdentity,
+) -> Result<(), Probe> {
+    #[cfg(test)]
+    let fake = matches!(probe_fault_for_tests(part), Some(ProbeFault::FakeSwap));
+    #[cfg(not(test))]
+    let fake = false;
+    let swapped = if fake {
+        Ok(())
+    } else {
+        let (part, target) = (part.to_path_buf(), target.to_path_buf());
+        crate::fs_util::run_blocking(move || {
+            let (part, target) = super::platform::entries(&part, &target)?;
+            part.exchange_with(&target)
+        })
+        .await
+        .and_then(|swapped| swapped)
+    };
+    match swapped {
+        Ok(()) => {}
+        Err(error) if operation_unsupported(&error) => return Ok(()),
+        Err(error) => return Err(Probe::Untested(error.to_string())),
+    }
+    match (identity(target).await, identity(part).await) {
+        (Ok(at_target), Ok(at_part)) if at_target == second && at_part == first => Ok(()),
+        _ => Err(Probe::Unsupported(
+            "the filesystem said it swapped two test files, but it did not".to_owned(),
+        )),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn probe_swap(
+    _part: &Path,
+    _target: &Path,
+    _first: crate::fs_util::FileIdentity,
+    _second: crate::fs_util::FileIdentity,
+) -> Result<(), Probe> {
+    Ok(())
+}
+
+/// The identity of the test file at `path`: its inode, or its file id on
+/// Windows.
+async fn identity(path: &Path) -> std::io::Result<crate::fs_util::FileIdentity> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::fs_util::file_identity(&std::fs::File::open(&path)?))
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 fn untested(directory: &Path, error: &dyn std::fmt::Display) -> FolderPublication {
@@ -226,21 +347,17 @@ fn untested(directory: &Path, error: &dyn std::fmt::Display) -> FolderPublicatio
 /// The filesystem does not support the operation, as exFAT and FAT on
 /// macOS refuse both `RENAME_EXCL` and hard links.
 fn operation_unsupported(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::Unsupported {
-        return true;
-    }
-    let Some(code) = error.raw_os_error() else {
-        return false;
-    };
     #[cfg(unix)]
-    let unsupported = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS];
+    return crate::fs_util::is_flagged_rename_unsupported(error);
     // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER
     // and ERROR_CALL_NOT_IMPLEMENTED.
     #[cfg(windows)]
-    let unsupported = [1, 50, 87, 120];
+    return error.kind() == std::io::ErrorKind::Unsupported
+        || error
+            .raw_os_error()
+            .is_some_and(|code| [1, 50, 87, 120].contains(&code));
     #[cfg(not(any(unix, windows)))]
-    let unsupported: [i32; 0] = [];
-    unsupported.contains(&code)
+    return error.kind() == std::io::ErrorKind::Unsupported;
 }
 
 /// Remove empty test files an earlier run left behind, by exact name.
@@ -272,8 +389,16 @@ fn is_probe_name(name: &str) -> bool {
 
 async fn probe_publish(part: &Path, target: &Path) -> std::io::Result<PublishResult> {
     #[cfg(test)]
-    if let Some(fault) = probe_fault_for_tests(part) {
-        return fault.map(|()| PublishResult::DestinationExists);
+    match probe_fault_for_tests(part) {
+        Some(ProbeFault::Fail(kind)) => return Err(std::io::Error::new(kind, "injected")),
+        Some(ProbeFault::Exists) => return Ok(PublishResult::DestinationExists),
+        // A filesystem that ignores the no-replace request.
+        Some(ProbeFault::Overwrite) => {
+            return fs::rename(part, target)
+                .await
+                .map(|()| PublishResult::Published);
+        }
+        Some(ProbeFault::FakeSwap) | None => {}
     }
     publish_part_no_replace(part, target).await
 }
@@ -284,53 +409,43 @@ async fn remove_probe(path: &Path) {
     }
 }
 
-/// `Err(kind)` fails the probe's publish with that error, and `Ok(())`
-/// reports that the destination exists.
+/// A fault for the publication probe below a folder.
 #[cfg(test)]
-type ProbeFault = Result<(), std::io::ErrorKind>;
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ProbeFault {
+    /// Publishing fails with this error.
+    Fail(std::io::ErrorKind),
+    /// Publishing reports that the destination exists.
+    Exists,
+    /// Publishing replaces an existing file.
+    Overwrite,
+    /// A swap reports success without swapping.
+    FakeSwap,
+}
 
 #[cfg(test)]
-static PROBE_FAULTS: std::sync::Mutex<Vec<(PathBuf, ProbeFault)>> =
-    std::sync::Mutex::new(Vec::new());
+static PROBE_FAULTS: crate::fs_util::PathFaults<ProbeFault> = crate::fs_util::PathFaults::new();
 
 /// Make the publication probe below `directory` fail, as on a filesystem
 /// with neither hard links nor a no-replace rename, until the guard drops.
 #[cfg(test)]
-pub(crate) fn refuse_publication_for_tests(directory: &Path) -> RefusedPublication {
-    fault_probe_for_tests(directory, Err(std::io::ErrorKind::Unsupported))
+pub(crate) fn refuse_publication_for_tests(
+    directory: &Path,
+) -> crate::fs_util::FaultGuard<ProbeFault> {
+    fault_probe_for_tests(directory, ProbeFault::Fail(std::io::ErrorKind::Unsupported))
 }
 
 #[cfg(test)]
-fn fault_probe_for_tests(directory: &Path, fault: ProbeFault) -> RefusedPublication {
-    let directory = std::fs::canonicalize(directory).unwrap();
-    PROBE_FAULTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((directory.clone(), fault));
-    RefusedPublication(directory)
+fn fault_probe_for_tests(
+    directory: &Path,
+    fault: ProbeFault,
+) -> crate::fs_util::FaultGuard<ProbeFault> {
+    PROBE_FAULTS.add(std::fs::canonicalize(directory).unwrap(), fault)
 }
 
 #[cfg(test)]
-pub(crate) struct RefusedPublication(PathBuf);
-
-#[cfg(test)]
-impl Drop for RefusedPublication {
-    fn drop(&mut self) {
-        PROBE_FAULTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(directory, _)| directory != &self.0);
-    }
-}
-
-#[cfg(test)]
-fn probe_fault_for_tests(path: &Path) -> Option<std::io::Result<()>> {
-    PROBE_FAULTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(directory, _)| path.starts_with(directory))
-        .map(|(_, fault)| fault.map_err(|kind| std::io::Error::new(kind, "injected")))
+fn probe_fault_for_tests(path: &Path) -> Option<ProbeFault> {
+    PROBE_FAULTS.below(path)
 }
 
 #[cfg(test)]
@@ -339,7 +454,7 @@ mod tests {
 
     use super::{
         FinalPathCollision, FinalPublication, FolderPublication, PublicationOutcome,
-        publish_part_to_final,
+        publish_path_to_final,
     };
 
     #[tokio::test]
@@ -350,7 +465,7 @@ mod tests {
         tokio::fs::write(&part, b"image data").await.unwrap();
 
         assert_eq!(
-            publish_part_to_final(&part, &final_path, FinalPublication::NoReplace)
+            publish_path_to_final(&part, &final_path, FinalPublication::NoReplace)
                 .await
                 .unwrap(),
             PublicationOutcome::Installed
@@ -373,7 +488,7 @@ mod tests {
         // plain rename(old, new) would overwrite `photo.jpg`; the publish path
         // must use no-overwrite semantics before cleaning the redundant .part.
         assert_eq!(
-            publish_part_to_final(&part, &final_path, FinalPublication::NoReplace)
+            publish_path_to_final(&part, &final_path, FinalPublication::NoReplace)
                 .await
                 .unwrap(),
             PublicationOutcome::IdenticalExisting
@@ -396,7 +511,7 @@ mod tests {
         tokio::fs::write(&final_path, b"winner").await.unwrap();
         tokio::fs::write(&part, b"loser").await.unwrap();
 
-        let error = publish_part_to_final(&part, &final_path, FinalPublication::NoReplace)
+        let error = publish_path_to_final(&part, &final_path, FinalPublication::NoReplace)
             .await
             .expect_err("different bytes must collide");
 
@@ -456,7 +571,10 @@ mod tests {
         drop(refused);
         // A transient error, or a file already at the test name, is no
         // reason to reformat a drive: the test gives no answer.
-        for fault in [Err(std::io::ErrorKind::PermissionDenied), Ok(())] {
+        for fault in [
+            super::ProbeFault::Fail(std::io::ErrorKind::PermissionDenied),
+            super::ProbeFault::Exists,
+        ] {
             let _fault = super::fault_probe_for_tests(dir.path(), fault);
             assert_eq!(
                 super::probe_publication(&missing).await,
@@ -500,8 +618,10 @@ mod tests {
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos).unwrap();
         // A test without an answer is no pass: it runs again.
-        let fault =
-            super::fault_probe_for_tests(&photos, Err(std::io::ErrorKind::PermissionDenied));
+        let fault = super::fault_probe_for_tests(
+            &photos,
+            super::ProbeFault::Fail(std::io::ErrorKind::PermissionDenied),
+        );
         for _ in 0..2 {
             assert_eq!(
                 super::folder_publication(&photos).await,
@@ -543,13 +663,35 @@ mod tests {
         drop(refused);
     }
 
+    /// A filesystem that replaces a file kei asked it to keep, or says it
+    /// swapped two files without swapping them, fails the test: kei could
+    /// lose a file there.
+    #[tokio::test]
+    async fn a_filesystem_that_ignores_no_replace_or_fakes_a_swap_fails_the_test() {
+        let dir = TempDir::new().unwrap();
+        let mut faults = vec![(super::ProbeFault::Overwrite, "replaced another one")];
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            faults.push((super::ProbeFault::FakeSwap, "did not"));
+        }
+        for (fault, says) in faults {
+            let _fault = super::fault_probe_for_tests(dir.path(), fault);
+            let FolderPublication::Unsupported(problem) =
+                super::probe_publication(dir.path()).await
+            else {
+                panic!("{fault:?} passed the test");
+            };
+            assert!(problem.contains(says), "{problem}");
+            assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+        }
+    }
+
     #[tokio::test]
     async fn publish_nonexistent_part_returns_error() {
         let dir = TempDir::new().unwrap();
         let part = dir.path().join("missing.part");
         let final_path = dir.path().join("photo.jpg");
 
-        let result = publish_part_to_final(&part, &final_path, FinalPublication::NoReplace).await;
+        let result = publish_path_to_final(&part, &final_path, FinalPublication::NoReplace).await;
         assert!(result.is_err(), "should fail when .part doesn't exist");
     }
 }

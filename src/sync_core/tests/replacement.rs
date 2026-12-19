@@ -66,6 +66,75 @@ async fn a_locally_modified_copy_restored_to_its_recorded_bytes_is_updated_again
     assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two v2"));
 }
 
+/// On a filesystem that cannot swap two files, such as an SMB share on
+/// macOS, a new version replaces the copy by moving the old one aside
+/// first, instead of failing every cycle. Nothing is left beside it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn contract_replace_requires_recorded_bytes_without_swaps_a_new_version_moves_the_old_aside()
+{
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    let files = sorted_files(&h.photos());
+    let _refused = crate::download::file::refuse_swaps_for_tests(&h.photos());
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
+    h.push(m1);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1, "{report:?}");
+    assert_eq!(report.zones[0].drain.failed, 0, "{report:?}");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    assert_eq!(sorted_files(&h.photos()), files);
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
+}
+
+/// A replacement that finished before kei stopped is recorded only after
+/// its folder is synced, as any publication is. While the folder cannot be
+/// synced, the copy stays owed; once it can, the next cycle records the new
+/// version without downloading it.
+#[tokio::test]
+async fn contract_restart_resumes_owed_work_a_finished_replacement_is_recorded_after_its_folder_syncs()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    h.run().await;
+    // A replacement published the new version, then kei stopped before
+    // recording it.
+    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), jpeg("one v2")).unwrap();
+    edit_state(
+        &h,
+        "UPDATE files SET pending_sha = ?1 WHERE path = '2023/IMG_0001.JPG'",
+        rusqlite::params![sha256_hex(&jpeg("one v2"))],
+    );
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v2")).await;
+    h.push(m1);
+    let requests = media_requests(&h).await;
+
+    let failing = crate::fs_util::fail_folder_syncs_for_tests(&h.photos().join("2023"));
+    let report = h.run().await;
+    drop(failing);
+    assert_eq!(report.zones[0].drain.downloaded, 0, "{report:?}");
+    assert_eq!(report.zones[0].drain.failed, 1, "{report:?}");
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one"))));
+
+    edit_state(
+        &h,
+        "UPDATE files SET retry_at = NULL WHERE path = '2023/IMG_0001.JPG'",
+        [],
+    );
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(media_requests(&h).await, requests, "nothing was downloaded");
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one v2"))));
+    assert_eq!(row.pending_sha, None);
+}
+
 /// #1308: a locally modified copy kei did not write stays locally modified
 /// when its file holds the recorded bytes again; only the user hands it to
 /// kei (#1048).
@@ -128,7 +197,7 @@ async fn a_missing_locally_modified_copy_is_not_taken_back() {
 /// the old copy goes back and the new version then replaces it. With the new
 /// version already in place, the old copy goes because it holds the bytes
 /// the row recorded, and the new version is recorded without a request.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn contract_replace_requires_recorded_bytes_a_stopped_move_aside_is_finished_next_cycle() {
     use sha2::Digest as _;
@@ -182,7 +251,7 @@ async fn contract_replace_requires_recorded_bytes_a_stopped_move_aside_is_finish
 /// identify, blocks replacing the copy. A new version then waits without a
 /// download, every cycle, instead of being downloaded and refused. Once the
 /// file is gone, the next cycle downloads and saves the new version.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_new_version_waits_without_downloading_while_an_unidentified_file_blocks_it() {
     use sha2::Digest as _;

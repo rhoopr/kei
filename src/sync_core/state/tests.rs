@@ -1060,3 +1060,55 @@ async fn memberships_and_masters_mark_assets_for_planning() {
     let dirty = state.dirty_assets("Z", "", 10).await.unwrap();
     assert_eq!(dirty[0].master_body.as_deref(), Some("{}"));
 }
+
+/// A record skipped in a library counts only while that library is
+/// selected, is cleared once it is read, and a listing from the start
+/// counts the library's skipped records afresh.
+#[tokio::test]
+async fn skipped_records_count_for_the_selected_libraries_until_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(&dir.path().join("a.sync.db")).await.unwrap();
+    let page = |skipped: &[&str], read: &[&str], from_start| PageRecords {
+        skipped: skipped.iter().map(|name| (*name).to_owned()).collect(),
+        read: read.iter().map(|name| (*name).to_owned()).collect(),
+        from_start,
+    };
+    let zones = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    state
+        .commit_listing_page(
+            "A",
+            vec![],
+            "t1".into(),
+            true,
+            page(&["R1", "R2"], &[], true),
+        )
+        .await
+        .unwrap();
+    state
+        .commit_listing_page("AB", vec![], "t1".into(), true, page(&["R1"], &[], true))
+        .await
+        .unwrap();
+    assert_eq!(state.skipped_records(&zones(&["A"])).await.unwrap(), 2);
+    assert_eq!(state.skipped_records(&zones(&["B"])).await.unwrap(), 0);
+    assert_eq!(
+        state.skipped_records(&zones(&["A", "AB"])).await.unwrap(),
+        3
+    );
+
+    state
+        .commit_listing_page("A", vec![], "t2".into(), true, page(&[], &["R1"], false))
+        .await
+        .unwrap();
+    assert_eq!(state.skipped_records(&zones(&["A"])).await.unwrap(), 1);
+    state
+        .commit_listing_page("A", vec![], "t3".into(), true, page(&[], &[], true))
+        .await
+        .unwrap();
+    assert_eq!(state.skipped_records(&zones(&["A"])).await.unwrap(), 0);
+    assert_eq!(state.skipped_records(&zones(&["AB"])).await.unwrap(), 1);
+}

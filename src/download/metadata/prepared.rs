@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 
 static EMBED_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Publish a prepared file over `final_path` by their paths, for tests.
+#[cfg(test)]
 pub(super) fn publish_prepared_embed(
     temp_path: &Path,
     final_path: &Path,
     expected: crate::download::file::ExistingFileFingerprint,
     expected_replacement: crate::download::file::ExistingFileFingerprint,
 ) -> anyhow::Result<()> {
-    // CONTRACT: METADATA_EMBED_REWRITE_REQUIRES_STABLE_INPUT
     crate::download::file::publish_file_if_unchanged_blocking(
         temp_path,
         final_path,
@@ -20,9 +21,32 @@ pub(super) fn publish_prepared_embed(
     )
 }
 
+/// Give a prepared file the source's file date and permissions, then save
+/// it to disk. Every writer finishes this way, so the update keeps the
+/// media's mode, such as `0600`.
+pub(super) fn finish_prepared_file(
+    temp: &std::fs::File,
+    source: &Path,
+    permissions: std::fs::Permissions,
+) -> Result<()> {
+    keep_source_mtime(temp, source);
+    temp.set_permissions(permissions).with_context(|| {
+        format!(
+            "Could not copy the permissions of {} to its updated copy",
+            source.display()
+        )
+    })?;
+    temp.sync_all().with_context(|| {
+        format!(
+            "Could not save the updated copy of {} to disk",
+            source.display()
+        )
+    })
+}
+
 /// A metadata rewrite keeps the media's file date. Like the download mtime,
 /// failure only warns so it cannot block publication.
-pub(super) fn keep_source_mtime(temp: &std::fs::File, source: &Path) {
+fn keep_source_mtime(temp: &std::fs::File, source: &Path) {
     if let Err(error) = std::fs::metadata(source)
         .and_then(|metadata| metadata.modified())
         .and_then(|modified| temp.set_modified(modified))
@@ -63,8 +87,10 @@ pub(in crate::download) enum EmbedTemp<'a> {
     /// The next free `.kei-metadata-<pid>-<n><suffix>` beside the media.
     Unique(&'a str),
     /// Exactly this path beside the media, from [`free_embed_temp_path`]. The
-    /// metadata pass records it before the file is created.
-    Reserved(&'a Path),
+    /// metadata pass records it before the file is created, and opens it
+    /// below the download folder, so the file is created through the
+    /// media's folder and never through a link to another folder.
+    Reserved(&'a crate::fs_util::ConfinedPath),
 }
 
 impl<'a> From<&'a str> for EmbedTemp<'a> {
@@ -106,25 +132,25 @@ pub(super) fn create_embed_temp(
     match temp {
         EmbedTemp::Unique(temp_suffix) => create_unique_embed_temp(path, temp_suffix),
         EmbedTemp::Reserved(reserved) => {
-            let parent = |path: &Path| path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
+            // The reserved path is absolute; a relative download folder
+            // leaves `path` relative, so compare both resolved.
+            let media = crate::fs_util::absolute_lexical(path)
+                .with_context(|| format!("Could not resolve {}", path.display()))?;
             anyhow::ensure!(
-                parent(reserved) == parent(path),
+                reserved.path().parent() == media.parent(),
                 "Temporary embedded metadata file {} is not beside {}",
-                reserved.display(),
+                reserved.path().display(),
                 path.display()
             );
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(reserved)
-                .with_context(|| {
-                    format!(
-                        "Could not create a temporary file beside {} to update its metadata",
-                        path.display()
-                    )
-                })?;
-            Ok((file, reserved.to_path_buf()))
+            // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+            // Created through the folder kei opened without following links.
+            let file = reserved.create_new_regular().with_context(|| {
+                format!(
+                    "Could not create a temporary file beside {} to update its metadata",
+                    path.display()
+                )
+            })?;
+            Ok((file, reserved.path().to_path_buf()))
         }
     }
 }
@@ -245,12 +271,22 @@ impl PreparedMetadataFile {
         self.expected_output
     }
 
+    /// Give up the prepared file without removing it by its path, which
+    /// may no longer lead where it did. The receipt the metadata pass
+    /// recorded for it lets a later visit remove it safely.
+    pub(in crate::download) fn keep_temp(self) {
+        self.guard.disarm();
+    }
+
     /// The temporary file's identity, from the handle the writer wrote or
     /// last opened it through.
     pub(in crate::download) fn temp_identity(&self) -> Option<crate::fs_util::FileIdentity> {
         self.temp_identity
     }
 
+    /// Install over `final_path` by its path, for tests; production
+    /// publishes [`Self::publish_through`] the reserved entry.
+    #[cfg(test)]
     pub(in crate::download) fn publish(
         self,
         final_path: &Path,
@@ -264,6 +300,30 @@ impl PreparedMetadataFile {
             } else {
                 publish_prepared_embed(temp, target, input, output)
             }
+        })
+    }
+
+    /// Install over `final_path` through `temp`, the entry the prepared file
+    /// was created at ([`EmbedTemp::Reserved`]). The copy is taken in that
+    /// open folder, so publication stays checked against the folder `temp`
+    /// was opened from and never looks either name up by path again.
+    pub(in crate::download) fn publish_through(
+        self,
+        temp: &crate::fs_util::ConfinedPath,
+        final_path: &Path,
+    ) -> Result<crate::download::file::ExistingFileFingerprint> {
+        let modified = self.required_mtime;
+        self.publish_with(final_path, move |temp_path, target, input, output| {
+            anyhow::ensure!(
+                temp.path() == temp_path,
+                "The metadata update for {} was not prepared at {}",
+                target.display(),
+                temp.path().display()
+            );
+            // CONTRACT: METADATA_EMBED_REWRITE_REQUIRES_STABLE_INPUT
+            crate::download::file::publish_entry_if_unchanged_blocking(
+                temp, target, input, output, modified,
+            )
         })
     }
 
@@ -479,12 +539,15 @@ pub(super) fn fingerprint_open_file(
 }
 
 /// Copy `source` into `dest` and fingerprint the copied bytes in one read.
-/// Like [`std::fs::copy`], the copy takes the source's permissions.
+/// Also returns the source's permissions, for [`finish_prepared_file`].
 #[cfg(feature = "xmp")]
 pub(super) fn copy_fingerprinted(
     source: &Path,
     dest: &mut std::fs::File,
-) -> Result<crate::download::file::ExistingFileFingerprint> {
+) -> Result<(
+    crate::download::file::ExistingFileFingerprint,
+    std::fs::Permissions,
+)> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
@@ -499,7 +562,7 @@ pub(super) fn copy_fingerprinted(
         Ok(metadata)
     };
     let metadata = regular("")?;
-    let mut input = std::fs::File::open(source)
+    let mut input = crate::fs_util::open_regular_for_reading(source)
         .with_context(|| format!("Could not open {} to update its metadata", source.display()))?;
     let mut sha256 = Sha256::new();
     let mut size = 0_u64;
@@ -521,17 +584,13 @@ pub(super) fn copy_fingerprinted(
     regular(" again")?;
     #[cfg(test)]
     crate::download::file::full_reads::record(source);
-    dest.set_permissions(metadata.permissions())
-        .with_context(|| {
-            format!(
-                "Could not copy the permissions of {} to its updated copy",
-                source.display()
-            )
-        })?;
-    Ok(crate::download::file::ExistingFileFingerprint {
-        size,
-        sha256: sha256.finalize().into(),
-    })
+    Ok((
+        crate::download::file::ExistingFileFingerprint {
+            size,
+            sha256: sha256.finalize().into(),
+        },
+        metadata.permissions(),
+    ))
 }
 
 /// A rewrite refused because of the file's own layout or what the writer made

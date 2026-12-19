@@ -102,3 +102,23 @@ async fn compute_sha256_large_file_streams_without_loading_all_into_memory() {
     let expected = format!("{:x}", hasher.finalize());
     assert_eq!(hash, expected);
 }
+
+/// A named pipe swapped in where a photo was is refused at once: opening it
+/// to read does not wait for a writer, so it cannot hang the cycle.
+#[cfg(unix)]
+#[tokio::test]
+async fn fingerprint_refuses_a_named_pipe_without_waiting() {
+    let dir = TempDir::new().unwrap();
+    let pipe = dir.path().join("IMG_0001.JPG");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), compute_sha256(&pipe))
+        .await
+        .expect("fingerprinting a named pipe must not wait for a writer");
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("is not a file"), "{error}");
+}

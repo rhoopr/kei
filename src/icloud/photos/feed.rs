@@ -54,9 +54,11 @@ pub(crate) struct FeedPage {
     /// Position after this page. Store it with the page's observations.
     pub(crate) sync_token: String,
     pub(crate) more_coming: bool,
-    /// Malformed records left out of `observations`. The position still
-    /// advances past them, so one bad record cannot stall a library.
-    pub(crate) skipped: u64,
+    /// Names of malformed records left out of `observations`. The position
+    /// still advances past them, so one bad record cannot stall a library.
+    pub(crate) skipped: Vec<String>,
+    /// Names of the records kei could read, kept or ignored.
+    pub(crate) read: Vec<String>,
 }
 
 /// A record from the feed, reduced to what the catalog stores.
@@ -191,12 +193,13 @@ impl PhotoLibrary {
                 anyhow::anyhow!("iCloud returned a changes page without a sync position").into(),
             );
         }
-        let (observations, skipped) = observe_page(zone.records);
+        let (observations, skipped, read) = observe_page(zone.records);
         Ok(FeedPage {
             observations,
             sync_token: zone.sync_token,
             more_coming: zone.more_coming,
             skipped,
+            read,
         })
     }
 
@@ -513,18 +516,25 @@ pub(crate) fn current_asset(master: Record, asset: &Record) -> PhotoAsset {
 }
 
 /// Reduce a page's records, leaving out any that are malformed. A skipped
-/// record is not a deletion: nothing it named is changed locally.
-fn observe_page(records: Vec<Record>) -> (Vec<Observation>, u64) {
+/// record is not a deletion: nothing it named is changed locally. Returns
+/// the observations, the names of the records skipped and the names of the
+/// records read.
+fn observe_page(records: Vec<Record>) -> (Vec<Observation>, Vec<String>, Vec<String>) {
     let mut observations = Vec::with_capacity(records.len());
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
+    let mut read = Vec::with_capacity(records.len());
     for record in records {
         // The type is not an identifier; the record name stays out of logs.
         let record_type = record.record_type.clone();
+        let name = record.record_name.clone();
         match observe(record) {
-            Ok(Some(observation)) => observations.push(observation),
-            Ok(None) => {}
+            Ok(Some(observation)) => {
+                observations.push(observation);
+                read.push(name);
+            }
+            Ok(None) => read.push(name),
             Err(error) => {
-                skipped += 1;
+                skipped.push(name);
                 tracing::warn!(
                     record_type = %record_type,
                     error = %format!("{error:#}"),
@@ -533,7 +543,7 @@ fn observe_page(records: Vec<Record>) -> (Vec<Observation>, u64) {
             }
         }
     }
-    (observations, skipped)
+    (observations, skipped, read)
 }
 
 fn observe(record: Record) -> anyhow::Result<Option<Observation>> {
@@ -761,12 +771,13 @@ mod tests {
 
     #[test]
     fn a_malformed_record_is_skipped_and_the_rest_of_the_page_kept() {
-        let (observations, skipped) = observe_page(vec![
+        let (observations, skipped, read) = observe_page(vec![
             record(json!({"recordName": "R", "recordType": "CPLContainerRelation", "fields": {}})),
             record(json!({"recordName": "", "recordType": "CPLMaster", "fields": {}})),
             record(json!({"recordName": "M1", "recordType": "CPLMaster", "fields": {}})),
         ]);
-        assert_eq!(skipped, 2);
+        assert_eq!(skipped, ["R", ""]);
+        assert_eq!(read, ["M1"]);
         assert!(matches!(
             observations.as_slice(),
             [Observation::Master { name, .. }] if name == "M1"

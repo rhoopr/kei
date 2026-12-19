@@ -106,6 +106,28 @@ pub(crate) struct AlbumRow {
     pub(crate) folder: Option<Vec<String>>,
 }
 
+/// Which records on a page kei skipped as malformed and which it read.
+#[derive(Debug, Default)]
+pub(crate) struct PageRecords {
+    pub(crate) skipped: Vec<String>,
+    pub(crate) read: Vec<String>,
+    /// The page starts a listing from the start of the zone.
+    pub(crate) from_start: bool,
+}
+
+/// `kv` keys of skipped records: the prefix, the zone, `:` and the record
+/// name.
+fn skipped_record_key(zone: &str, name: &str) -> String {
+    format!("skipped_record:{zone}:{name}")
+}
+
+/// The keys from `prefix`, which ends in `:`, up to the first key past every
+/// key that starts with it, so a range query uses the `kv` index.
+fn key_range(prefix: &str) -> [String; 2] {
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    [prefix.to_owned(), end]
+}
+
 impl State {
     /// Saved position for a zone, or `None` when a full listing is owed.
     pub(crate) async fn position(&self, zone: &str) -> anyhow::Result<Option<String>> {
@@ -163,10 +185,8 @@ impl State {
         .await
     }
 
-    /// Store one page's observations and the position after it, atomically.
-    // CONTRACT: POSITION_COMMITS_WITH_OBSERVATIONS
-    // The zone position moves only in the transaction that records the page
-    // it covers; downloads stay owed rows that survive a restart.
+    /// [`Self::commit_listing_page`] for a page with no skipped records.
+    #[cfg(test)]
     pub(crate) async fn commit_page(
         &self,
         zone: &str,
@@ -174,11 +194,61 @@ impl State {
         position: String,
         caught_up: bool,
     ) -> anyhow::Result<()> {
+        self.commit_listing_page(
+            zone,
+            observations,
+            position,
+            caught_up,
+            PageRecords::default(),
+        )
+        .await
+    }
+
+    /// Store one page's observations and the position after it, atomically,
+    /// with which records on the page kei skipped as malformed, so the
+    /// backup stays incomplete until iCloud sends them in a form kei can
+    /// read.
+    // CONTRACT: POSITION_COMMITS_WITH_OBSERVATIONS
+    // The zone position moves only in the transaction that records the page
+    // it covers; downloads stay owed rows that survive a restart.
+    pub(crate) async fn commit_listing_page(
+        &self,
+        zone: &str,
+        observations: Vec<Observation>,
+        position: String,
+        caught_up: bool,
+        records: PageRecords,
+    ) -> anyhow::Result<()> {
         let zone = zone.to_owned();
         self.with(move |conn| {
             let tx = conn.transaction()?;
             for observation in observations {
                 apply_observation(&tx, &zone, observation)?;
+            }
+            // A listing from the start reads every record again, so the
+            // records skipped in earlier listings are counted afresh.
+            let range = key_range(&skipped_record_key(&zone, ""));
+            if records.from_start {
+                tx.execute("DELETE FROM kv WHERE key >= ?1 AND key < ?2", range.clone())?;
+            }
+            // Skipped records are rare, so a page's records are looked up
+            // only when the zone has one.
+            let any_skipped: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM kv WHERE key >= ?1 AND key < ?2)",
+                range,
+                |row| row.get(0),
+            )?;
+            if any_skipped {
+                let mut delete = tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
+                for name in &records.read {
+                    delete.execute([skipped_record_key(&zone, name)])?;
+                }
+            }
+            for name in records.skipped.iter().filter(|name| !name.is_empty()) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO kv (key, value) VALUES (?1, '')",
+                    [skipped_record_key(&zone, name)],
+                )?;
             }
             tx.execute(
                 "INSERT INTO zones (zone, position, listed) VALUES (?1, ?2, ?3)
@@ -188,6 +258,26 @@ impl State {
             )?;
             tx.commit()?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Records iCloud sent in `zones` that kei skipped as malformed and has
+    /// not read since.
+    pub(crate) async fn skipped_records(&self, zones: &[String]) -> anyhow::Result<u64> {
+        let ranges: Vec<[String; 2]> = zones
+            .iter()
+            .map(|zone| key_range(&skipped_record_key(zone, "")))
+            .collect();
+        self.with(move |conn| {
+            let mut count =
+                conn.prepare_cached("SELECT COUNT(*) FROM kv WHERE key >= ?1 AND key < ?2")?;
+            let mut total = 0;
+            for range in ranges {
+                let zone: i64 = count.query_row(range, |row| row.get(0))?;
+                total += u64::try_from(zone)?;
+            }
+            Ok(total)
         })
         .await
     }

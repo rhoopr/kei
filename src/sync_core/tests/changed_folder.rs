@@ -486,6 +486,46 @@ async fn contract_download_folder_must_hold_saved_copies_a_changed_folder_with_m
     assert_eq!(again.stopped, report.stopped);
 }
 
+/// A copy that matches by length does not vouch for copies kei found in
+/// place: those have no length kei can trust, so a sample of them is
+/// hashed even when the lengths alone would accept the folder.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_hashes_copies_found_in_place_even_when_lengths_match()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    let m3 = h.master("M3", "IMG_0003.JPG", &jpeg("three")).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    // Two copies are found in place with the length iCloud gives.
+    std::fs::create_dir_all(h.photos().join("2023")).unwrap();
+    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), jpeg("eno")).unwrap();
+    std::fs::write(h.photos().join("2023/IMG_0003.JPG"), jpeg("eerht")).unwrap();
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].drain.adopted, 2, "{first:?}");
+    let saved = [
+        "2023/IMG_0001.JPG",
+        "2023/IMG_0003.JPG",
+        "Trip/IMG_0002.JPG",
+    ];
+    let moved = use_new_folder(&h);
+    std::fs::create_dir_all(moved.join("2023")).unwrap();
+    std::fs::create_dir_all(moved.join("Trip")).unwrap();
+    // The downloaded copy matches by length; the found ones have their
+    // lengths but other bytes.
+    std::fs::write(moved.join("Trip/IMG_0002.JPG"), jpeg("owt")).unwrap();
+    std::fs::write(moved.join("2023/IMG_0001.JPG"), jpeg("one")).unwrap();
+    std::fs::write(moved.join("2023/IMG_0003.JPG"), jpeg("three")).unwrap();
+    let pages = h.pages_served();
+    let media = media_requests(&h).await;
+
+    let report = h.run().await;
+    let error = report.stopped.clone().expect("the cycle stops");
+    assert!(error.contains("2 differ"), "{error}");
+    assert_change_refused_with(&h, &report, pages, media, &saved).await;
+}
+
 /// #1325 follow-up: kei always hashes the sample, keeps hashing while the
 /// sample is mixed and the folder is not yet shown to match, and stops at
 /// the file and byte limits.
@@ -512,6 +552,14 @@ fn hashing_a_changed_folder_stops_when_it_can_tell_or_at_its_limits() {
     assert!(sample(sample_size, 0, 0).enough(sample_size, &look(1, 20)));
     assert!(!mixed.enough(sample_size, &look(4, 9)));
     assert!(mixed.enough(sample_size, &look(9, 9)));
+    // Copies left unhashed count at the sample's rate both ways: a mixed
+    // sample with many left goes on even when the hashed side balances.
+    let rest = super::ByteSample {
+        rest: 100,
+        ..sample(sample_size, 2, 0)
+    };
+    assert!(!rest.enough(sample_size, &look(9, 9)));
+    assert!(rest.enough(sample_size, &look(60, 9)));
     // The limits end a mixed sample.
     assert!(mixed.enough(super::HASH_LIMIT_FILES, &look(4, 9)));
     assert!(sample(sample_size, 4, super::HASH_LIMIT_BYTES).enough(sample_size, &look(4, 9)));
