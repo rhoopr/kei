@@ -233,8 +233,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         native_companion_values(&original, &mut before);
         if clearing {
             let bytes = std::fs::read(&tmp_path)?;
-            let mut native = match little_exif::metadata::Metadata::new_from_vec(&bytes, file_type)
-            {
+            let mut native = match super::exif_bounds::decode_native(&bytes, file_type) {
                 Ok(native) => native,
                 Err(error) if super::is_missing_native_metadata(&error) => {
                     little_exif::metadata::Metadata::new()
@@ -445,7 +444,7 @@ fn native_gps(path: &Path) -> Result<Option<NativeCompanions>> {
     source.read_to_end(&mut bytes)?;
     // The bytes are already in memory: every error here is little_exif
     // rejecting their contents, not a failed read.
-    let native = match Metadata::new_from_vec(&bytes, kind) {
+    let native = match super::exif_bounds::decode_native(&bytes, kind) {
         Ok(native) => native,
         Err(error) if super::is_missing_native_metadata(&error) => Metadata::new(),
         Err(error) => {

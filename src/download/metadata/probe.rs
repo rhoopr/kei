@@ -188,7 +188,7 @@ pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) 
     let Some(file_type) = native_orientation_type(bytes) else {
         return Ok(false);
     };
-    let metadata = match Metadata::new_from_vec(bytes, file_type) {
+    let metadata = match super::exif_bounds::decode_native(bytes, file_type) {
         Ok(metadata) => metadata,
         Err(error)
             if file_type == FileExtension::JPEG && super::is_missing_native_metadata(&error) =>
@@ -380,7 +380,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
         }
     }
     match layout.tiff(&mut source) {
-        Ok(Some(tiff)) => match Metadata::new_from_vec(&tiff, FileExtension::TIFF) {
+        Ok(Some(tiff)) => match super::exif_bounds::decode_native(&tiff, FileExtension::TIFF) {
             Ok(metadata) => {
                 let exif_probe = probe_from_native_metadata(&metadata);
                 merge_probe(&mut probe, exif_probe);
@@ -529,7 +529,7 @@ fn probe_exif_native(path: &Path) -> ExifProbe {
     let Some(file_type) = native_file_type(&input, path) else {
         return ExifProbe::default();
     };
-    let Ok(meta) = Metadata::new_from_vec(&input, file_type) else {
+    let Ok(meta) = super::exif_bounds::decode_native(&input, file_type) else {
         return ExifProbe::default();
     };
     probe_from_native_metadata(&meta)

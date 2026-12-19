@@ -9,7 +9,6 @@ use super::xmp_fields::{apply_to_xmp, ensure_initialized};
 use crate::download::heif;
 use anyhow::{Context, Result};
 use little_exif::filetype::FileExtension;
-use little_exif::metadata::Metadata;
 use std::path::Path;
 use xmp_toolkit::XmpMeta;
 
@@ -160,12 +159,14 @@ pub(super) fn prepare_metadata_heif<'a>(
                         path.display()
                     )
                 })?;
-            Metadata::new_from_vec(&native_tiff, FileExtension::TIFF).with_context(|| {
-                format!(
-                    "Could not read the EXIF metadata in the updated copy of {}",
-                    path.display()
-                )
-            })?;
+            super::exif_bounds::decode_native(&native_tiff, FileExtension::TIFF).with_context(
+                || {
+                    format!(
+                        "Could not read the EXIF metadata in the updated copy of {}",
+                        path.display()
+                    )
+                },
+            )?;
             drop(native_tiff);
             let native_probe = rewritten
                 .capture_time(&mut file)?

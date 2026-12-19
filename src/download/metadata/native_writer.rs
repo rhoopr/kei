@@ -79,7 +79,7 @@ pub(super) fn prepare_metadata_native<'a>(
         )));
     };
 
-    let mut metadata = match Metadata::new_from_vec(&input, file_type) {
+    let mut metadata = match super::exif_bounds::decode_native(&input, file_type) {
         Ok(metadata) => metadata,
         Err(e) if super::is_missing_native_metadata(&e) => Metadata::new(),
         // The bytes are already in memory, so this is little_exif rejecting

@@ -125,6 +125,16 @@ target before #286 lands) raise the limit:
 cargo +nightly fuzz run heif_atoms -- -max_total_time=60 -rss_limit_mb=4096
 ```
 
+`tiff_rewrite` and `movie_rewrite` found two bugs in `little_exif` 0.6,
+the latest release: an EXIF entry that claims gigabytes is allocated before
+its bytes are checked, and a directory chain that links back to itself is
+read forever. Reading its decoder showed a third: two links to one
+sub-directory panic. kei now walks the EXIF
+directories before every `little_exif` decode and treats such a block as
+unreadable (`src/download/metadata/exif_bounds.rs`). The repros are
+`fuzz/seeds/tiff_rewrite/regression-exif-oom.tif` and
+`fuzz/seeds/movie_rewrite/regression-exif-loop.bin`.
+
 ## How the harnesses reach kei internals
 
 Every harness depends on the kei crate through the

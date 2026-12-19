@@ -21,6 +21,7 @@
 //! conversion stays in this file so its `UNSAFE.md` entry stays valid.
 
 mod embedded;
+mod exif_bounds;
 mod formats;
 #[cfg(all(feature = "__fuzz_internals", feature = "xmp"))]
 mod fuzz;
