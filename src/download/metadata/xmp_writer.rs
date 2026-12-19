@@ -9,6 +9,7 @@ use super::prepared::{
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
+use crate::download::file::ExistingFileFingerprint;
 use anyhow::{Context, Result};
 use std::path::Path;
 use xmp_toolkit::{OpenFileOptions, XmpFile, XmpMeta, xmp_ns};
@@ -64,7 +65,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     path: &Path,
     write: &MetadataWrite,
     temp: impl Into<EmbedTemp<'a>>,
-    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
+    expected_fingerprint: ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     ensure_initialized();
 
@@ -291,54 +292,17 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     // than the value being forgotten.
     #[cfg(test)]
     run_after_toolkit_write(path, &tmp_path);
-    let png_output = if png {
+    // Each format check compares the rewrite with the live destination.
+    let refuse = |error| refuse_rewrite(path, expected, error);
+    let checked_output = if png {
         let intended_xmp = expected_xmp
             .as_deref()
             .context("PNG write did not capture its intended XMP")?;
-        match super::png_layout::validate_rewrite(path, &tmp_path, intended_xmp) {
-            Ok(output) => Some(output),
-            Err(error) => {
-                let current =
-                    crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
-                        .map(|snapshot| snapshot.fingerprint)
-                        .ok();
-                if current != Some(expected) {
-                    return Err(
-                        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                            path: path.to_path_buf(),
-                        }
-                        .into(),
-                    );
-                }
-                return Err(lasting_unless_io(error));
-            }
-        }
+        Some(super::png_layout::validate_rewrite(path, &tmp_path, intended_xmp).map_err(refuse)?)
+    } else if movie {
+        validate_movie_rewrite_preserves_media(path, &tmp_path).map_err(refuse)?
     } else {
-        None
-    };
-    let checked_output = if movie {
-        match validate_movie_rewrite_preserves_media(path, &tmp_path) {
-            Ok(checked) => checked,
-            Err(error) => {
-                // The comparison reads the live destination. If it changed
-                // since the copy, report that rather than blaming the toolkit.
-                let current =
-                    crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
-                        .map(|snapshot| snapshot.fingerprint)
-                        .ok();
-                if current != Some(expected) {
-                    return Err(
-                        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                            path: path.to_path_buf(),
-                        }
-                        .into(),
-                    );
-                }
-                return Err(lasting_unless_io(error));
-            }
-        }
-    } else {
-        png_output
+        validate_still_rewrite(path, &tmp_path, refuse)?
     };
     let mut embedded_fields = write.ownership_after(&before, &after);
     if native_unreadable {
@@ -367,7 +331,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
         .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
     drop(temp);
-    // Nothing writes the temp file's bytes after the movie check hashed them.
+    // Nothing writes the temp file's bytes after the format check hashed them.
     anyhow::ensure!(
         checked_output.is_none_or(|checked| checked == output),
         "The updated copy of {} changed while kei was checking it",
@@ -381,6 +345,56 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         expected_output: output,
         temp_identity,
     })
+}
+
+/// The error for a rewrite a format check refused: the destination changed
+/// since the copy, or, when it did not, a lasting refusal of this rewrite.
+fn refuse_rewrite(
+    path: &Path,
+    expected: ExistingFileFingerprint,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let current = crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
+        .map(|snapshot| snapshot.fingerprint)
+        .ok();
+    if current == Some(expected) {
+        lasting_unless_io(error)
+    } else {
+        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
+            path: path.to_path_buf(),
+        }
+        .into()
+    }
+}
+
+/// Check a JPEG or TIFF rewrite at `tmp_path` against `path` with
+/// [`super::still_layout`], returning the bytes it checked. Other formats
+/// are not read.
+fn validate_still_rewrite(
+    path: &Path,
+    tmp_path: &Path,
+    refuse: impl FnOnce(anyhow::Error) -> anyhow::Error,
+) -> Result<Option<ExistingFileFingerprint>> {
+    use std::io::Read;
+
+    let read = |file: &Path, head: Option<u64>| {
+        let mut bytes = Vec::new();
+        let file = crate::fs_util::open_regular_for_reading(file)?;
+        match head {
+            Some(limit) => file.take(limit).read_to_end(&mut bytes),
+            None => (&file).read_to_end(&mut bytes),
+        }?;
+        std::io::Result::Ok(bytes)
+    };
+    let source_context = || format!("Could not read {} to check the update", path.display());
+    if !super::still_layout::checks(&read(path, Some(4)).with_context(source_context)?) {
+        return Ok(None);
+    }
+    let source = read(path, None).with_context(source_context)?;
+    let rewritten = read(tmp_path, None)
+        .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
+    super::still_layout::validate_rewrite(&source, &rewritten).map_err(refuse)?;
+    Ok(Some(super::prepared::fingerprint_bytes(&rewritten)?))
 }
 
 /// Whether `write` sets a location or caption, which the XMP handler also
@@ -1678,5 +1692,75 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
+    /// A toolkit rewrite of a real JPEG passes the structure check, and
+    /// one that damages anything but metadata is refused for good, with
+    /// the photo left as it was.
+    #[test]
+    fn jpeg_rewrites_keep_everything_but_metadata() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/media");
+        for name in ["pattern.jpg", "metadata.jpg"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            fs::copy(fixture.join(name), &path).unwrap();
+            let write = MetadataWrite {
+                description: Some("A caption".into()),
+                ..MetadataWrite::default()
+            };
+            apply_metadata(&path, &write, ".meta-tmp").unwrap();
+
+            let original = fs::read(&path).unwrap();
+            super::after_toolkit_write(
+                &path,
+                Box::new(|_destination, temp| {
+                    let mut bytes = fs::read(temp).unwrap();
+                    let last = bytes.len() - 3;
+                    bytes[last] ^= 0xFF;
+                    fs::write(temp, bytes).unwrap();
+                }),
+            );
+            let write = MetadataWrite {
+                description: Some("Another caption".into()),
+                ..MetadataWrite::default()
+            };
+            let error = match prepare_metadata_xmp_toolkit(
+                &path,
+                &write,
+                ".meta-tmp",
+                current_fingerprint(&path),
+            ) {
+                Ok(_) => panic!("{name}: damaged rewrite was accepted"),
+                Err(error) => error,
+            };
+            assert!(
+                format!("{error:#}").contains("would change its image data"),
+                "{name}: {error:#}"
+            );
+            assert!(super::super::is_lasting_refusal(&error), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), original, "{name}");
+            assert!(
+                embed_temp_entries(dir.path(), ".meta-tmp").is_empty(),
+                "{name}"
+            );
+        }
+    }
+
+    /// A toolkit rewrite of a TIFF keeps its strip, wherever it puts it.
+    #[test]
+    fn tiff_rewrites_keep_their_image_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.tif");
+        fs::write(
+            &path,
+            super::super::still_layout::tests::tiff(b"caption", 100, b"px", 2),
+        )
+        .unwrap();
+        let write = MetadataWrite {
+            description: Some("A much longer caption than before".into()),
+            ..MetadataWrite::default()
+        };
+        apply_metadata(&path, &write, ".meta-tmp").unwrap();
+        assert!(read_meta(&path).contains_property(xmp_ns::DC, "description"));
     }
 }

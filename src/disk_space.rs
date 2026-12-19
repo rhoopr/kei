@@ -88,6 +88,13 @@ pub(crate) fn check_min_disk_space(available_bytes: u64, directory: &Path) -> an
     Ok(())
 }
 
+/// The download folder's write probe is
+/// `<WRITE_PROBE_PREFIX><pid>-<nanos>-<n><WRITE_PROBE_SUFFIX>`.
+const WRITE_PROBE_PREFIX: &str = ".kei_probe-";
+const WRITE_PROBE_SUFFIX: &str = ".kei-tmp";
+/// A write probe this old was left by a kei stopped before removing it.
+const STALE_WRITE_PROBE: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// Create the download folder if needed, check that a file can be written
 /// there, and check [`MIN_FREE_BYTES`]. Startup runs it before signing in,
 /// and a cycle runs it after a publication test passes that startup could
@@ -102,8 +109,13 @@ pub(crate) async fn check_download_folder(directory: &Path) -> anyhow::Result<()
                 directory.display()
             )
         })?;
-    let probe = directory.join(".kei_probe");
-    tokio::fs::write(&probe, b"")
+    // A unique name, created new: the probe never opens or truncates a file
+    // that is already there, such as another kei's probe or a link.
+    let probe = crate::fs_util::unique_temp_name(directory, WRITE_PROBE_PREFIX, WRITE_PROBE_SUFFIX);
+    tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
         .await
         .with_context(|| {
             format!(
@@ -118,6 +130,17 @@ pub(crate) async fn check_download_folder(directory: &Path) -> anyhow::Result<()
             "Could not clean up writability-probe file; harmless leakage"
         );
     }
+    // The sweep lists the folder, which can hold many files.
+    let folder = directory.to_path_buf();
+    let _ = crate::fs_util::run_blocking(move || {
+        crate::fs_util::remove_stale_temps(
+            &folder,
+            WRITE_PROBE_PREFIX,
+            WRITE_PROBE_SUFFIX,
+            STALE_WRITE_PROBE,
+        );
+    })
+    .await;
     if let Some(avail) = available_disk_space(directory) {
         check_min_disk_space(avail, directory)?;
     }

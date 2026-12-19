@@ -14,12 +14,13 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_regular_file_blocking};
-use super::platform::{PublishResult, fsync_parent_dir_best_effort_blocking};
+use super::platform::PublishResult;
 use super::reconciliation::{RecordedTemp, remove_checked};
 use super::replacement::{
     ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged,
-    ConditionalPublishTargetReadOnly, ReadOnlyTarget,
+    ConditionalPublishTargetReadOnly, Entries, ReadOnlyTarget,
 };
+use crate::fs_util::ConfinedPath;
 
 const ASIDE_PREFIX: &str = ".kei-moved-aside-";
 /// Folder an earlier kei used for the same job. It is never removed here.
@@ -55,9 +56,22 @@ fn modified_matches(path: &Path, modified: Option<SystemTime>) -> bool {
     })
 }
 
-fn sync(target: &Path) -> Result<()> {
-    crate::fs_util::fsync_parent_dir(target)
-        .with_context(|| format!("Could not flush the folder of {} to disk", target.display()))
+fn sync(target: &ConfinedPath) -> Result<()> {
+    target.sync_folder().with_context(|| {
+        format!(
+            "Could not flush the folder of {} to disk",
+            target.path().display()
+        )
+    })
+}
+
+/// `target` and its [`aside_path`], in `target`'s folder opened once
+/// ([`ConfinedPath::in_folder`]): every move, removal and sync below goes
+/// through that folder, not a path looked up again after a check.
+fn entries(target: &Path) -> Result<(ConfinedPath, ConfinedPath)> {
+    let target = ConfinedPath::in_folder(target)?;
+    let aside = target.sibling(&aside_path(target.path())?)?;
+    Ok((target, aside))
 }
 
 fn retain(error: anyhow::Error, target: &Path, paths: Vec<PathBuf>) -> anyhow::Error {
@@ -70,8 +84,8 @@ fn retain(error: anyhow::Error, target: &Path, paths: Vec<PathBuf>) -> anyhow::E
 
 /// Put the file moved aside back at `target`, without replacing anything
 /// that appeared there since.
-fn put_back(aside: &Path, target: &Path) -> Result<bool> {
-    match super::platform::publish_no_replace_blocking(aside, target)? {
+fn put_back(aside: &ConfinedPath, target: &ConfinedPath) -> Result<bool> {
+    match super::platform::publish_entry_no_replace(aside, target)? {
         PublishResult::Published => {
             sync(target)?;
             Ok(true)
@@ -88,6 +102,25 @@ pub(super) fn blocking_entry(target: &Path) -> Result<Option<PathBuf>> {
     Ok(exists(&aside)?.then_some(aside))
 }
 
+/// Move `target` to its [`aside_path`] without replacing anything there: a
+/// file that appeared at that name after [`refuse_if_blocked`] looked, such
+/// as one another kei moved aside, is kept and the replacement refused.
+fn move_aside(target: &ConfinedPath, aside: &ConfinedPath) -> Result<()> {
+    match super::platform::publish_entry_no_replace(target, aside).with_context(|| {
+        format!(
+            "Could not move {} aside to replace it",
+            target.path().display()
+        )
+    })? {
+        PublishResult::Published => Ok(()),
+        PublishResult::DestinationExists => anyhow::bail!(
+            "Did not replace {}: another file appeared at {} while kei was moving the old version aside. Check it, then delete it",
+            target.path().display(),
+            aside.path().display()
+        ),
+    }
+}
+
 /// Refuse to replace `target` while [`blocking_entry`] finds a file beside it.
 pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
     if let Some(aside) = blocking_entry(target)? {
@@ -100,26 +133,29 @@ pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replace `target` with `part` while `target` holds `expected` (and, with
-/// `modified`, carries that time). With `expected_replacement`, the file
-/// installed must still hold those bytes. Same error types as the swap.
+/// Replace `entries.target` with `entries.part` while the target holds
+/// `expected` (and, with `modified`, carries that time). With
+/// `expected_replacement`, the file installed must still hold those bytes.
+/// Every move goes through the entries' open folders, and the aside name
+/// through the target's. Same error types as the swap.
 pub(super) fn replace(
-    part: &Path,
-    target: &Path,
+    entries: &Entries,
     expected: ExistingFileFingerprint,
     expected_replacement: Option<ExistingFileFingerprint>,
     modified: Option<SystemTime>,
     read_only: ReadOnlyTarget,
 ) -> Result<()> {
+    let (part, target) = (entries.part.path(), entries.target.path());
     anyhow::ensure!(
         part != target,
         "The new file must differ from the one it replaces"
     );
     refuse_if_blocked(target)?;
-    let aside = aside_path(target)?;
-    std::fs::rename(target, &aside)
-        .with_context(|| format!("Could not move {} aside to replace it", target.display()))?;
-    sync(target).map_err(|error| retain(error, target, vec![aside.clone()]))?;
+    let (part_entry, target_entry) = (&entries.part, &entries.target);
+    let aside_entry = target_entry.sibling(&aside_path(target)?)?;
+    let aside = aside_entry.path().to_path_buf();
+    move_aside(target_entry, &aside_entry)?;
+    sync(target_entry).map_err(|error| retain(error, target, vec![aside.clone()]))?;
     crate::kill_point::reached("replacement-moved-aside");
 
     // The rename moved whatever was at the path, so these are the bytes
@@ -130,7 +166,7 @@ pub(super) fn replace(
     // Checked on the file moved aside: the copy may have become read-only
     // after the caller's last look.
     if !unchanged || super::replacement::displaced_read_only(&aside, read_only) {
-        return match put_back(&aside, target) {
+        return match put_back(&aside_entry, target_entry) {
             Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
                 path: target.to_path_buf(),
             }
@@ -156,7 +192,7 @@ pub(super) fn replace(
         };
     }
 
-    match super::platform::publish_no_replace_blocking(part, target) {
+    match super::platform::publish_entry_no_replace(part_entry, target_entry) {
         Ok(PublishResult::Published) => {}
         Ok(PublishResult::DestinationExists) => {
             return Err(retain(
@@ -170,7 +206,7 @@ pub(super) fn replace(
                 "Could not move the new version of {} into place",
                 target.display()
             ));
-            return match put_back(&aside, target) {
+            return match put_back(&aside_entry, target_entry) {
                 Ok(true) => Err(error),
                 Ok(false) => Err(retain(error, target, vec![aside, part.to_path_buf()])),
                 Err(restore) => Err(retain(
@@ -183,7 +219,7 @@ pub(super) fn replace(
             };
         }
     }
-    sync(target).map_err(|error| retain(error, target, vec![aside.clone()]))?;
+    sync(target_entry).map_err(|error| retain(error, target, vec![aside.clone()]))?;
     crate::kill_point::reached("replacement-installed");
 
     if let Some(expected_replacement) = expected_replacement {
@@ -208,14 +244,14 @@ pub(super) fn replace(
     // A failure is reported, not just logged: the caller then keeps the
     // copy's recorded bytes, which is what lets the next sync identify the
     // old version and remove it.
-    std::fs::remove_file(&aside).with_context(|| {
+    aside_entry.remove_entry().with_context(|| {
         format!(
             "Saved the new version of {}, but could not remove the old version kei moved aside to {}. kei removes it on the next sync",
             target.display(),
             aside.display()
         )
     })?;
-    fsync_parent_dir_best_effort_blocking(target);
+    super::platform::sync_folder_best_effort(target_entry);
     Ok(())
 }
 
@@ -254,7 +290,8 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    if !exists(target)? && put_back(&aside, target)? {
+    let (target_entry, aside_entry) = entries(target)?;
+    if !exists(target)? && put_back(&aside_entry, &target_entry)? {
         tracing::info!(target: "kei::download::file",
             path = %target.display(),
             "Put back a file that an interrupted replacement had moved aside"
@@ -264,20 +301,14 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
     // Put back by a hard link that stopped before the second name went.
     // Only a regular file at `target` counts: a link to the file moved aside
     // is not a second name of it, and opening a pipe would block.
-    let current = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(target)
-            .ok()
-            .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
-            .and_then(|file| crate::fs_util::file_identity(&file).ok())
-    };
-    let same = current.is_some_and(|current| {
-        std::fs::File::open(&aside)
+    let identity = |entry: &ConfinedPath| {
+        entry
+            .open_regular()
             .and_then(|file| crate::fs_util::file_identity(&file))
-            .is_ok_and(|aside| aside.same_file_number(current))
+    };
+    let current = identity(&target_entry).ok();
+    let same = current.is_some_and(|current| {
+        identity(&aside_entry).is_ok_and(|aside| aside.same_file_number(current))
     });
     let outcome = if same {
         remove_checked(root, &aside, |_| true, current)?

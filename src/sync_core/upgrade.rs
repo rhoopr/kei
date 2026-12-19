@@ -766,7 +766,7 @@ fn legacy_copy_sha256(path: &Path) -> Option<String> {
     if !meta.is_file() {
         return None;
     }
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = crate::fs_util::open_regular_for_reading(path).ok()?;
     let mut hasher = sha2::Sha256::new();
     std::io::copy(&mut file, &mut hasher).ok()?;
     Some(format!("{:x}", hasher.finalize()))

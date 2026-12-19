@@ -2,15 +2,7 @@
 
 use std::path::Path;
 
-pub(super) fn fsync_parent_dir_best_effort_blocking(path: &Path) {
-    if let Err(error) = crate::fs_util::fsync_parent_dir(path) {
-        tracing::warn!(target: "kei::download::file",
-            path = %path.display(),
-            %error,
-            "Could not write a folder's latest change to disk; a power cut soon after could undo it"
-        );
-    }
-}
+use crate::fs_util::ConfinedPath;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::download) enum PublishResult {
@@ -18,189 +10,86 @@ pub(in crate::download) enum PublishResult {
     DestinationExists,
 }
 
-/// Move `part_path` to `final_path` unless something is already there.
-/// One rename that refuses an existing destination where the filesystem
-/// has it (`RENAME_NOREPLACE` on Linux, `RENAME_EXCL` on macOS); otherwise
-/// a hard link and then removal of `part_path`, as on NFS. exFAT and FAT
-/// on macOS refuse both, so startup stops before syncing there. `EEXIST`
-/// still means the destination exists.
-#[cfg(unix)]
+/// Best-effort [`ConfinedPath::sync_folder`] of `entry`'s open folder.
+pub(super) fn sync_folder_best_effort(entry: &ConfinedPath) {
+    if let Err(error) = entry.sync_folder() {
+        tracing::warn!(target: "kei::download::file",
+            path = %entry.path().display(),
+            %error,
+            "Could not write a folder's latest change to disk; a power cut soon after could undo it"
+        );
+    }
+}
+
+/// `part` and `other` in their folders ([`ConfinedPath::in_folder`]). When
+/// they share a folder, it is opened once for both.
+pub(super) fn entries(part: &Path, other: &Path) -> std::io::Result<(ConfinedPath, ConfinedPath)> {
+    let part = ConfinedPath::in_folder(part)?;
+    let other = beside(&part, other)?;
+    Ok((part, other))
+}
+
+/// `path` through `entry`'s open folder when it is in the same one,
+/// otherwise in its own folder ([`ConfinedPath::in_folder`]).
+pub(super) fn beside(entry: &ConfinedPath, path: &Path) -> std::io::Result<ConfinedPath> {
+    match entry.sibling(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            ConfinedPath::in_folder(path)
+        }
+        other => other,
+    }
+}
+
 pub(super) async fn publish_part_no_replace(
     part_path: &Path,
     final_path: &Path,
 ) -> std::io::Result<PublishResult> {
     let part = part_path.to_path_buf();
     let final_path = final_path.to_path_buf();
-    tokio::task::spawn_blocking(move || publish_no_replace_blocking(&part, &final_path))
-        .await
-        .map_err(std::io::Error::other)?
+    crate::fs_util::run_blocking(move || {
+        let (part, final_entry) = entries(&part, &final_path)?;
+        publish_entry_no_replace(&part, &final_entry)
+    })
+    .await?
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn publish_no_replace_blocking(
-    part_path: &Path,
-    final_path: &Path,
+/// Move `part` to `final_entry` unless something is already there. Both
+/// names are taken in their open folders, never looked up by path again:
+/// a rename that refuses to replace where the system and filesystem have
+/// one (`RENAME_NOREPLACE` on Linux, `RENAME_EXCL` on macOS, `MoveFileExW`
+/// on Windows). Otherwise, as on NFS or exFAT, a Unix system makes a hard
+/// link and then removes `part`; exFAT and FAT on macOS refuse both, so
+/// startup stops before syncing there. `EEXIST` means the destination
+/// exists.
+pub(super) fn publish_entry_no_replace(
+    part: &ConfinedPath,
+    final_entry: &ConfinedPath,
 ) -> std::io::Result<PublishResult> {
-    #[cfg(target_os = "linux")]
-    let renamed = renameat2_blocking(part_path, final_path, libc::RENAME_NOREPLACE);
-    #[cfg(target_os = "macos")]
-    let renamed = renamex_blocking(part_path, final_path, libc::RENAME_EXCL);
-    match renamed {
+    match part.rename_no_replace_to(final_entry) {
         Ok(()) => Ok(PublishResult::Published),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             Ok(PublishResult::DestinationExists)
         }
-        Err(e) if is_rename_flag_unsupported(&e) => {
-            publish_by_hard_link_blocking(part_path, final_path)
-                .or_else(|e| destination_exists_or(e, final_path))
-        }
-        Err(e) => destination_exists_or(e, final_path),
-    }
-}
-
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-fn publish_no_replace_blocking(
-    part_path: &Path,
-    final_path: &Path,
-) -> std::io::Result<PublishResult> {
-    publish_by_hard_link_blocking(part_path, final_path)
-        .or_else(|e| destination_exists_or(e, final_path))
-}
-
-#[cfg(unix)]
-fn publish_by_hard_link_blocking(
-    part_path: &Path,
-    final_path: &Path,
-) -> std::io::Result<PublishResult> {
-    match std::fs::hard_link(part_path, final_path) {
-        Ok(()) => {
-            if let Err(rm_err) = std::fs::remove_file(part_path) {
-                tracing::warn!(target: "kei::download::file",
-                    path = %part_path.display(),
-                    error = %rm_err,
-                    "Saved the file, but could not remove its temporary copy; it is safe to delete while kei is not running"
-                );
+        #[cfg(unix)]
+        Err(e) if crate::fs_util::is_flagged_rename_unsupported(&e) => {
+            match part.hard_link_to(final_entry) {
+                Ok(()) => {
+                    if let Err(rm_err) = part.remove_entry() {
+                        tracing::warn!(target: "kei::download::file",
+                            path = %part.path().display(),
+                            error = %rm_err,
+                            "Saved the file, but could not remove its temporary copy; it is safe to delete while kei is not running"
+                        );
+                    }
+                    Ok(PublishResult::Published)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Ok(PublishResult::DestinationExists)
+                }
+                Err(e) => destination_exists_or(e, final_entry.path()),
             }
-            Ok(PublishResult::Published)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(PublishResult::DestinationExists)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn renameat2_exchange_blocking(
-    part_path: &Path,
-    final_path: &Path,
-) -> std::io::Result<()> {
-    renameat2_blocking(part_path, final_path, libc::RENAME_EXCHANGE)
-}
-
-#[cfg(target_os = "linux")]
-fn renameat2_blocking(
-    part_path: &Path,
-    final_path: &Path,
-    flags: libc::c_uint,
-) -> std::io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let part_c = CString::new(part_path.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let final_c = CString::new(final_path.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    // SAFETY: both path arguments are valid NUL-terminated C strings, AT_FDCWD
-    // asks the kernel to resolve them from the current working directory when
-    // they are relative, and callers pass one documented renameat2 flag. No
-    // Rust references are shared with the kernel after the call.
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            part_c.as_ptr(),
-            libc::AT_FDCWD,
-            final_c.as_ptr(),
-            flags,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-/// Whether the filesystem refuses a rename flag: the no-replace rename,
-/// so publication falls back to a hard link, or the swap, so a
-/// replacement moves the old file aside instead.
-#[cfg(target_os = "linux")]
-pub(super) fn is_rename_flag_unsupported(e: &std::io::Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
-    )
-}
-
-/// Whether the filesystem refuses a rename flag, as some SMB shares do
-/// for the swap. See the Linux version.
-#[cfg(target_os = "macos")]
-pub(super) fn is_rename_flag_unsupported(e: &std::io::Error) -> bool {
-    matches!(
-        e.raw_os_error(),
-        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::ENOSYS)
-    )
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn rename_exchange_blocking(part_path: &Path, final_path: &Path) -> std::io::Result<()> {
-    renamex_blocking(part_path, final_path, libc::RENAME_SWAP)
-}
-
-#[cfg(target_os = "macos")]
-fn renamex_blocking(
-    part_path: &Path,
-    final_path: &Path,
-    flags: libc::c_uint,
-) -> std::io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let part = CString::new(part_path.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let final_path = CString::new(final_path.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    // SAFETY: both paths are owned, NUL-terminated C strings that outlive the
-    // call, and callers pass one documented flag: RENAME_EXCL, which refuses
-    // an existing destination with EEXIST, or RENAME_SWAP, which atomically
-    // exchanges two existing entries. The kernel keeps no Rust references.
-    let rc = unsafe { libc::renamex_np(part.as_ptr(), final_path.as_ptr(), flags) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(windows)]
-pub(super) async fn publish_part_no_replace(
-    part_path: &Path,
-    final_path: &Path,
-) -> std::io::Result<PublishResult> {
-    let part = part_path.to_path_buf();
-    let final_path_buf = final_path.to_path_buf();
-    let rename_result =
-        tokio::task::spawn_blocking(move || move_file_no_replace_blocking(&part, &final_path_buf))
-            .await
-            .map_err(std::io::Error::other)?;
-
-    match rename_result {
-        Ok(()) => Ok(PublishResult::Published),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(PublishResult::DestinationExists)
-        }
-        Err(e) => destination_exists_or(e, final_path),
+        Err(e) => destination_exists_or(e, final_entry.path()),
     }
 }
 
@@ -307,25 +196,31 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod macos_tests {
-    use super::{PublishResult, publish_part_no_replace, renamex_blocking};
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::{PublishResult, entries, publish_entry_no_replace, publish_part_no_replace};
     use tempfile::TempDir;
 
     #[test]
-    fn renamex_excl_publishes_and_refuses_an_existing_destination() {
+    fn publication_refuses_an_existing_destination() {
         let dir = TempDir::new().unwrap();
         let part = dir.path().join("a.jpg.kei-tmp");
         let final_path = dir.path().join("a.jpg");
         std::fs::write(&part, b"new").unwrap();
 
-        renamex_blocking(&part, &final_path, libc::RENAME_EXCL).unwrap();
+        let (part_entry, final_entry) = entries(&part, &final_path).unwrap();
+        assert_eq!(
+            publish_entry_no_replace(&part_entry, &final_entry).unwrap(),
+            PublishResult::Published
+        );
         assert!(!part.exists());
         assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
 
         std::fs::write(&part, b"other").unwrap();
-        let err = renamex_blocking(&part, &final_path, libc::RENAME_EXCL).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            publish_entry_no_replace(&part_entry, &final_entry).unwrap(),
+            PublishResult::DestinationExists
+        );
         assert_eq!(std::fs::read(&part).unwrap(), b"other");
         assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
     }
@@ -342,5 +237,43 @@ mod macos_tests {
         assert_eq!(result, PublishResult::DestinationExists);
         assert_eq!(std::fs::read(&final_path).unwrap(), b"kept");
         assert_eq!(std::fs::read(&part).unwrap(), b"new");
+    }
+
+    /// The folder is opened once. When it is swapped for a link after
+    /// that, publication refuses instead of following the link, and
+    /// nothing lands where the link points.
+    #[test]
+    fn publication_never_follows_a_folder_swapped_for_a_link() {
+        let base = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let album = base.path().join("Trip");
+        std::fs::create_dir(&album).unwrap();
+        let part = album.join("a.jpg.kei-tmp");
+        std::fs::write(&part, b"new").unwrap();
+        let (part_entry, final_entry) = entries(&part, &album.join("a.jpg")).unwrap();
+
+        std::fs::rename(&album, base.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &album).unwrap();
+
+        assert!(publish_entry_no_replace(&part_entry, &final_entry).is_err());
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read(base.path().join("moved/a.jpg.kei-tmp")).unwrap(),
+            b"new"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn exchange_swaps_two_files_in_their_open_folder() {
+        let dir = TempDir::new().unwrap();
+        let part = dir.path().join("a.jpg.kei-tmp");
+        let final_path = dir.path().join("a.jpg");
+        std::fs::write(&part, b"new").unwrap();
+        std::fs::write(&final_path, b"old").unwrap();
+        let (part_entry, final_entry) = entries(&part, &final_path).unwrap();
+        part_entry.exchange_with(&final_entry).unwrap();
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
+        assert_eq!(std::fs::read(&part).unwrap(), b"old");
     }
 }

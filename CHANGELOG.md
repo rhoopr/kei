@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. kei now blanks the old metadata. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
+- kei now checks JPEG and TIFF files after writing metadata into them, as it already did for PNG, HEIC and videos. A write that would change anything but the metadata is refused and the photo kept as it was; its sidecar is still written.
 - With `[metadata].embed` set, a crash right after kei saved metadata into a photo could leave the photo's previous version beside it as a hidden `.kei-metadata-*.kei-tmp` file, which kei then reported as a file it did not write. The next sync now removes it.
 - With `[metadata].embed` set, a photo made read-only while kei writes its metadata is now left as it is and reported as read-only, instead of being replaced. Photos kei writes metadata into also keep their file permissions: before, a JPEG or video set to `0600` came back `0644`.
 - With `[metadata].embed` set, kei no longer writes metadata into photos through a symlinked folder inside the download folder, as downloads already did not. kei now leaves those photos as they are and writes their metadata once the link is replaced with a real folder. See [linked folders](docs/storage.md#linked-folders).

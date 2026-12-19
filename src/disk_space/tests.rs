@@ -53,3 +53,41 @@ fn check_min_disk_space_threshold_is_one_gib() {
     assert_eq!(MIN_FREE_BYTES, 1_073_741_824);
     assert_eq!(MIN_FREE_BYTES, 1024 * 1024 * 1024);
 }
+
+/// The write probe never opens a file already in the download folder: a
+/// file or link at the old fixed probe name keeps its bytes and its target,
+/// and no probe is left behind.
+#[tokio::test]
+async fn download_folder_probe_is_new_and_unique() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let existing = dir.path().join(".kei_probe");
+    std::fs::write(&existing, b"user bytes").expect("write existing");
+    #[cfg(unix)]
+    let target = {
+        let target = dir.path().join("target.bin");
+        std::fs::write(&target, b"link target").expect("write target");
+        std::os::unix::fs::symlink(&target, dir.path().join(".kei_probe-link")).expect("symlink");
+        target
+    };
+
+    // Only the free-space check may fail here.
+    let _ = check_download_folder(dir.path()).await;
+
+    assert_eq!(
+        std::fs::read(&existing).expect("read existing"),
+        b"user bytes"
+    );
+    #[cfg(unix)]
+    assert_eq!(std::fs::read(&target).expect("read target"), b"link target");
+    let probes: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read_dir")
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(WRITE_PROBE_SUFFIX))
+        })
+        .collect();
+    assert!(probes.is_empty(), "probe left behind: {probes:?}");
+}
