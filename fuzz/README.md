@@ -88,10 +88,11 @@ harness logic too.
 
 `fuzz/Cargo.toml` patches `xmp_toolkit` to the build kei's own manifest uses,
 so these targets fuzz the toolkit kei ships. The four XMP Toolkit writer
-targets include `fuzz/xmp_files_leaks.rs`, which tells LeakSanitizer to ignore two
-small leaks in the `xmp_toolkit` crate's C++ glue: an XMPFiles error message
-and the metadata object for a file without XMP are never freed. Leaks anywhere
-else still fail the run.
+targets include `fuzz/xmp_files_leaks.rs`, which tells LeakSanitizer to ignore
+three leaks in the `xmp_toolkit` crate's C++: an XMPFiles error message and the
+metadata object for a file without XMP are never freed, and neither is the EXIF
+block the JPEG handler rebuilds when parsing it fails. Leaks anywhere else
+still fail the run.
 
 ## Findings
 
