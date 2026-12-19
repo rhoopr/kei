@@ -69,6 +69,12 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(unknown, [], "a doc test names a Markdown file that does not exist")
         self.assertEqual(named - not_read, routing.DOC_TEST_INPUTS)
 
+    def test_the_contract_clause_links_run_the_build_jobs(self):
+        # named_tests.py requires every test the file links to pass on Linux.
+        result = route("docs/storage.md", contracts.CLAUSES)
+        self.assertEqual((result.build, result.platform), (True, False), result.reasons)
+        self.assertIn(contracts.CLAUSES, result.reasons[0])
+
     def test_a_deleted_document_is_not_docs_only(self):
         # tests/behavioral/validation.rs includes docs/backup-maintenance.md.
         self.assertTrue(route(("D", "docs/backup-maintenance.md")).build)

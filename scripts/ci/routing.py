@@ -136,6 +136,11 @@ def classify(changes: list[tuple[str, str]], sources, owners: frozenset[str] = f
         elif path in DOC_TEST_INPUTS:
             route.build = True
             route.reasons.append(f"{path} is read by the Rust doc tests")
+        elif path == contracts.CLAUSES:
+            # named_tests.py requires every test this file links to pass in
+            # the Linux suite, so a change to it runs that suite.
+            route.build = True
+            route.reasons.append(f"{path} names tests the Linux suite must pass")
     return route
 
 
