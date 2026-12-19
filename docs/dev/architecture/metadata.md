@@ -65,8 +65,10 @@ interval between its own check and the writer's read. Existing regular
 files and links at candidate temporary paths remain untouched. Safe pre-exchange
 failures remove only the uniquely owned prepared file. Concurrent edits preserve
 the source, mark the copy locally modified, and leave any ambiguously displaced
-entry at its reported sibling path. The
-replacement file retains the source permissions and mtime.
+entry at its reported sibling path. On Linux and macOS the replacement is a
+new file: it keeps the source's permission bits and, when the filesystem allows,
+its modified time, but not its owner, group, ACLs or extended attributes. On
+Windows, `ReplaceFileW` carries the old file's ACLs and attributes over.
 
 On Linux, filesystems that reject `RENAME_EXCHANGE`, such as NFS, use a
 move-aside fallback (`src/download/file/move_aside.rs`). The original is
