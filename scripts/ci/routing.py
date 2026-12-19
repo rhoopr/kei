@@ -42,6 +42,12 @@ PLATFORM_FILES = frozenset({
     "docs/background-sync.md",
     "scripts/ci/check-task-scheduler.ps1",
 })
+# The safety contract catalog. Every owner file a contract row lists is
+# platform-sensitive: the contracts are what the macOS and Windows suites
+# exist to keep true there.
+CATALOG = "docs/dev/architecture.md"
+CATALOG_ROW = re.compile(r"(?m)^\| `[A-Z][A-Z0-9_]*` \| ([^|]*) \|")
+OWNER = re.compile(r"`([^`\s]+\.rs)`")
 # Build inputs, wherever they are.
 PLATFORM_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "build.rs"})
 # `cfg(windows)`, `cfg(not(unix))`, `cfg!(windows)`, `cfg_attr(unix, ...)`,
@@ -101,11 +107,19 @@ def has_platform_cfg(text: str) -> bool:
     return False
 
 
-def platform_reason(path: str, sources: list[str]) -> str | None:
+def contract_owners(catalogs: list[str]) -> frozenset[str]:
+    """The owner files of every safety contract in these catalog texts."""
+    return frozenset(owner for text in catalogs for cell in CATALOG_ROW.findall(text) for owner in OWNER.findall(cell))
+
+
+def platform_reason(path: str, sources: list[str], owners: frozenset[str] = frozenset()) -> str | None:
     """Why a changed path needs the platform tests. `sources` holds the file's
-    text before and after the change, where each exists."""
+    text before and after the change, where each exists; `owners` the safety
+    contract owner files."""
     if path.startswith(PLATFORM_TREES) or path in PLATFORM_FILES:
         return f"{path} is platform-sensitive"
+    if path in owners:
+        return f"{path} owns a safety contract"
     if path.rsplit("/", 1)[-1] in PLATFORM_NAMES:
         return f"{path} is a build input"
     if path.endswith(".rs") and any(has_platform_cfg(text) for text in sources):
@@ -113,9 +127,10 @@ def platform_reason(path: str, sources: list[str]) -> str | None:
     return None
 
 
-def classify(changes: list[tuple[str, str]], sources) -> Route:
+def classify(changes: list[tuple[str, str]], sources, owners: frozenset[str] = frozenset()) -> Route:
     """`changes` is (status, path) from `git diff --name-status --no-renames`;
-    `sources(path)` returns the texts of that path before and after."""
+    `sources(path)` returns the texts of that path before and after, and
+    `owners` holds the safety contract owner files before and after."""
     route = Route()
     if not changes:
         # Nothing to compare is not proof of a docs-only change.
@@ -125,7 +140,7 @@ def classify(changes: list[tuple[str, str]], sources) -> Route:
         # A deleted or renamed document can break code that includes it.
         if not is_docs(path) or status.startswith("D"):
             route.build = True
-        reason = platform_reason(path, sources(path) if path.endswith(".rs") else [])
+        reason = platform_reason(path, sources(path) if path.endswith(".rs") else [], owners)
         if reason:
             route.build = route.platform = True
             route.reasons.append(reason)
@@ -160,7 +175,10 @@ def revision_text(rev: str, path: str) -> list[str]:
 
 def route_main() -> None:
     base = base_commit()
-    route = classify(changed(base), lambda path: revision_text(base, path) + revision_text("HEAD", path))
+    owners = contract_owners(revision_text(base, CATALOG) + revision_text("HEAD", CATALOG))
+    if not owners:
+        raise ValueError(f"no safety contract owners were found in {CATALOG}")
+    route = classify(changed(base), lambda path: revision_text(base, path) + revision_text("HEAD", path), owners)
     outputs = {"build": route.build, "platform": route.platform}
     lines = [f"{name}={str(value).lower()}" for name, value in outputs.items()]
     print("\n".join(lines + route.reasons))
