@@ -125,3 +125,46 @@ class PullRequestTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
 
+    def test_contract_catalog_links_each_detail_clause_to_a_test(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("scripts", "docs/dev", "src", ".github/workflows"):
+                (root / name).mkdir(parents=True)
+            checker = root / "scripts/check-contracts"
+            shutil.copyfile(ROOT / "scripts/check-contracts", checker)
+            (root / "docs/dev/architecture.md").write_text(
+                "| `SAFE_MEDIA` | `src/owner.rs` | synthetic contract |\n\n"
+                "### Contract details\n\n#### `SAFE_MEDIA`\n\nFirst clause.\nSecond `clause.kei` here.\n\n"
+                "## Maintaining this guide\n\nNot a clause.\n")
+            (root / "src/owner.rs").write_text(
+                "// CONTRACT: SAFE_MEDIA\n#[test]\nfn contract_safe_media() {}\n"
+                "#[cfg(unix)]\n#[tokio::test(flavor = \"multi_thread\")]\n// note\n#[ignore]\nasync fn other_test() {}\n"
+                "fn not_a_test() {}\n")
+            (root / ".github/workflows/w.yml").write_text("      - name: Real step\n")
+            clauses = root / "docs/dev/contract-clauses.toml"
+            first = '[[SAFE_MEDIA]]\nclause = "First clause."\ntests = ["contract_safe_media"]\n'
+            second = ('[[SAFE_MEDIA]]\nclause = "Second `clause.kei` here."\ntests = ["other_test"]\n'
+                      'ci_steps = [".github/workflows/w.yml: Real step"]\n')
+            good = first + second
+            command = ["python3", str(checker)]
+            clauses.write_text(good)
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("2 detail clause(s) linked to tests", result.stdout)
+            for text, message in [
+                (good.replace("First clause.", "First clause, reworded."), "clause 1 has no matching entry"),
+                (good.replace('"other_test"', '"not_a_test"'), "names 'not_a_test', which is not a test"),
+                (good.replace('tests = ["other_test"]', "tests = []"), "clause 2 lists no tests"),
+                (good.replace("Real step", "Gone step"), "which is not a workflow step"),
+                (good + '[[SAFE_MEDIA]]\nclause = "Stale."\ntests = ["contract_safe_media"]\n', "matches no clause"),
+                (good + '[[OTHER]]\nclause = "x."\ntests = ["contract_safe_media"]\n', "OTHER has no contract details"),
+                (first, "clause 2 has no matching entry"),
+            ]:
+                with self.subTest(message=message):
+                    clauses.write_text(text)
+                    result = subprocess.run(command, capture_output=True, text=True, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+            clauses.unlink()
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertIn("contract-clauses.toml is missing", result.stderr)

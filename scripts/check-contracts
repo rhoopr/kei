@@ -5,21 +5,98 @@ Each contract is listed in docs/dev/architecture.md with its owner files, named
 by a `CONTRACT: SOME_ID` comment in every one of those files (and in no other),
 and covered by at least one `contract_` test whose name includes the same ID in
 lower snake case.
+
+Each clause (sentence) under "Contract details" is listed, in order, in
+docs/dev/contract-clauses.toml with the tests that check it, and each of those
+tests exists.
 """
 
 from __future__ import annotations
 
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 ARCHITECTURE = REPO / "docs" / "dev" / "architecture.md"
+CLAUSES = REPO / "docs" / "dev" / "contract-clauses.toml"
 CONTRACT_RE = re.compile(r"\bCONTRACT:\s+([A-Z][A-Z0-9_]+)\b")
 CATALOG_RE = re.compile(r"(?m)^\| `([A-Z][A-Z0-9_]*)` \| ([^|]*) \|")
 OWNER_RE = re.compile(r"`([^`\s]+\.rs)`")
 TEST_RE = re.compile(r"(?m)^\s*(?:async\s+)?fn\s+(contract_[a-zA-Z0-9_]+)\s*\(")
 VALID_ID_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+DETAILS_HEADING = "### Contract details"
+DETAIL_RE = re.compile(r"(?m)^#### `([A-Z][A-Z0-9_]*)`\s*$")
+CLAUSE_END_RE = re.compile(r"(?<=\.)\s+")
+# A function with a test attribute, possibly followed by other attributes
+# and comments, such as `#[cfg(unix)]` or `#[tracing_test::traced_test]`.
+TEST_FN_RE = re.compile(
+    r"#\[(?:tokio::)?test(?:\([^)]*\))?\]\s*"
+    r"(?:(?:#\[[^\]]*\]|//[^\n]*)\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\("
+)
+
+
+def detail_clauses(architecture: str) -> dict[str, list[str]]:
+    """The clauses of each contract's details, in order."""
+    if DETAILS_HEADING not in architecture:
+        return {}
+    details = architecture.split(DETAILS_HEADING, 1)[1].split("\n## ", 1)[0]
+    headings = list(DETAIL_RE.finditer(details))
+    clauses: dict[str, list[str]] = {}
+    for index, heading in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(details)
+        text = " ".join(details[heading.end() : end].split())
+        clauses[heading.group(1)] = [clause for clause in CLAUSE_END_RE.split(text) if clause]
+    return clauses
+
+
+def check_clauses(architecture: str, catalog: set[str], test_names: set[str]) -> list[str]:
+    """Problems linking each contract-detail clause to its tests."""
+    clauses = detail_clauses(architecture)
+    if not clauses:
+        return []
+    if not CLAUSES.is_file():
+        return [f"{rel(CLAUSES)} is missing; it links each contract-detail clause to its tests"]
+    try:
+        links = tomllib.loads(CLAUSES.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as error:
+        return [f"{rel(CLAUSES)}: {error}"]
+    errors: list[str] = []
+    for contract_id in sorted(clauses.keys() - catalog):
+        errors.append(f"{contract_id}: has contract details but no catalog row")
+    for contract_id in sorted(links.keys() - clauses.keys()):
+        errors.append(f"{rel(CLAUSES)}: {contract_id} has no contract details")
+    for contract_id, texts in clauses.items():
+        entries = links.get(contract_id, [])
+        if not isinstance(entries, list):
+            errors.append(f"{rel(CLAUSES)}: {contract_id} must be a list of [[{contract_id}]] entries")
+            continue
+        for number, text in enumerate(texts, start=1):
+            entry = entries[number - 1] if number <= len(entries) else {}
+            if " ".join(str(entry.get("clause", "")).split()) != text:
+                errors.append(
+                    f"{contract_id}: clause {number} has no matching entry in {rel(CLAUSES)}: {text[:100]!r}"
+                )
+                continue
+            tests = entry.get("tests")
+            if not isinstance(tests, list) or not tests:
+                errors.append(f"{contract_id}: clause {number} lists no tests")
+                continue
+            for test in tests:
+                if test not in test_names:
+                    errors.append(f"{contract_id}: clause {number} names {test!r}, which is not a test")
+            for step in entry.get("ci_steps", []):
+                workflow, _, name = str(step).partition(": ")
+                path = REPO / workflow
+                if not path.is_file() or f"- name: {name}\n" not in path.read_text(encoding="utf-8"):
+                    errors.append(f"{contract_id}: clause {number} names {step!r}, which is not a workflow step")
+        for entry in entries[len(texts) :]:
+            errors.append(
+                f"{contract_id}: entry in {rel(CLAUSES)} matches no clause: {str(entry.get('clause', ''))[:100]!r}"
+            )
+    return errors
 
 
 def rust_files_under(*roots: str) -> list[Path]:
@@ -40,6 +117,7 @@ def main() -> int:
     test_files = rust_files_under("src", "tests")
     contract_locations: dict[str, list[str]] = {}
     contract_tests: dict[str, list[str]] = {}
+    test_names: set[str] = set()
     errors: list[str] = []
 
     architecture = ARCHITECTURE.read_text(encoding="utf-8")
@@ -62,6 +140,7 @@ def main() -> int:
 
     for path in test_files:
         text = path.read_text(encoding="utf-8")
+        test_names.update(TEST_FN_RE.findall(text))
         for match in TEST_RE.finditer(text):
             test_name = match.group(1)
             for contract_id in contract_locations:
@@ -102,15 +181,19 @@ def main() -> int:
     if not catalog_ids:
         errors.append("no safety contracts found in docs/dev/architecture.md")
 
+    errors.extend(check_clauses(architecture, catalog_set, test_names))
+
     if errors:
         print("contract check failed:", file=sys.stderr)
         for error in errors:
             print(f"  - {error}", file=sys.stderr)
         return 1
 
+    clause_count = sum(len(texts) for texts in detail_clauses(architecture).values())
     print(
         f"contract check passed: {len(catalog_set)} documented contract(s), "
-        f"{sum(len(v) for v in contract_tests.values())} matching test(s)"
+        f"{sum(len(v) for v in contract_tests.values())} matching test(s), "
+        f"{clause_count} detail clause(s) linked to tests"
     )
     return 0
 

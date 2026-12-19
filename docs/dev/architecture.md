@@ -91,7 +91,7 @@ These IDs name what a user can rely on across cycles, restarts and upgrades. Eac
 
 ### Contract details
 
-The tables summarize these contracts. The full required behavior is below, and it is the contract.
+The tables summarize these contracts. The full required behavior is below, and it is the contract. Each sentence is a clause that [`contract-clauses.toml`](contract-clauses.toml) links to the tests that check it.
 
 #### `ADOPTION_NEEDS_ONE_CLAIMANT`
 
@@ -119,4 +119,4 @@ A copy stops being owed only after its file was verified, published and its fold
 
 ## Maintaining this guide
 
-Update the existing owner, flow, or invariant when its meaning changes. Keep the contract IDs in this file: `scripts/check-contracts` checks them against production owners and tests. Each contract keeps its row in a table, where the check finds it. When a row's behavior runs long, put a summary in the row and the full text under [contract details](#contract-details). Put engine mechanics in [the sync core](sync-core.md), operator procedures in the relevant guide, and release history in the release notes.
+Update the existing owner, flow, or invariant when its meaning changes. Keep the contract IDs in this file: `scripts/check-contracts` checks them against production owners and tests. Each contract keeps its row in a table, where the check finds it. When a row's behavior runs long, put a summary in the row and the full text under [contract details](#contract-details). Each sentence of the contract details is a clause, listed in order in [`contract-clauses.toml`](contract-clauses.toml) with the tests that check it; `scripts/check-contracts` fails when a clause is added, reworded or removed without updating that list, or when a listed test does not exist. Put engine mechanics in [the sync core](sync-core.md), operator procedures in the relevant guide, and release history in the release notes.
