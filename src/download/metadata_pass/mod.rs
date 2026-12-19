@@ -617,12 +617,16 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
                 "A folder on the way to the file changed while kei updated its metadata: {error}"
             ));
         }
-        embed.prepared.publish(&target)
+        // Published through the folder the temporary file was created in,
+        // opened from the download folder: no folder on the way is looked
+        // up by path again.
+        let output = embed.prepared.publish_through(&embed.temp, &target)?;
+        Ok((output, embed.temp.sync_folder()))
     })
     .await;
     match published {
-        Ok(Ok(output)) => {
-            if let Err(error) = crate::fs_util::fsync_parent_dir_async(path).await {
+        Ok(Ok((output, synced))) => {
+            if let Err(error) = synced {
                 tracing::warn!(path = %path.display(), error = %error, "Could not flush the folder to disk after writing metadata");
                 return Outcome::Failed;
             }

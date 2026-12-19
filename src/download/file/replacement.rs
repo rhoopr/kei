@@ -21,6 +21,9 @@ pub(super) struct Entries {
 }
 
 impl Entries {
+    /// Both paths in their folders ([`super::platform::entries`]), for the
+    /// XMP sidecar and tests, which hold paths.
+    #[cfg(any(test, feature = "xmp"))]
     pub(super) fn open(part_path: &Path, final_path: &Path) -> std::io::Result<Self> {
         let (part, target) = super::platform::entries(part_path, final_path)?;
         Ok(Self { part, target })
@@ -238,6 +241,36 @@ pub(super) async fn replace_file_if_unchanged(
     .await?
 }
 
+/// Replace the copy at `final_path` with the prepared file `prepared` while
+/// the copy still holds `expected` (and, with `modified`, carries that
+/// time) and `prepared` holds `expected_replacement`. `final_path` is taken
+/// in `prepared`'s open folder, so neither is looked up by path again and
+/// both stay checked against the folder `prepared` was opened from.
+pub(in crate::download) fn publish_entry_if_unchanged_blocking(
+    prepared: &ConfinedPath,
+    final_path: &Path,
+    expected: ExistingFileFingerprint,
+    expected_replacement: ExistingFileFingerprint,
+    modified: Option<std::time::SystemTime>,
+) -> anyhow::Result<()> {
+    let unverifiable = || ConditionalPublishTargetChanged::Unverifiable {
+        path: final_path.to_path_buf(),
+    };
+    let entries = Entries {
+        part: prepared.try_clone().with_context(unverifiable)?,
+        target: prepared.sibling(final_path).with_context(unverifiable)?,
+    };
+    replace_entries_if_unchanged_blocking(
+        &entries,
+        expected,
+        NewBytes::Approved(expected_replacement),
+        modified,
+        ReadOnlyTarget::Keep,
+    )
+}
+
+/// [`publish_entry_if_unchanged_blocking`] for tests that hold paths.
+#[cfg(test)]
 pub(in crate::download) fn publish_file_if_unchanged_blocking(
     part_path: &Path,
     final_path: &Path,
@@ -254,6 +287,7 @@ pub(in crate::download) fn publish_file_if_unchanged_blocking(
     )
 }
 
+#[cfg(test)]
 pub(in crate::download) fn publish_file_if_unchanged_at_mtime_blocking(
     part_path: &Path,
     final_path: &Path,
@@ -271,6 +305,7 @@ pub(in crate::download) fn publish_file_if_unchanged_at_mtime_blocking(
     )
 }
 
+#[cfg(any(test, feature = "xmp"))]
 fn replace_file_if_unchanged_blocking(
     part_path: &Path,
     final_path: &Path,

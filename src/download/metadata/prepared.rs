@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 
 static EMBED_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Publish a prepared file over `final_path` by their paths, for tests.
+#[cfg(test)]
 pub(super) fn publish_prepared_embed(
     temp_path: &Path,
     final_path: &Path,
     expected: crate::download::file::ExistingFileFingerprint,
     expected_replacement: crate::download::file::ExistingFileFingerprint,
 ) -> anyhow::Result<()> {
-    // CONTRACT: METADATA_EMBED_REWRITE_REQUIRES_STABLE_INPUT
     crate::download::file::publish_file_if_unchanged_blocking(
         temp_path,
         final_path,
@@ -283,6 +284,9 @@ impl PreparedMetadataFile {
         self.temp_identity
     }
 
+    /// Install over `final_path` by its path, for tests; production
+    /// publishes [`Self::publish_through`] the reserved entry.
+    #[cfg(test)]
     pub(in crate::download) fn publish(
         self,
         final_path: &Path,
@@ -296,6 +300,30 @@ impl PreparedMetadataFile {
             } else {
                 publish_prepared_embed(temp, target, input, output)
             }
+        })
+    }
+
+    /// Install over `final_path` through `temp`, the entry the prepared file
+    /// was created at ([`EmbedTemp::Reserved`]). The copy is taken in that
+    /// open folder, so publication stays checked against the folder `temp`
+    /// was opened from and never looks either name up by path again.
+    pub(in crate::download) fn publish_through(
+        self,
+        temp: &crate::fs_util::ConfinedPath,
+        final_path: &Path,
+    ) -> Result<crate::download::file::ExistingFileFingerprint> {
+        let modified = self.required_mtime;
+        self.publish_with(final_path, move |temp_path, target, input, output| {
+            anyhow::ensure!(
+                temp.path() == temp_path,
+                "The metadata update for {} was not prepared at {}",
+                target.display(),
+                temp.path().display()
+            );
+            // CONTRACT: METADATA_EMBED_REWRITE_REQUIRES_STABLE_INPUT
+            crate::download::file::publish_entry_if_unchanged_blocking(
+                temp, target, input, output, modified,
+            )
         })
     }
 

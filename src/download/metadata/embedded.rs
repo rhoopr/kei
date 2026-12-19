@@ -279,4 +279,51 @@ mod tests {
         assert_eq!(before, after, "empty write must not touch the file");
         fs::remove_file(&path).ok();
     }
+
+    /// A rewrite publishes through the folder its temporary file was
+    /// created in, opened from the download folder. When that folder is
+    /// replaced by a link after the rewrite was prepared, publication
+    /// refuses, and neither the copy nor a file at the link's target is
+    /// replaced.
+    #[cfg(unix)]
+    #[test]
+    fn contract_publish_stays_below_download_folder_metadata_publishes_through_the_open_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("album");
+        let media = fresh_jpeg(&album, "IMG_0001.JPG");
+        let temp = album.join(".kei-metadata-1-1.kei-tmp");
+        let reserved = crate::fs_util::ConfinedPath::open(
+            root.path(),
+            &temp,
+            crate::fs_util::ConfinedRoot::Exact,
+        )
+        .unwrap();
+        let original = fs::read(&media).unwrap();
+        let prepared = super::prepare_metadata_with_expected_fingerprint(
+            &media,
+            &MetadataWrite {
+                rating: Some(4),
+                ..Default::default()
+            },
+            super::EmbedTemp::Reserved(&reserved),
+            current_fingerprint(&media),
+        )
+        .unwrap();
+
+        // The same files in a folder outside, then the album swapped for a
+        // link to it: a lookup by path would land there.
+        let outside = tempfile::tempdir().unwrap();
+        fs::copy(&media, outside.path().join("IMG_0001.JPG")).unwrap();
+        fs::copy(&temp, outside.path().join(".kei-metadata-1-1.kei-tmp")).unwrap();
+        let moved = root.path().join("album-moved");
+        fs::rename(&album, &moved).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &album).unwrap();
+
+        prepared.publish_through(&reserved, &media).unwrap_err();
+        assert_eq!(
+            fs::read(outside.path().join("IMG_0001.JPG")).unwrap(),
+            original
+        );
+        assert_eq!(fs::read(moved.join("IMG_0001.JPG")).unwrap(), original);
+    }
 }
