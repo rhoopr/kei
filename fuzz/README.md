@@ -6,7 +6,9 @@ binary plists in `*Enc` metadata, the iCloud auth response shapes,
 filename / path sanitization on network-supplied strings, the HEIC atom
 tree on every downloaded HEIC, and the XMP packet inside it (which goes
 through Adobe's vendored C++ XMP Toolkit). Plus user-supplied TOML
-config and corruptible on-disk state-DB enum strings.
+config and corruptible on-disk state-DB enum strings, and the metadata
+writers that rewrite downloaded photos and videos and merge into existing
+XMP sidecars.
 
 Run by hand for longer sessions, and in CI for a bounded pass. Nightly
 qualification runs every target for 120 seconds with the checked-in seeds,
@@ -61,12 +63,35 @@ run. Both directories are gitignored.
 | `paths_sanitization` | `clean_filename`, `sanitize_path_component`, `strip_python_wrapper`, `remove_unicode_chars`, and `{album}` expansion through `expand_named_token` (input split on the first NUL into template and album) | `src/download/paths.rs` |
 | `heif_atoms` | The production HEIF layout reader (`FileLayout`: control boxes, primary XMP and Exif items, native capture time), fixed-buffer TIFF GPS parsing, and HEIF content detection over attacker-controlled bytes | `src/download/heif/stream.rs`, `src/download/metadata/source_gps.rs` |
 | `heif_rewrite` | Byte-preserving HEIF XMP insertion and replacement, including non-XMP item payload and opaque `meta` sub-box validation | `src/download/heif.rs` |
+| `movie_rewrite` | The XMP Toolkit rewrite of an MP4 or MOV and its `movie_layout` checks. Asserts `MOVIE_EMBED_REWRITE_PRESERVES_MEDIA` with its own box walk: an accepted rewrite keeps every box outside the XMP packet, padding and the toolkit's `Cr8r` and `cprt` user data, and every top-level box its offset | `src/download/metadata/xmp_writer.rs`, `src/download/metadata/movie_layout.rs` |
+| `png_rewrite` | The XMP Toolkit rewrite of a PNG and its `png_layout` checks. Asserts that an accepted rewrite keeps every non-XMP chunk's bytes, in order, beside exactly one XMP chunk | `src/download/metadata/xmp_writer.rs`, `src/download/metadata/png_layout.rs` |
+| `jpeg_rewrite` | The XMP Toolkit rewrite of a JPEG. Asserts that an accepted rewrite stays a JPEG | `src/download/metadata/xmp_writer.rs` |
+| `tiff_rewrite` | The XMP Toolkit rewrite of a TIFF. Asserts that an accepted rewrite stays a TIFF | `src/download/metadata/xmp_writer.rs` |
+| `sidecar_merge` | Merging kei's fields into arbitrary existing XMP sidecar bytes. Asserts that the merge refuses and stages nothing, keeps a sidecar that already holds kei's fields, or stages one that parses as kei reads sidecars, lists kei's fields as its own, and keeps every property kei neither wrote nor listed as its own before | `src/download/metadata/sidecar.rs` |
 | `xmp_packet` | `XmpMeta::from_str` directly - drives Adobe's vendored XMP Toolkit (C++ via FFI) on arbitrary UTF-8. cargo-fuzz only instruments Rust code, so libfuzzer is blind to coverage inside the C++ and this target is effectively dumb-fuzzed (ASan still catches memory bugs). A starter seed lives at `fuzz/seeds/xmp_packet/minimal.xmp`. | `xmp_toolkit` crate |
 | `heif_xmp_probe` | the `probe_exif_heif` XMP path: read the primary XMP packet through `FileLayout`, then parse it through xmp_toolkit | `src/download/heif/stream.rs` + `xmp_toolkit` |
 | `toml_config` | `TomlConfig` deserializer + the custom date deserializers for `[filters].skip_created_before` and `skip_created_after` + `deny_unknown_fields` boundary checks | `src/config/input.rs` |
 | `auth_responses` | `SrpInitResponse`, `AccountLoginResponse` (with its `service_errors` array), `TwoFactorChallenge` (with its optional `fsa_challenge` value) | `src/auth/responses.rs` |
 | `photo_asset_from_record` | `PhotoAsset` record-pair construction: drives `decode_filename`, `resolve_item_type`, `extract_versions_with`, and `metadata::extract`. Splits input on the first NUL into two CloudKit `Record` JSON values | `src/icloud/photos/asset.rs` |
 | `state_enums_from_str` | inherent `from_str` parser on `AssetVersionSize` - inputs come from a sqlite state DB on disk that could be replayed, hand-edited, or corrupted | `src/types.rs` |
+
+`movie_rewrite`, `png_rewrite`, `jpeg_rewrite` and `tiff_rewrite` drive the
+XMP Toolkit writer, and also assert what every format shares: the media kei prepares from stays as it is, a refused
+rewrite leaves no prepared file, and an accepted one holds the rating and
+title it wrote, names its bytes in its output fingerprint, and records as
+kei's only values the file holds. These targets and `sidecar_merge` write each
+input to a scratch folder under the system temporary folder,
+`kei-fuzz-<pid>-<target>`, which the next input empties. The
+`fuzz_checks_hold_for_fixture_media` library test runs the same checks on the
+media in `tests/data/media`, so `cargo test --all-features` covers the
+harness logic too.
+
+`fuzz/Cargo.toml` patches `xmp_toolkit` to the build kei's own manifest uses,
+so these targets fuzz the toolkit kei ships. The four XMP Toolkit writer
+targets include `fuzz/xmp_files_leaks.rs`, which tells LeakSanitizer to ignore two
+small leaks in the `xmp_toolkit` crate's C++ glue: an XMPFiles error message
+and the metadata object for a file without XMP are never freed. Leaks anywhere
+else still fail the run.
 
 ## Findings
 
