@@ -56,25 +56,42 @@ class PullRequestTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "scripts/ci"))
         import named_tests
 
-        success = "\n".join(f"test {name} ... ok" for name in named_tests.REQUIRED)
+        contracts = named_tests.contract_tests()
+        self.assertIn("contract_restart_resumes_owed_work_killed_between_listing_pages", contracts)
+        linux = sorted(contracts - named_tests.NOT_ON_LINUX.keys())
+        names = list(named_tests.NAMED) + [f"some::module::{name}" for name in linux[::2]] + linux[1::2]
+        success = "\n".join(f"test {name} ... ok" for name in names)
         success += "\ntest result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out;"
         skipped = "test fixture ... skipping sync_loop::tests: loopback bind is not permitted on this host: denied\n"
         coloured = success.replace(" ... ok", " ... \x1b[32mok\x1b[0m")
+        windows_only = next(iter(named_tests.NOT_ON_LINUX))
         for output, expected in [
             (success, True), (coloured, True), (success.replace("\n", "\r\n"), True),
             (success.replace("its_last_saved_page ... ok", "its_last_saved_page ... FAILED"), False),
             (success.replace("its_last_saved_page", "other"), False),
+            (success.replace("killed_between_listing_pages ... ok", "killed_between_listing_pages ... ignored"), False),
             (success.replace("between_listing_pages", "other"), False),
             (success.replace("accepts_complete_sweep", "other"), False),
+            (success + f"\ntest {windows_only} ... ok", False),
             (skipped + success, False),
         ]:
-            with self.subTest(output=output), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(output=output[:80]), tempfile.TemporaryDirectory() as directory:
                 log = Path(directory) / "log"
                 log.write_text(output, encoding="utf-8")
                 result = subprocess.run(["python3", str(ROOT / "scripts/ci/named_tests.py"), str(log)],
                                         capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode == 0, expected, result.stderr)
                 self.assertEqual(named_tests.problems(output) == [], expected)
+
+    def test_named_tests_reject_a_stale_platform_exemption(self):
+        sys.path.insert(0, str(ROOT / "scripts/ci"))
+        import named_tests
+
+        log = "\n".join(f"test {name} ... ok" for name in named_tests.NAMED)
+        found = named_tests.problems(log, contracts={"contract_kept"})
+        self.assertIn("contract_kept did not run and pass", found)
+        self.assertTrue(any("no longer exists" in problem for problem in found), found)
+        self.assertIn("no contract_ tests were found in src/ or tests/", named_tests.problems(log, contracts=set()))
 
     def test_platform_suite_checks_the_named_tests_on_linux(self):
         workflow = (WORKFLOWS / "platform-tests.yml").read_text()
@@ -107,3 +124,4 @@ class PullRequestTests(unittest.TestCase):
                     result = subprocess.run(command, capture_output=True, text=True, check=False)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
+
