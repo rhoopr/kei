@@ -13,6 +13,14 @@ else
     budget=(-max_total_time="$fuzz_max_total_time")
 fi
 
+# LeakSanitizer matches the suppressions in fuzz/xmp_files_leaks.rs by
+# function name, so it needs llvm-symbolizer to name the stack frames.
+# Without it, leaks the suppressions cover fail the run.
+if ! command -v llvm-symbolizer >/dev/null; then
+    echo "llvm-symbolizer is not on PATH; install llvm so leak suppressions can match" >&2
+    exit 1
+fi
+
 toolchain=+nightly-2026-05-15
 cargo "$toolchain" fuzz build
 targets="$(cargo "$toolchain" fuzz list)"

@@ -19,6 +19,17 @@ class SeededFuzzScriptTests(unittest.TestCase):
         self.assertRegex(script, r'-max_total_time=\s*"\$fuzz_max_total_time"')
         self.assertRegex(script, r'-timeout=\s*"\$fuzz_timeout"')
 
+    def test_requires_a_symbolizer_before_building(self):
+        script = read("scripts/ci/seeded-fuzz.sh")
+        check = script.index("command -v llvm-symbolizer")
+        self.assertLess(check, script.index("fuzz build"))
+
+    def test_every_fuzz_job_installs_the_symbolizer(self):
+        for name, next_job in (("nightly.yml", "audit"), ("qualification.yml", "optimized")):
+            workflow = read(f".github/workflows/{name}")
+            fuzz = workflow.split("\n  fuzz:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
+            self.assertRegex(fuzz, r"apt-install\.sh [^\n]*\bllvm\b", name)
+
     def test_replay_runs_each_saved_input_once(self):
         script = read("scripts/ci/seeded-fuzz.sh")
         self.assertIn('if [[ "${FUZZ_REPLAY:-0}" == 1 ]]; then\n    budget=(-runs=0)\n', script)

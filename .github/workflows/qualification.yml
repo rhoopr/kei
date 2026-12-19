@@ -45,7 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # nightly
         with:
           toolchain: "nightly-2026-05-15"
-      - run: bash scripts/ci/apt-install.sh libdbus-1-dev
+      - run: bash scripts/ci/apt-install.sh libdbus-1-dev llvm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: qualification-fuzz

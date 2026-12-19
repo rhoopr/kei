@@ -14,6 +14,8 @@
 // The first two leak a few hundred bytes at most per file, the last the
 // rebuilt EXIF block, at most 64 KiB in a JPEG. Only these are
 // suppressed, so leak detection still covers kei and the rest of the toolkit.
+// LeakSanitizer matches these names against symbolized stacks, so
+// `scripts/ci/seeded-fuzz.sh` requires `llvm-symbolizer` on PATH.
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __lsan_default_suppressions() -> *const std::ffi::c_char {
