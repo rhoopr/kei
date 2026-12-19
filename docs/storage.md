@@ -82,7 +82,7 @@ kei writes names as iCloud sends them, after removing characters that are not al
 
 ### Hard links and read-only files
 
-kei never replaces or rewrites a read-only copy: one without the owner write bit on Unix, or with the read-only attribute on Windows. This holds for a new iCloud version and for metadata written into the file. kei checks before it downloads and again just before it would put the new version in place. A read-only copy is kept as it is, and `kei status` counts it under "Read-only; needs you". Once you make it writable, the next sync updates it. Sidecars beside a read-only copy are still written.
+kei never replaces or rewrites a read-only copy: one without the owner write bit on Unix, or with the read-only attribute on Windows. This holds for a new iCloud version and for metadata written into the file. For a new version, kei checks before it downloads and again just before it would put the new version in place. For metadata, kei checks before it writes. A copy that becomes read-only after the last check is put back as it was. A read-only copy is kept as it is, and `kei status` counts it under "Read-only; needs you". Once you make it writable, the next sync updates it. Sidecars beside a read-only copy are still written.
 
 kei does not check link counts. A copy that is hard-linked elsewhere gets a new file at its path when it is replaced; the other links keep the old bytes.
 
@@ -170,7 +170,7 @@ kei does not read the files it compares by size. A different photo of exactly th
 
 | Tier | What holds |
 |------|------------|
-| Supported | An external drive or bind mount that is not attached is caught before kei writes to the empty mount point or creates the folder on another disk. A drive that goes away while downloads run gets no new folders, and the cycle stops: tests move the folder away mid-cycle on Linux and macOS, and on Windows remove the drive letter (`subst /d`) while a file on it is open. A folder emptied of files but not of folders is caught only on Unix, and only when it is now on another filesystem. |
+| Supported | An external drive or bind mount that is not attached is caught before kei writes to the empty mount point or creates the folder on another disk. A drive that goes away while downloads run gets no new folders, and the cycle stops: tests move the folder away mid-cycle on Linux and macOS, and on Windows remove the drive letter (`subst /d`) while a file on it is open. A folder emptied of files but not of folders is caught only when it is now on another filesystem. |
 | Unverified | A network mount that hangs makes the check, like every other file access, wait for the mount. |
 | Unsupported | Not applicable. |
 

@@ -220,8 +220,9 @@ change how GPS speed, GPS time or movie fields are handled.
 ## Guarded publication
 
 Metadata writers create unique temporary files exclusively, validate stable
-inputs and approved replacement fingerprints, preserve permissions and mtime, and
-fsync before guarded publication. Media replacement uses atomic exchange where
+inputs and approved replacement fingerprints, keep the file's permission bits
+and modified time (on Linux and macOS, not its owner, group, ACLs or extended
+attributes), and fsync before guarded publication. Media replacement uses atomic exchange where
 supported. On Linux, filesystems such as NFS that reject exchange move the old
 file aside to `.kei-moved-aside-*` and then publish the new one without
 replacing anything. This also applies to existing sidecars. It requires
