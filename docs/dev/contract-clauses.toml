@@ -1,6 +1,8 @@
 # Each clause (sentence) of the contract details in docs/dev/architecture.md,
-# in order, with the tests that check it. scripts/check-contracts fails when a
-# clause has no entry, an entry matches no clause, or a test does not exist.
+# kept in order and matched by its text, with the tests that check it.
+# scripts/check-contracts fails when a clause has no entry, an entry matches
+# no clause, or a test does not exist. Every test listed here must pass on
+# Linux (scripts/ci/named_tests.py).
 # A `ci_steps` entry names a workflow step that checks the clause as well,
 # as "<workflow file>: <step name>".
 

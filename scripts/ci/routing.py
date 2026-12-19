@@ -21,6 +21,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
+import contracts
 from gate import check
 
 # File publication and replacement, the shared filesystem helpers, the drain
@@ -36,18 +37,10 @@ PLATFORM_FILES = frozenset({
     "src/download/file.rs",
     "src/download/metadata.rs",
     "src/download/heif.rs",
-    "src/fs_util.rs",
-    "src/sync_core/drain.rs",
     # The Windows job registers the Task Scheduler task this guide documents.
     "docs/background-sync.md",
     "scripts/ci/check-task-scheduler.ps1",
 })
-# The safety contract catalog. Every owner file a contract row lists is
-# platform-sensitive: the contracts are what the macOS and Windows suites
-# exist to keep true there.
-CATALOG = "docs/dev/architecture.md"
-CATALOG_ROW = re.compile(r"(?m)^\| `[A-Z][A-Z0-9_]*` \| ([^|]*) \|")
-OWNER = re.compile(r"`([^`\s]+\.rs)`")
 # Build inputs, wherever they are.
 PLATFORM_NAMES = frozenset({"Cargo.toml", "Cargo.lock", "build.rs"})
 # `cfg(windows)`, `cfg(not(unix))`, `cfg!(windows)`, `cfg_attr(unix, ...)`,
@@ -107,17 +100,13 @@ def has_platform_cfg(text: str) -> bool:
     return False
 
 
-def contract_owners(catalogs: list[str]) -> frozenset[str]:
-    """The owner files of every safety contract in these catalog texts."""
-    return frozenset(owner for text in catalogs for cell in CATALOG_ROW.findall(text) for owner in OWNER.findall(cell))
-
-
 def platform_reason(path: str, sources: list[str], owners: frozenset[str] = frozenset()) -> str | None:
     """Why a changed path needs the platform tests. `sources` holds the file's
     text before and after the change, where each exists; `owners` the safety
     contract owner files."""
     if path.startswith(PLATFORM_TREES) or path in PLATFORM_FILES:
         return f"{path} is platform-sensitive"
+    # The contracts are what the macOS and Windows suites exist to keep true.
     if path in owners:
         return f"{path} owns a safety contract"
     if path.rsplit("/", 1)[-1] in PLATFORM_NAMES:
@@ -175,9 +164,9 @@ def revision_text(rev: str, path: str) -> list[str]:
 
 def route_main() -> None:
     base = base_commit()
-    owners = contract_owners(revision_text(base, CATALOG) + revision_text("HEAD", CATALOG))
+    owners = contracts.owners(revision_text(base, contracts.CATALOG) + revision_text("HEAD", contracts.CATALOG))
     if not owners:
-        raise ValueError(f"no safety contract owners were found in {CATALOG}")
+        raise ValueError(f"no safety contract owners were found in {contracts.CATALOG}")
     route = classify(changed(base), lambda path: revision_text(base, path) + revision_text("HEAD", path), owners)
     outputs = {"build": route.build, "platform": route.platform}
     lines = [f"{name}={str(value).lower()}" for name, value in outputs.items()]

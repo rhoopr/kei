@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import contracts
 import routing
 
 SCRIPT = Path(__file__).with_name("routing.py")
@@ -78,7 +79,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_platform_sensitive_paths_add_macos_and_windows(self):
         for path in ["src/download/file.rs", "src/download/file/publication.rs", "src/download/file/staging/x.rs",
-                     "src/fs_util.rs", "src/sync_core/drain.rs", "src/download/metadata.rs",
+                     "src/download/metadata.rs",
                      "src/download/metadata/sidecar.rs", "src/download/heif.rs", "src/download/heif/xmp_write.rs",
                      "src/download/metadata_pass/mod.rs", "src/download/metadata_pass/planning.rs",
                      "Cargo.toml", "Cargo.lock", "build.rs", "fuzz/Cargo.toml",
@@ -94,10 +95,10 @@ class ClassifyTests(unittest.TestCase):
                 self.assertFalse(route(path).platform)
 
     def test_contract_owner_files_add_macos_and_windows(self):
-        catalog = (SCRIPT.parents[2] / routing.CATALOG).read_text(encoding="utf-8")
-        owners = routing.contract_owners([catalog])
-        self.assertIn("src/sync_core/drain.rs", owners)
-        for path in ["src/download/core_io.rs", "src/sync_core/plan.rs", "src/sync_core/state/work.rs",
+        catalog = (contracts.ROOT / contracts.CATALOG).read_text(encoding="utf-8")
+        owners = contracts.owners([catalog])
+        for path in ["src/fs_util.rs", "src/sync_core/drain.rs",
+                     "src/download/core_io.rs", "src/sync_core/plan.rs", "src/sync_core/state/work.rs",
                      "src/sync_core/upgrade.rs", "src/startup/runner.rs"]:
             with self.subTest(path=path):
                 self.assertIn(path, owners)
@@ -106,13 +107,9 @@ class ClassifyTests(unittest.TestCase):
                 self.assertIn("owns a safety contract", result.reasons[0])
         # An owner in either version of the catalog counts.
         before = "| `GONE` | `src/sync_core/old.rs` | removed |\n"
-        self.assertIn("src/sync_core/old.rs", routing.contract_owners([before, catalog]))
+        self.assertIn("src/sync_core/old.rs", contracts.owners([before, catalog]))
         # The Decision table's paths are not contract owners.
         self.assertNotIn("src/selection.rs", owners)
-
-    def test_route_reads_the_catalog_at_both_commits(self):
-        text = SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("contract_owners(revision_text(base, CATALOG) + revision_text(\"HEAD\", CATALOG))", text)
 
     def test_platform_cfg_code_in_a_changed_rust_file_adds_macos_and_windows(self):
         for text in ["#[cfg(windows)]\nfn a() {}", "#[cfg(unix)]\nuse std::os::unix::fs::PermissionsExt;",
@@ -204,18 +201,22 @@ class RouteCommandTests(unittest.TestCase):
         self.git("commit", "-qm", "main moved on")
         self.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
 
-    def run_route(self, ok=True):
-        output = self.repo / "github-output"
-        result = subprocess.run(["python3", str(SCRIPT.resolve()), "route"], cwd=self.repo, env={
-            **os.environ, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(self.repo / "summary"),
-            "BASE_SHA": "0" * 40},
+    def route_command(self):
+        return subprocess.run(["python3", str(SCRIPT.resolve()), "route"], cwd=self.repo, env={
+            **os.environ, "GITHUB_OUTPUT": str(self.repo / "github-output"),
+            "GITHUB_STEP_SUMMARY": str(self.repo / "summary"), "BASE_SHA": "0" * 40},
             capture_output=True, text=True, check=False)
-        if not ok:
-            self.assertNotEqual(result.returncode, 0)
-            return result.stderr
+
+    def run_route(self):
+        result = self.route_command()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("## PR routing", (self.repo / "summary").read_text())
-        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+        return dict(line.split("=", 1) for line in (self.repo / "github-output").read_text().splitlines())
+
+    def run_route_failing(self):
+        result = self.route_command()
+        self.assertNotEqual(result.returncode, 0)
+        return result.stderr
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -239,9 +240,14 @@ class RouteCommandTests(unittest.TestCase):
         self.merge_commit({"src/owner.rs": "fn a() {}\n"})
         self.assertEqual(self.run_route(), {"build": "true", "platform": "true"})
 
+    def test_an_owner_the_pr_drops_from_the_catalog_still_runs_the_platform_tests(self):
+        self.merge_commit({"docs/dev/architecture.md": "| `SAFE` | `src/other.rs` | moved |\n",
+                           "src/owner.rs": "fn a() {}\n"})
+        self.assertEqual(self.run_route(), {"build": "true", "platform": "true"})
+
     def test_no_catalog_fails_the_route(self):
         self.merge_commit({"src/lib.rs": "fn a() {}\n"}, base_files={"docs/dev/architecture.md": None})
-        self.assertIn("no safety contract owners", self.run_route(ok=False))
+        self.assertIn("no safety contract owners", self.run_route_failing())
 
 
 if __name__ == "__main__":
