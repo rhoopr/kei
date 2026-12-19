@@ -484,6 +484,80 @@ mod tests {
             .expect("only the XMP item changed");
     }
 
+    /// #1320: an old packet whose bytes another item also reads is not
+    /// blanked when a larger packet replaces it, and the check before
+    /// publication refuses a rewrite that blanks it anyway.
+    #[test]
+    fn a_larger_packet_keeps_an_old_packet_another_item_shares() {
+        let old: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><exif:GPSLatitude xmlns:exif='http://ns.adobe.com/exif/1.0/'>51,30.4N</exif:GPSLatitude></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let image = |item_id, len: u8| ItemSpec {
+            item_id,
+            item_type: *b"hvc1",
+            infe_version: 2,
+            construction_method: 0,
+            data: (0..len).collect(),
+            offset: 0,
+            length: 0,
+        };
+        let mut input = build_heic(&HeicSpec {
+            iloc_version: 1,
+            offset_size: 4,
+            length_size: 4,
+            base_offset_size: 4,
+            index_size: 0,
+            primary_id: 1,
+            items: vec![image(1, 32), xmp_item(2, old), image(3, 16)],
+            idat: None,
+            iref_children: vec![ref_box(b"cdsc", 2, &[1])],
+        });
+        // Point item 3 at the first 16 bytes of the XMP packet.
+        let (_, _, iloc, _, _, _) = find_meta_layout(&input).unwrap();
+        let layout = parse_iloc(&input, iloc).unwrap();
+        let item = |id| {
+            layout
+                .items
+                .iter()
+                .find(|item| item.item_id == id)
+                .unwrap()
+                .clone()
+        };
+        let (xmp, sharing) = (item(2), item(3));
+        write_uint(
+            &mut input[iloc.body_start()..iloc.end()],
+            sharing.base_offset_pos.unwrap(),
+            layout.base_offset_size,
+            xmp.base_offset + xmp.extents[0].offset,
+        )
+        .unwrap();
+        assert_eq!(extract_xmp_raw(&input).as_deref(), Some(old));
+        assert_eq!(resolve_item_data(&input, 3), old[..16]);
+
+        let mut larger = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><dc:subject xmlns:dc='http://purl.org/dc/elements/1.1/'>".to_vec();
+        larger.extend(b"keyword ".repeat(64));
+        larger.extend(b"</dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>");
+        let mut output = Vec::new();
+        rewrite_xmp(&input, &larger, &mut output).expect("larger rewrite");
+        assert_eq!(extract_xmp_raw(&output).as_deref(), Some(larger.as_slice()));
+        assert_eq!(
+            resolve_item_data(&output, 3),
+            old[..16],
+            "the item sharing the old packet keeps its bytes"
+        );
+        let start = output
+            .windows(old.len())
+            .position(|window| window == old)
+            .expect("a shared packet is not blanked");
+        validate_rewrite_preserves_non_xmp_items(&input, &output)
+            .expect("only the XMP item changed");
+
+        let mut blanked = output;
+        blanked[start..start + old.len()].fill(b' ');
+        assert!(
+            validate_rewrite_preserves_non_xmp_items(&input, &blanked).is_err(),
+            "blanking bytes another item reads is refused"
+        );
+    }
+
     /// #1320: a real iPhone capture with a `grid` primary image stored in
     /// `idat`, 48 tiles, a thumbnail and Exif, and no XMP, takes the
     /// insertion path. Every item keeps its bytes, the grid's `idat`
