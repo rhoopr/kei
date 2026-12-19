@@ -104,9 +104,7 @@ impl FakeICloud {
 
     /// How many photos there are, counting each version once.
     fn photo_count(&self) -> usize {
-        let photos = self.photos.lock().unwrap();
-        let names: std::collections::BTreeSet<_> = photos.iter().map(|photo| photo.name).collect();
-        names.len()
+        distinct_photos(&self.photos.lock().unwrap())
     }
 
     /// List a new version of `name` with these bytes on the next page.
@@ -146,7 +144,8 @@ impl FakeICloud {
         let path = request.url.path();
         let kind = body.pointer("/query/recordType").and_then(Value::as_str);
         let zone = json!({"zoneName": ZONE, "ownerRecordName": "_defaultOwner"});
-        let photos = self.photos.lock().unwrap().clone();
+        // Locked in this order everywhere: photos, then served.
+        let photos = self.photos.lock().unwrap();
         let mut served = self.served.lock().unwrap();
         if path.ends_with("/zones/list") {
             let zones = if path.contains("/private/") {
@@ -199,11 +198,7 @@ impl FakeICloud {
                 .collect();
             json!({"records": records})
         } else if path.ends_with("/internal/records/query/batch") {
-            let count = photos
-                .iter()
-                .map(|photo| photo.name)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len();
+            let count = distinct_photos(&photos);
             json!({"batch": [{"records": [{"fields": {"itemCount": {"value": count}}}]}]})
         } else if path.ends_with("/records/query") {
             json!({"records": []})
@@ -254,28 +249,23 @@ impl Respond for FakeICloud {
     }
 }
 
+/// How many photos there are, counting each version once.
+fn distinct_photos(photos: &[Photo]) -> usize {
+    let names: std::collections::BTreeSet<_> = photos.iter().map(|photo| photo.name).collect();
+    names.len()
+}
+
 /// The fingerprint of the synthetic iCloud account the validation cache names.
 fn provider_key() -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"authenticated-provider-v1");
-    for value in ["com", "synthetic-kill-test-provider"] {
-        hash.update(value.len().to_string().as_bytes());
-        hash.update(b":");
-        hash.update(value.as_bytes());
-    }
-    format!("{:x}", hash.finalize())
+    common::fingerprint(
+        "authenticated-provider-v1",
+        &["com", "synthetic-kill-test-provider"],
+    )
 }
 
 /// The account namespace kei uses for file names, for the com realm.
 fn namespace(username: &str) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"configured-account-v1");
-    for value in ["com", username] {
-        hash.update(value.len().to_string().as_bytes());
-        hash.update(b":");
-        hash.update(value.as_bytes());
-    }
-    format!("account-v1-{:x}", hash.finalize())
+    common::account_namespace(username, "com")
 }
 
 struct Fixture {
@@ -663,7 +653,7 @@ impl Fixture {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[allow(
     dead_code,
     reason = "fields are read through Debug in failure messages"
@@ -744,14 +734,7 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
 /// copy that was still owed is saved too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_restart_resumes_owed_work_killed_after_publication_keeps_and_records_the_file() {
-    let fixture = Fixture::new(
-        vec![
-            photo("one", "IMG_0001.JPG", "pattern.jpg"),
-            photo("two", "IMG_0002.PNG", "pattern.png"),
-        ],
-        false,
-    )
-    .await;
+    let fixture = two_photos().await;
     tokio::task::spawn_blocking(move || {
         fixture.kill_at("published-before-recorded", |_| true);
         let files = fixture.files();
@@ -1075,14 +1058,7 @@ async fn contract_restart_resumes_owed_work_killed_between_listing_pages() {
 /// another Apple ID's, and saves every copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_restart_resumes_owed_work_killed_while_creating_the_state() {
-    let fixture = Fixture::new(
-        vec![
-            photo("one", "IMG_0001.JPG", "pattern.jpg"),
-            photo("two", "IMG_0002.PNG", "pattern.png"),
-        ],
-        false,
-    )
-    .await;
+    let fixture = two_photos().await;
     tokio::task::spawn_blocking(move || {
         fixture.kill_at("state-built-before-installed", |_| true);
         let state = fixture
@@ -1131,17 +1107,22 @@ fn others(files: &BTreeMap<String, Vec<u8>>, path: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// A library a previous release saved, whose state is now that release's
-/// file: the next run upgrades it.
-async fn previous_release() -> Fixture {
-    let fixture = Fixture::new(
+/// A library of two photos, a JPEG and a PNG, without metadata writes.
+async fn two_photos() -> Fixture {
+    Fixture::new(
         vec![
             photo("one", "IMG_0001.JPG", "pattern.jpg"),
             photo("two", "IMG_0002.PNG", "pattern.png"),
         ],
         false,
     )
-    .await;
+    .await
+}
+
+/// A library a previous release saved, whose state is now that release's
+/// file: the next run upgrades it.
+async fn previous_release() -> Fixture {
+    let fixture = two_photos().await;
     fixture.sync();
     fixture.downgrade_to_previous_release();
     fixture
@@ -1170,38 +1151,36 @@ fn assert_upgraded(
     fixture.assert_quiet_repeat(&settled);
 }
 
+/// Killed while the upgrade builds its new state, at `point`: nothing is at
+/// the state path and the previous file is unchanged, so the next run
+/// upgrades again and takes every copy over.
+fn upgrade_killed_at(fixture: &Fixture, point: &str) {
+    let (media, files) = (fixture.media_requests(), fixture.files());
+    let previous = std::fs::read(fixture.legacy_path()).unwrap();
+    fixture.kill_at(point, |_| true);
+    assert!(!fixture.state_path().exists(), "no state at the state path");
+    assert_eq!(std::fs::read(fixture.legacy_path()).unwrap(), previous);
+    assert_eq!(fixture.files(), files);
+    assert_upgraded(fixture, media, &files);
+}
+
 /// Killed while the upgrade was carrying the previous release's copies into
-/// the new state: nothing is at the state path and the previous file is
-/// unchanged, so the next run upgrades again and takes every copy over.
+/// the new state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_upgrade_keeps_saved_copies_killed_while_carrying_copies_over() {
     let fixture = previous_release().await;
-    tokio::task::spawn_blocking(move || {
-        let (media, files) = (fixture.media_requests(), fixture.files());
-        let previous = std::fs::read(fixture.legacy_path()).unwrap();
-        fixture.kill_at("upgrade-copies-carried", |_| true);
-        assert!(!fixture.state_path().exists(), "no state at the state path");
-        assert_eq!(std::fs::read(fixture.legacy_path()).unwrap(), previous);
-        assert_eq!(fixture.files(), files);
-        assert_upgraded(&fixture, media, &files);
-    })
-    .await
-    .unwrap();
+    tokio::task::spawn_blocking(move || upgrade_killed_at(&fixture, "upgrade-copies-carried"))
+        .await
+        .unwrap();
 }
 
 /// Killed after the upgraded state was built and checked, before it was
-/// renamed into place: the same as above, at the last moment.
+/// renamed into place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_upgrade_keeps_saved_copies_killed_before_installing_the_upgraded_state() {
     let fixture = previous_release().await;
     tokio::task::spawn_blocking(move || {
-        let (media, files) = (fixture.media_requests(), fixture.files());
-        let previous = std::fs::read(fixture.legacy_path()).unwrap();
-        fixture.kill_at("upgrade-built-before-installed", |_| true);
-        assert!(!fixture.state_path().exists(), "no state at the state path");
-        assert_eq!(std::fs::read(fixture.legacy_path()).unwrap(), previous);
-        assert_eq!(fixture.files(), files);
-        assert_upgraded(&fixture, media, &files);
+        upgrade_killed_at(&fixture, "upgrade-built-before-installed");
     })
     .await
     .unwrap();
@@ -1236,13 +1215,9 @@ fn reset_killed_at(fixture: &Fixture, point: &str) {
     fixture.sync();
     let (media, files) = (fixture.media_requests(), fixture.files());
     let position = fixture.kv("download_directory");
-    let rows = format!("{:?}", fixture.rows());
+    let rows = fixture.rows();
     fixture.kill_running(&["reset", "state", "--yes"], point, |_| true);
-    assert_eq!(
-        format!("{:?}", fixture.rows()),
-        rows,
-        "the state is unchanged"
-    );
+    assert_eq!(fixture.rows(), rows, "the state is unchanged");
     assert_eq!(fixture.kv("download_directory"), position);
     assert_eq!(fixture.files(), files);
 
@@ -1261,14 +1236,7 @@ fn reset_killed_at(fixture: &Fixture, point: &str) {
 /// Killed after the reset built its new state, before it replaced anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_restart_resumes_owed_work_killed_while_resetting_before_installing() {
-    let fixture = Fixture::new(
-        vec![
-            photo("one", "IMG_0001.JPG", "pattern.jpg"),
-            photo("two", "IMG_0002.PNG", "pattern.png"),
-        ],
-        false,
-    )
-    .await;
+    let fixture = two_photos().await;
     tokio::task::spawn_blocking(move || reset_killed_at(&fixture, "reset-built-before-installed"))
         .await
         .unwrap();
@@ -1278,14 +1246,7 @@ async fn contract_restart_resumes_owed_work_killed_while_resetting_before_instal
 /// before it renamed the new state into place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_restart_resumes_owed_work_killed_while_resetting_before_the_rename() {
-    let fixture = Fixture::new(
-        vec![
-            photo("one", "IMG_0001.JPG", "pattern.jpg"),
-            photo("two", "IMG_0002.PNG", "pattern.png"),
-        ],
-        false,
-    )
-    .await;
+    let fixture = two_photos().await;
     tokio::task::spawn_blocking(move || reset_killed_at(&fixture, "reset-previous-removed"))
         .await
         .unwrap();
@@ -1444,14 +1405,7 @@ fn folder_move_killed_at(fixture: &mut Fixture, point: &str, recorded_before_kil
 /// committed: nothing of the move is recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_download_folder_must_hold_saved_copies_killed_while_recording_a_moved_folder() {
-    let mut fixture = Fixture::new(
-        vec![
-            photo("one", "IMG_0001.JPG", "pattern.jpg"),
-            photo("two", "IMG_0002.PNG", "pattern.png"),
-        ],
-        false,
-    )
-    .await;
+    let mut fixture = two_photos().await;
     tokio::task::spawn_blocking(move || {
         folder_move_killed_at(&mut fixture, "folder-move-before-commit", false);
     })
@@ -1463,14 +1417,7 @@ async fn contract_download_folder_must_hold_saved_copies_killed_while_recording_
 /// the new folder is the one recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_download_folder_must_hold_saved_copies_killed_after_recording_a_moved_folder() {
-    let mut fixture = Fixture::new(
-        vec![
-            photo("one", "IMG_0001.JPG", "pattern.jpg"),
-            photo("two", "IMG_0002.PNG", "pattern.png"),
-        ],
-        false,
-    )
-    .await;
+    let mut fixture = two_photos().await;
     tokio::task::spawn_blocking(move || {
         folder_move_killed_at(&mut fixture, "folder-move-recorded", true);
     })

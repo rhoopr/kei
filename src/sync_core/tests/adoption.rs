@@ -572,6 +572,22 @@ async fn contract_adoption_needs_one_claimant_two_records_of_one_version_still_a
     assert_quiet(&h, 0).await;
 }
 
+/// The first photo kept its copy at the plain name, uncontested, and the
+/// second photo was downloaded under another name.
+fn assert_kept_and_new_photo_renamed(h: &Harness, report: &CycleReport, kept: &[u8]) {
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(report), 1, "only the new photo");
+    assert_eq!(report.zones[0].plan.contested, 0);
+    assert_eq!(
+        row_paths(h),
+        [
+            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
+            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
+        ]
+    );
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), kept);
+}
+
 /// A copy the previous release recorded for its photo is not a claim by
 /// name and size, so a new photo with the same name and size leaves it
 /// saved (`UPGRADE_KEEPS_SAVED_COPIES`).
@@ -607,17 +623,7 @@ async fn contract_adoption_needs_one_claimant_a_carried_over_copy_is_not_contest
     drop(state);
 
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(downloads(&report), 1, "only the new photo");
-    assert_eq!(report.zones[0].plan.contested, 0);
-    assert_eq!(
-        row_paths(&h),
-        [
-            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
-            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
-        ]
-    );
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), a);
+    assert_kept_and_new_photo_renamed(&h, &report, &a);
 }
 
 /// A copy kei downloaded is not a claim by name and size, so a photo listed
@@ -636,17 +642,7 @@ async fn contract_adoption_needs_one_claimant_a_copy_kei_downloaded_is_not_conte
     h.push(m2);
     h.push(asset("A2", "M2"));
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(downloads(&report), 1, "only the new photo");
-    assert_eq!(report.zones[0].plan.contested, 0);
-    assert_eq!(
-        row_paths(&h),
-        [
-            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
-            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
-        ]
-    );
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), a);
+    assert_kept_and_new_photo_renamed(&h, &report, &a);
     assert_eq!(h.file("2023/IMG_0001-8.JPG").unwrap(), b);
     assert_quiet(&h, 0).await;
 }
@@ -672,16 +668,6 @@ async fn contract_adoption_needs_one_claimant_a_copy_the_user_handed_over_is_not
     h.push(m2);
     h.push(asset("A2", "M2"));
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(downloads(&report), 1, "only the new photo");
-    assert_eq!(report.zones[0].plan.contested, 0);
-    assert_eq!(
-        row_paths(&h),
-        [
-            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
-            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
-        ]
-    );
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), a);
+    assert_kept_and_new_photo_renamed(&h, &report, &a);
     assert_quiet(&h, 0).await;
 }

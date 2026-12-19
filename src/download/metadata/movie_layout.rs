@@ -15,7 +15,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// XMP packet wrapper UUID for ISO base media files (XMP Specification Part 3).
-const XMP_UUID: [u8; 16] = [
+pub(super) const XMP_UUID: [u8; 16] = [
     0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac,
 ];
 const BOX_BUDGET: usize = 100_000;

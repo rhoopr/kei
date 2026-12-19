@@ -322,16 +322,23 @@ fn probe_exif_xmp(path: &Path) -> Result<ExifProbe> {
 #[cfg(feature = "xmp")]
 fn probe_exif_xmp_toolkit(path: &Path) -> Result<ExifProbe> {
     let mut file = XmpFile::new().context("Could not create XMP handle")?;
-    if file
-        .open_file(path, OpenFileOptions::default().for_read().only_xmp())
-        .is_err()
-    {
-        return Ok(ExifProbe::default());
-    }
-    let Some(meta) = file.xmp() else {
-        return Ok(ExifProbe::default());
-    };
-    Ok(probe_from_meta(&meta))
+    Ok(read_xmp_packet_with(&mut file, path)
+        .map(|meta| probe_from_meta(&meta))
+        .unwrap_or_default())
+}
+
+/// A file's XMP packet as the probe reads it, without reconciling native
+/// metadata into it; `None` when the file has none or cannot be read.
+#[cfg(all(feature = "xmp", feature = "__fuzz_internals"))]
+pub(super) fn read_xmp_packet(path: &Path) -> Option<XmpMeta> {
+    read_xmp_packet_with(&mut XmpFile::new().ok()?, path)
+}
+
+#[cfg(feature = "xmp")]
+fn read_xmp_packet_with(file: &mut XmpFile, path: &Path) -> Option<XmpMeta> {
+    file.open_file(path, OpenFileOptions::default().for_read().only_xmp())
+        .ok()?;
+    file.xmp()
 }
 
 #[cfg(feature = "xmp")]

@@ -11,8 +11,10 @@
     reason = "fuzz harness: a scratch file kei cannot write or read must stop the run"
 )]
 
-use super::movie_layout::is_movie_file;
+use super::movie_layout::{XMP_UUID, is_movie_file};
+use super::png_layout::{PNG_SIGNATURE, XMP_KEYWORD};
 use super::prepared::{EMBED_TEMP_PREFIX, EmbedTemp, fingerprint_bytes};
+use super::probe::read_xmp_packet;
 use super::sidecar::{fuzz_parse_sidecar, fuzz_prepare_sidecar};
 use super::values::MetadataWrite;
 use super::xmp_fields::{
@@ -20,11 +22,12 @@ use super::xmp_fields::{
 };
 use super::xmp_writer::prepare_metadata_xmp_toolkit;
 use crate::fs_util::{ConfinedPath, ConfinedRoot};
+use crate::photo_metadata::EmbeddedMetadataFields;
 use std::fs;
 use std::path::{Path, PathBuf};
-use xmp_toolkit::{IterOptions, OpenFileOptions, XmpFile, XmpMeta, xmp_ns};
+use xmp_toolkit::{IterOptions, XmpMeta, xmp_ns};
 
-const RATING: &str = "3";
+const RATING: u8 = 3;
 const TITLE: &str = "kei fuzz title";
 const DESCRIPTION: &str = "kei fuzz description";
 
@@ -32,7 +35,7 @@ const DESCRIPTION: &str = "kei fuzz description";
 /// caption, which the toolkit also copies into a native EXIF block.
 fn fuzz_write(description: bool) -> MetadataWrite {
     MetadataWrite {
-        rating: Some(3),
+        rating: Some(RATING),
         title: Some(TITLE.to_owned()),
         description: description.then(|| DESCRIPTION.to_owned()),
         ..MetadataWrite::default()
@@ -55,13 +58,15 @@ fn entries(dir: &Path) -> usize {
         .count()
 }
 
-/// Read a file's XMP packet the way kei's probe does, without reconciling
-/// native metadata into it.
-fn read_xmp(path: &Path) -> Option<XmpMeta> {
-    let mut file = XmpFile::new().ok()?;
-    file.open_file(path, OpenFileOptions::default().for_read().only_xmp())
-        .ok()?;
-    file.xmp()
+/// Parse sidecar bytes as kei reads sidecars.
+fn parse_sidecar(bytes: &[u8]) -> Option<XmpMeta> {
+    fuzz_parse_sidecar(std::str::from_utf8(bytes).ok()?).ok()
+}
+
+/// Whether `fields` hold the rating and title every harness writes.
+fn holds_kei_values(fields: &EmbeddedMetadataFields) -> bool {
+    fields.rating.as_deref() == Some(RATING.to_string().as_str())
+        && fields.title.as_deref() == Some(TITLE)
 }
 
 /// Prepare an embedded rewrite of `input`, saved as `name`, and check what
@@ -106,17 +111,12 @@ fn rewrite_embedded(
         prepared.output_fingerprint() == fingerprint_bytes(&output).expect("fingerprint output"),
         "the output fingerprint must name the prepared bytes"
     );
-    let written = read_xmp(&temp).map(|meta| embedded_fields(&meta));
-    let written = written.unwrap_or_default();
-    assert_eq!(
-        written.rating.as_deref(),
-        Some(RATING),
-        "an accepted rewrite must hold the rating it wrote"
-    );
-    assert_eq!(
-        written.title.as_deref(),
-        Some(TITLE),
-        "an accepted rewrite must hold the title it wrote"
+    let written = read_xmp_packet(&temp)
+        .map(|meta| embedded_fields(&meta))
+        .unwrap_or_default();
+    assert!(
+        holds_kei_values(&written),
+        "an accepted rewrite must hold the rating and title it wrote: {written:?}"
     );
     let recorded = &prepared.embedded_fields;
     for (field, recorded, actual) in [
@@ -156,8 +156,6 @@ pub(crate) fn fuzz_tiff_rewrite(input: &[u8]) -> bool {
         })
 }
 
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-
 /// A PNG's chunks up to `IEND`, each whole (length, type, data and CRC),
 /// with whether it is the XMP `iTXt` chunk.
 fn png_chunks(bytes: &[u8]) -> Option<Vec<(&[u8], bool)>> {
@@ -168,15 +166,21 @@ fn png_chunks(bytes: &[u8]) -> Option<Vec<(&[u8], bool)>> {
         let chunk = rest.get(..length.checked_add(12)?)?;
         let kind = chunk.get(4..8)?;
         let data = chunk.get(8..8 + length)?;
-        chunks.push((
-            chunk,
-            kind == b"iTXt" && data.starts_with(b"XML:com.adobe.xmp\0"),
-        ));
+        chunks.push((chunk, kind == b"iTXt" && data.starts_with(XMP_KEYWORD)));
         rest = rest.get(chunk.len()..)?;
         if kind == b"IEND" {
             return Some(chunks);
         }
     }
+}
+
+/// The chunks that are not the XMP chunk.
+fn media_chunks<'a>(chunks: &[(&'a [u8], bool)]) -> Vec<&'a [u8]> {
+    chunks
+        .iter()
+        .filter(|(_, xmp)| !*xmp)
+        .map(|(chunk, _)| *chunk)
+        .collect()
 }
 
 /// Drive the PNG writer and its `png_layout` checks. An accepted rewrite
@@ -194,24 +198,12 @@ pub(crate) fn fuzz_png_rewrite(input: &[u8]) -> bool {
             1,
             "an accepted PNG rewrite must hold exactly one XMP chunk"
         );
-        let media = |chunks: &[(&[u8], bool)]| -> Vec<Vec<u8>> {
-            chunks
-                .iter()
-                .filter(|(_, xmp)| !*xmp)
-                .map(|(chunk, _)| chunk.to_vec())
-                .collect()
-        };
         assert!(
-            media(&before) == media(&after),
+            media_chunks(&before) == media_chunks(&after),
             "an accepted PNG rewrite must keep every other chunk's bytes, in order"
         );
     })
 }
-
-/// XMP packet wrapper UUID for ISO base media files (XMP Specification Part 3).
-const XMP_UUID: [u8; 16] = [
-    0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac,
-];
 
 struct Atom<'a> {
     kind: &'a [u8],
@@ -352,39 +344,29 @@ pub(crate) fn fuzz_sidecar_merge(input: &[u8]) -> bool {
         }
         Ok(staged) => staged,
     };
-    let existing = std::str::from_utf8(input)
-        .ok()
-        .and_then(|text| fuzz_parse_sidecar(text).ok())
-        .expect("kei merges into an existing sidecar only when it reads it");
+    let existing =
+        parse_sidecar(input).expect("kei merges into an existing sidecar only when it reads it");
     let Some(staged) = staged else {
         assert_eq!(
             entries(&dir),
             2,
             "a sidecar kept as it is must stage nothing"
         );
-        let fields = embedded_fields(&existing);
         assert!(
-            fields.rating.as_deref() == Some(RATING) && fields.title.as_deref() == Some(TITLE),
+            holds_kei_values(&embedded_fields(&existing)),
             "kei keeps a sidecar as it is only when it already holds kei's fields"
         );
         return true;
     };
     let bytes = fs::read(&staged).expect("read the staged sidecar");
-    let merged = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|text| fuzz_parse_sidecar(text).ok())
-        .expect("a merged sidecar must parse as kei reads sidecars");
+    let merged = parse_sidecar(&bytes).expect("a merged sidecar must parse as kei reads sidecars");
     let fields = embedded_fields(&merged);
-    assert_eq!(fields.rating.as_deref(), Some(RATING));
-    assert_eq!(fields.title.as_deref(), Some(TITLE));
-    let listed = merged
-        .property(KEI_XMP_NS, KEI_MANAGED_FIELDS)
-        .map(|value| value.value)
-        .unwrap_or_default();
-    for token in ["xmp:Rating", "dc:title[x-default]"] {
+    assert!(holds_kei_values(&fields), "{fields:?}");
+    let owned = owned_sidecar_properties(&merged);
+    for property in [(xmp_ns::XMP, "Rating"), (xmp_ns::DC, "title")] {
         assert!(
-            listed.split(',').any(|listed| listed == token),
-            "a merged sidecar must list {token} as kei's: {listed:?}"
+            owned.contains(&property),
+            "a merged sidecar must list {property:?} as kei's: {owned:?}"
         );
     }
     let mut may_change = owned_sidecar_properties(&existing);
