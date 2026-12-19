@@ -335,7 +335,7 @@ pub(super) fn read_xmp_packet(path: &Path) -> Option<XmpMeta> {
 }
 
 #[cfg(feature = "xmp")]
-fn read_xmp_packet_with(file: &mut XmpFile, path: &Path) -> Option<XmpMeta> {
+pub(super) fn read_xmp_packet_with(file: &mut XmpFile, path: &Path) -> Option<XmpMeta> {
     file.open_file(path, OpenFileOptions::default().for_read().only_xmp())
         .ok()?;
     file.xmp()

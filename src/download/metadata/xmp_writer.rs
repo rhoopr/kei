@@ -315,6 +315,25 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             .native_description
             .clone_from(&write.prior_embedded.native_description);
     }
+    // Later runs read the file's XMP the way the probe does. A rewrite whose
+    // values the probe cannot read back would look unwritten every run, so
+    // it is refused and the file left as it is.
+    let read_back = super::probe::read_xmp_packet_with(
+        &mut XmpFile::new().context("Could not create XMP handle")?,
+        &tmp_path,
+    )
+    .map(|meta| super::xmp_fields::embedded_fields(&meta))
+    .unwrap_or_default();
+    if !holds_owned_xmp(&embedded_fields, &read_back) {
+        return Err(refuse_rewrite(
+            path,
+            expected,
+            anyhow::anyhow!(
+                "Cannot write metadata into {}: kei could not read back what it wrote, so it leaves the file as it is",
+                path.display()
+            ),
+        ));
+    }
     // The toolkit replaces the file kei created with its own on close, so
     // the file is opened once more. Its identity and the bytes publication
     // installs both come from this one handle.
@@ -344,6 +363,27 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         expected_output: output,
         temp_identity,
     })
+}
+
+/// Whether `read` holds every XMP value `owned` records as kei's.
+fn holds_owned_xmp(
+    owned: &crate::photo_metadata::EmbeddedMetadataFields,
+    read: &crate::photo_metadata::EmbeddedMetadataFields,
+) -> bool {
+    fn held<T: PartialEq>(owned: &Option<T>, read: &Option<T>) -> bool {
+        owned.is_none() || owned == read
+    }
+    held(&owned.rating, &read.rating)
+        && held(&owned.rating_percent, &read.rating_percent)
+        && held(&owned.title, &read.title)
+        && held(&owned.description, &read.description)
+        && held(&owned.keywords, &read.keywords)
+        && held(&owned.people, &read.people)
+        && owned
+            .gps
+            .iter()
+            .zip(&read.gps)
+            .all(|(owned, read)| held(owned, read))
 }
 
 /// The error for a rewrite a format check refused: the destination changed
@@ -1743,6 +1783,42 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// A rewrite whose XMP the probe cannot read back is refused, since
+    /// every later run would see the values as unwritten. The toolkit writes
+    /// an XMP segment into this fuzzed JPEG, whose scan header is cut short,
+    /// but cannot read the result.
+    #[test]
+    fn a_rewrite_kei_cannot_read_back_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.jpg");
+        let original = fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fuzz/seeds/jpeg_rewrite/regression-unreadable-xmp.jpg"),
+        )
+        .unwrap();
+        fs::write(&path, &original).unwrap();
+        let write = MetadataWrite {
+            title: Some("A title".into()),
+            ..MetadataWrite::default()
+        };
+        let error = match prepare_metadata_xmp_toolkit(
+            &path,
+            &write,
+            ".meta-tmp",
+            current_fingerprint(&path),
+        ) {
+            Ok(_) => panic!("a rewrite kei cannot read back was accepted"),
+            Err(error) => error,
+        };
+        assert!(
+            format!("{error:#}").contains("could not read back what it wrote"),
+            "{error:#}"
+        );
+        assert!(super::super::is_lasting_refusal(&error));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
     }
 
     /// A toolkit rewrite of a TIFF keeps its strip, wherever it puts it.

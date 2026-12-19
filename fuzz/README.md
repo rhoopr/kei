@@ -135,6 +135,12 @@ unreadable (`src/download/metadata/exif_bounds.rs`). The repros are
 `fuzz/seeds/tiff_rewrite/regression-exif-oom.tif` and
 `fuzz/seeds/movie_rewrite/regression-exif-loop.bin`.
 
+`jpeg_rewrite` found a JPEG the XMP Toolkit writes kei's values into but
+cannot read back, so every later run would see them as unwritten. kei now
+reads each rewrite back as the probe does and refuses one that does not hold
+the values it recorded. The repro is
+`fuzz/seeds/jpeg_rewrite/regression-unreadable-xmp.jpg`.
+
 ## How the harnesses reach kei internals
 
 Every harness depends on the kei crate through the
