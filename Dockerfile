@@ -37,7 +37,7 @@ RUN export TARGET=$(cat /tmp/target) && \
     export PKG_CONFIG_ALLOW_CROSS=1 && \
     export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig && \
     mkdir src && echo 'fn main() {}' > src/main.rs && \
-    cargo build --release --target $TARGET && \
+    cargo build --locked --release --target $TARGET && \
     rm -rf src target/$TARGET/release/deps/kei*
 
 COPY src/ src/
@@ -48,7 +48,7 @@ RUN export TARGET=$(cat /tmp/target) && \
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_CXX=aarch64-linux-gnu-g++ && \
     export PKG_CONFIG_ALLOW_CROSS=1 && \
     export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig && \
-    cargo build --release --target $TARGET && \
+    cargo build --locked --release --target $TARGET && \
     cp target/$TARGET/release/kei /kei
 
 # ── Runtime stage ────────────────────────────────────────────────────

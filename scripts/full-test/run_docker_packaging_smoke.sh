@@ -17,22 +17,31 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$work/context/fuzz/target" "$work/context/fuzz/artifacts" "$work/context/fuzz/corpus" \
-    "$work/context/nested/fuzz/target" "$work/context/src" "$work/context/docker"
+# .dockerignore lists the only inputs the image builds from; everything else,
+# credentials and release archives included, must stay out of the context.
+excluded=(fuzz/target/output fuzz/artifacts/crash fuzz/corpus/seed tests/data/sample.heic
+    assets/logo.png docs/index.md scripts/check.sh dist/kei.tar.gz README.md .env
+    .test-cookies/cookie .git/HEAD src/nested/.DS_Store)
+required=(src/main.rs src/nested/mod.rs docker/entrypoint.sh Cargo.toml Cargo.lock build.rs)
+mkdir -p "$work/context"
 cp "$repo_root/.dockerignore" "$work/context/.dockerignore"
-for path in fuzz/target/output fuzz/artifacts/crash fuzz/corpus/seed nested/fuzz/target/output; do
-    touch "$work/context/$path"
-done
-for path in src/main.rs docker/entrypoint.sh Cargo.toml Cargo.lock build.rs; do
+for path in "${excluded[@]}" "${required[@]}"; do
+    mkdir -p "$(dirname "$work/context/$path")"
     touch "$work/context/$path"
 done
 printf 'FROM scratch\nCOPY . /\n' >"$work/context/Dockerfile"
 docker buildx build --output "type=local,dest=$work/export" "$work/context"
-for path in fuzz/target/output fuzz/artifacts/crash fuzz/corpus/seed nested/fuzz/target/output; do
-    test ! -e "$work/export/$path"
+for path in "${excluded[@]}"; do
+    if [[ -e "$work/export/$path" ]]; then
+        echo "Docker build context includes $path" >&2
+        exit 1
+    fi
 done
-for path in src/main.rs docker/entrypoint.sh Cargo.toml Cargo.lock build.rs; do
-    test -f "$work/export/$path"
+for path in "${required[@]}"; do
+    if [[ ! -f "$work/export/$path" ]]; then
+        echo "Docker build context is missing $path" >&2
+        exit 1
+    fi
 done
 echo "Docker context exclusions and required inputs passed"
 
