@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kei manifest` has `created_at` and `added_at` again: when each photo was taken and when it was added to iCloud. v0.26 exported both; v0.30 left them out ([#1314](https://github.com/rhoopr/kei/issues/1314)).
 - `kei manifest` also has `filename`, `download_checksum`, `media_type` and `albums` again, and a new `album_name` with the name of the row's album. They are added as the last CSV columns. No new sync is needed ([#1318](https://github.com/rhoopr/kei/issues/1318)).
 - `kei status` now counts the `.kei-metadata-*.kei-tmp` file a metadata write can leave beside a photo when kei is stopped during it, and `kei status --leftovers` lists it. These files are safe to delete while kei is not running; see [Temporary metadata files](docs/backup-maintenance.md#temporary-metadata-files) ([#1296](https://github.com/rhoopr/kei/issues/1296)).
-- `kei login submit-code` can read the two-factor code from standard input or `KEI_TWO_FACTOR_CODE`, so other programs cannot see it in the process list. For example, `echo 123456 | kei login submit-code` ([#891](https://github.com/rhoopr/kei/issues/891)).
+- `kei login submit-code` can read the two-factor code from standard input or `KEI_TWO_FACTOR_CODE`, so other programs cannot see it in the process list. For example, `echo 123456 | kei login submit-code`. A code without 6 digits now gets the same error and exit status 1 however it is given, and is not printed back ([#891](https://github.com/rhoopr/kei/issues/891)).
 
 ### Changed
 

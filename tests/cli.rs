@@ -880,16 +880,35 @@ fn submit_code_dash_rejects_malformed_stdin_code_without_echoing_it() {
         .stderr(predicate::str::contains("98765").not());
 }
 
+/// A malformed code from `KEI_TWO_FACTOR_CODE` or the argument gets the
+/// standard-input error and exit code, and is not echoed.
 #[test]
-fn submit_code_rejects_malformed_env_code() {
+fn submit_code_rejects_malformed_env_or_argument_code_like_stdin() {
     let dir = tempfile::tempdir().unwrap();
     submit_code_cmd(&dir)
-        .env("KEI_TWO_FACTOR_CODE", "12345")
+        .env("KEI_TWO_FACTOR_CODE", "9876543")
         .args(["login", "submit-code"])
         .write_stdin("")
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("6 digits"));
+        .code(1)
+        .stderr(predicate::str::contains(
+            "The two-factor code must have exactly 6 digits",
+        ))
+        .stderr(predicate::str::contains("9876543").not());
+    submit_code_cmd(&dir)
+        .args(["login", "submit-code", "9876543"])
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "The two-factor code must have exactly 6 digits",
+        ))
+        .stderr(predicate::str::contains("9876543").not());
+    submit_code_cmd(&dir)
+        .args(["login", "submit-code", "-"])
+        .write_stdin("9876543\n")
+        .assert()
+        .code(1);
 }
 
 #[test]

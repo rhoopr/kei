@@ -108,7 +108,7 @@ fn resolve_submitted_code(
     input_mode: crate::InputMode,
 ) -> anyhow::Result<String> {
     match code {
-        Some(cli::CodeInput::Given(code)) => Ok(code),
+        Some(cli::CodeInput::Given(code)) => checked_code(&code),
         Some(cli::CodeInput::Stdin) | None => {
             if input_mode.can_prompt() {
                 print!("Enter the two-factor code: ");
@@ -119,12 +119,18 @@ fn resolve_submitted_code(
     }
 }
 
+const MALFORMED_CODE: &str = "The two-factor code must have exactly 6 digits. Check the code on your Apple device and run the command again.";
+
+/// The 6-digit code in `text`, from the argument, `KEI_TWO_FACTOR_CODE` or
+/// standard input. The error never echoes `text`.
+fn checked_code(text: &str) -> anyhow::Result<String> {
+    cli::parse_2fa_code(text).map_err(|_reason| anyhow::anyhow!(MALFORMED_CODE))
+}
+
 /// Read and validate one line holding a two-factor code. Errors never echo
 /// what was read.
 fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
     use std::io::BufRead;
-
-    const MALFORMED: &str = "The two-factor code must have exactly 6 digits. Check the code on your Apple device and run the command again.";
 
     let mut line = String::new();
     // Read one byte past the cap so an overlong line is rejected instead of
@@ -145,9 +151,9 @@ fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
         );
     }
     if u64::try_from(read).unwrap_or(u64::MAX) > MAX_CODE_LINE_BYTES {
-        anyhow::bail!(MALFORMED);
+        anyhow::bail!(MALFORMED_CODE);
     }
-    cli::parse_2fa_code(&line).map_err(|_reason| anyhow::anyhow!(MALFORMED))
+    checked_code(&line)
 }
 
 #[cfg(test)]
@@ -190,11 +196,26 @@ mod tests {
     #[test]
     fn given_code_is_used_without_reading_stdin() {
         let code = resolve_submitted_code(
-            Some(cli::CodeInput::Given("123456".to_string())),
+            Some(cli::CodeInput::Given("123-456".to_string())),
             crate::InputMode::NoInput,
         )
         .unwrap();
         assert_eq!(code, "123456");
+    }
+
+    /// A malformed code from the argument or `KEI_TWO_FACTOR_CODE` gets the
+    /// error a malformed code from standard input gets, without echoing it.
+    #[test]
+    fn malformed_given_code_is_rejected_like_stdin_without_echoing_it() {
+        let err = resolve_submitted_code(
+            Some(cli::CodeInput::Given("9876543".to_string())),
+            crate::InputMode::NoInput,
+        )
+        .unwrap_err()
+        .to_string();
+        let stdin_err = read_code_line(&b"9876543\n"[..]).unwrap_err().to_string();
+        assert_eq!(err, stdin_err);
+        assert!(!err.contains("9876543"), "{err}");
     }
 
     #[test]
