@@ -508,6 +508,16 @@ fn parse_created_date_filter_in(
             "Relative dates such as 30d are no longer supported. Use a fixed date (YYYY-MM-DD) or a date and time in this computer's time zone (YYYY-MM-DDTHH:MM:SS), or remove this date limit from [filters] or the command line."
         );
     }
+    // `%Y` also reads `25` as the year 0025, which would keep or leave out
+    // every photo; ask for the year in full instead.
+    let full_year = s
+        .split_once('-')
+        .is_some_and(|(year, _)| year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()));
+    if !full_year {
+        anyhow::bail!(
+            "'{s}' is not a date kei understands. Write the year in full: use a fixed date like 2025-01-02, or a date and time in this computer's time zone like 2025-01-02T14:30:00, or remove this date limit."
+        );
+    }
     if let Ok(date) = jiff::civil::Date::strptime("%Y-%m-%d", s) {
         return Ok(CreatedDateFilter::CaptureDate(date));
     }
@@ -567,6 +577,27 @@ mod tests {
                 CreatedDateFilter::Instant(_)
             ));
         }
+    }
+
+    /// A year without 4 digits is refused: `25-01-02` read as the year 0025
+    /// would keep, or leave out, every photo.
+    #[test]
+    fn a_date_limit_needs_the_year_in_full() {
+        for text in [
+            "25-01-02",
+            "025-01-02",
+            "25-01-02T14:30:00",
+            "20251-01-02",
+            "2025/01/02",
+        ] {
+            let error = parse_created_date_filter(text).unwrap_err().to_string();
+            assert!(error.contains("Write the year in full"), "{text}: {error}");
+        }
+        assert_eq!(
+            parse_created_date_filter("0025-01-02").unwrap(),
+            CreatedDateFilter::CaptureDate(date(25, 1, 2)),
+            "a year written with 4 digits is taken as written"
+        );
     }
 
     #[test]
