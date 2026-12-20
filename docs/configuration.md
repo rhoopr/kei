@@ -302,7 +302,7 @@ Paths are inside `[download].directory`. An album inside a folder in Photos gets
 
 A template is a path with `/` between folders. It can use:
 
-- Date codes, such as `%Y` (year), `%m` (month), `%d` (day) or `%B` (month name). The icloudpd form `{:%Y/%m/%d}` also works. See [Date codes](#date-codes) for the full list.
+- Date codes, such as `%Y` (year), `%m` (month), `%d` (day) or `%B` (month name). The icloudpd form `{:%Y/%m/%d}` also works when it is the whole setting; inside a longer template, such as `Photos/{:%Y/%m}`, it is not read, so write `Photos/%Y/%m` instead. See [Date codes](#date-codes) for the full list.
 - `{album}` in `folder_structure_albums` only, and `{smart-folder}` in `folder_structure_smart_folders` only.
 - `{library}` in any of the three.
 - Plain text, such as `Photos/%Y`.

@@ -201,7 +201,7 @@ For all settings, see [example.config.toml](../example.config.toml) and [Configu
 | `--list-albums` | `kei list albums` | The old flag was removed in v0.20. |
 | `--list-libraries` | `kei list libraries` | The old flag was removed in v0.20. |
 | `--cookie-directory` | `data_dir` | The old flag was removed in v0.20. New default is `~/.config/kei/cookies`; `KEI_DATA_DIR` still works for automation. |
-| `--folder-structure "{:%Y/%m/%d}"` | `[download].folder_structure = "%Y/%m/%d"` | Python wrapper syntax is still accepted. Use `folder_structure_albums` and `folder_structure_smart_folders` for albums and smart folders. |
+| `--folder-structure "{:%Y/%m/%d}"` | `[download].folder_structure = "%Y/%m/%d"` | Python wrapper syntax is still accepted as the whole setting, but not inside a longer template. Use `folder_structure_albums` and `folder_structure_smart_folders` for albums and smart folders. |
 | `--size original` | Full-resolution selection is fixed | Included components select originals, current edits and available RAW/JPEG renditions. Medium and thumbnail restrictions are retired. |
 | `--threads-num` | `[download].threads` | Default is 10. With `[download].bandwidth_limit` and no explicit thread count, default drops to 1. |
 | `--skip-videos`, `--skip-photos` | `[filters].exclude` | Use `exclude = ["videos"]` to skip ordinary videos, or `exclude = ["photos"]` to skip ordinary photos. |
