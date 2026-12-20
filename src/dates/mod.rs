@@ -92,7 +92,10 @@ pub(crate) fn host_local_instant(civil: jiff::civil::DateTime) -> Option<Timesta
 }
 
 /// [`host_local_instant`] for a given zone.
-fn instant_in(zone: &jiff::tz::TimeZone, civil: jiff::civil::DateTime) -> Option<Timestamp> {
+pub(crate) fn instant_in(
+    zone: &jiff::tz::TimeZone,
+    civil: jiff::civil::DateTime,
+) -> Option<Timestamp> {
     zone.to_ambiguous_timestamp(civil).unambiguous().ok()
 }
 

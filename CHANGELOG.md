@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After you change `[download].directory`, kei now checks that the files in the new folder are the photos it saved, not just files with the same names. A folder that only shares some file names with your backup, such as a camera import, now stops the sync instead of being filled with your library ([#1325](https://github.com/rhoopr/kei/issues/1325)).
 - In a moved backup, files that differ from what kei saved are now kept and counted as locally modified. To use a new folder that kei refused, run `kei reconcile`: it now also makes the new folder the download folder ([#1325](https://github.com/rhoopr/kei/issues/1325)).
 - When another kei run for the same Apple ID is still running, kei now exits with status 1 instead of 3. Status 3 means a sign-in problem, so alerts that ask you to sign in again no longer fire for an overlapping run.
-- A `--skip-created-before` or `--skip-created-after` time at a daylight saving change is read differently. The first second of a skipped hour, such as `2025-03-09T02:00:00` in New York, is now refused like the rest of that hour, and the first second after a repeated hour is now accepted ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+- A `--skip-created-before` or `--skip-created-after` time at a daylight saving change is read differently. The first second of a skipped hour, such as `2025-03-09T02:00:00` in New York, is now refused like the rest of that hour, and the first second after a repeated hour is now accepted. The error for a time in such an hour now says so ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 
 ### Fixed
 
