@@ -111,7 +111,7 @@ Set either `password_file` or `password_command`, not both. kei does not accept 
 | `folder_structure` | `%Y/%m/%d` | Folders for photos in no selected album or smart folder. `none` puts them straight in the download folder. See [Folder layout](#folder-layout). |
 | `folder_structure_albums` | `{album}` | Folders for album copies. |
 | `folder_structure_smart_folders` | `{smart-folder}` | Folders for smart-folder copies. |
-| `threads` | `10`, or `1` when `bandwidth_limit` is set | Most downloads at once, from 1 to 64. |
+| `threads` | `10`, or `1` when `bandwidth_limit` is set | Most downloads at once, from 1 to 64. Lower it if iCloud often refuses kei as busy; see [When iCloud is busy](how-sync-works.md#when-icloud-is-busy). |
 | `bandwidth_limit` | unset | Total download speed limit in bytes per second, such as `500K` or `10M`. `K`, `M` and `G` count in thousands; `Ki`, `Mi` and `Gi` in 1024s. |
 
 A download in progress is saved as a `.kei-tmp` file next to its final name until kei has checked it. Tell tools that watch the download folder to skip `*.kei-tmp`. A metadata write can leave a `.kei-metadata-*.kei-tmp` file if kei is stopped during it; see [Temporary metadata files](backup-maintenance.md#temporary-metadata-files). A failed download is retried 3 times in a row, then again on later syncs. Neither is configurable.

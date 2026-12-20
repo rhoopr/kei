@@ -216,7 +216,7 @@ Top-level fields, schema version `"9"`:
 | `exif_failures` | Metadata writes in this cycle that failed, were refused for the file's layout, or are waiting. |
 | `elapsed_secs` | How long the cycle took. |
 | `interrupted` | `true` when a signal stopped the cycle. |
-| `rate_limited` | Times in this cycle iCloud refused kei as busy (HTTP 429 or 503, or an answer to try again later). kei waits and tries again each time. |
+| `rate_limited` | Times in this cycle iCloud refused kei as busy (HTTP 429 or 503, or an answer to try again later). kei waits and tries again each time; see [When iCloud is busy](how-sync-works.md#when-icloud-is-busy). |
 | `full_enumeration_reason` | `no_stored_token` or `position_rejected` when a library was listed from the start. Left out otherwise. |
 
 The `Backup status` line in the sync log carries the same `backup`, reasons and scope.
