@@ -27,6 +27,7 @@ tests/
   cli.rs                       argument parsing and help output
   behavioral.rs                offline end-to-end behavior (pre-seeded DB, real binary)
   kill_recovery.rs             real `kei sync` killed at named points, then run again (__test_kill_points feature)
+  bench.rs                     offline benchmark of the real `kei sync` (#[ignore]; `just bench`)
   branch_static.rs             offline packaging, migration, and tooling checks (Linux only)
   sync.rs                      live sync flow against iCloud (#[ignore] live tests)
   state_auth.rs                live status / reset / verify / import commands
@@ -46,6 +47,7 @@ tests/
 | `cargo test --test cli` | no | `just test fast` |
 | `cargo test --test behavioral` | no | `just test fast` |
 | `cargo test --features __test_kill_points --test kill_recovery` | no | `just test`, `just gate`, the PR baseline's offline suite |
+| `cargo test --release --features __test_kill_points --test bench -- --ignored` | no | `just bench [PHOTOS] [SIZE]` only; never part of the gate |
 | `cargo test --test branch_static` | no | `just test offline`, selected scenario slices |
 | `cargo test --all-features --test sync -- --ignored --test-threads=1` | yes | `just test live` |
 | `cargo test --all-features --test state_auth -- --ignored --test-threads=1` | yes | `just test live` |

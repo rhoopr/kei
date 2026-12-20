@@ -84,6 +84,8 @@ pub struct Served {
     pub unexpected: Vec<String>,
     /// Requests by endpoint, such as `changes/zone` or `media`.
     pub requests: BTreeMap<&'static str, usize>,
+    /// When the last page of the listing was served.
+    pub last_page_at: Option<Instant>,
 }
 
 /// The endpoint a request went to, for [`Served::requests`].
@@ -207,6 +209,9 @@ impl FakeICloud {
                 .iter()
                 .flat_map(|photo| self.records(photo))
                 .collect();
+            if end == photos.len() {
+                served.last_page_at = Some(Instant::now());
+            }
             json!({"zones": [{"zoneID": zone, "records": records,
                 "syncToken": format!("page-{end}"), "moreComing": end < photos.len()}]})
         } else if path.ends_with("/records/lookup") {
@@ -217,17 +222,26 @@ impl FakeICloud {
                 .iter()
                 .filter_map(|record| record["recordName"].as_str())
                 .collect();
+            // One pass over the photos, latest version first, so a large
+            // library is not walked once per name.
+            let wanted: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+            let mut found: BTreeMap<String, Value> = BTreeMap::new();
+            for photo in photos.iter().rev() {
+                let master = format!("{}-master", photo.name);
+                if !wanted.contains(photo.name.as_str()) && !wanted.contains(master.as_str()) {
+                    continue;
+                }
+                for record in self.records(photo) {
+                    let name = record["recordName"].as_str().unwrap().to_owned();
+                    found.entry(name).or_insert(record);
+                }
+            }
             let records: Vec<Value> = names
                 .iter()
                 .map(|name| {
-                    photos
-                        .iter()
-                        .rev()
-                        .flat_map(|photo| self.records(photo))
-                        .find(|record| record["recordName"] == *name)
-                        .unwrap_or_else(|| {
-                            json!({"recordName": name, "zoneID": zone, "serverErrorCode": "NOT_FOUND"})
-                        })
+                    found.get(*name).cloned().unwrap_or_else(|| {
+                        json!({"recordName": name, "zoneID": zone, "serverErrorCode": "NOT_FOUND"})
+                    })
                 })
                 .collect();
             json!({"records": records})

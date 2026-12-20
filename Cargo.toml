@@ -210,6 +210,11 @@ name = "kill_recovery"
 path = "tests/kill_recovery.rs"
 required-features = ["__test_kill_points"]
 
+[[test]]
+name = "bench"
+path = "tests/bench.rs"
+required-features = ["__test_kill_points"]
+
 [lints.clippy]
 # Baseline lint group. Lower priority so individual lints below can override.
 all = { level = "warn", priority = -1 }
