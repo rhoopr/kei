@@ -44,6 +44,7 @@ impl DownloadClient for BlockedWriteClient {
             }
         });
         Ok(DownloadResponse {
+            retry_after: None,
             status: 200,
             content_length: Some(8),
             content_range: None,
@@ -205,6 +206,7 @@ impl DownloadClient for ThrottledChunkClient {
         assert_eq!(resume_from, Some(4));
         let delivered = Arc::clone(&self.delivered);
         Ok(DownloadResponse {
+            retry_after: None,
             status: 206,
             content_length: Some(124),
             content_range: Some("bytes 4-127/128".to_string()),

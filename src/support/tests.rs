@@ -250,6 +250,7 @@ fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
     use crate::download::error::DownloadError;
     for status in [401u16, 403, 404, 410] {
         let refused = || DownloadError::HttpStatus {
+            retry_after: None,
             status,
             path: "x".into(),
         };

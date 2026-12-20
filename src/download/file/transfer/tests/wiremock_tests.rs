@@ -285,3 +285,35 @@ async fn bandwidth_limiter_throttles_download() {
     );
     case.assert_published(&fetched, &body);
 }
+
+/// A busy file server that says how long to wait gets that wait before the
+/// next attempt, not kei's own backoff (zero here).
+#[tokio::test]
+async fn real_client_waits_as_long_as_retry_after_asks() {
+    let server = crate::start_wiremock_or_skip!();
+    let body = super::JPEG;
+
+    Mock::given(method("GET"))
+        .and(path("/busy.jpg"))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "1"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/busy.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let case = served(&server, "busy.jpg", body.len() as u64).with_retries(1);
+    let started = std::time::Instant::now();
+    case.fetch(&reqwest::Client::new()).await.unwrap();
+    let waited = started.elapsed();
+
+    assert!(
+        waited >= std::time::Duration::from_secs(1),
+        "the retry must wait for Retry-After, waited {waited:?}"
+    );
+}

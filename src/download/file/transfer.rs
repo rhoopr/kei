@@ -34,6 +34,9 @@ pub(crate) struct DownloadResponse {
     pub content_length: Option<u64>,
     pub content_range: Option<String>,
     pub content_type: Option<String>,
+    /// How long the server asked kei to wait before trying again, from a
+    /// `Retry-After` header, capped at [`crate::retry::RETRY_AFTER_LIMIT`].
+    pub retry_after: Option<std::time::Duration>,
     pub stream: Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>,
 }
 
@@ -76,6 +79,10 @@ impl DownloadClient for Client {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(std::string::ToString::to_string);
+        let retry_after = crate::retry::parse_retry_after_header(
+            response.headers(),
+            crate::retry::RETRY_AFTER_LIMIT,
+        );
         let stream = response
             .bytes_stream()
             .map(|r| r.map_err(|e| Box::new(e.without_url()) as BoxError));
@@ -84,6 +91,7 @@ impl DownloadClient for Client {
             content_length,
             content_range,
             content_type,
+            retry_after,
             stream: Box::pin(stream),
         })
     }
@@ -179,7 +187,11 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
         if attempt + 1 >= total_attempts {
             return Err(error);
         }
-        let delay = retry_config.delay_for_retry(attempt);
+        // A busy server that says how long to wait gets that wait; trying
+        // sooner would spend an attempt while it still refuses.
+        let delay = error
+            .retry_after()
+            .unwrap_or_else(|| retry_config.delay_for_retry(attempt));
         tracing::warn!(
             attempt = attempt + 1,
             total_attempts,
@@ -379,6 +391,7 @@ async fn attempt_download<C: DownloadClient>(
             return Err(DownloadError::HttpStatus {
                 status,
                 path: path_str.into(),
+                retry_after: response.retry_after,
             });
         }
     };
