@@ -7,6 +7,13 @@ CODEGRAPH.md
 # Rust
 /target
 
+# Release archives (`just release`)
+/dist/
+
+# Coverage output (`just coverage patch`)
+/head.lcov
+/base.lcov
+
 # Python
 __pycache__/
 *.py[cod]
