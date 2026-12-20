@@ -7,7 +7,8 @@ use crate::{auth, cli, shutdown};
 //
 // 0: the cycle ran and is healthy; owed work may remain (see report.json
 //    `backup`). Also a requested stop in watch mode or `kei service run`.
-// 1: kei could not run the cycle: config, state, startup, a missing album.
+// 1: kei could not run the cycle: config, state, startup, a missing album,
+//    or another kei run holds the account lock.
 // 2: command-line usage error (clap).
 // 3, 4: authentication.
 // 5: partial: the cycle ran, but some copies failed or a library could not
@@ -39,6 +40,9 @@ pub(super) enum ExitClassification {
     /// The data folder ran out of space. Not a bug in kei, so no bug-report
     /// footer.
     DataFolderFull,
+    /// Another kei run holds the account lock. Not a sign-in problem and
+    /// not a bug, so exit 1 with no bug-report footer.
+    LockContention,
     Other,
 }
 
@@ -49,7 +53,7 @@ impl ExitClassification {
             Self::Auth | Self::TwoFactor => EXIT_AUTH,
             Self::TerminalAuth => EXIT_TERMINAL_AUTH,
             Self::Stopped(code) => code,
-            Self::DataFolderFull | Self::Other => 1,
+            Self::DataFolderFull | Self::LockContention | Self::Other => 1,
         }
     }
 
@@ -73,6 +77,11 @@ pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
         .is_some_and(auth::error::AuthError::is_terminal_apple_auth)
     {
         ExitClassification::TerminalAuth
+    } else if e
+        .downcast_ref::<auth::error::AuthError>()
+        .is_some_and(auth::error::AuthError::is_lock_contention)
+    {
+        ExitClassification::LockContention
     } else if let Some(stopped) = e.downcast_ref::<shutdown::Stopped>() {
         ExitClassification::Stopped(stopped.exit_code())
     } else if e.downcast_ref::<PartialSyncError>().is_some() {

@@ -152,6 +152,7 @@ watch.notify_systemd
 == exit codes ==
 0 the sync ran
 1 kei could not run the sync
+1 another kei run holds the account lock
 2 the command line was not valid
 3 sign-in failed
 3 sign-in needs a two-factor code

@@ -86,6 +86,21 @@ fn classify_exit_error_full_data_folder_skips_the_bug_report_footer() {
     assert!(!c.should_suggest_diagnostics());
 }
 
+/// Another kei run holding the account lock is not a sign-in problem: exit
+/// 1, not 3, and no bug-report footer.
+#[test]
+fn classify_exit_error_lock_contention_exits_1_without_the_bug_report_footer() {
+    let e = anyhow::Error::from(auth::error::AuthError::LockContention(
+        "Another kei instance is running for this account".into(),
+    ))
+    .context("while opening the state");
+    let c = classify_exit_error(&e);
+    assert_eq!(c, ExitClassification::LockContention);
+    assert_eq!(c.exit_code(), 1);
+    assert!(c.should_log());
+    assert!(!c.should_suggest_diagnostics());
+}
+
 #[test]
 fn classify_exit_error_auth_non_2fa_uses_exit_auth() {
     let e: anyhow::Error = auth::error::AuthError::FailedLogin("bad password".into()).into();
