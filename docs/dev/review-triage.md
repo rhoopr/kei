@@ -86,6 +86,8 @@ Result: with no notification script, the only signals are the log and a restart 
 
 Not checked (would need a live run): whether each restart's password sign-in makes Apple push a new prompt to the user's devices every ~10 minutes, and whether that counts toward Apple's sign-in limits.
 
+A second bug on the same path: the timed-out wait fails with `SignInError::other` (`src/startup/two_factor.rs:141`), which converts to a plain `anyhow` error, not an `AuthError`. `classify_exit_error` then gives `Other`: **exit 1 with the bug-report footer**, not 3. A service that gave up waiting for a code looks like a kei bug.
+
 Docs nit: `docs/sign-in.md:15` links #221 as "not supported yet". #221 is closed, and its last comment points to #214, which does not exist. SMS issue #21 is closed as completed, but SMS was never built. Both issue records are misleading.
 
 ## 4. Throttling behavior: confirmed undocumented
@@ -121,7 +123,7 @@ The only user-facing mentions are "A failed download is retried 3 times in a row
 - **Docker `:latest`: wrong.** Every example pins `:0.30` (`README.md:91`, `docs/docker-first-backup.md:35`, `docs/docker.md:114, 242`, `docs/install.md:64`). `docs/docker.md:28` says to avoid `latest` for unattended backups. `latest` is only mentioned in `support-export.md:19`, as an example of a moving tag.
 - **Real residue:**
   - Schema steps within `sync.db` run in place, with no automatic copy first (`src/sync_core/state/migrate.rs:83-120`). An older kei then refuses the file (`src/sync_core/state/open.rs:51`). Going back depends on the manual backup in `docs/upgrade.md` step 1 and `docs/docker.md:206`.
-  - The `0.30` tags in the README and docs will need bumping to `0.31` at release. The release checklist should already cover this; worth confirming.
+  - The `0.30` tags need bumping to `0.31` at release. `scripts/ci/test_quickstart_tags.py` already fails when the quick-start tags don't match the crate version, so this is covered.
 
 ## 6. Album copies: accurate, documented, by design
 
@@ -137,3 +139,65 @@ The only user-facing mentions are "A failed download is retried 3 times in a row
 #481 (browser page for watch-mode codes), #482 (webhook notifications), #699 (JSON output for status and other inspection commands), #884 (hardlinks), #1258 (release copies no longer selected), #1297 and #1300 (stop and exit handling in watch mode and Docker).
 
 Constraint from #1058, decision 4: keep `/metrics`, but "add no new series without a reliability reason".
+
+## Phase 2: plan
+
+Priority is by harm to an unattended backup. "Gated" means the change needs approval first: it changes a public contract (exit codes, `health.json` or report fields, documented behavior) or a state write path. Nothing below needs a state schema bump or a breaking config change.
+
+### P1. A Docker backup waiting for a code must look unhealthy (gap 3)
+
+| Item | Change | Effort | Risk | Surface | Gated |
+|---|---|---|---|---|---|
+| 1a | A timed-out wait for a code fails as `AuthError::TwoFactorRequired`: exit 3 without the bug-report footer, as the docs already say. | S | Low | Exit code for one path, 1 to 3. No new code. Changelog entry. | No: a bug fix that matches the docs |
+| 1b | When kei starts waiting for a code, record it as a cycle problem. `health.json` gets `last_error` "iCloud needs a two-factor code" and `consecutive_failures` goes up. `/healthz` returns 503 while the server is up. Existing fields and `kei_health_consecutive_failures` carry it, so the documented `KeiCycleProblem` alert fires. No new series. | S-M | Low | Health semantics in `docs/monitoring.md` | Yes: health meaning |
+| 1c | In watch and service mode, start the HTTP server before signing in, and keep waiting for a code until stopped instead of exiting after 10 minutes. Docker then marks the container unhealthy after the start period, and the restart loop stops, along with its repeated password sign-ins. A stop signal must still end the wait at once (see #1300). | M | Medium | Documented restart behavior in `monitoring.md`, `sign-in.md` and `docker.md` | Yes: behavior change |
+
+1a and 1b help everywhere. Only 1c closes the Docker case, because a restart resets Docker's health state.
+
+### P2. Exit codes that say what to do (gap 2)
+
+| Item | Change | Effort | Risk | Surface | Gated |
+|---|---|---|---|---|---|
+| 2a | New exit code 6: "iCloud is busy; run kei again later". Used when Apple's sign-in returns HTTP 429 or 5xx after its retries (`AuthError::ServiceError` busy codes, `ApiError` 429). Exit 3 then means only "signing in needs you". | S | Low | New exit code; `tests/data/public-surface.txt`; `backup-maintenance.md`; changelog | Yes: public contract |
+| 2b | Count HTTP 429 and 503 responses and CloudKit `THROTTLED`/`RETRY_LATER` answers per cycle, API calls and downloads together. Add `stats.rate_limited` to the report and the cycle log line. A one-time sync whose only failures were rate-limited exits 6. | M | Low-medium | Report field (schema v9, additive); exit code; changelog | Yes: report schema and exit code |
+| 2c | Metrics textfile for one-time runs. | | | | Defer: `health.json` and `[report].json` cover one-time runs, and #1058 limits new metric surface |
+| 2d | Run summary on stdout. | | | | Defer: `[report].json` is the machine-readable summary |
+
+A separate "needs a new sign-in" code would only rename exit 3. After 2a, 3 means exactly that.
+
+### P3. Throttling (gap 4)
+
+| Item | Change | Effort | Risk | Surface | Gated |
+|---|---|---|---|---|---|
+| 3a | Doc: a "When iCloud is busy" section in `docs/how-sync-works.md`, covering what is retried, how often, `Retry-After`, failed-copy retry timing, `threads` and `bandwidth_limit`, and what the user sees. Link it from `configuration.md` (`threads`) and `monitoring.md`. Written after 3b and 3c so it describes the final behavior. | S | None | Docs | No |
+| 3b | Honor `Retry-After` up to its own 120 s cap on API calls. Today `Backoff::after_failure` clamps it again to the 60 s backoff cap. | S | Low | None | No |
+| 3c | Honor `Retry-After` on file downloads: carry the header in `DownloadResponse` and use it for the next attempt's delay, capped at 120 s. | S-M | Low | None | No |
+| 3d | Adaptive concurrency (fewer parallel downloads after a 429 or 503). | M-L | Medium | | Defer: no evidence that 10 threads trip Apple's limits. 2b collects that evidence first |
+| 3e | Read CloudKit's body `retryAfter`. | S | Low | | Defer: no evidence Apple's web API sends it |
+
+### P4. Benchmarks (gap 1)
+
+| Item | Change | Effort | Risk | Surface | Gated |
+|---|---|---|---|---|---|
+| 4a | Move `FakeICloud` and `Fixture` from `tests/kill_recovery.rs` to `tests/common/fake_icloud.rs`, and count requests by endpoint. | S | Low | Tests only | No |
+| 4b | `tests/bench.rs` (feature `__test_kill_points`, `#[ignore]`, release build) runs the real binary against a synthetic library of N photos of a set size. It times a first sync and a no-change sync, and records listing time (to the last page served), MB/s, photos/s, peak RSS from `wait4` rusage, and requests by endpoint. It prints a Markdown table and writes `target/bench.json`. `just bench [N] [SIZE]` runs it. Not part of `just gate`. | M | Low | `justfile` only | No |
+| 4c | Live mode: run `kei sync` under `/usr/bin/time` against an isolated live fixture and read `report.json`. | S | Low | | Needs live authorization (AGENTS.md); runs only when you ask |
+| 4d | `docs/performance.md`: one table with hardware, library size and kei version. It says the offline numbers measure kei's own overhead, and real speed is set by Apple. It quotes the live listing pace (about 6 minutes for 40k records, #1142) with its date until 4c replaces it. Link it from the README's "A large library can take hours". | S | None | Docs | No |
+
+### P5. Album copies (gap 6)
+
+| Item | Change | Effort | Risk | Gated |
+|---|---|---|---|---|
+| 5a | Doc in `configuration.md` and the README: switching to `albums = ["none"]` after the first sync downloads every photo again into date folders. The album copies stay on disk, `kei verify` lists them as no longer selected, and you can delete them yourself (#1258). | S | None | No |
+
+### P6. Upgrades (gap 5) and doc nits
+
+| Item | Change | Effort | Risk | Gated |
+|---|---|---|---|---|
+| 6a | Doc: in `docker.md` "Upgrade the image" and `upgrade.md`, say that a newer kei may update the state file so an older kei refuses it. The backup from step 3 is the only way back. | S | None | No |
+| 6b | Automatic copy of `<account>.sync.db` before a numbered schema step. | M | Medium (state write path) | Yes. Defer: `dev/0.31` has no schema step |
+| 6c | Fix the security-key link in `sign-in.md` (#221 points to #214, which doesn't exist), and reopen or relabel #21 (SMS was never built). | S | None | No (issue changes are yours to make) |
+
+### Proposed order
+
+1a, 3b, 3c, 3a, 5a, 6a, 6c-doc, then 4a, 4b, 4d. 1b, 1c, 2a and 2b wait for approval. Each group is one PR into `dev/0.31`, with a changelog entry where users would notice.
