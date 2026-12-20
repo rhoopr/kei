@@ -65,15 +65,15 @@ Copies still owed, failed downloads in a cycle that saved others, failed metadat
 
 | Status | When |
 |---|---|
-| HTTP 200 with `{"status":"no sync cycle completed yet"}` | After kei signs in, before the first cycle ends. |
+| HTTP 200 with `{"status":"no sync cycle completed yet"}` | Before the first cycle ends, while kei signs in and lists your library. |
 | HTTP 200 with the fields above | The last cycle was healthy and the last healthy cycle ended less than twice the watch interval ago. |
 | HTTP 503 with the fields above | The last cycle had a problem, or the last healthy cycle is older than twice the watch interval. |
 
-The server starts after kei signs in. While kei waits for a two-factor code at startup, nothing answers on the port, so Docker's health check and Prometheus see kei as down. kei waits up to 10 minutes for the code, then exits; Docker or a service manager then restarts it, and it asks again. A code needed later, during or between cycles, does not stop the server.
+The server starts before kei signs in. While kei waits for a two-factor code, at startup or later, `/healthz` returns 503 with `last_error` saying so. kei keeps waiting until a code arrives or it is stopped. Without a terminal, as under Docker or a service manager, a stop ends the wait at once and kei exits with code 0.
 
 ### HTTP server settings
 
-The HTTP server serves `/healthz` and `/metrics`. It starts only in watch mode, after kei signs in, and listens on `0.0.0.0:9090` by default:
+The HTTP server serves `/healthz` and `/metrics`. It starts only in watch mode, before kei signs in, and listens on `0.0.0.0:9090` by default:
 
 ```toml
 [server]

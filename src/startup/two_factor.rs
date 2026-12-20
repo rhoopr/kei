@@ -12,20 +12,22 @@ use crate::auth::error::{AuthError, SignInError};
 /// Interval between polls when waiting for a 2FA code submission.
 const TWO_FA_POLL_SECS: u64 = 5;
 
-/// Maximum time to wait for `submit-code` to update persisted auth state.
-const TWO_FA_WAIT_TIMEOUT_SECS: u64 = 10 * 60;
+/// How often the log repeats that kei is still waiting for a code. The wait
+/// has no end: an unattended kei keeps waiting, and reports it in health,
+/// until a code arrives or it is stopped.
+const TWO_FA_REMINDER_SECS: u64 = 60 * 60;
 
 #[derive(Clone, Copy, Debug)]
 struct WaitConfig {
     poll_interval: Duration,
-    timeout: Duration,
+    reminder_interval: Duration,
 }
 
 impl Default for WaitConfig {
     fn default() -> Self {
         Self {
             poll_interval: Duration::from_secs(TWO_FA_POLL_SECS),
-            timeout: Duration::from_secs(TWO_FA_WAIT_TIMEOUT_SECS),
+            reminder_interval: Duration::from_secs(TWO_FA_REMINDER_SECS),
         }
     }
 }
@@ -108,11 +110,10 @@ async fn read_auth_signal_snapshot(
 /// Protection 409 shape can accept the code without changing the session file.
 /// `submit-code` still writes a fresh validation cache after accountLogin
 /// succeeds, and that is enough to wake the service loop so it can retry auth.
-async fn wait_for_2fa_submit_until(
+async fn wait_for_2fa_submit(
     cookie_dir: &Path,
     username: &str,
     config: WaitConfig,
-    deadline: tokio::time::Instant,
     realm: &str,
 ) -> anyhow::Result<()> {
     let signal_paths = auth_signal_paths(cookie_dir, username, realm);
@@ -122,31 +123,13 @@ async fn wait_for_2fa_submit_until(
     tracing::info!(
         session_path = %session_path.display(),
         wait_mode = "auth_state_update",
-        timeout_secs = config.timeout.as_secs(),
         poll_secs = config.poll_interval.as_secs(),
         "Waiting for a two-factor code; follow the steps shown above"
     );
 
+    let mut next_reminder = tokio::time::Instant::now() + config.reminder_interval;
     loop {
-        let remaining = deadline
-            .checked_duration_since(tokio::time::Instant::now())
-            .unwrap_or_default();
-        if remaining.is_zero() {
-            tracing::warn!(
-                session_path = %session_path.display(),
-                wait_mode = "auth_state_update",
-                timeout_secs = config.timeout.as_secs(),
-                "No two-factor code arrived in time"
-            );
-            anyhow::bail!(
-                "No two-factor code arrived within {timeout_secs} seconds. Follow the two-factor steps \
-                 shown above with the same data directory ({path}), then restart the service or run kei again.",
-                timeout_secs = config.timeout.as_secs(),
-                path = cookie_dir.display()
-            );
-        }
-
-        tokio::time::sleep(config.poll_interval.min(remaining)).await;
+        tokio::time::sleep(config.poll_interval).await;
 
         let current = read_auth_signal_snapshot(&signal_paths).await?;
         if current != initial {
@@ -156,6 +139,13 @@ async fn wait_for_2fa_submit_until(
                 "Auth state updated, retrying authentication"
             );
             return Ok(());
+        }
+        if tokio::time::Instant::now() >= next_reminder {
+            next_reminder += config.reminder_interval;
+            tracing::warn!(
+                "Still waiting for a two-factor code. Run `kei login get-code`, then `kei login submit-code` with the code, using the same data directory ({})",
+                cookie_dir.display()
+            );
         }
     }
 }
@@ -187,10 +177,9 @@ where
     Fut: std::future::Future<Output = Result<T, SignInError>>,
 {
     let config = WaitConfig::default();
-    let deadline = tokio::time::Instant::now() + config.timeout;
 
     loop {
-        wait_for_2fa_submit_until(cookie_dir, username, config, deadline, realm)
+        wait_for_2fa_submit(cookie_dir, username, config, realm)
             .await
             .map_err(wait_ended)?;
 
@@ -239,47 +228,34 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn a_wait_that_runs_out_exits_as_a_sign_in_problem() {
+    /// The wait has no end of its own: it ends when the saved session
+    /// changes, as `kei login submit-code` changes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_lasts_until_the_session_changes() {
         let dir = tempfile::tempdir().unwrap();
         let [_, session, _] =
             auth::session::persisted_auth_files(dir.path(), "user@test.com", "com");
         std::fs::write(&session, b"{}").unwrap();
         let config = WaitConfig {
-            poll_interval: Duration::from_millis(10),
-            timeout: Duration::ZERO,
+            poll_interval: Duration::from_secs(60),
+            reminder_interval: Duration::from_secs(3600),
         };
-        let error = wait_for_2fa_submit_until(
-            dir.path(),
-            "user@test.com",
-            config,
-            tokio::time::Instant::now(),
-            "com",
-        )
-        .await
-        .unwrap_err();
-
-        let (code, bug_footer, message) = exit_code(wait_ended(error));
-        assert_eq!(code, 3);
-        assert!(!bug_footer, "a missing code is not a kei bug");
-        assert!(
-            message.starts_with("No two-factor code arrived"),
-            "{message}"
-        );
+        let wait = wait_for_2fa_submit(dir.path(), "user@test.com", config, "com");
+        tokio::pin!(wait);
+        tokio::select! {
+            result = &mut wait => panic!("the wait ended on its own: {result:?}"),
+            () = tokio::time::sleep(Duration::from_secs(2 * 24 * 3600)) => {}
+        }
+        std::fs::write(&session, br#"{"trusted":true}"#).unwrap();
+        wait.await.unwrap();
     }
 
     #[tokio::test]
     async fn a_wait_without_a_saved_session_exits_as_a_sign_in_problem() {
         let dir = tempfile::tempdir().unwrap();
-        let error = wait_for_2fa_submit_until(
-            dir.path(),
-            "user@test.com",
-            WaitConfig::default(),
-            tokio::time::Instant::now(),
-            "com",
-        )
-        .await
-        .unwrap_err();
+        let error = wait_for_2fa_submit(dir.path(), "user@test.com", WaitConfig::default(), "com")
+            .await
+            .unwrap_err();
 
         let (code, bug_footer, message) = exit_code(wait_ended(error));
         assert_eq!(code, 3);

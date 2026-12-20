@@ -157,14 +157,14 @@ Enter the two-factor code from your Apple device. The session is saved in `/conf
 
 ## Two-factor codes
 
-When Apple asks for a new code later, the running service logs the steps, runs your notification script with `KEI_EVENT=2fa_required` and waits up to 10 minutes. From the Compose folder on the host:
+When Apple asks for a new code later, the running service logs the steps, runs your notification script with `KEI_EVENT=2fa_required` and waits for the code. Until it arrives, the container's health check fails, so `docker compose ps` shows it as unhealthy after the health check's start period. From the Compose folder on the host:
 
 ```sh
 docker compose exec --user 1000:1000 kei kei login get-code --config /config/config.toml
 docker compose exec --user 1000:1000 kei kei login submit-code 123456 --config /config/config.toml
 ```
 
-Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code --config /config/config.toml`. The service carries on with the new session. If the 10 minutes passed, send the code the same way, then run `docker compose restart kei`.
+Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code --config /config/config.toml`. The service carries on with the new session.
 
 `get-code` may need your password, so the container needs a saved password or a password file. With `docker run` or a container named `kei`, use `docker exec --user 1000:1000 kei kei login ...` instead.
 

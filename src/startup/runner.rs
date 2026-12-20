@@ -234,13 +234,61 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         .then(|| password::decide_save_password_action(&source));
     let password_provider = make_password_provider(source, input_mode);
 
-    let auth_result = super::session::authenticate_initial_session(
-        &config,
-        &password_provider,
-        &notifier,
-        input_mode,
-    )
-    .await?;
+    // Without a terminal, watch mode can wait as long as it takes for a
+    // two-factor code before it is signed in. So the stop handler, the HTTP
+    // server and the service manager's ready signal come first: a stop ends
+    // the wait (#1300), `/healthz` reports it, and systemd does not time kei
+    // out. With a terminal, signing in may wait on a prompt a stop cannot
+    // interrupt, so the handler waits until signing in ends there.
+    let unattended_watch = is_watch_mode && input_mode == crate::InputMode::NoInput;
+    let early_shutdown = if unattended_watch {
+        Some(shutdown::install_signal_handler(
+            sd_notifier,
+            config.ui.personality_mode,
+        )?)
+    } else {
+        None
+    };
+    // The server stops when this function returns, by a stop or otherwise.
+    let metrics_shutdown = tokio_util::sync::CancellationToken::new();
+    let _metrics_guard = metrics_shutdown.clone().drop_guard();
+    let (metrics_handle, _metrics_task) = if let Some(interval) = config.watch.interval {
+        let (handle, task, _addr) = crate::metrics::spawn_server(
+            config.server.bind,
+            config.server.port,
+            metrics_shutdown,
+            Some(jiff::SignedDuration::from_secs((interval * 2) as i64)),
+        )?;
+        notifier.health().attach_metrics(handle.clone()).await;
+        (Some(handle), Some(task))
+    } else {
+        (None, None)
+    };
+    let mut watch_start = early_shutdown
+        .as_ref()
+        .map(|token| sd_notifier.start_worker(token.clone()));
+
+    let auth_result = match &early_shutdown {
+        Some(token) => tokio::select! {
+            biased;
+            () = token.cancelled() => return shutdown::stop_result(true),
+            result = super::session::authenticate_initial_session(
+                &config,
+                &password_provider,
+                &notifier,
+                input_mode,
+            ) => result?,
+        },
+        None => {
+            super::session::authenticate_initial_session(
+                &config,
+                &password_provider,
+                &notifier,
+                input_mode,
+            )
+            .await?
+        }
+    };
     let account_owner = crate::account::AccountOwner::authenticated(
         &config.auth.username,
         config.auth.domain.as_str(),
@@ -284,26 +332,16 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     // Fixed policy: 3 retries from a 5-second base delay, capped at 60.
     let api_retry_config = retry::RetryConfig::default();
 
-    let shutdown_token = shutdown::install_signal_handler(sd_notifier, config.ui.personality_mode)?;
-    // Watch health must answer while authenticated discovery waits to retry.
-    // Bind before signaling readiness; cancel the listener on any startup exit.
-    let metrics_shutdown = shutdown_token.child_token();
-    let _metrics_guard = metrics_shutdown.clone().drop_guard();
-    let (metrics_handle, _metrics_task) = if let Some(interval) = config.watch.interval {
-        let (handle, task, _addr) = crate::metrics::spawn_server(
-            config.server.bind,
-            config.server.port,
-            metrics_shutdown,
-            Some(jiff::SignedDuration::from_secs((interval * 2) as i64)),
-        )?;
-        notifier.health().attach_metrics(handle.clone()).await;
-        (Some(handle), Some(task))
-    } else {
-        (None, None)
+    let shutdown_token = match early_shutdown {
+        Some(token) => token,
+        None => shutdown::install_signal_handler(sd_notifier, config.ui.personality_mode)?,
     };
     // Library discovery can take a watch interval to recover. Release the
     // service manager's start job without exposing a partial sync plan.
-    let _watch_start = is_watch_mode.then(|| sd_notifier.start_worker(shutdown_token.clone()));
+    if watch_start.is_none() && is_watch_mode {
+        watch_start = Some(sd_notifier.start_worker(shutdown_token.clone()));
+    }
+    let _watch_start = watch_start;
     let (shared_session, _photos_service, libraries) = tokio::select! {
         biased;
         () = shutdown_token.cancelled() => return shutdown::stop_result(is_watch_mode || service_mode),

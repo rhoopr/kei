@@ -64,7 +64,7 @@ Apple decides how long a saved session lasts and can end it at any time. kei can
 
 - **In a terminal**, kei asks for the code, as on the first sign-in.
 - **`kei sync` and `kei login` without a terminal** stop with exit code 3 and the message `iCloud needs a two-factor code to sign in.` Get a code as described in [Two-factor codes without a terminal](#two-factor-codes-without-a-terminal), then run the command again.
-- **`kei service run`, and `kei sync` with `[watch].interval` set,** log the steps to follow and wait for the code. Send the code with `kei login submit-code`, and the sync continues. If no code arrives within 10 minutes, kei stops waiting and logs what to do: send a code, then restart the service.
+- **`kei service run`, and `kei sync` with `[watch].interval` set,** log the steps to follow and wait for the code. Send the code with `kei login submit-code`, and the sync continues. kei waits until a code arrives or you stop it, and repeats the steps in the log every hour. While it waits, `health.json` and `/healthz` report it as a problem; see [Health](monitoring.md#health).
 
 `kei sync` and `kei service run` also run your [notification script](monitoring.md#notification-scripts) with `KEI_EVENT=2fa_required`. Use it to get an alert on your phone or by email when a code is needed. If signing in again fails for another reason during a sync, the script gets `KEI_EVENT=session_expired`.
 
