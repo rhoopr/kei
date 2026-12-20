@@ -47,7 +47,7 @@ tests/
 | `cargo test --test cli` | no | `just test fast` |
 | `cargo test --test behavioral` | no | `just test fast` |
 | `cargo test --features __test_kill_points --test kill_recovery` | no | `just test`, `just gate`, the PR baseline's offline suite |
-| `cargo test --release --features __test_kill_points --test bench -- --ignored` | no | `just bench [PHOTOS] [SIZE]` only; never part of the gate |
+| `cargo test --release --features __test_kill_points --test bench -- --ignored` | no | `just bench [PHOTOS] [SIZE]` only; never part of the gate. See [Performance](../docs/performance.md) |
 | `cargo test --test branch_static` | no | `just test offline`, selected scenario slices |
 | `cargo test --all-features --test sync -- --ignored --test-threads=1` | yes | `just test live` |
 | `cargo test --all-features --test state_auth -- --ignored --test-threads=1` | yes | `just test live` |
