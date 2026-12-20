@@ -328,10 +328,9 @@ impl Walk<'_> {
                     photos = taken.blocked,
                     example = %path,
                     error = %error,
-                    "kei could not find a free name in the download folder for some photos, so \
-                     they wait. Check that nothing is in the way, such as a file with the name \
-                     of a folder kei needs, and that kei can read the folder. kei tries again \
-                     next sync."
+                    "kei could not place some photos in the download folder, so they wait. \
+                     Check that nothing is in the way, such as a file with the name of a folder \
+                     kei needs, and that kei can read the folder. kei tries again next sync."
                 );
             }
             // A claim given up earlier in this batch is not in the state
