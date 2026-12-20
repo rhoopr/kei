@@ -181,6 +181,9 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
             "support_task_error_v1",
             crate::support::download_error_fields("download", &error),
         );
+        if error.is_rate_limited() {
+            crate::busy::refused();
+        }
         if !error.is_retryable() {
             return Err(error);
         }

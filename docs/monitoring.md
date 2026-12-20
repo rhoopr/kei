@@ -186,7 +186,7 @@ json = "/config/sync_report.json"
 
 The report is private: it names your download folder and lists failed iCloud photo IDs. On Linux and macOS kei creates it readable by its owner only. Don't attach it to a bug report; use [`kei support-export`](support-export.md) instead.
 
-Top-level fields, schema version `"8"`:
+Top-level fields, schema version `"9"`:
 
 | Field | Meaning |
 |---|---|
@@ -216,6 +216,7 @@ Top-level fields, schema version `"8"`:
 | `exif_failures` | Metadata writes in this cycle that failed, were refused for the file's layout, or are waiting. |
 | `elapsed_secs` | How long the cycle took. |
 | `interrupted` | `true` when a signal stopped the cycle. |
+| `rate_limited` | Times in this cycle iCloud refused kei as busy (HTTP 429 or 503, or an answer to try again later). kei waits and tries again each time. |
 | `full_enumeration_reason` | `no_stored_token` or `position_rejected` when a library was listed from the start. Left out otherwise. |
 
 The `Backup status` line in the sync log carries the same `backup`, reasons and scope.
@@ -267,7 +268,7 @@ esac
 
 ## Exit codes
 
-A one-time `kei sync` exits 0 when the cycle ran and is healthy, 5 when some copies or metadata writes failed or a library could not be read, 3 or 4 when signing in needs you, and 6 when iCloud was busy and kei gave up for now. See [Exit codes](backup-maintenance.md#exit-codes) for the full list. In watch mode and under `kei service run`, kei keeps running after a failed cycle and exits only on a stop request (code 0) or a problem it cannot continue from.
+A one-time `kei sync` exits 0 when the cycle ran and is healthy, 5 when some copies or metadata writes failed or a library could not be read, 3 or 4 when signing in needs you, and 6 when iCloud was busy and kei gave up for now, including a sync whose only failures were iCloud refusing it as busy. See [Exit codes](backup-maintenance.md#exit-codes) for the full list. In watch mode and under `kei service run`, kei keeps running after a failed cycle and exits only on a stop request (code 0) or a problem it cannot continue from.
 
 ## What to watch
 

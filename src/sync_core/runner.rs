@@ -209,6 +209,7 @@ async fn publish(
         metadata_failed: report.metadata_failed(),
         elapsed_secs: elapsed.as_secs_f64(),
         interrupted,
+        rate_limited: report.rate_limited,
         full_enumeration_reason: if report.zones.iter().any(|zone| zone.position_reset) {
             Some(crate::sync_stats::FullEnumerationReason::PositionRejected)
         } else if report.zones.iter().any(|zone| zone.full_listing) {
@@ -547,6 +548,13 @@ pub(super) fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
         .into());
     }
     match exit_problem(report) {
+        Some(message) if report.failed_only_because_icloud_was_busy() => {
+            Err(crate::BusySyncError(format!(
+                "{message}. iCloud was busy and refused kei {} times; run kei again later",
+                report.rate_limited
+            ))
+            .into())
+        }
         Some(message) => Err(crate::PartialSyncError(message).into()),
         None => Ok(()),
     }
@@ -693,6 +701,14 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
              `kei list libraries` shows the libraries."
         );
     }
+    if report.rate_limited > 0 {
+        tracing::info!(
+            rate_limited = report.rate_limited,
+            "iCloud was busy and refused kei {} times this sync (HTTP 429 or 503). kei waited \
+             and tried again each time; copies still not saved are retried next sync",
+            report.rate_limited
+        );
+    }
     let c = report.completeness;
     let backup = report.backup();
     tracing::info!(
@@ -812,5 +828,47 @@ mod tests {
         report.zones[0].metadata.failed = 1;
         assert_eq!(code(&report, false), 5);
         assert_eq!(cycle_status(&report, false), "partial_failure");
+    }
+
+    /// A one-time sync whose only failures were iCloud refusing kei as busy
+    /// exits 6, so a scheduler can wait and run it again. Any other failure
+    /// alongside them keeps exit 5.
+    #[test]
+    fn a_one_shot_run_failed_only_by_a_busy_icloud_exits_6() {
+        let code = |report: &CycleReport| {
+            one_shot_end(report)
+                .err()
+                .map_or(0, |error| crate::classify_exit_error(&error).exit_code())
+        };
+        let mut report = CycleReport {
+            rate_limited: 7,
+            ..CycleReport::default()
+        };
+        report.zones.push(ZoneReport {
+            zone: "PrimarySync".into(),
+            ..ZoneReport::default()
+        });
+        report.zones[0].drain.busy = 2;
+        report.completeness.failed = 2;
+        assert_eq!(code(&report), 6);
+        let message = one_shot_end(&report).unwrap_err().to_string();
+        assert!(message.contains("refused kei 7 times"), "{message}");
+
+        report.completeness.failed = 3;
+        assert_eq!(code(&report), 5, "a copy that failed for another reason");
+        report.completeness.failed = 2;
+
+        report.zones[0].error = Some("iCloud is busy (HTTP 503)".into());
+        report.zones[0].busy = true;
+        assert_eq!(code(&report), 6, "a library iCloud was too busy to list");
+        report.zones[0].busy = false;
+        assert_eq!(code(&report), 5, "a library unread for another reason");
+        report.zones[0].busy = true;
+
+        report.zones[0].metadata.failed = 1;
+        assert_eq!(code(&report), 5, "a failed metadata write");
+        report.zones[0].metadata.failed = 0;
+        report.stopped = Some("the download folder looks unmounted".into());
+        assert_ne!(code(&report), 6, "a stopped cycle");
     }
 }

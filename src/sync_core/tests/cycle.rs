@@ -841,6 +841,43 @@ async fn an_expired_url_is_refreshed_once_in_the_same_cycle() {
     assert!(retried.complete(), "{retried:?}");
 }
 
+/// A download iCloud refuses as busy fails that copy alone, is counted in
+/// the cycle's report, and marks the cycle as failed only because iCloud was
+/// busy, so a one-time sync exits 6. Another failure beside it does not.
+#[tokio::test]
+async fn a_download_refused_as_busy_is_counted_for_the_report() {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    wiremock::Mock::given(wiremock::matchers::path_regex("^/media/M1-"))
+        .respond_with(wiremock::ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    let report = h.run().await;
+    assert_eq!(report.completeness.failed, 1, "{report:?}");
+    assert_eq!(report.zones[0].drain.busy, 1, "{report:?}");
+    assert!(report.rate_limited >= 1, "{report:?}");
+    assert!(report.failed_only_because_icloud_was_busy(), "{report:?}");
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("two"));
+
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    wiremock::Mock::given(wiremock::matchers::path_regex("^/media/M1-"))
+        .respond_with(wiremock::ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::path_regex("^/media/M2-"))
+        .respond_with(wiremock::ResponseTemplate::new(404))
+        .with_priority(1)
+        .mount(&h.server)
+        .await;
+    let report = h.run().await;
+    assert_eq!(report.completeness.failed, 2, "{report:?}");
+    assert_eq!(report.zones[0].drain.busy, 1, "{report:?}");
+    assert!(!report.failed_only_because_icloud_was_busy(), "{report:?}");
+}
+
 /// `report.json`'s `backup` and the run's recorded outcome come from one
 /// owner: the backup is complete exactly when the run is recorded complete.
 #[tokio::test]

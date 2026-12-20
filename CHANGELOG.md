@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A one-time `kei sync` whose only failures were iCloud refusing it as busy (HTTP 429 or 503) now exits with status 6 instead of 5, so a scheduler can wait and run it again. The sync report has a new `stats.rate_limited` count, and the log says how often iCloud was busy. The report's schema version is now 9.
 - When Apple's sign-in service is busy (HTTP 429 or 5xx) and kei gives up for now, kei now exits with the new status 6 instead of 3. Status 3 means signing in needs you, so alerts that ask you to sign in no longer fire when you only need to wait. See [Exit codes](docs/backup-maintenance.md#exit-codes).
 - `kei service run`, and `kei sync` with `[watch].interval` set, now wait for a two-factor code until it arrives, instead of exiting after 10 minutes and restarting. `/healthz` now answers before kei signs in, so a Docker container waiting for a code shows as unhealthy instead of restarting every few minutes. Without a terminal, as in Docker, a stop now ends the wait at once ([#1300](https://github.com/rhoopr/kei/issues/1300)).
 - When kei needs a two-factor code, `health.json` now says so, and in watch mode `/healthz` returns 503 and `kei_health_consecutive_failures` goes up until a sync finishes. Before, health kept showing the last healthy sync while the backup waited for you. `consecutive_failures` and the last healthy sync now also carry over when kei restarts. See [Health](docs/monitoring.md#health).

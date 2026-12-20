@@ -33,6 +33,12 @@ const EXIT_BUSY: u8 = 6;
 #[error("{0}")]
 pub(crate) struct PartialSyncError(pub(crate) String);
 
+/// A one-shot cycle ran, but every failure was iCloud refusing kei as busy.
+/// Nothing needs the user but time. Holds the message shown to the user.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct BusySyncError(pub(crate) String);
+
 /// A command that cannot go on until the user acts, such as a missing
 /// `--yes` or a malformed two-factor code. Not a bug in kei, so it exits 1
 /// with no bug-report footer. Holds the message shown to the user.
@@ -101,6 +107,8 @@ pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
         ExitClassification::Stopped(stopped.exit_code())
     } else if e.downcast_ref::<PartialSyncError>().is_some() {
         ExitClassification::Partial
+    } else if e.downcast_ref::<BusySyncError>().is_some() {
+        ExitClassification::Busy
     } else if e.downcast_ref::<NeedsUserError>().is_some()
         || e.downcast_ref::<crate::disk_space::full::DataFolderFull>()
             .is_some()

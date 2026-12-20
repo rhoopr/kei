@@ -135,6 +135,7 @@ fn every_sync_stats_field_is_retained() {
         exif_failures: 1,
         elapsed_secs: 0.5,
         interrupted: true,
+        rate_limited: 3,
         full_enumeration_reason: Some(crate::sync_stats::FullEnumerationReason::PositionRejected),
         failed_this_cycle: 1,
         metadata_failed: 1,

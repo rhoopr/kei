@@ -104,6 +104,9 @@ pub struct SyncStats {
     pub metadata_failed: u64,
     pub elapsed_secs: f64,
     pub interrupted: bool,
+    /// Times iCloud refused kei as busy this cycle (HTTP 429 or 503, or a
+    /// CloudKit answer to try again later). kei waited and retried each.
+    pub rate_limited: u64,
     /// Bounded reason explaining why this run used full enumeration instead
     /// of incremental sync.
     #[serde(skip_serializing_if = "Option::is_none")]

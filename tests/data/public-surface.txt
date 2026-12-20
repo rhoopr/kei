@@ -263,7 +263,7 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
 
 == report.json ==
 {
-  "version": "8",
+  "version": "9",
   "kei_version": "<version>",
   "timestamp": "2026-04-15T12:00:00Z",
   "status": "partial_failure",
@@ -345,6 +345,7 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
     "exif_failures": 1,
     "elapsed_secs": 263.5,
     "interrupted": false,
+    "rate_limited": 4,
     "full_enumeration_reason": "position_rejected"
   },
   "failed_assets": [

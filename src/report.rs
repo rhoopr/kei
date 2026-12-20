@@ -57,8 +57,8 @@ impl FailedAssetEntry {
 /// The report's schema version. 7 dropped `options.username`, the Apple ID.
 /// 8 wrote `options.file_match_policy` and `options.live_photo_mode` as the
 /// config file spells them, such as `name-size-dedup-with-suffix` and
-/// `image-only`.
-pub(crate) const REPORT_VERSION: &str = "8";
+/// `image-only`. 9 added `stats.rate_limited`.
+pub(crate) const REPORT_VERSION: &str = "9";
 
 /// Top-level JSON report written after each sync cycle.
 #[derive(Debug, Serialize)]
@@ -292,6 +292,7 @@ mod tests {
                 exif_failures: 1,
                 elapsed_secs: 263.5,
                 interrupted: false,
+                rate_limited: 4,
                 full_enumeration_reason: Some(
                     crate::sync_stats::FullEnumerationReason::PositionRejected,
                 ),
@@ -422,7 +423,7 @@ mod tests {
         let json = serde_json::to_string_pretty(&report).expect("serialize");
         let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
 
-        assert_eq!(parsed["version"], "8");
+        assert_eq!(parsed["version"], "9");
         assert_eq!(parsed["status"], "partial_failure");
         assert_eq!(parsed["backup"], "incomplete");
         assert_eq!(
@@ -474,6 +475,7 @@ mod tests {
                 "exif_failures",
                 "failed",
                 "interrupted",
+                "rate_limited",
             ]
         );
         assert!(parsed.get("metadata").is_none(), "{parsed}");
@@ -636,7 +638,7 @@ mod tests {
 
         let content = std::fs::read_to_string(&path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
-        assert_eq!(parsed["version"], "8");
+        assert_eq!(parsed["version"], "9");
         assert!(parsed["options"].get("username").is_none(), "{parsed}");
     }
 

@@ -136,6 +136,9 @@ pub(crate) struct CycleReport {
     pub(crate) stopped: Option<String>,
     /// kei's data folder, when a step stopped early because it is full.
     pub(crate) data_folder_full: Option<PathBuf>,
+    /// Times iCloud refused kei as busy during the cycle. kei waited and
+    /// retried each; most later succeeded.
+    pub(crate) rate_limited: u64,
 }
 
 /// Whether the backup is complete after a cycle, and what is left if not.
@@ -204,6 +207,9 @@ pub(crate) struct ZoneReport {
     pub(crate) metadata_error: Option<String>,
     /// Why observation stopped early, if it did.
     pub(crate) error: Option<String>,
+    /// `error` is iCloud refusing kei as busy (HTTP 429 or 503, or a
+    /// CloudKit answer to try again later) after kei's retries.
+    pub(crate) busy: bool,
 }
 
 impl ZoneReport {
@@ -304,6 +310,21 @@ impl CycleReport {
     pub(crate) fn metadata_failed(&self) -> u64 {
         self.zones.iter().map(|zone| zone.metadata.failed).sum()
     }
+
+    /// Something failed, and all of it was iCloud refusing kei as busy:
+    /// every library that could not be read, and every failed copy, which
+    /// failed this cycle. A copy still failed from an earlier cycle, or a
+    /// failed metadata write, may have another cause, so it does not count.
+    pub(crate) fn failed_only_because_icloud_was_busy(&self) -> bool {
+        let busy_copies: u64 = self.zones.iter().map(|zone| zone.drain.busy).sum();
+        let unread = self.zones.iter().filter(|zone| zone.error.is_some());
+        let failed = unread.clone().count() > 0 || self.completeness.failed > 0;
+        failed
+            && self.stopped.is_none()
+            && self.metadata_failed() == 0
+            && unread.clone().all(|zone| zone.busy)
+            && self.completeness.failed == busy_copies
+    }
 }
 
 /// Run one sync cycle over `libraries`.
@@ -319,9 +340,13 @@ pub(crate) async fn run_cycle(
     client: &Client,
     cancel: &CancellationToken,
 ) -> anyhow::Result<CycleReport> {
+    let refusals = crate::busy::refusals();
     match cycle(state, libraries, config, client, cancel).await {
         Err(error) => Err(crate::disk_space::full::explain(error, state.folder()).await),
-        report => report,
+        Ok(mut report) => {
+            report.rate_limited = crate::busy::refusals().saturating_sub(refusals);
+            Ok(report)
+        }
     }
 }
 
@@ -437,6 +462,7 @@ async fn cycle(
         indexing::before_observe(state, &zone, indexing).await?;
         if let Err(error) = observe(state, library, cancel, &mut zone_report).await {
             report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
+            zone_report.busy = crate::icloud::photos::session::is_busy_error(&error);
             let error = describe(state, error, &mut report.data_folder_full).await;
             tracing::warn!(zone = %zone, %error, "Could not finish reading iCloud changes; owed downloads continue");
             zone_report.error = Some(error);
@@ -478,9 +504,10 @@ async fn cycle(
                     report.session_expired |=
                         crate::icloud::photos::session::is_session_error(&error);
                     tracing::warn!(zone = %zone, folder = %folder, error = %format!("{error:#}"), "Could not read a smart folder; its copies wait");
-                    zone_report
-                        .error
-                        .get_or_insert_with(|| format!("{error:#}"));
+                    if zone_report.error.is_none() {
+                        zone_report.busy = crate::icloud::photos::session::is_busy_error(&error);
+                        zone_report.error = Some(format!("{error:#}"));
+                    }
                 }
             }
         }
@@ -617,9 +644,13 @@ async fn cycle(
         .await;
         if let Err(error) = drained {
             report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
+            let busy = crate::icloud::photos::session::is_busy_error(&error);
             let error = describe(state, error, &mut report.data_folder_full).await;
             tracing::warn!(zone = %zone_report.zone, %error, "Downloads stopped early; owed copies are retried next cycle");
-            zone_report.error.get_or_insert(error);
+            if zone_report.error.is_none() {
+                zone_report.busy = busy;
+                zone_report.error = Some(error);
+            }
         }
         if folder_gone(&config.directory, device) {
             break;

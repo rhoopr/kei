@@ -44,6 +44,9 @@ pub(crate) struct DrainStats {
     /// Copies owed a new version that kei kept as they are, because kei
     /// did not write them or they are read-only. They need the user.
     pub(crate) held: u64,
+    /// Of `failed`, copies that failed because iCloud refused them as busy
+    /// (HTTP 429 or 503) after kei's retries.
+    pub(crate) busy: u64,
 }
 
 pub(crate) async fn drain_zone(
@@ -160,8 +163,11 @@ pub(crate) async fn drain_zone(
                         stats.held += 1;
                         stats.tick();
                     }
-                    Ok(Err(FetchError::Failed(_))) => {
+                    Ok(Err(FetchError::Failed(error))) => {
                         stats.fail(row.state);
+                        if crate::icloud::photos::session::is_busy_error(&error) {
+                            stats.busy += 1;
+                        }
                         stats.tick();
                     }
                     Err(error) => {

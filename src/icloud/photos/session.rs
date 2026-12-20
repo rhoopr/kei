@@ -356,6 +356,39 @@ pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
     }
 }
 
+/// Whether `error` is iCloud refusing kei as busy after its retries: HTTP
+/// 429 or 503 on a request or a download, or a CloudKit answer that asks
+/// kei to try again later.
+pub(crate) fn is_busy_error(error: &anyhow::Error) -> bool {
+    use super::feed::FeedError;
+    match error.downcast_ref::<FeedError>() {
+        Some(FeedError::Request(PhotosRequestError::Status(http))) => {
+            crate::busy::is_busy_status(http.status)
+        }
+        Some(FeedError::Request(PhotosRequestError::CloudKit(cloudkit))) => {
+            crate::busy::is_busy_code(&cloudkit.code)
+        }
+        Some(FeedError::Request(PhotosRequestError::Other(error)) | FeedError::Other(error)) => {
+            is_busy_error(error)
+        }
+        Some(FeedError::Request(PhotosRequestError::Transport(error))) => error
+            .status()
+            .is_some_and(|status| crate::busy::is_busy_status(status.as_u16())),
+        Some(FeedError::PositionRejected(_)) => false,
+        None => {
+            error
+                .downcast_ref::<HttpStatusError>()
+                .is_some_and(|http| crate::busy::is_busy_status(http.status))
+                || error
+                    .downcast_ref::<CloudKitServerError>()
+                    .is_some_and(|cloudkit| crate::busy::is_busy_code(&cloudkit.code))
+                || error
+                    .downcast_ref::<crate::download::error::DownloadError>()
+                    .is_some_and(crate::download::error::DownloadError::is_rate_limited)
+        }
+    }
+}
+
 fn is_refused_status(http: &HttpStatusError) -> bool {
     matches!(http.status, 401 | 403 | 421)
 }
@@ -581,6 +614,22 @@ fn classify_api_error(e: &PhotosRequestError) -> RetryAction {
     }
 }
 
+/// [`classify_api_error`], counting each attempt iCloud refused as busy.
+fn classify_and_count(e: &PhotosRequestError) -> RetryAction {
+    let busy = match e {
+        PhotosRequestError::Status(http) => crate::busy::is_busy_status(http.status),
+        PhotosRequestError::CloudKit(cloudkit) => crate::busy::is_busy_code(&cloudkit.code),
+        PhotosRequestError::Transport(error) => error
+            .status()
+            .is_some_and(|status| crate::busy::is_busy_status(status.as_u16())),
+        PhotosRequestError::Other(_) => false,
+    };
+    if busy {
+        crate::busy::refused();
+    }
+    classify_api_error(e)
+}
+
 /// Retry a `session.post()` call with default exponential backoff.
 ///
 /// Inspects each response for `CloudKit` server errors (`serverErrorCode`)
@@ -593,7 +642,7 @@ pub async fn retry_post(
     headers: &[(&str, &str)],
     retry_config: &RetryConfig,
 ) -> Result<Value, PhotosRequestError> {
-    retry::retry_with_backoff(retry_config, classify_api_error, || async {
+    retry::retry_with_backoff(retry_config, classify_and_count, || async {
         session
             .post(url, body.to_owned(), headers)
             .await
@@ -613,7 +662,7 @@ pub(crate) async fn retry_post_allowing_record_errors(
     headers: &[(&str, &str)],
     retry_config: &RetryConfig,
 ) -> Result<Value, PhotosRequestError> {
-    retry::retry_with_backoff(retry_config, classify_api_error, || async {
+    retry::retry_with_backoff(retry_config, classify_and_count, || async {
         session.post(url, body.to_owned(), headers).await
     })
     .await
@@ -888,6 +937,50 @@ mod tests {
         for (label, error) in other {
             assert!(!is_session_error(&error), "{label}");
         }
+    }
+
+    /// A sync counts a library as unread because iCloud was busy only for
+    /// HTTP 429 and 503 and CloudKit's try-again-later answers, however the
+    /// error is wrapped.
+    #[test]
+    fn busy_errors_are_429_503_and_try_again_later() {
+        let http = |status| {
+            anyhow::Error::new(HttpStatusError {
+                status,
+                url: "https://example.invalid/changes/zone".into(),
+                retry_after: None,
+                body: None,
+            })
+            .context("listing PrimarySync")
+        };
+        for status in [429, 503] {
+            assert!(is_busy_error(&http(status)), "HTTP {status}");
+        }
+        for status in [401, 421, 500, 502, 504] {
+            assert!(!is_busy_error(&http(status)), "HTTP {status}");
+        }
+        let cloudkit = |code: &str| {
+            anyhow::Error::new(CloudKitServerError {
+                code: code.into(),
+                reason: "".into(),
+                retryable: true,
+                service_not_activated: false,
+            })
+        };
+        for code in ["THROTTLED", "RETRY_LATER", "TRY_AGAIN_LATER"] {
+            assert!(is_busy_error(&cloudkit(code)), "{code}");
+        }
+        assert!(!is_busy_error(&cloudkit("CAS_OP_LOCK")));
+        assert!(!is_busy_error(&anyhow::anyhow!("HTTP 503")));
+        let download = |status| {
+            anyhow::Error::new(crate::download::error::DownloadError::HttpStatus {
+                status,
+                path: "IMG_0001.JPG".into(),
+                retry_after: None,
+            })
+        };
+        assert!(is_busy_error(&download(503)));
+        assert!(!is_busy_error(&download(500)));
     }
 
     #[test]
@@ -1301,7 +1394,13 @@ mod tests {
             max_delay_secs: 0,
         };
 
+        let refusals = crate::busy::refusals();
         let result = retry_post(&session, "https://example.com/api", "{}", &[], &config).await;
+        // Other tests share the counter, so it can only have grown more.
+        assert!(
+            crate::busy::refusals() > refusals,
+            "the busy answer is counted for the sync's report"
+        );
         assert!(
             result.is_ok(),
             "retry_post should succeed on second attempt"
