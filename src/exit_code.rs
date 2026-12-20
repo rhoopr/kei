@@ -28,6 +28,13 @@ const EXIT_PARTIAL: u8 = 5;
 #[error("{0}")]
 pub(crate) struct PartialSyncError(pub(crate) String);
 
+/// A command that cannot go on until the user changes how they run it, such
+/// as a missing `--yes` or a malformed two-factor code. Not a bug in kei, so
+/// it exits 1 with no bug-report footer. Holds the message shown to the user.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct UsageError(pub(crate) String);
+
 /// Maps a fatal `Err` from `run` to an exit code and decides whether to log it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExitClassification {
@@ -43,6 +50,9 @@ pub(super) enum ExitClassification {
     /// Another kei run holds the account lock. Not a sign-in problem and
     /// not a bug, so exit 1 with no bug-report footer.
     LockContention,
+    /// How the command was run needs to change. Not a bug, so no bug-report
+    /// footer.
+    Usage,
     Other,
 }
 
@@ -53,7 +63,7 @@ impl ExitClassification {
             Self::Auth | Self::TwoFactor => EXIT_AUTH,
             Self::TerminalAuth => EXIT_TERMINAL_AUTH,
             Self::Stopped(code) => code,
-            Self::DataFolderFull | Self::LockContention | Self::Other => 1,
+            Self::DataFolderFull | Self::LockContention | Self::Usage | Self::Other => 1,
         }
     }
 
@@ -84,6 +94,8 @@ pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
         ExitClassification::LockContention
     } else if let Some(stopped) = e.downcast_ref::<shutdown::Stopped>() {
         ExitClassification::Stopped(stopped.exit_code())
+    } else if e.downcast_ref::<UsageError>().is_some() {
+        ExitClassification::Usage
     } else if e.downcast_ref::<PartialSyncError>().is_some() {
         ExitClassification::Partial
     } else if e.downcast_ref::<auth::error::AuthError>().is_some() {

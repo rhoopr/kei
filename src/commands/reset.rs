@@ -44,10 +44,11 @@ pub(crate) async fn run_reset_state(
     if !yes {
         use std::io::Write;
         if !input_mode.can_prompt() {
-            anyhow::bail!(
+            return Err(crate::UsageError(format!(
                 "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. The state database was not changed.",
                 cli::command_for_config("reset state", globals.config_source.recovery_path())
-            );
+            ))
+            .into());
         }
         println!("This will reset the state database at:");
         for path in [&location.current, &location.legacy] {
@@ -108,10 +109,11 @@ pub(crate) async fn run_reset_sync_token(
     if !yes {
         use std::io::Write;
         if !input_mode.can_prompt() {
-            anyhow::bail!(
+            return Err(crate::UsageError(format!(
                 "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. Nothing was changed. A reset makes the next sync list every photo and video again, which can take a long time on a large library.",
                 cli::command_for_config("reset sync-token", globals.config_source.recovery_path())
-            );
+            ))
+            .into());
         }
         println!(
             "This will make the next sync list every library again. It changes the state database at:"
@@ -204,10 +206,11 @@ pub(crate) async fn run_reset_session(
         use std::io::IsTerminal;
         use std::io::Write;
         if !std::io::stdin().is_terminal() {
-            anyhow::bail!(
+            return Err(crate::UsageError(format!(
                 "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. Nothing was removed. After a reset, the next sign-in needs your password and a two-factor code again.",
                 cli::command_for_config("reset session", globals.config_source.recovery_path())
-            );
+            ))
+            .into());
         }
         println!("This will delete the saved iCloud session:");
         for path in &existing {

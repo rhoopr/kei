@@ -903,7 +903,8 @@ fn submit_code_rejects_malformed_env_or_argument_code_like_stdin() {
         .stderr(predicate::str::contains(
             "The two-factor code must have exactly 6 digits",
         ))
-        .stderr(predicate::str::contains("9876543").not());
+        .stderr(predicate::str::contains("9876543").not())
+        .stderr(predicate::str::contains("Report bugs").not());
     submit_code_cmd(&dir)
         .args(["login", "submit-code", "-"])
         .write_stdin("9876543\n")
@@ -1863,6 +1864,32 @@ fn reset_state_no_db_prints_message() {
         .assert()
         .success()
         .stdout(predicate::str::contains("No state database found"));
+}
+
+/// A reset that needs `--yes` in a script stops with exit 1 and no
+/// bug-report footer: nothing went wrong in kei.
+#[test]
+fn reset_without_yes_in_a_script_exits_1_without_the_bug_report_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join(format!(
+        "{}.session",
+        common::account_namespace("test@example.com", "com")
+    ));
+    std::fs::write(&session, "{}").unwrap();
+    common::cmd()
+        .env_remove("ICLOUD_USERNAME")
+        .env_remove("ICLOUD_PASSWORD")
+        .env("ICLOUD_USERNAME", "test@example.com")
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["reset", "session"])
+        .write_stdin("")
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("needs `--yes`"))
+        .stderr(predicate::str::contains("Report bugs").not())
+        .stderr(predicate::str::contains("doctor --json").not());
+    assert!(session.exists(), "nothing was removed");
 }
 
 // ── submit-code validation ─────────────────────────────────────────────

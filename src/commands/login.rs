@@ -124,7 +124,7 @@ const MALFORMED_CODE: &str = "The two-factor code must have exactly 6 digits. Ch
 /// The 6-digit code in `text`, from the argument, `KEI_TWO_FACTOR_CODE` or
 /// standard input. The error never echoes `text`.
 fn checked_code(text: &str) -> anyhow::Result<String> {
-    cli::parse_2fa_code(text).map_err(|_reason| anyhow::anyhow!(MALFORMED_CODE))
+    cli::parse_2fa_code(text).map_err(|_reason| crate::UsageError(MALFORMED_CODE.to_owned()).into())
 }
 
 /// Read and validate one line holding a two-factor code. Errors never echo
@@ -145,13 +145,15 @@ fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
             )
         })?;
     if read == 0 || line.trim().is_empty() {
-        anyhow::bail!(
+        return Err(crate::UsageError(
             "No two-factor code was given. Add it after `submit-code`, set KEI_TWO_FACTOR_CODE, \
              or send it on standard input, for example `echo 123456 | kei login submit-code`."
-        );
+                .to_owned(),
+        )
+        .into());
     }
     if u64::try_from(read).unwrap_or(u64::MAX) > MAX_CODE_LINE_BYTES {
-        anyhow::bail!(MALFORMED_CODE);
+        return Err(crate::UsageError(MALFORMED_CODE.to_owned()).into());
     }
     checked_code(&line)
 }

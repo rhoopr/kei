@@ -87,6 +87,7 @@ pub(crate) fn host_offset(instant: Timestamp) -> Offset {
 
 /// A wall clock in this computer's time zone as an instant. `None` when a
 /// clock change skips it or repeats it.
+#[cfg(test)]
 pub(crate) fn host_local_instant(civil: jiff::civil::DateTime) -> Option<Timestamp> {
     instant_in(&jiff::tz::TimeZone::system(), civil)
 }
