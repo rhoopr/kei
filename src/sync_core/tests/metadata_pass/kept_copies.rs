@@ -10,6 +10,7 @@ async fn held(h: &Harness) -> state::HeldCopies {
 /// its sidecar is still written. After `kei import-existing` the next
 /// sync embeds it.
 #[tokio::test]
+#[tracing_test::traced_test]
 async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadata_waits_for_import_existing()
  {
     let h = Harness::new().await;
@@ -30,6 +31,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadat
         ["2023/IMG_0001.JPG", "2023/IMG_0001.JPG.xmp"],
         "the sidecar is written and no prepared copy is left"
     );
+    assert!(logs_contain("their sidecars were still written"));
     assert_eq!(
         recorded(&h, "2023/IMG_0001.JPG").await,
         (Some(sha256_hex(&small_jpeg())), FileState::Done)
@@ -65,6 +67,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadat
 /// #1048: kei does not embed metadata into a read-only copy, even one it
 /// downloaded, until the copy is writable again.
 #[tokio::test]
+#[tracing_test::traced_test]
 async fn contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable() {
     let h = Harness::new().await;
     let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
@@ -81,6 +84,9 @@ async fn contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
     assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
     assert_eq!(held(&h).await.read_only, 1);
+    // No sidecar is set, so the warning does not mention one.
+    assert!(logs_contain("did not get their embedded metadata"));
+    assert!(!logs_contain("sidecars were still written"));
     let quiet = h.run().await;
     assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
