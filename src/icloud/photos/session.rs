@@ -8,7 +8,7 @@ use crate::retry::{self, RetryAction, RetryConfig, parse_retry_after_header};
 
 /// Upper bound on any `Retry-After` hint from CloudKit, chosen so a
 /// pathological server value can't stall the retry loop.
-const RETRY_AFTER_MAX: Duration = Duration::from_secs(120);
+const RETRY_AFTER_MAX: Duration = retry::RETRY_AFTER_LIMIT;
 
 #[cfg(debug_assertions)]
 async fn dump_body(dir: &std::path::Path, id: usize, kind: &str, body: &str) {
