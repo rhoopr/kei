@@ -157,6 +157,7 @@ fn exit_codes() -> String {
     let mut codes = vec![(0, "the sync ran"), (2, "the command line was not valid")];
     for (exit, meaning) in [
         (Exit::Other, "kei could not run the sync"),
+        (Exit::NeedsUser, "another kei run holds the account lock"),
         (Exit::Auth, "sign-in failed"),
         (Exit::TwoFactor, "sign-in needs a two-factor code"),
         (Exit::TerminalAuth, "Apple refused the account"),

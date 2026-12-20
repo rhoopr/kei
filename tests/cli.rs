@@ -875,21 +875,36 @@ fn submit_code_dash_rejects_malformed_stdin_code_without_echoing_it() {
         .args(["login", "submit-code", "-"])
         .write_stdin("98765\n")
         .assert()
-        .failure()
+        .code(1)
         .stderr(predicate::str::contains("exactly 6 digits"))
         .stderr(predicate::str::contains("98765").not());
 }
 
+/// A malformed code from `KEI_TWO_FACTOR_CODE` or the argument gets the
+/// standard-input error and exit code, and is not echoed.
 #[test]
-fn submit_code_rejects_malformed_env_code() {
+fn submit_code_rejects_malformed_env_or_argument_code_like_stdin() {
     let dir = tempfile::tempdir().unwrap();
     submit_code_cmd(&dir)
-        .env("KEI_TWO_FACTOR_CODE", "12345")
+        .env("KEI_TWO_FACTOR_CODE", "9876543")
         .args(["login", "submit-code"])
         .write_stdin("")
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("6 digits"));
+        .code(1)
+        .stderr(predicate::str::contains(
+            "The two-factor code must have exactly 6 digits",
+        ))
+        .stderr(predicate::str::contains("9876543").not());
+    submit_code_cmd(&dir)
+        .args(["login", "submit-code", "9876543"])
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "The two-factor code must have exactly 6 digits",
+        ))
+        .stderr(predicate::str::contains("9876543").not())
+        .stderr(predicate::str::contains("Report bugs").not());
 }
 
 #[test]
@@ -1844,6 +1859,32 @@ fn reset_state_no_db_prints_message() {
         .assert()
         .success()
         .stdout(predicate::str::contains("No state database found"));
+}
+
+/// A reset that needs `--yes` in a script stops with exit 1 and no
+/// bug-report footer: nothing went wrong in kei.
+#[test]
+fn reset_without_yes_in_a_script_exits_1_without_the_bug_report_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join(format!(
+        "{}.session",
+        common::account_namespace("test@example.com", "com")
+    ));
+    std::fs::write(&session, "{}").unwrap();
+    common::cmd()
+        .env_remove("ICLOUD_USERNAME")
+        .env_remove("ICLOUD_PASSWORD")
+        .env("ICLOUD_USERNAME", "test@example.com")
+        .env("KEI_DATA_DIR", dir.path())
+        .args(["reset", "session"])
+        .write_stdin("")
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("needs `--yes`"))
+        .stderr(predicate::str::contains("Report bugs").not())
+        .stderr(predicate::str::contains("doctor --json").not());
+    assert!(session.exists(), "nothing was removed");
 }
 
 // ── submit-code validation ─────────────────────────────────────────────

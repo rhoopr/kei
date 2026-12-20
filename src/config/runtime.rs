@@ -495,6 +495,14 @@ impl std::fmt::Debug for Config {
 
 /// Parse a fixed date-only capture boundary or host-local datetime.
 pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFilter> {
+    parse_created_date_filter_in(s, &jiff::tz::TimeZone::system())
+}
+
+/// [`parse_created_date_filter`] with a date and time read in `zone`.
+fn parse_created_date_filter_in(
+    s: &str,
+    zone: &jiff::tz::TimeZone,
+) -> anyhow::Result<CreatedDateFilter> {
     if s.ends_with('d') {
         anyhow::bail!(
             "Relative dates such as 30d are no longer supported. Use a fixed date (YYYY-MM-DD) or a date and time in this computer's time zone (YYYY-MM-DDTHH:MM:SS), or remove this date limit from [filters] or the command line."
@@ -503,10 +511,12 @@ pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFi
     if let Ok(date) = jiff::civil::Date::strptime("%Y-%m-%d", s) {
         return Ok(CreatedDateFilter::CaptureDate(date));
     }
-    if let Ok(civil) = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s)
-        && let Some(instant) = crate::dates::host_local_instant(civil)
-    {
-        return Ok(CreatedDateFilter::Instant(instant));
+    if let Ok(civil) = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s) {
+        return crate::dates::instant_in(zone, civil)
+            .map(CreatedDateFilter::Instant)
+            .ok_or_else(|| anyhow::anyhow!(
+                "'{s}' falls in an hour that this computer's clock skips or repeats for daylight saving time, so kei cannot tell which moment you mean. Use a time outside that hour, or a date like 2025-01-02."
+            ));
     }
     anyhow::bail!(
         "'{s}' is not a date kei understands. Use a fixed date like 2025-01-02, or a date and time in this computer's time zone like 2025-01-02T14:30:00, or remove this date limit."
@@ -515,7 +525,10 @@ pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFi
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, CreatedDateFilter, Scope, ScopeReason, parse_created_date_filter};
+    use super::{
+        Config, CreatedDateFilter, Scope, ScopeReason, parse_created_date_filter,
+        parse_created_date_filter_in,
+    };
     use crate::config::input::TomlConfig;
     use crate::config::test_support::{default_globals, default_password, default_sync};
     use jiff::civil::date;
@@ -525,6 +538,35 @@ mod tests {
         jiff::tz::Offset::UTC
             .to_timestamp(date(year, month, day).at(0, 0, 0, 0))
             .unwrap()
+    }
+
+    /// A time in an hour a daylight saving change skips or repeats is
+    /// refused with a message that says so, not one that asks for the format
+    /// the user already typed. The hour around it is accepted.
+    #[test]
+    fn a_time_in_a_skipped_or_repeated_hour_is_refused_as_a_daylight_saving_time() {
+        let new_york = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        for text in [
+            "2025-03-09T02:00:00",
+            "2025-03-09T02:30:00",
+            "2025-11-02T01:30:00",
+        ] {
+            let error = parse_created_date_filter_in(text, &new_york)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("daylight saving time"), "{text}: {error}");
+            assert!(!error.contains("is not a date kei understands"), "{error}");
+        }
+        for text in [
+            "2025-03-09T01:59:59",
+            "2025-03-09T03:00:00",
+            "2025-11-02T02:00:00",
+        ] {
+            assert!(matches!(
+                parse_created_date_filter_in(text, &new_york).unwrap(),
+                CreatedDateFilter::Instant(_)
+            ));
+        }
     }
 
     #[test]

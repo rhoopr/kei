@@ -76,12 +76,16 @@ fn submit_code_input(args: &[&str]) -> Option<CodeInput> {
     }
 }
 
+/// The argument is kept as given; `login submit-code` checks it when it reads
+/// it, so a malformed code is not echoed in a parse error.
 #[test]
-fn test_login_submit_code_normalizes_separators() {
-    assert_eq!(
-        submit_code_input(&["kei", "login", "submit-code", "123-456"]),
-        Some(CodeInput::Given("123456".to_string()))
-    );
+fn test_login_submit_code_keeps_the_code_as_given() {
+    for code in ["123-456", "12345", "9876543"] {
+        assert_eq!(
+            submit_code_input(&["kei", "login", "submit-code", code]),
+            Some(CodeInput::Given(code.to_string()))
+        );
+    }
 }
 
 #[test]
@@ -99,16 +103,6 @@ fn test_login_submit_code_blank_reads_stdin() {
             submit_code_input(&["kei", "login", "submit-code", blank]),
             Some(CodeInput::Stdin),
             "{blank:?} should read standard input"
-        );
-    }
-}
-
-#[test]
-fn test_login_submit_code_rejects_malformed_code() {
-    for bad in ["12345", "1234567", "abcdef", "12-34"] {
-        assert!(
-            Cli::try_parse_from(["kei", "login", "submit-code", bad]).is_err(),
-            "{bad:?} should be rejected"
         );
     }
 }
@@ -236,19 +230,4 @@ fn test_empty_password_rejected() {
     let mut args = base_args();
     args.extend(["--password", ""]);
     assert!(Cli::try_parse_from(&args).is_err());
-}
-
-#[test]
-fn test_submit_code_rejects_non_digits() {
-    assert!(Cli::try_parse_from(["kei", "login", "submit-code", "abcdef"]).is_err());
-}
-
-#[test]
-fn test_submit_code_rejects_too_short() {
-    assert!(Cli::try_parse_from(["kei", "login", "submit-code", "12345"]).is_err());
-}
-
-#[test]
-fn test_submit_code_rejects_too_long() {
-    assert!(Cli::try_parse_from(["kei", "login", "submit-code", "1234567"]).is_err());
 }

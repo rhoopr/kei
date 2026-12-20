@@ -852,6 +852,8 @@ mod tests {
         for (zone, name, title, deleted) in [
             ("PrimarySync", "AL-TRIP", Some("Trip, 2024"), 0),
             ("PrimarySync", "AL-CATS", Some("Cats"), 0),
+            // Another album with the same name: listed too.
+            ("PrimarySync", "AL-CATS-2", Some("Cats"), 0),
             ("PrimarySync", "AL-OLD", Some("Old"), 1),
             ("PrimarySync", "AL-UNNAMED", None, 0),
             ("SharedSync", "AL-FAMILY", Some("Family"), 0),
@@ -866,6 +868,9 @@ mod tests {
         for (zone, relation, album, asset, present) in [
             ("PrimarySync", "R1", "AL-TRIP", "A1", 1),
             ("PrimarySync", "R2", "AL-CATS", "A1", 1),
+            // A second membership in the same album: listed once.
+            ("PrimarySync", "R2B", "AL-CATS", "A1", 1),
+            ("PrimarySync", "R2C", "AL-CATS-2", "A1", 1),
             ("PrimarySync", "R3", "AL-OLD", "A1", 1),
             ("PrimarySync", "R4", "AL-UNNAMED", "A1", 1),
             ("PrimarySync", "R5", "AL-CATS", "A2", 0),
@@ -919,7 +924,7 @@ mod tests {
                 ])
             })
             .collect();
-        let a1_albums = serde_json::json!(["Cats", "Family", "Trip, 2024"]);
+        let a1_albums = serde_json::json!(["Cats", "Cats", "Family", "Trip, 2024"]);
         assert_eq!(
             restored,
             [
@@ -973,7 +978,7 @@ mod tests {
         );
         assert!(
             lines[1].ends_with(
-                ",IMG_0001.JPG,ab,photo,\"Trip, 2024\",\"[\"\"Cats\"\",\"\"Family\"\",\"\"Trip, 2024\"\"]\""
+                ",IMG_0001.JPG,ab,photo,\"Trip, 2024\",\"[\"\"Cats\"\",\"\"Cats\"\",\"\"Family\"\",\"\"Trip, 2024\"\"]\""
             ),
             "{}",
             lines[1]

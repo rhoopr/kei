@@ -64,11 +64,11 @@ fn password_set_input(
     }
 
     if !input_mode.can_prompt() {
-        anyhow::bail!(
+        anyhow::bail!(crate::NeedsUserError(format!(
             "kei cannot ask for the password because it is not running in an interactive terminal. Use `{}` or `{}` instead.",
             cli::command_for_config("password --password-file <PATH> set", config_path),
             cli::command_for_config("password --password-command <COMMAND> set", config_path),
-        );
+        )));
     }
 
     crate::wait_for_log_output();

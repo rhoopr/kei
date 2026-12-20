@@ -10,6 +10,16 @@ use crate::config;
 use crate::sync_core::access::{self, Location};
 use crate::sync_core::upgrade;
 
+/// The refusal for a reset that cannot ask to confirm, such as in a script.
+/// `outcome` says what was left as it was and why the reset needs care.
+fn needs_yes(globals: &config::GlobalArgs, command: &str, outcome: &str) -> anyhow::Error {
+    crate::NeedsUserError(format!(
+        "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. {outcome}",
+        cli::command_for_config(command, globals.config_source.recovery_path())
+    ))
+    .into()
+}
+
 /// Run the reset-state command: start the account's state over after
 /// checking it belongs to this account. The record of saved copies is kept,
 /// so the next sync takes them over instead of downloading them again.
@@ -34,20 +44,21 @@ pub(crate) async fn run_reset_state(
     // download folder. Without one its list of saved files would be lost,
     // so nothing is changed (#1168).
     if !location.current_exists() && directory.is_none() {
-        anyhow::bail!(
+        anyhow::bail!(crate::NeedsUserError(format!(
             "{} Then run `{}` again.",
             upgrade::PREVIOUS_NEEDS_DIRECTORY,
             cli::command_for_config("reset state", globals.config_source.recovery_path())
-        );
+        )));
     }
 
     if !yes {
         use std::io::Write;
         if !input_mode.can_prompt() {
-            anyhow::bail!(
-                "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. The state database was not changed.",
-                cli::command_for_config("reset state", globals.config_source.recovery_path())
-            );
+            return Err(needs_yes(
+                globals,
+                "reset state",
+                "The state database was not changed.",
+            ));
         }
         println!("This will reset the state database at:");
         for path in [&location.current, &location.legacy] {
@@ -108,10 +119,11 @@ pub(crate) async fn run_reset_sync_token(
     if !yes {
         use std::io::Write;
         if !input_mode.can_prompt() {
-            anyhow::bail!(
-                "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. Nothing was changed. A reset makes the next sync list every photo and video again, which can take a long time on a large library.",
-                cli::command_for_config("reset sync-token", globals.config_source.recovery_path())
-            );
+            return Err(needs_yes(
+                globals,
+                "reset sync-token",
+                "Nothing was changed. A reset makes the next sync list every photo and video again, which can take a long time on a large library.",
+            ));
         }
         println!(
             "This will make the next sync list every library again. It changes the state database at:"
@@ -204,10 +216,11 @@ pub(crate) async fn run_reset_session(
         use std::io::IsTerminal;
         use std::io::Write;
         if !std::io::stdin().is_terminal() {
-            anyhow::bail!(
-                "`{}` needs `--yes` when kei cannot ask you to confirm, such as in a script. Nothing was removed. After a reset, the next sign-in needs your password and a two-factor code again.",
-                cli::command_for_config("reset session", globals.config_source.recovery_path())
-            );
+            return Err(needs_yes(
+                globals,
+                "reset session",
+                "Nothing was removed. After a reset, the next sign-in needs your password and a two-factor code again.",
+            ));
         }
         println!("This will delete the saved iCloud session:");
         for path in &existing {

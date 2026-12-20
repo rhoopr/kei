@@ -7,7 +7,8 @@ use crate::{auth, cli, shutdown};
 //
 // 0: the cycle ran and is healthy; owed work may remain (see report.json
 //    `backup`). Also a requested stop in watch mode or `kei service run`.
-// 1: kei could not run the cycle: config, state, startup, a missing album.
+// 1: kei could not run the cycle: config, state, startup, a missing album,
+//    or another kei run holds the account lock.
 // 2: command-line usage error (clap).
 // 3, 4: authentication.
 // 5: partial: the cycle ran, but some copies failed or a library could not
@@ -27,6 +28,13 @@ const EXIT_PARTIAL: u8 = 5;
 #[error("{0}")]
 pub(crate) struct PartialSyncError(pub(crate) String);
 
+/// A command that cannot go on until the user acts, such as a missing
+/// `--yes` or a malformed two-factor code. Not a bug in kei, so it exits 1
+/// with no bug-report footer. Holds the message shown to the user.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct NeedsUserError(pub(crate) String);
+
 /// Maps a fatal `Err` from `run` to an exit code and decides whether to log it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExitClassification {
@@ -36,9 +44,10 @@ pub(super) enum ExitClassification {
     TerminalAuth,
     /// A one-shot run stopped by a signal; carries the exit code.
     Stopped(u8),
-    /// The data folder ran out of space. Not a bug in kei, so no bug-report
-    /// footer.
-    DataFolderFull,
+    /// Not a bug in kei: the user needs to act, as for a full data folder,
+    /// another kei run holding the account lock, or a [`NeedsUserError`].
+    /// Exit 1 with no bug-report footer.
+    NeedsUser,
     Other,
 }
 
@@ -49,7 +58,7 @@ impl ExitClassification {
             Self::Auth | Self::TwoFactor => EXIT_AUTH,
             Self::TerminalAuth => EXIT_TERMINAL_AUTH,
             Self::Stopped(code) => code,
-            Self::DataFolderFull | Self::Other => 1,
+            Self::NeedsUser | Self::Other => 1,
         }
     }
 
@@ -64,26 +73,26 @@ impl ExitClassification {
 }
 
 pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
-    if e.downcast_ref::<auth::error::AuthError>()
-        .is_some_and(auth::error::AuthError::is_two_factor_required)
-    {
-        ExitClassification::TwoFactor
-    } else if e
-        .downcast_ref::<auth::error::AuthError>()
-        .is_some_and(auth::error::AuthError::is_terminal_apple_auth)
-    {
-        ExitClassification::TerminalAuth
+    if let Some(auth) = e.downcast_ref::<auth::error::AuthError>() {
+        if auth.is_two_factor_required() {
+            ExitClassification::TwoFactor
+        } else if auth.is_terminal_apple_auth() {
+            ExitClassification::TerminalAuth
+        } else if auth.is_lock_contention() {
+            // Another kei run is going: not a sign-in problem.
+            ExitClassification::NeedsUser
+        } else {
+            ExitClassification::Auth
+        }
     } else if let Some(stopped) = e.downcast_ref::<shutdown::Stopped>() {
         ExitClassification::Stopped(stopped.exit_code())
     } else if e.downcast_ref::<PartialSyncError>().is_some() {
         ExitClassification::Partial
-    } else if e.downcast_ref::<auth::error::AuthError>().is_some() {
-        ExitClassification::Auth
-    } else if e
-        .downcast_ref::<crate::disk_space::full::DataFolderFull>()
-        .is_some()
+    } else if e.downcast_ref::<NeedsUserError>().is_some()
+        || e.downcast_ref::<crate::disk_space::full::DataFolderFull>()
+            .is_some()
     {
-        ExitClassification::DataFolderFull
+        ExitClassification::NeedsUser
     } else {
         ExitClassification::Other
     }

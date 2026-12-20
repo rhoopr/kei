@@ -12,17 +12,6 @@ pub(super) fn non_empty_string(s: &str) -> Result<String, String> {
     }
 }
 
-/// Strip non-digit characters and validate that the result is exactly 6 digits.
-/// Accepts "123456", "123 456", "123-456", etc.
-pub(crate) fn parse_2fa_code(s: &str) -> Result<String, String> {
-    let digits: String = s.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() == 6 {
-        Ok(digits)
-    } else {
-        Err("must contain exactly 6 digits".to_string())
-    }
-}
-
 /// Explicit legacy-state adoption. No automatic account inference or overwrite.
 #[derive(Debug, Clone, clap::Args)]
 pub struct MigrateStateArgs {
@@ -346,7 +335,10 @@ pub enum LoginCommand {
 /// Where `login submit-code` gets its two-factor code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeInput {
-    /// A validated, normalized 6-digit code from the argument or `KEI_TWO_FACTOR_CODE`.
+    /// The code as given in the argument or `KEI_TWO_FACTOR_CODE`. It is
+    /// checked when the command reads it, as a code from standard input is,
+    /// so a malformed one gets the same error and exit code and is never
+    /// echoed.
     Given(String),
     /// Read the code from standard input: `-`, or a blank value such as an
     /// empty `KEI_TWO_FACTOR_CODE` left by a Compose file.
@@ -358,7 +350,7 @@ fn parse_code_input(s: &str) -> Result<CodeInput, String> {
     if trimmed.is_empty() || trimmed == "-" {
         Ok(CodeInput::Stdin)
     } else {
-        parse_2fa_code(s).map(CodeInput::Given)
+        Ok(CodeInput::Given(s.to_owned()))
     }
 }
 

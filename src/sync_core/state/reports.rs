@@ -131,16 +131,19 @@ fn each_catalog_file(
 ) -> anyhow::Result<()> {
     let mut stmt = conn.prepare(CATALOG_FILE_QUERY)?;
     // As the planner finds a photo's albums: its own memberships and those
-    // of the Shared Library stand-ins linked to it.
+    // of the Shared Library stand-ins linked to it. Each album once, however
+    // many memberships lead to it; two albums that share a name are both
+    // listed.
     let mut albums = conn.prepare(
-        "SELECT DISTINCT al.title FROM memberships ms
-         JOIN albums al ON al.zone = ms.zone AND al.name = ms.album
-         WHERE ms.present = 1 AND al.deleted = 0 AND al.is_folder = 0
-           AND al.title IS NOT NULL AND (
-             (ms.zone = ?1 AND ms.asset = ?2)
-             OR (ms.zone, ms.asset) IN
-                 (SELECT zone, name FROM assets WHERE link_zone = ?1 AND link_name = ?2))
-         ORDER BY al.title",
+        "SELECT al.title FROM albums al
+         WHERE al.deleted = 0 AND al.is_folder = 0 AND al.title IS NOT NULL
+           AND (al.zone, al.name) IN (
+             SELECT ms.zone, ms.album FROM memberships ms
+             WHERE ms.present = 1 AND (
+               (ms.zone = ?1 AND ms.asset = ?2)
+               OR (ms.zone, ms.asset) IN
+                   (SELECT zone, name FROM assets WHERE link_zone = ?1 AND link_name = ?2)))
+         ORDER BY al.title, al.zone, al.name",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {

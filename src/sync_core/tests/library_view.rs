@@ -723,6 +723,7 @@ async fn without_the_library_view_only_records_that_may_be_left_out_wait() {
 }
 
 #[tokio::test]
+#[tracing_test::traced_test]
 async fn a_failed_library_view_is_read_again_once_more_records_wait() {
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
@@ -731,6 +732,12 @@ async fn a_failed_library_view_is_read_again_once_more_records_wait() {
     let failed = h.run().await;
     assert_eq!(failed.zones[0].plan.deferred, 2);
     assert_eq!(library_view_reads(&h), 1);
+    // iCloud finished indexing, yet the library counts as waiting on its
+    // index; the warning says why.
+    assert!(failed.zones[0].indexing, "{failed:?}");
+    assert!(logs_contain(
+        "Until then the library is reported as waiting on iCloud's index"
+    ));
 
     // Another unpicked frame arrives: the view is read again at once.
     let record = h.master("M5", "FRAME2.JPG", &jpeg("FRAME2.JPG")).await;
