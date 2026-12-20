@@ -203,7 +203,7 @@ Make the script executable and readable by the `PUID` user. [Report and notifica
 
 1. Read the [upgrade checklist](upgrade.md) and the [changelog](../CHANGELOG.md) for every version you skip.
 2. Stop the service: `docker compose stop kei`.
-3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back.
+3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back. A newer kei may update the backup state in `/config` so that an older kei refuses to open it, with `The state database was written by a newer kei`. Going back then means restoring this copy of `/config` along with the old tag; see [Going back to an older kei](upgrade.md#going-back-to-an-older-kei).
 4. Change the tag in your Compose file, then run `docker compose pull`.
 5. Check the config with `docker compose run --rm kei config show --config /config/config.toml`. For v0.30, also run a dry run as the checklist describes.
 6. Start the service: `docker compose up -d`, then follow `docker compose logs -f kei` through the first cycle.

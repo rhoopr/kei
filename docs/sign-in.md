@@ -12,7 +12,7 @@ kei can back up an Apple ID that has:
 - **iCloud data access on the web turned on.** This is needed as well as ADP being off. Web access alone is not enough.
 - **iCloud Photos turned on.**
 - **Two-factor codes sent to a trusted Apple device.** kei asks Apple to send the code to your iPhone, iPad or Mac. Codes by text message only (SMS) are not supported.
-- **No hardware security keys.** Apple IDs with FIDO security keys (such as a YubiKey) registered are not supported yet ([#221](https://github.com/rhoopr/kei/issues/221)).
+- **No hardware security keys.** Apple IDs with FIDO security keys (such as a YubiKey) registered are not supported. kei stops with an error at sign-in ([#221](https://github.com/rhoopr/kei/issues/221) has the original report).
 
 Sign in with your Apple ID password. App-specific passwords don't work.
 
