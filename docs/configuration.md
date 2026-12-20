@@ -215,7 +215,9 @@ albums = ["all", "!Screenshots to sort"]
 | an album name | That album. List several to select several. |
 | `!name` | Every album except this one. Several are allowed. |
 
-A photo gets one copy in each selected album it is in. To keep one copy of each photo in the date folders instead, set `albums = ["none"]`.
+A photo gets one copy in each selected album it is in. To keep one copy of each photo in the date folders instead, set `albums = ["none"]`. Do this before the first sync if you can.
+
+If you switch to `albums = ["none"]` after a sync, kei never moves or deletes files, so the next sync downloads every photo that was saved only in album folders again, into the date folders. Until it finishes, you need room for both. The album copies stay on disk as copies kei no longer selects. `kei verify` lists the ones still on disk, and [`kei manifest`](manifest.md) has every one with `selected` false; once the date folders hold every photo, you can delete the album folders yourself, with their `.xmp` sidecars. kei does not download them again ([#1258](https://github.com/rhoopr/kei/issues/1258) tracks a way to do this in kei).
 
 Names must match the album's name exactly, as `kei list albums` shows it. An album inside a folder in Photos can be named on its own, such as `"Paris"`, or by its full path, such as `"Travel/Paris"`. If a name matches no album in the selected libraries, the sync stops with an error and downloads nothing.
 
