@@ -53,7 +53,6 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
     let core = core_config(config, run.retry);
     anyhow::ensure!(!run.libraries.is_empty(), "No library is selected.");
 
-    let mut health = crate::health::HealthStatus::new();
     let mut reauth_attempts = 0;
     loop {
         run.notifier.notify(
@@ -69,15 +68,7 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         let report = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await?;
         let scope = cycle_scope(config, &state, &run.libraries, &report).await;
         log_report(&report, &scope);
-        publish(
-            &run,
-            &state,
-            &report,
-            &scope,
-            started.elapsed(),
-            &mut health,
-        )
-        .await;
+        publish(&run, &state, &report, &scope, started.elapsed()).await;
         if config.watch.interval.is_none()
             && !report.interrupted
             && let Some(error) = cycle_failure(&report)
@@ -179,7 +170,6 @@ async fn publish(
     report: &CycleReport,
     scope: &crate::config::Scope,
     elapsed: Duration,
-    health: &mut crate::health::HealthStatus,
 ) {
     let config = run.config;
     let interrupted = report.interrupted;
@@ -227,15 +217,21 @@ async fn publish(
             None
         },
     };
-    if !interrupted {
-        match report.health_problem() {
-            None => health.record_success(),
-            Some(problem) => health.record_failure(&problem),
-        }
-    }
-    health.write(&config.auth.cookie_directory).await;
+    let problem = report.health_problem();
+    let health = run
+        .notifier
+        .health()
+        .record(|health| {
+            if !interrupted {
+                match problem {
+                    None => health.record_success(),
+                    Some(problem) => health.record_failure(&problem),
+                }
+            }
+        })
+        .await;
     if let Some(metrics) = run.metrics {
-        metrics.update(&stats, health).await;
+        metrics.update(&stats, &health).await;
         metrics.update_db_stats(&report.completeness, assets_seen);
     }
     let backup = report.backup();

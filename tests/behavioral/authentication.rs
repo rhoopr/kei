@@ -300,6 +300,38 @@ fn one_shot_sync_two_factor_required_runs_notification_script_before_exit() {
     );
 }
 
+/// A one-time sync that needs a code records it in `health.json` before it
+/// exits, keeping the last healthy sync an earlier run recorded.
+#[cfg(debug_assertions)]
+#[test]
+fn one_shot_sync_two_factor_required_records_it_in_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = write_fake_two_factor_config(dir.path(), "test@example.com");
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        data_dir.join("health.json"),
+        r#"{"last_sync_at":"2026-12-01T03:00:00Z","last_success_at":"2026-12-01T03:00:00Z","consecutive_failures":0,"last_error":null}"#,
+    )
+    .unwrap();
+
+    clean_cmd()
+        .env("KEI_DATA_DIR", &data_dir)
+        .env("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS", "1")
+        .args(["sync", "--config", config_path.to_str().unwrap()])
+        .assert()
+        .code(3);
+
+    let health: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data_dir.join("health.json")).unwrap()).unwrap();
+    assert_eq!(health["consecutive_failures"], 1, "{health}");
+    assert_eq!(
+        health["last_error"],
+        "iCloud needs a two-factor code. Send one with `kei login submit-code`."
+    );
+    assert_eq!(health["last_success_at"], "2026-12-01T03:00:00Z");
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn service_two_factor_required_keeps_waiting_for_submitted_code() {
@@ -337,8 +369,13 @@ fn service_two_factor_required_keeps_waiting_for_submitted_code() {
         );
     }
 
+    let health = std::fs::read_to_string(data_dir.join("health.json")).unwrap_or_default();
     child.kill().unwrap();
     let output = child.wait_with_output().unwrap();
+    assert!(
+        health.contains("iCloud needs a two-factor code"),
+        "a service waiting for a code must say so in health.json: {health}"
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("Waiting for a two-factor code"),
         "service did not enter durable 2FA wait:\n{}",

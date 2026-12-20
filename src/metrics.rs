@@ -236,7 +236,7 @@ impl MetricsHandle {
         // Gauges — set to latest value.
         self.cycle_duration_seconds.set(stats.elapsed_secs);
 
-        self.update_health_gauges(health).await;
+        self.set_health(health).await;
     }
 
     /// Increment the session expiration counter.
@@ -284,7 +284,8 @@ impl MetricsHandle {
         self.db_summary_read_failures.inc();
     }
 
-    async fn update_health_gauges(&self, health: &HealthStatus) {
+    /// Serve `health` from `/healthz` and the health gauges.
+    pub(crate) async fn set_health(&self, health: &HealthStatus) {
         self.consecutive_failures
             .set(i64::from(health.consecutive_failures));
         let last_success_ts = health
@@ -771,6 +772,36 @@ mod tests {
 
         let (status, _body) = render_healthz(&handle).await;
         assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// kei waiting for a two-factor code reads as unhealthy at once, after
+    /// a healthy cycle and before the first one, and says why.
+    #[tokio::test]
+    async fn healthz_returns_503_while_kei_waits_for_a_two_factor_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let health = crate::health::Health::load(dir.path()).await;
+        let handle = MetricsHandle::new(Some(jiff::SignedDuration::from_hours(48)));
+        health.attach_metrics(handle.clone()).await;
+        let (status, _) = render_healthz(&handle).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "nothing pushed yet");
+
+        health.record_code_wait().await;
+        let (status, body) = render_healthz(&handle).await;
+        assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["last_error"], crate::health::WAITING_FOR_CODE);
+        assert_eq!(json["consecutive_failures"], 1);
+        assert!(
+            render_metrics_for_test(&handle)
+                .await
+                .contains("kei_health_consecutive_failures 1")
+        );
+
+        health
+            .record(crate::health::HealthStatus::record_success)
+            .await;
+        let (status, _) = render_healthz(&handle).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
     }
 
     #[tokio::test]

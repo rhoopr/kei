@@ -91,11 +91,13 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     crate::harden_process();
 
     let sd_notifier = SystemdNotifier::new(config.watch.notify_systemd && !config.runtime.dry_run);
-    let notifier = Notifier::new(if config.runtime.dry_run {
-        None
+    // A dry run runs no script and writes no health.
+    let notifier = if config.runtime.dry_run {
+        Notifier::new(None)
     } else {
-        config.notifications.script.clone()
-    });
+        Notifier::new(config.notifications.script.clone())
+            .with_health(crate::health::Health::load(&config.auth.cookie_directory).await)
+    };
 
     tracing::info!(concurrency = config.download.threads_num, "Starting kei");
 
@@ -294,6 +296,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
             metrics_shutdown,
             Some(jiff::SignedDuration::from_secs((interval * 2) as i64)),
         )?;
+        notifier.health().attach_metrics(handle.clone()).await;
         (Some(handle), Some(task))
     } else {
         (None, None)

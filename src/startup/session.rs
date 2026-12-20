@@ -62,15 +62,17 @@ pub(super) fn classify_auth_error(err: &SignInError) -> AuthErrorClass {
     }
 }
 
-fn notify_two_factor_required(config: &config::Config, notifier: &Notifier) {
+async fn notify_two_factor_required(config: &config::Config, notifier: &Notifier) {
     let instructions = crate::cli::two_factor_instructions(config.runtime.config_path.as_deref());
     tracing::warn!(message = %instructions, "iCloud needs a two-factor code");
-    send_two_factor_event(config, notifier);
+    send_two_factor_event(config, notifier).await;
 }
 
-/// Send `2fa_required` to the notification script without logging the
-/// instructions, for a one-time sync whose exit message prints them.
-fn send_two_factor_event(config: &config::Config, notifier: &Notifier) {
+/// Record in health that kei needs a code, and send `2fa_required` to the
+/// notification script without logging the instructions, for a one-time
+/// sync whose exit message prints them.
+async fn send_two_factor_event(config: &config::Config, notifier: &Notifier) {
+    notifier.health().record_code_wait().await;
     notifier.notify(
         notifications::Event::TwoFaRequired,
         "Two-factor authentication required. Follow the instructions on the sync host.",
@@ -239,7 +241,7 @@ async fn after_two_factor_required(
         return Ok(result);
     }
     if !should_wait_for_2fa(config.watch.interval.is_some(), &error) {
-        notify_two_factor_required(config, notifier);
+        notify_two_factor_required(config, notifier).await;
         return Err(error);
     }
     notify_and_wait_for_2fa(config, password_provider, notifier, input_mode, generation).await
@@ -375,7 +377,7 @@ async fn notify_and_wait_for_2fa(
     input_mode: crate::InputMode,
     expected_generation: Option<auth::session::SessionGeneration>,
 ) -> Result<auth::AuthResult, SignInError> {
-    notify_two_factor_required(config, notifier);
+    notify_two_factor_required(config, notifier).await;
     wait_and_retry_2fa(
         &config.auth.cookie_directory,
         &config.auth.username,
@@ -560,7 +562,7 @@ pub(super) async fn authenticate_initial_session(
             if !config.runtime.dry_run
                 && classify_auth_error(&error) == AuthErrorClass::TwoFactorRequired =>
         {
-            send_two_factor_event(config, notifier);
+            send_two_factor_event(config, notifier).await;
             Err(error)
         }
         result => result,

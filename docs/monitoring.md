@@ -48,11 +48,12 @@ After each cycle, kei writes `health.json` to its data directory (`/config/healt
 |---|---|
 | `last_sync_at` | When the last cycle ended. |
 | `last_success_at` | When the last healthy cycle ended. |
-| `consecutive_failures` | Cycles in a row that had a problem. A healthy cycle resets it to 0. |
+| `consecutive_failures` | Cycles in a row that had a problem, counted across restarts. A healthy cycle resets it to 0. |
 | `last_error` | What went wrong in the last cycle, or `null`. |
 
 A cycle has a problem when:
 
+- kei needs a two-factor code. `last_error` then says so, and it counts as soon as kei starts waiting, so `/healthz` returns 503 and `consecutive_failures` goes up while the backup waits for you;
 - it stopped before reading iCloud, for example because the download folder [looks unmounted or emptied](storage.md#an-unmounted-or-emptied-download-folder);
 - a library could not be read;
 - the metadata pass stopped early; or

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- When kei needs a two-factor code, `health.json` now says so, and in watch mode `/healthz` returns 503 and `kei_health_consecutive_failures` goes up until a sync finishes. Before, health kept showing the last healthy sync while the backup waited for you. `consecutive_failures` and the last healthy sync now also carry over when kei restarts. See [Health](docs/monitoring.md#health).
 - kei now checks the date codes in folder templates before it starts, instead of stopping a sync partway on an unknown code. A code that would name folders differently from earlier versions, such as `%x`, is refused, and the error suggests a replacement where there is one; see [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - Times in `health.json`, the sync report, `kei manifest` and support bundles now end in `Z` and leave out trailing zeros, such as `2024-01-02T09:31:12.5Z` for `2024-01-02T09:31:12.500+00:00`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - If you change `[download].directory` to a folder that holds none of your saved photos, such as a mistyped path or an unmounted drive, kei now stops instead of downloading the whole library there. To start over in a new, empty folder on purpose, run `kei reconcile`, then sync ([#1260](https://github.com/rhoopr/kei/issues/1260)).

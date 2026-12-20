@@ -1,9 +1,15 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::dates::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize)]
+/// `last_error` while kei waits for a two-factor code.
+pub(crate) const WAITING_FOR_CODE: &str =
+    "iCloud needs a two-factor code. Send one with `kei login submit-code`.";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct HealthStatus {
     pub(crate) last_sync_at: Option<Timestamp>,
     pub(crate) last_success_at: Option<Timestamp>,
@@ -27,6 +33,13 @@ impl HealthStatus {
         self.last_success_at = Some(now);
         self.consecutive_failures = 0;
         self.last_error = None;
+    }
+
+    /// Signing in needs a two-factor code. Not the end of a cycle, so
+    /// `last_sync_at` stays as it was.
+    pub(crate) fn record_code_wait(&mut self) {
+        self.consecutive_failures += 1;
+        self.last_error = Some(WAITING_FOR_CODE.to_owned());
     }
 
     pub(crate) fn record_failure(&mut self, error: &str) {
@@ -67,6 +80,93 @@ impl HealthStatus {
         if let Err(e) = written {
             tracing::warn!(error = %e, path = %path.display(), "Could not update health.json; container health checks may see an old status");
         }
+    }
+}
+
+/// The health this process reports: `health.json` in the data folder and,
+/// once the HTTP server runs, `/healthz` and the health gauges. The sync
+/// loop records each cycle. A sign-in that needs a two-factor code records
+/// that too, so an unattended kei waiting for a code reads as unhealthy.
+///
+/// Clones share one record. [`Health::default`] reports nothing, for a dry
+/// run and for tests that do not look at health.
+#[derive(Clone, Default)]
+pub(crate) struct Health {
+    shared: Option<Arc<Shared>>,
+}
+
+impl std::fmt::Debug for Health {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Health")
+            .field("dir", &self.shared.as_ref().map(|shared| &shared.dir))
+            .finish_non_exhaustive()
+    }
+}
+
+struct Shared {
+    dir: PathBuf,
+    record: tokio::sync::Mutex<Record>,
+}
+
+struct Record {
+    status: HealthStatus,
+    metrics: Option<crate::metrics::MetricsHandle>,
+}
+
+impl Health {
+    /// Health kept in `dir/health.json`. It starts from the file an earlier
+    /// run left, so a restart keeps the last healthy cycle and the count of
+    /// cycles in a row that had a problem.
+    pub(crate) async fn load(dir: &Path) -> Self {
+        let path = dir.join("health.json");
+        let status = match tokio::fs::read(&path).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::debug!(%error, path = %path.display(), "Starting health from scratch; health.json could not be read");
+                HealthStatus::new()
+            }),
+            Err(_) => HealthStatus::new(),
+        };
+        Self {
+            shared: Some(Arc::new(Shared {
+                dir: dir.to_path_buf(),
+                record: tokio::sync::Mutex::new(Record {
+                    status,
+                    metrics: None,
+                }),
+            })),
+        }
+    }
+
+    /// Also report to `/healthz` and the health gauges from now on. Nothing
+    /// is pushed until the next change, so `/healthz` says no cycle has
+    /// completed until one does.
+    pub(crate) async fn attach_metrics(&self, metrics: crate::metrics::MetricsHandle) {
+        if let Some(shared) = &self.shared {
+            shared.record.lock().await.metrics = Some(metrics);
+        }
+    }
+
+    /// Change the record, write `health.json` and update `/healthz`.
+    /// Returns the record after the change.
+    pub(crate) async fn record(&self, change: impl FnOnce(&mut HealthStatus)) -> HealthStatus {
+        let Some(shared) = &self.shared else {
+            let mut status = HealthStatus::new();
+            change(&mut status);
+            return status;
+        };
+        let mut record = shared.record.lock().await;
+        change(&mut record.status);
+        record.status.write(&shared.dir).await;
+        if let Some(metrics) = &record.metrics {
+            metrics.set_health(&record.status).await;
+        }
+        record.status.clone()
+    }
+
+    /// kei is waiting for a two-factor code. It counts as a cycle with a
+    /// problem until a cycle ends.
+    pub(crate) async fn record_code_wait(&self) {
+        self.record(HealthStatus::record_code_wait).await;
     }
 }
 
@@ -119,6 +219,48 @@ pub(crate) fn surface_sample() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A restart keeps the last healthy cycle and the count of cycles in a
+    /// row with a problem, so a kei that keeps restarting while it waits
+    /// for a code counts up instead of starting from zero.
+    #[tokio::test]
+    async fn health_carries_over_a_restart_and_counts_code_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Health::load(dir.path()).await;
+        let healthy = first.record(HealthStatus::record_success).await;
+        first.record_code_wait().await;
+
+        let restarted = Health::load(dir.path()).await;
+        restarted.record_code_wait().await;
+
+        let on_disk: HealthStatus =
+            serde_json::from_slice(&std::fs::read(dir.path().join("health.json")).unwrap())
+                .unwrap();
+        assert_eq!(on_disk.consecutive_failures, 2);
+        assert_eq!(on_disk.last_error.as_deref(), Some(WAITING_FOR_CODE));
+        assert_eq!(on_disk.last_success_at, healthy.last_success_at);
+        assert_eq!(
+            on_disk.last_sync_at, healthy.last_sync_at,
+            "a wait for a code is not the end of a cycle"
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_health_starts_from_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("health.json"), b"not json").unwrap();
+        let health = Health::load(dir.path()).await;
+        let status = health.record(|_| {}).await;
+        assert_eq!(status.consecutive_failures, 0);
+        assert!(status.last_success_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn default_health_writes_nothing() {
+        let health = Health::default();
+        let status = health.record(HealthStatus::record_code_wait).await;
+        assert_eq!(status.consecutive_failures, 1);
+    }
 
     #[test]
     fn new_has_no_timestamps() {
