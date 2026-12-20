@@ -77,7 +77,7 @@ What exists:
 
 The confirmed gap is the Docker "stops quietly" case:
 
-1. The wait for a code times out after 10 minutes (`src/startup/two_factor.rs:16`). The process then exits with code 3, mid-run or at startup (`src/sync_core/runner.rs:95`).
+1. The wait for a code times out after 10 minutes (`src/startup/two_factor.rs:16`). The process then exits, mid-run or at startup (`src/sync_core/runner.rs:95`). It exits 1, not 3; see the next paragraph.
 2. Nothing updates `health.json` on that path. It is written only after a cycle (`runner.rs:232-233`), so it keeps the last healthy cycle's values.
 3. After the restart, the HTTP server starts only once sign-in succeeds (`docs/monitoring.md`, "The server starts after kei signs in"), so `/healthz` does not answer.
 4. The Docker healthcheck's `--start-period=15m` (`Dockerfile:72`) is longer than the 10-minute wait. Each restart resets the health state, so the container cycles through "health: starting" and **never becomes unhealthy**.

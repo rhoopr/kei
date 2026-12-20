@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When `kei service run`, or `kei sync` with `[watch].interval` set, gave up waiting for a two-factor code, it exited with status 1 and asked for a bug report. It now exits with status 3, as other sign-in problems do.
 - A `--skip-created-before` or `--skip-created-after` date with a two-digit year, such as `25-01-02`, was read as the year 0025, which kept or left out every photo. kei now asks for the year in full, such as `2025-01-02`.
 - When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. kei now blanks the old metadata. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
 - kei now checks JPEG and TIFF files after writing metadata into them, as it already did for PNG, HEIC and videos. A write that would change anything but the metadata is refused and the photo kept as it was; its sidecar is still written.

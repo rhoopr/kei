@@ -7,7 +7,7 @@ use anyhow::Context;
 
 use super::session::{AuthErrorClass, classify_auth_error};
 use crate::auth;
-use crate::auth::error::SignInError;
+use crate::auth::error::{AuthError, SignInError};
 
 /// Interval between polls when waiting for a 2FA code submission.
 const TWO_FA_POLL_SECS: u64 = 5;
@@ -160,6 +160,15 @@ async fn wait_for_2fa_submit_until(
     }
 }
 
+/// A wait for a code that ended without one still means signing in needs
+/// the user: it exits 3 like any other missing code, not 1 with the
+/// bug-report footer. The message says why the wait ended.
+fn wait_ended(error: anyhow::Error) -> SignInError {
+    SignInError::other(
+        anyhow::Error::new(AuthError::TwoFactorRequired).context(format!("{error:#}")),
+    )
+}
+
 /// Wait for a 2FA code submission, then retry authentication.
 ///
 /// Polls persisted auth state in a loop. After each auth-state change, retries
@@ -183,7 +192,7 @@ where
     loop {
         wait_for_2fa_submit_until(cookie_dir, username, config, deadline, realm)
             .await
-            .map_err(SignInError::other)?;
+            .map_err(wait_ended)?;
 
         // Invalidate the validation cache so authenticate() actually checks
         // with Apple instead of returning stale cached data from before 2FA.
@@ -213,5 +222,71 @@ where
             }
         }
         tracing::debug!("Lock still held after retries, resuming wait...");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exit_code(error: SignInError) -> (u8, bool, String) {
+        let error = anyhow::Error::from(error);
+        let class = crate::classify_exit_error(&error);
+        (
+            class.exit_code(),
+            class.should_suggest_diagnostics(),
+            format!("{error:#}"),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_runs_out_exits_as_a_sign_in_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let [_, session, _] =
+            auth::session::persisted_auth_files(dir.path(), "user@test.com", "com");
+        std::fs::write(&session, b"{}").unwrap();
+        let config = WaitConfig {
+            poll_interval: Duration::from_millis(10),
+            timeout: Duration::ZERO,
+        };
+        let error = wait_for_2fa_submit_until(
+            dir.path(),
+            "user@test.com",
+            config,
+            tokio::time::Instant::now(),
+            "com",
+        )
+        .await
+        .unwrap_err();
+
+        let (code, bug_footer, message) = exit_code(wait_ended(error));
+        assert_eq!(code, 3);
+        assert!(!bug_footer, "a missing code is not a kei bug");
+        assert!(
+            message.starts_with("No two-factor code arrived"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wait_without_a_saved_session_exits_as_a_sign_in_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = wait_for_2fa_submit_until(
+            dir.path(),
+            "user@test.com",
+            WaitConfig::default(),
+            tokio::time::Instant::now(),
+            "com",
+        )
+        .await
+        .unwrap_err();
+
+        let (code, bug_footer, message) = exit_code(wait_ended(error));
+        assert_eq!(code, 3);
+        assert!(!bug_footer);
+        assert!(
+            message.contains("saved session file is missing"),
+            "{message}"
+        );
     }
 }
