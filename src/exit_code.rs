@@ -13,6 +13,8 @@ use crate::{auth, cli, shutdown};
 // 3, 4: authentication.
 // 5: partial: the cycle ran, but some copies failed or a library could not
 //    be read.
+// 6: iCloud is busy (HTTP 429 or 5xx) and kei gave up for now; run again
+//    later.
 // 128 + signal: a one-shot run stopped by a signal (130 SIGINT, 143 SIGTERM).
 
 /// Exit code for authentication failures.
@@ -21,6 +23,9 @@ const EXIT_AUTH: u8 = 3;
 const EXIT_TERMINAL_AUTH: u8 = 4;
 /// Exit code for a cycle that ran but left copies failed or a library unread.
 const EXIT_PARTIAL: u8 = 5;
+/// Exit code for iCloud refusing kei as busy (HTTP 429 or 5xx) after its
+/// retries. Nothing needs the user but time: run kei again later.
+const EXIT_BUSY: u8 = 6;
 
 /// A one-shot cycle ran, but some copies failed or a library could not be
 /// read. Holds the message shown to the user.
@@ -39,6 +44,9 @@ pub(crate) struct NeedsUserError(pub(crate) String);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExitClassification {
     Partial,
+    /// iCloud was busy and kei gave up for now. Signing in does not need
+    /// the user, so this is not [`Self::Auth`].
+    Busy,
     Auth,
     TwoFactor,
     TerminalAuth,
@@ -55,6 +63,7 @@ impl ExitClassification {
     pub(super) const fn exit_code(self) -> u8 {
         match self {
             Self::Partial => EXIT_PARTIAL,
+            Self::Busy => EXIT_BUSY,
             Self::Auth | Self::TwoFactor => EXIT_AUTH,
             Self::TerminalAuth => EXIT_TERMINAL_AUTH,
             Self::Stopped(code) => code,
@@ -78,6 +87,10 @@ pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
             ExitClassification::TwoFactor
         } else if auth.is_terminal_apple_auth() {
             ExitClassification::TerminalAuth
+        } else if auth.is_transient_apple_failure() {
+            // Apple's sign-in service is busy: run again later. Exit 3 would
+            // tell alerts that the user has to sign in.
+            ExitClassification::Busy
         } else if auth.is_lock_contention() {
             // Another kei run is going: not a sign-in problem.
             ExitClassification::NeedsUser

@@ -153,10 +153,38 @@ fn classify_exit_error_walks_anyhow_context() {
     assert_eq!(classify_exit_error(&e), ExitClassification::TerminalAuth);
 }
 
+/// Apple's sign-in service answering HTTP 429 or 5xx after kei's retries
+/// is not a sign-in the user has to fix, so it is not exit 3.
+#[test]
+fn classify_exit_error_busy_apple_sign_in_uses_exit_busy() {
+    for error in [
+        auth::error::AuthError::ApiError {
+            code: 429,
+            message: "Too Many Requests".into(),
+        },
+        auth::error::AuthError::ServiceError {
+            code: "http_503".into(),
+            message: "Service Unavailable".into(),
+        },
+    ] {
+        let e = anyhow::Error::from(error).context("while signing in");
+        let c = classify_exit_error(&e);
+        assert_eq!(c, ExitClassification::Busy, "{e:#}");
+        assert_eq!(c.exit_code(), 6);
+        assert!(!c.should_suggest_diagnostics());
+    }
+    let refused = anyhow::Error::from(auth::error::AuthError::ApiError {
+        code: 401,
+        message: "Unauthorized".into(),
+    });
+    assert_eq!(classify_exit_error(&refused), ExitClassification::Auth);
+}
+
 #[test]
 fn classify_exit_error_codes_are_distinct() {
     let codes = [
         ExitClassification::Partial.exit_code(),
+        ExitClassification::Busy.exit_code(),
         ExitClassification::Auth.exit_code(),
         ExitClassification::TerminalAuth.exit_code(),
         ExitClassification::Other.exit_code(),

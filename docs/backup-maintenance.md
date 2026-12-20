@@ -127,6 +127,7 @@ When reporting a problem, include `kei --version`, the Docker image ID if you us
 | 3 | Authentication failed or needs a two-factor code. |
 | 4 | Apple refused the account in a way that needs you, such as a locked account. |
 | 5 | The cycle ran, but some copies or metadata writes failed, or a library could not be read. Saved progress is kept and the next run continues from it. |
+| 6 | iCloud was busy (HTTP 429 or 5xx) and kei gave up for now. Nothing needs you: run kei again later. Saved progress is kept. |
 | 130, 143, 129 | A one-shot run was stopped by SIGINT, SIGTERM or SIGHUP (128 plus the signal number). A second signal forces an exit with 130. |
 
 ### Report and notifications

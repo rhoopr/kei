@@ -161,6 +161,7 @@ fn exit_codes() -> String {
         (Exit::Auth, "sign-in failed"),
         (Exit::TwoFactor, "sign-in needs a two-factor code"),
         (Exit::TerminalAuth, "Apple refused the account"),
+        (Exit::Busy, "iCloud is busy; run kei again later"),
         (
             Exit::Partial,
             "some copies failed or a library could not be read",

@@ -267,7 +267,7 @@ esac
 
 ## Exit codes
 
-A one-time `kei sync` exits 0 when the cycle ran and is healthy, 5 when some copies or metadata writes failed or a library could not be read, and 3 or 4 when signing in needs you. See [Exit codes](backup-maintenance.md#exit-codes) for the full list. In watch mode and under `kei service run`, kei keeps running after a failed cycle and exits only on a stop request (code 0) or a problem it cannot continue from.
+A one-time `kei sync` exits 0 when the cycle ran and is healthy, 5 when some copies or metadata writes failed or a library could not be read, 3 or 4 when signing in needs you, and 6 when iCloud was busy and kei gave up for now. See [Exit codes](backup-maintenance.md#exit-codes) for the full list. In watch mode and under `kei service run`, kei keeps running after a failed cycle and exits only on a stop request (code 0) or a problem it cannot continue from.
 
 ## What to watch
 
