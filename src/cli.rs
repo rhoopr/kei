@@ -6,7 +6,6 @@ use std::path::Path;
 mod args;
 
 use self::args::non_empty_string;
-pub(crate) use self::args::parse_2fa_code;
 pub use self::args::{
     CodeInput, ConfigAction, DoctorArgs, FriendlyArgs, ImportArgs, ListCommand, LoginCommand,
     ManifestArgs, ManifestFormat, MigrateStateArgs, PasswordAction, PasswordArgs, ReconcileArgs,

@@ -12,17 +12,6 @@ pub(super) fn non_empty_string(s: &str) -> Result<String, String> {
     }
 }
 
-/// Strip non-digit characters and validate that the result is exactly 6 digits.
-/// Accepts "123456", "123 456", "123-456", etc.
-pub(crate) fn parse_2fa_code(s: &str) -> Result<String, String> {
-    let digits: String = s.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() == 6 {
-        Ok(digits)
-    } else {
-        Err("must contain exactly 6 digits".to_string())
-    }
-}
-
 /// Explicit legacy-state adoption. No automatic account inference or overwrite.
 #[derive(Debug, Clone, clap::Args)]
 pub struct MigrateStateArgs {

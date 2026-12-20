@@ -512,12 +512,11 @@ fn parse_created_date_filter_in(
         return Ok(CreatedDateFilter::CaptureDate(date));
     }
     if let Ok(civil) = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s) {
-        if let Some(instant) = crate::dates::instant_in(zone, civil) {
-            return Ok(CreatedDateFilter::Instant(instant));
-        }
-        anyhow::bail!(
-            "'{s}' falls in an hour that this computer's clock skips or repeats for daylight saving time, so kei cannot tell which moment you mean. Use a time outside that hour, or a date like 2025-01-02."
-        );
+        return crate::dates::instant_in(zone, civil)
+            .map(CreatedDateFilter::Instant)
+            .ok_or_else(|| anyhow::anyhow!(
+                "'{s}' falls in an hour that this computer's clock skips or repeats for daylight saving time, so kei cannot tell which moment you mean. Use a time outside that hour, or a date like 2025-01-02."
+            ));
     }
     anyhow::bail!(
         "'{s}' is not a date kei understands. Use a fixed date like 2025-01-02, or a date and time in this computer's time zone like 2025-01-02T14:30:00, or remove this date limit."

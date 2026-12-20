@@ -121,22 +121,17 @@ pub(crate) async fn run_zone(
         }
     }
     if stats.held > 0 {
-        if settings.sidecar.is_empty() {
-            tracing::warn!(
-                zone,
-                copies = stats.held,
-                "Some copies did not get their embedded metadata because kei did not write them \
-                 or they are read-only. `kei status` counts them."
-            );
+        let sidecars = if settings.sidecar.is_empty() {
+            ""
         } else {
-            tracing::warn!(
-                zone,
-                copies = stats.held,
-                "Some copies did not get their embedded metadata because kei did not write them \
-                 or they are read-only; their sidecars were still written. `kei status` counts \
-                 them."
-            );
-        }
+            "; their sidecars were still written"
+        };
+        tracing::warn!(
+            zone,
+            copies = stats.held,
+            "Some copies did not get their embedded metadata because kei did not write them or \
+             they are read-only{sidecars}. `kei status` counts them."
+        );
     }
     Ok(())
 }

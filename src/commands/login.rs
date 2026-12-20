@@ -122,9 +122,14 @@ fn resolve_submitted_code(
 const MALFORMED_CODE: &str = "The two-factor code must have exactly 6 digits. Check the code on your Apple device and run the command again.";
 
 /// The 6-digit code in `text`, from the argument, `KEI_TWO_FACTOR_CODE` or
-/// standard input. The error never echoes `text`.
+/// standard input, with separators such as in "123 456" or "123-456" left
+/// out. The error never echoes `text`.
 fn checked_code(text: &str) -> anyhow::Result<String> {
-    cli::parse_2fa_code(text).map_err(|_reason| crate::UsageError(MALFORMED_CODE.to_owned()).into())
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 6 {
+        anyhow::bail!(crate::NeedsUserError(MALFORMED_CODE.to_owned()));
+    }
+    Ok(digits)
 }
 
 /// Read and validate one line holding a two-factor code. Errors never echo
@@ -145,15 +150,14 @@ fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
             )
         })?;
     if read == 0 || line.trim().is_empty() {
-        return Err(crate::UsageError(
+        anyhow::bail!(crate::NeedsUserError(
             "No two-factor code was given. Add it after `submit-code`, set KEI_TWO_FACTOR_CODE, \
              or send it on standard input, for example `echo 123456 | kei login submit-code`."
                 .to_owned(),
-        )
-        .into());
+        ));
     }
     if u64::try_from(read).unwrap_or(u64::MAX) > MAX_CODE_LINE_BYTES {
-        return Err(crate::UsageError(MALFORMED_CODE.to_owned()).into());
+        anyhow::bail!(crate::NeedsUserError(MALFORMED_CODE.to_owned()));
     }
     checked_code(&line)
 }
@@ -186,6 +190,13 @@ mod tests {
         let err = read_code_line(&b"98765\n"[..]).unwrap_err().to_string();
         assert!(err.contains("exactly 6 digits"), "{err}");
         assert!(!err.contains("98765"), "{err}");
+    }
+
+    #[test]
+    fn a_code_without_exactly_6_digits_is_rejected() {
+        for bad in ["12345", "1234567", "abcdef", "12-34"] {
+            assert!(checked_code(bad).is_err(), "{bad:?} should be rejected");
+        }
     }
 
     #[test]

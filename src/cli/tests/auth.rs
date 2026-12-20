@@ -107,19 +107,6 @@ fn test_login_submit_code_blank_reads_stdin() {
     }
 }
 
-/// `login submit-code` rejects these when it reads the code
-/// (`commands::login`), with the error a malformed code on standard input
-/// gets.
-#[test]
-fn test_login_submit_code_rejects_malformed_code() {
-    for bad in ["12345", "1234567", "abcdef", "12-34"] {
-        assert!(
-            crate::cli::parse_2fa_code(bad).is_err(),
-            "{bad:?} should be rejected"
-        );
-    }
-}
-
 #[test]
 fn test_password_set() {
     let cli = Cli::try_parse_from(["kei", "password", "set"]).unwrap();

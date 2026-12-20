@@ -1644,7 +1644,7 @@ async fn library_view(
             tracing::warn!(
                 zone,
                 error = %format!("{error:#}"),
-                "Could not read iCloud's library view. Merged duplicates and burst frames wait, and kei tries again within a day. Until then the library is reported as waiting on iCloud's index (indexing=true), even when iCloud has finished indexing"
+                "Could not read iCloud's library view. Merged duplicates and burst frames wait, and kei tries again within a day. Until then the library is reported as waiting on iCloud's index, even when iCloud has finished indexing"
             );
             fold_wait::read_failed(state, zone, now()).await?;
             Ok(Ok(None))

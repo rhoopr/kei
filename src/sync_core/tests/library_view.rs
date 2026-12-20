@@ -736,7 +736,7 @@ async fn a_failed_library_view_is_read_again_once_more_records_wait() {
     // index; the warning says why.
     assert!(failed.zones[0].indexing, "{failed:?}");
     assert!(logs_contain(
-        "Until then the library is reported as waiting on iCloud's index (indexing=true)"
+        "Until then the library is reported as waiting on iCloud's index"
     ));
 
     // Another unpicked frame arrives: the view is read again at once.

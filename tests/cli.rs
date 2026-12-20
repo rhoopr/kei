@@ -875,7 +875,7 @@ fn submit_code_dash_rejects_malformed_stdin_code_without_echoing_it() {
         .args(["login", "submit-code", "-"])
         .write_stdin("98765\n")
         .assert()
-        .failure()
+        .code(1)
         .stderr(predicate::str::contains("exactly 6 digits"))
         .stderr(predicate::str::contains("98765").not());
 }
@@ -905,11 +905,6 @@ fn submit_code_rejects_malformed_env_or_argument_code_like_stdin() {
         ))
         .stderr(predicate::str::contains("9876543").not())
         .stderr(predicate::str::contains("Report bugs").not());
-    submit_code_cmd(&dir)
-        .args(["login", "submit-code", "-"])
-        .write_stdin("9876543\n")
-        .assert()
-        .code(1);
 }
 
 #[test]

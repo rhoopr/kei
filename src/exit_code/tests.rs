@@ -71,46 +71,29 @@ fn classify_exit_error_stopped_one_shot_uses_128_plus_signal() {
     assert!(shutdown::stop_result(true).is_ok());
 }
 
-/// A full data folder is not a bug in kei: no diagnostics or bug-report
-/// footer.
+/// A full data folder, another kei run holding the account lock (not a
+/// sign-in problem, so not 3) and a missing `--yes` or malformed two-factor
+/// code are not bugs in kei: exit 1 with no bug-report footer.
 #[test]
-fn classify_exit_error_full_data_folder_skips_the_bug_report_footer() {
-    let e: anyhow::Error = crate::disk_space::full::DataFolderFull {
-        folder: PathBuf::from("/config"),
+fn classify_exit_error_needs_user_exits_1_without_the_bug_report_footer() {
+    let errors: [anyhow::Error; 3] = [
+        crate::disk_space::full::DataFolderFull {
+            folder: PathBuf::from("/config"),
+        }
+        .into(),
+        anyhow::Error::from(auth::error::AuthError::LockContention(
+            "Another kei instance is running for this account".into(),
+        ))
+        .context("while opening the state"),
+        anyhow::Error::from(NeedsUserError("needs `--yes`".into())).context("reset state"),
+    ];
+    for e in errors {
+        let c = classify_exit_error(&e);
+        assert_eq!(c, ExitClassification::NeedsUser, "{e:#}");
+        assert_eq!(c.exit_code(), 1);
+        assert!(c.should_log());
+        assert!(!c.should_suggest_diagnostics());
     }
-    .into();
-    let c = classify_exit_error(&e);
-    assert_eq!(c, ExitClassification::DataFolderFull);
-    assert_eq!(c.exit_code(), 1);
-    assert!(c.should_log());
-    assert!(!c.should_suggest_diagnostics());
-}
-
-/// Another kei run holding the account lock is not a sign-in problem: exit
-/// 1, not 3, and no bug-report footer.
-#[test]
-fn classify_exit_error_lock_contention_exits_1_without_the_bug_report_footer() {
-    let e = anyhow::Error::from(auth::error::AuthError::LockContention(
-        "Another kei instance is running for this account".into(),
-    ))
-    .context("while opening the state");
-    let c = classify_exit_error(&e);
-    assert_eq!(c, ExitClassification::LockContention);
-    assert_eq!(c.exit_code(), 1);
-    assert!(c.should_log());
-    assert!(!c.should_suggest_diagnostics());
-}
-
-/// A missing `--yes` or a malformed two-factor code is not a bug: exit 1
-/// with no bug-report footer.
-#[test]
-fn classify_exit_error_usage_exits_1_without_the_bug_report_footer() {
-    let e = anyhow::Error::from(UsageError("needs `--yes`".into())).context("reset state");
-    let c = classify_exit_error(&e);
-    assert_eq!(c, ExitClassification::Usage);
-    assert_eq!(c.exit_code(), 1);
-    assert!(c.should_log());
-    assert!(!c.should_suggest_diagnostics());
 }
 
 #[test]
