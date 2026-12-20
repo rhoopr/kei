@@ -201,3 +201,15 @@ A separate "needs a new sign-in" code would only rename exit 3. After 2a, 3 mean
 ### Proposed order
 
 1a, 3b, 3c, 3a, 5a, 6a, 6c-doc, then 4a, 4b, 4d. 1b, 1c, 2a and 2b wait for approval. Each group is one PR into `dev/0.31`, with a changelog entry where users would notice.
+
+## Done
+
+One PR into `dev/0.31`, one commit per item: 1a, 3b, 3c, 1b, 1c, 2a, 2b, 3a, 5a, 6a with the 6c doc fix, 4a, 4b and 4d.
+
+Changes from the plan:
+
+- 1c removed the 10-minute limit instead of raising it. A watch-mode wait for a two-factor code now lasts until a code arrives, with an hourly reminder in the log. `/healthz` answers before sign-in in every watch mode. A stop ends the wait at once only without a terminal, as in Docker, because a prompt on a terminal would block the shutdown.
+- 2b counts busy refusals in the API retry loop and the download retry loop, not per HTTP response, so the sync-core test harness sees them too.
+- 4b reads peak memory from the child's `VmHWM` on Linux. `wait4`'s `ru_maxrss` carries the test process's memory, which holds every photo, across `exec`.
+
+Still open: 2c (metrics textfile), 2d (stdout summary), 3d (adaptive concurrency), 3e (CloudKit body `retryAfter`), 4c (live benchmark, needs live authorization), 6b (automatic state copy before a schema step), and the issue changes in 6c (#221, #21).
