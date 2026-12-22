@@ -217,6 +217,16 @@ impl ZoneReport {
     pub(crate) fn listed_to_end(&self) -> bool {
         self.caught_up && self.error.is_none()
     }
+
+    /// Record why a step stopped early. The first error is kept, except
+    /// that any other error replaces a busy iCloud: running kei again later
+    /// may not fix it, so it must decide the message and the exit status.
+    fn record_error(&mut self, error: String, busy: bool) {
+        if self.error.is_none() || (self.busy && !busy) {
+            self.error = Some(error);
+            self.busy = busy;
+        }
+    }
 }
 
 /// `error` from a step of a cycle, as its log line and report show it.
@@ -462,10 +472,10 @@ async fn cycle(
         indexing::before_observe(state, &zone, indexing).await?;
         if let Err(error) = observe(state, library, cancel, &mut zone_report).await {
             report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
-            zone_report.busy = crate::icloud::photos::session::is_busy_error(&error);
+            let busy = crate::icloud::photos::session::is_busy_error(&error);
             let error = describe(state, error, &mut report.data_folder_full).await;
             tracing::warn!(zone = %zone, %error, "Could not finish reading iCloud changes; owed downloads continue");
-            zone_report.error = Some(error);
+            zone_report.record_error(error, busy);
         }
         zone_report.indexing = indexing::after_observe(
             state,
@@ -504,10 +514,8 @@ async fn cycle(
                     report.session_expired |=
                         crate::icloud::photos::session::is_session_error(&error);
                     tracing::warn!(zone = %zone, folder = %folder, error = %format!("{error:#}"), "Could not read a smart folder; its copies wait");
-                    if zone_report.error.is_none() {
-                        zone_report.busy = crate::icloud::photos::session::is_busy_error(&error);
-                        zone_report.error = Some(format!("{error:#}"));
-                    }
+                    let busy = crate::icloud::photos::session::is_busy_error(&error);
+                    zone_report.record_error(format!("{error:#}"), busy);
                 }
             }
         }
@@ -647,10 +655,7 @@ async fn cycle(
             let busy = crate::icloud::photos::session::is_busy_error(&error);
             let error = describe(state, error, &mut report.data_folder_full).await;
             tracing::warn!(zone = %zone_report.zone, %error, "Downloads stopped early; owed copies are retried next cycle");
-            if zone_report.error.is_none() {
-                zone_report.busy = busy;
-                zone_report.error = Some(error);
-            }
+            zone_report.record_error(error, busy);
         }
         if folder_gone(&config.directory, device) {
             break;

@@ -871,4 +871,37 @@ mod tests {
         report.stopped = Some("the download folder looks unmounted".into());
         assert_ne!(code(&report), 6, "a stopped cycle");
     }
+
+    /// A library that fails first because iCloud is busy and then for
+    /// another reason exits 5 and names the other reason, whichever came
+    /// first: running kei again later may not fix it.
+    #[test]
+    fn another_error_in_a_library_outranks_a_busy_icloud() {
+        let busy = ("iCloud is busy (HTTP 503)", true);
+        let other = ("could not write the state", false);
+        for (errors, expected_code, expected_text) in [
+            ([busy, other], 5, other.0),
+            ([other, busy], 5, other.0),
+            ([busy, busy], 6, busy.0),
+        ] {
+            let mut zone = ZoneReport {
+                zone: "PrimarySync".into(),
+                ..ZoneReport::default()
+            };
+            for (error, is_busy) in errors {
+                zone.record_error(error.into(), is_busy);
+            }
+            let report = CycleReport {
+                zones: vec![zone],
+                ..CycleReport::default()
+            };
+            let error = one_shot_end(&report).unwrap_err();
+            assert_eq!(
+                crate::classify_exit_error(&error).exit_code(),
+                expected_code,
+                "{errors:?}"
+            );
+            assert!(error.to_string().contains(expected_text), "{error}");
+        }
+    }
 }
