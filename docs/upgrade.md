@@ -4,6 +4,12 @@ These steps apply to v0.30, which replaces the sync engine. If you are installin
 
 > **Windows: delete the kei service before you upgrade.** v0.30 no longer runs as a Windows service. A service that `kei install` registered fails to start after the upgrade, with Windows error 1053 ("The service did not respond to the start or control request in a timely fashion"). Before installing v0.30, run `sc.exe stop com.rhoopr.kei` and then `sc.exe delete com.rhoopr.kei` from an elevated PowerShell. After the upgrade, set up the [scheduled task](background-sync.md#windows) instead.
 
+## Upgrade from v0.26 or earlier before v0.32
+
+v0.31 is the last release that can upgrade the state of v0.26 or earlier, v0.30.0-beta.1 to beta.3, or icloudpd-rs. That includes `kei migrate-state`. From v0.32, kei will refuse that state and leave it unchanged.
+
+If you still run one of those releases, follow this guide with v0.31 and let one sync finish. After that you can update to v0.32 or later. In Docker, use the `0.31` tag for that sync. If you already run v0.30.0 or later and a sync has finished, you have nothing to do.
+
 ## Before the first run
 
 1. Stop every writer, including watch processes, services and containers, before running any command against the backup, even `kei status`. Back up the configuration, the whole data directory (including SQLite `-wal`, `-shm` and `-journal` files) and the media tree together. Verify the copy and keep the previous binary or image.
