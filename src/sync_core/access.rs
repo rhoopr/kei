@@ -828,7 +828,7 @@ mod tests {
     #[tokio::test]
     async fn a_dry_run_copy_leaves_the_state_files_byte_identical() {
         let root = crate::test_helpers::state_dir();
-        let elsewhere = tempfile::tempdir().unwrap();
+        let elsewhere = crate::test_helpers::state_dir();
         let owner = signed_in("me@example.invalid", "1");
         let mine = location(root.path(), "me@example.invalid").await;
         let state = create(&mine, &owner).await.unwrap();
@@ -924,7 +924,7 @@ mod tests {
     #[tokio::test]
     async fn a_dry_run_copy_completes_a_rollback_a_stopped_write_left() {
         let root = crate::test_helpers::state_dir();
-        let elsewhere = tempfile::tempdir().unwrap();
+        let elsewhere = crate::test_helpers::state_dir();
         let owner = signed_in("me@example.invalid", "1");
         let mine = location(root.path(), "me@example.invalid").await;
         let state = create(&mine, &owner).await.unwrap();

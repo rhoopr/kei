@@ -918,7 +918,7 @@ impl SyncRun {
             "iCDPEnabled": false,
         }))
         .unwrap();
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_helpers::state_dir();
         std::fs::write(
             crate::auth::session_file_path(data.path(), username, "com"),
             serde_json::to_vec(&json!({
