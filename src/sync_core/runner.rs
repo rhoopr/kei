@@ -704,8 +704,8 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
     if report.rate_limited > 0 {
         tracing::info!(
             rate_limited = report.rate_limited,
-            "iCloud was busy and refused kei {} times this sync (HTTP 429 or 503). kei waited \
-             and tried again each time; copies still not saved are retried next sync",
+            "iCloud was busy and refused kei {} times this sync (HTTP 429 or 503). kei \
+             tries each request a few times; anything still not done is tried again next sync",
             report.rate_limited
         );
     }

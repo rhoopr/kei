@@ -1,7 +1,8 @@
 //! How often iCloud refused kei as busy: HTTP 429 or 503, or a CloudKit
 //! answer that asks kei to try again later. kei waits and retries each one;
 //! a cycle reports how many it saw, so a user can tell a slow or failed sync
-//! caused by Apple's limits from one caused by anything else.
+//! caused by Apple's limits from one caused by anything else. Signing in
+//! happens outside a cycle and is not counted; it has its own exit status.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,13 +28,6 @@ pub(crate) fn refused() {
     REFUSALS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Count one response, if its status says iCloud was busy.
-pub(crate) fn observe_status(status: u16) {
-    if is_busy_status(status) {
-        refused();
-    }
-}
-
 /// Refusals counted since kei started. A cycle reports the difference
 /// between its end and its start.
 pub(crate) fn refusals() -> u64 {
@@ -55,10 +49,5 @@ mod tests {
         assert!(is_busy_code("retry_later"));
         assert!(!is_busy_code("CAS_OP_LOCK"));
         assert!(!is_busy_code("ZONE_NOT_FOUND"));
-
-        let before = refusals();
-        observe_status(503);
-        observe_status(500);
-        assert!(refusals() > before);
     }
 }

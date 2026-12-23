@@ -207,7 +207,6 @@ async fn retry_auth_request(
             AuthMethod::Post { body } => session.post(url, Some(body), Some(headers)).await?,
         };
         let status = response.status();
-        crate::busy::observe_status(status.as_u16());
         let delay = if status.is_success() || !is_transient_auth_status(status.as_u16()) {
             None
         } else {

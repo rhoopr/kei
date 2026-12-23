@@ -729,7 +729,6 @@ where
         };
         match transport.post(url, Some(body), Some(headers)).await {
             Ok(resp) if resp.status == 429 || resp.is_server_error() => {
-                crate::busy::observe_status(resp.status);
                 let action = parse_retry_after_header(&resp.headers, max_delay)
                     .map_or(RetryAction::Retry, RetryAction::RetryAfter);
                 let Some(delay) = backoff.after_failure(action) else {
