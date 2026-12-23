@@ -137,6 +137,21 @@ pub(in crate::download) struct DownloadLimits<'a> {
     pub shutdown_token: Option<&'a CancellationToken>,
 }
 
+/// How long to wait after `error` before attempt `attempt + 1` is retried.
+///
+/// A busy server that says how long to wait gets at least that wait. A
+/// shorter one does not cut kei's own pause: every download would spend its
+/// attempts within seconds and its copy would be marked failed.
+pub(super) fn retry_delay(
+    error: &DownloadError,
+    config: &RetryConfig,
+    attempt: u32,
+) -> std::time::Duration {
+    config
+        .delay_for_retry(attempt)
+        .max(error.retry_after().unwrap_or_default())
+}
+
 /// Download a file from URL into its verified `.part` staging file.
 ///
 /// Resumes partial downloads via HTTP Range requests when a .part file
@@ -190,11 +205,7 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
         if attempt + 1 >= total_attempts {
             return Err(error);
         }
-        // A busy server that says how long to wait gets that wait; trying
-        // sooner would spend an attempt while it still refuses.
-        let delay = error
-            .retry_after()
-            .unwrap_or_else(|| retry_config.delay_for_retry(attempt));
+        let delay = retry_delay(&error, retry_config, attempt);
         tracing::warn!(
             attempt = attempt + 1,
             total_attempts,

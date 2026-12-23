@@ -288,6 +288,33 @@ async fn bandwidth_limiter_throttles_download() {
 
 /// A busy file server that says how long to wait gets that wait before the
 /// next attempt, not kei's own backoff (zero here).
+/// kei waits the longer of its own pause and `Retry-After`, so a server
+/// that asks for one second does not use up every attempt within seconds.
+#[test]
+fn a_short_retry_after_does_not_cut_the_pause_between_attempts() {
+    use std::time::Duration;
+    let config = crate::retry::RetryConfig::default();
+    let busy = |retry_after| DownloadError::HttpStatus {
+        status: 503,
+        path: "busy.jpg".into(),
+        retry_after,
+    };
+    let delay = |retry_after: Option<u64>, attempt| {
+        super::super::retry_delay(
+            &busy(retry_after.map(Duration::from_secs)),
+            &config,
+            attempt,
+        )
+    };
+    for (attempt, at_least) in [(0, 5), (1, 10), (2, 20)] {
+        for retry_after in [None, Some(1)] {
+            let waited = delay(retry_after, attempt);
+            assert!(waited >= Duration::from_secs(at_least), "{waited:?}");
+        }
+    }
+    assert_eq!(delay(Some(90), 0), Duration::from_secs(90));
+}
+
 #[tokio::test]
 async fn real_client_waits_as_long_as_retry_after_asks() {
     let server = crate::start_wiremock_or_skip!();
