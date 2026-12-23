@@ -171,7 +171,7 @@ async fn png_readback_mismatch_is_refused_once_for_unchanged_input() {
             .all(|entry| !entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".kei-metadata-")),
+                .starts_with("kei-metadata-")),
         "the refused rewrite must clean its temporary file"
     );
 }

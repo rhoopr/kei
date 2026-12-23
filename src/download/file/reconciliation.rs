@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn contract_temp_file_delete_requires_durable_ownership_removes_only_the_recorded_file() {
         let dir = tempfile::tempdir().unwrap();
-        let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
+        let temp = dir.path().join("kei-metadata-1-0.kei-tmp");
         std::fs::write(&temp, b"prepared").unwrap();
         let recorded = identity(&temp);
 
@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn contract_temp_file_delete_requires_durable_ownership_survives_a_new_device_number() {
         let dir = tempfile::tempdir().unwrap();
-        let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
+        let temp = dir.path().join("kei-metadata-1-0.kei-tmp");
         std::fs::write(&temp, b"prepared").unwrap();
         let recorded = identity(&temp).remounted();
         assert_ne!(recorded, identity(&temp));
@@ -253,7 +253,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("photo.jpg");
         std::fs::write(&target, b"prepared").unwrap();
-        let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
+        let temp = dir.path().join("kei-metadata-1-0.kei-tmp");
         std::os::unix::fs::symlink(&target, &temp).unwrap();
         assert_eq!(
             remove_recorded_temp_blocking(
@@ -279,9 +279,9 @@ mod tests {
         let photos = base.path().join("photos");
         std::fs::create_dir(&photos).unwrap();
         crate::test_helpers::link_folder(outside.path(), &photos.join("Trip"));
-        let target = outside.path().join(".kei-metadata-1-0.kei-tmp");
+        let target = outside.path().join("kei-metadata-1-0.kei-tmp");
         std::fs::write(&target, b"prepared").unwrap();
-        let temp = photos.join("Trip/.kei-metadata-1-0.kei-tmp");
+        let temp = photos.join("Trip/kei-metadata-1-0.kei-tmp");
 
         assert!(
             remove_recorded_temp_blocking(

@@ -52,8 +52,8 @@ mod xmp_writer;
 
 pub(super) use embedded::prepare_metadata_with_expected_fingerprint;
 pub(crate) use formats::is_embed_writable_path;
-pub(crate) use prepared::{EMBED_TEMP_PREFIX, is_lasting_refusal};
 pub(super) use prepared::{EmbedTemp, PreparedMetadataFile, free_embed_temp_path};
+pub(crate) use prepared::{is_embed_temp_name, is_lasting_refusal};
 
 fn is_missing_native_metadata(error: &std::io::Error) -> bool {
     let message = error.to_string();

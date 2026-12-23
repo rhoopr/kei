@@ -577,8 +577,8 @@ impl TempReceipt {
             None => (None, self.path.as_str()),
         };
         let beside = folder == copy_rel.rsplit_once('/').map(|(folder, _)| folder);
-        let temporary = name.starts_with(crate::download::metadata::EMBED_TEMP_PREFIX)
-            && !name.contains(['/', '\\']);
+        let temporary =
+            crate::download::metadata::is_embed_temp_name(name) && !name.contains(['/', '\\']);
         (beside && temporary).then(|| copy.with_file_name(name))
     }
 }
@@ -787,16 +787,27 @@ mod tests {
     /// are recorded, and names only a temporary file beside its copy.
     #[test]
     fn temp_receipt_json_roundtrip() {
+        receipt_roundtrip("kei-metadata-7-3.kei-tmp");
+    }
+
+    /// #1403: a receipt v0.30 recorded, with the dot name it used, is still
+    /// recognized, so the file it left is settled.
+    #[test]
+    fn temp_receipt_with_the_old_dot_name_roundtrip() {
+        receipt_roundtrip(".kei-metadata-7-3.kei-tmp");
+    }
+
+    fn receipt_roundtrip(name: &str) {
         let dir = tempfile::tempdir().unwrap();
         let copy = dir.path().join("IMG_0001.JPG");
-        let temp = dir.path().join(".kei-metadata-7-3.kei-tmp");
+        let temp = dir.path().join(name);
         std::fs::write(&temp, b"prepared").unwrap();
         let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
 
         let reserved = TempReceipt::new("2023/IMG_0001.JPG", &temp).unwrap();
-        assert_eq!(reserved.path, "2023/.kei-metadata-7-3.kei-tmp");
+        assert_eq!(reserved.path, format!("2023/{name}"));
         let json = reserved.to_json().unwrap();
-        assert_eq!(json, r#"{"path":"2023/.kei-metadata-7-3.kei-tmp"}"#);
+        assert_eq!(json, format!(r#"{{"path":"2023/{name}"}}"#));
         assert_eq!(
             serde_json::from_str::<TempReceipt>(&json).unwrap(),
             reserved
@@ -814,12 +825,12 @@ mod tests {
 
         // Anything but a metadata temporary file beside the copy is refused.
         for path in [
-            "2022/.kei-metadata-7-3.kei-tmp",
-            "2023/IMG_0002.JPG",
-            ".kei-metadata-1-0",
+            format!("2022/{name}"),
+            "2023/IMG_0002.JPG".into(),
+            name.into(),
         ] {
             let other = TempReceipt {
-                path: path.into(),
+                path: path.clone(),
                 written: None,
             };
             assert_eq!(other.locate(&copy, "2023/IMG_0001.JPG"), None, "{path}");
