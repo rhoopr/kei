@@ -23,7 +23,8 @@ async fn carried_over_takes_the_best_record_still_in_place() {
     ] {
         std::fs::write(photos.join(relative), bytes).unwrap();
     }
-    let state = State::open(&root.path().join("state.db")).await.unwrap();
+    let data = crate::test_helpers::state_dir();
+    let state = State::open(&data.path().join("state.db")).await.unwrap();
     let copy = |path: &str| ImportedCopy {
         path: path.to_owned(),
         zone: "PrimarySync".to_owned(),

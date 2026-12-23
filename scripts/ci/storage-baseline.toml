@@ -28,6 +28,9 @@ tests = [
     "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
     "fs_util::tests::nothing_is_created_through_a_linked_folder",
+    "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_a_real_folder",
+    "sync_core::tests::cycle::contract_failed_copy_never_blocks_others_when_a_saved_copy_cannot_be_checked",
+    "sync_core::tests::metadata_pass::contract_publish_stays_below_download_folder_embedded_metadata_skips_linked_folders",
     "sync_core::tests::download_folder::a_download_folder_that_is_a_link_is_followed",
     "sync_core::tests::replacement::a_hardlinked_copy_is_replaced_and_its_other_links_keep_their_bytes",
     "sync_core::tests::changed_folder::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
@@ -48,6 +51,9 @@ tests = [
     "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
     "fs_util::tests::nothing_is_created_through_a_linked_folder",
+    "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_a_real_folder",
+    "sync_core::tests::cycle::contract_failed_copy_never_blocks_others_when_a_saved_copy_cannot_be_checked",
+    "sync_core::tests::metadata_pass::contract_publish_stays_below_download_folder_embedded_metadata_skips_linked_folders",
     "sync_core::tests::download_folder::a_download_folder_that_is_a_link_is_followed",
     "sync_core::tests::changed_folder::contract_download_folder_must_hold_saved_copies_a_changed_folder_kei_cannot_check_stops",
     "sync_core::tests::download_folder::contract_publish_stays_below_download_folder_linked_folders_are_never_followed",
@@ -57,21 +63,60 @@ tests = [
 [[expected]]
 volumes = ["exfat"]
 kind = "storage"
-message = "did not keep mode 444"
+message = "did not keep read-only"
 why = "The exFAT driver accepts chmod 444 and leaves the file writable, so these tests cannot make a read-only copy."
 tests = [
     "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
     "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_its_download",
     "sync_core::tests::metadata_pass::kept_copies::contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable",
+    "download::file::replacement::tests::a_copy_read_only_at_the_swap_is_put_back",
+    "download::file::replacement::tests::a_copy_read_only_when_moved_aside_is_put_back",
+    "download::file::replacement::tests::a_read_only_sidecar_is_still_replaced",
 ]
 
 [[expected]]
 volumes = ["smb"]
 kind = "storage"
-message = "did not keep mode 644"
+message = "did not keep writable"
 why = "On this SMB share chmod 444 sets the read-only attribute, and kei keeps the copy as it is, but chmod 644 cannot clear the attribute again, so the test cannot finish."
 tests = [
     "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
+]
+
+[[expected]]
+volumes = ["exfat"]
+kind = "storage"
+message = "left: (0, 1, 0)"
+why = "The test makes the copy read-only while its metadata is prepared, and the exFAT driver leaves the file writable, so the preparation stops with an error instead of finding a read-only copy."
+tests = [
+    "sync_core::tests::metadata_pass::kept_copies::contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_an_embedded_write",
+]
+
+[[expected]]
+volumes = ["exfat", "smb"]
+kind = "storage"
+message = "did not keep mode 600"
+why = "Neither volume stores Unix permission bits, so there is no mode for an embedded write to keep."
+tests = [
+    "sync_core::tests::metadata_pass::kept_copies::an_embedded_write_keeps_the_copy_permissions",
+]
+
+[[expected]]
+volumes = ["exfat", "smb"]
+kind = "storage"
+message = "No such file or directory"
+why = "The test replaces a folder with a symbolic link while metadata is prepared. Neither volume can hold the link, so the folder is gone when the test looks for it."
+tests = [
+    "sync_core::tests::metadata_pass::contract_publish_stays_below_download_folder_embedded_metadata_checks_again_before_publishing",
+]
+
+[[expected]]
+volumes = ["exfat"]
+kind = "storage"
+message = "called `Option::unwrap()` on a `None` value"
+why = "The test fills a replacement folder with hard links to the same files, and exFAT has none, so the folder stays empty."
+tests = [
+    "sync_core::tests::metadata_pass::an_embedded_write_whose_folder_was_replaced_stays_owed",
 ]
 
 [[expected]]

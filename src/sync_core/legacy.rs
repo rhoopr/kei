@@ -399,7 +399,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pre_namespace_file_alone_requires_explicit_migration() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_helpers::state_dir();
         let (_, _, pre_namespace) = names(directory.path());
         std::fs::write(&pre_namespace, b"unowned").unwrap();
         assert!(matches!(
@@ -414,7 +414,7 @@ mod tests {
         // Either namespaced file is the account's state: the previous engine's
         // before an upgrade finishes, the sync core's after it removed that.
         for keep_previous in [true, false] {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = crate::test_helpers::state_dir();
             let (previous, current, pre_namespace) = names(directory.path());
             std::fs::write(&pre_namespace, b"stale").unwrap();
             let kept = if keep_previous { &previous } else { &current };
@@ -433,7 +433,7 @@ mod tests {
     async fn a_dangling_sync_state_link_is_not_state() {
         // The sync core follows the link and would find nothing, so this must
         // not stand in for state beside an unowned pre-namespace file.
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_helpers::state_dir();
         let (_, current, pre_namespace) = names(directory.path());
         std::fs::write(&pre_namespace, b"unowned").unwrap();
         std::os::unix::fs::symlink(directory.path().join("missing"), &current).unwrap();
@@ -462,7 +462,7 @@ mod tests {
 
     #[tokio::test]
     async fn adoption_refuses_beside_sync_state_created_after_the_first_check() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_helpers::state_dir();
         let (previous, current, pre_namespace) = names(directory.path());
         unowned_legacy(&pre_namespace);
         let source = std::fs::read(&pre_namespace).unwrap();
@@ -495,7 +495,7 @@ mod tests {
         // `migrate-state` may read a file outside the account lock. While
         // another process holds it for writing, the copy must see the lock
         // rather than read around it, and publish nothing.
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_helpers::state_dir();
         let (previous, _, pre_namespace) = names(directory.path());
         unowned_legacy(&pre_namespace);
         let source = std::fs::read(&pre_namespace).unwrap();
@@ -554,7 +554,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_state_at_all_is_a_fresh_account() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::test_helpers::state_dir();
         let (previous, current, _) = names(directory.path());
         assert_eq!(
             state_path(directory.path(), USER, "com").await.unwrap(),

@@ -153,6 +153,11 @@ async fn an_embedded_write_keeps_the_copy_permissions() {
     h.run().await;
     let path = h.photos().join("2023/IMG_0001.JPG");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "the filesystem did not keep mode 600"
+    );
 
     *h.tweak.lock().unwrap() = Some(rating);
     let report = h.run().await;
