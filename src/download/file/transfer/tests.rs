@@ -298,6 +298,7 @@ impl DownloadClient for StubDownloadClient {
             })
         });
         Ok(DownloadResponse {
+            retry_after: None,
             status: self.status,
             content_length: self.content_length,
             content_range,
@@ -349,6 +350,7 @@ impl DownloadClient for RetryingStubClient {
             let chunks: Vec<Result<Bytes, BoxError>> = vec![];
             self.failure_served.notify_one();
             Ok(DownloadResponse {
+                retry_after: None,
                 status: self.fail_status,
                 content_length: None,
                 content_range: None,
@@ -358,6 +360,7 @@ impl DownloadClient for RetryingStubClient {
         } else {
             let chunks: Vec<Result<Bytes, BoxError>> = vec![Ok(Bytes::from(self.body.clone()))];
             Ok(DownloadResponse {
+                retry_after: None,
                 status: 200,
                 content_length: Some(self.body.len() as u64),
                 content_range: None,

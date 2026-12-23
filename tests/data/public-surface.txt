@@ -158,6 +158,7 @@ watch.notify_systemd
 3 sign-in needs a two-factor code
 4 Apple refused the account
 5 some copies failed or a library could not be read
+6 iCloud is busy; run kei again later
 129 stopped by SIGHUP
 130 stopped by SIGINT
 143 stopped by SIGTERM
@@ -262,7 +263,7 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
 
 == report.json ==
 {
-  "version": "8",
+  "version": "9",
   "kei_version": "<version>",
   "timestamp": "2026-04-15T12:00:00Z",
   "status": "partial_failure",
@@ -344,6 +345,7 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
     "exif_failures": 1,
     "elapsed_secs": 263.5,
     "interrupted": false,
+    "rate_limited": 4,
     "full_enumeration_reason": "position_rejected"
   },
   "failed_assets": [

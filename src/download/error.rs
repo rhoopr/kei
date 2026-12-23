@@ -13,7 +13,12 @@ fn expected_size(content_length: Option<u64>) -> String {
 #[derive(Debug, Error)]
 pub(crate) enum DownloadError {
     #[error("iCloud returned HTTP {status} while downloading {path}")]
-    HttpStatus { status: u16, path: Box<str> },
+    HttpStatus {
+        status: u16,
+        path: Box<str>,
+        /// The server's `Retry-After`, capped. Not shown to the user.
+        retry_after: Option<std::time::Duration>,
+    },
 
     #[error(
         "The download of {path} has the wrong size: expected {expected} bytes, received {received}"
@@ -67,6 +72,14 @@ impl DownloadError {
             | Self::InvalidContent { .. }
             | Self::Http { .. } => true,
             Self::Disk(_) | Self::Interrupted { .. } | Self::Other(_) => false,
+        }
+    }
+
+    /// How long the server asked kei to wait before the next attempt.
+    pub const fn retry_after(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::HttpStatus { retry_after, .. } => *retry_after,
+            _ => None,
         }
     }
 
@@ -127,6 +140,7 @@ mod tests {
     #[test]
     fn is_rate_limited_429() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 429,
             path: "x".into(),
         };
@@ -136,6 +150,7 @@ mod tests {
     #[test]
     fn is_rate_limited_503() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 503,
             path: "x".into(),
         };
@@ -146,6 +161,7 @@ mod tests {
     fn is_rate_limited_500_is_not() {
         // Other 5xx errors are retryable but don't imply rate-limiting
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 500,
             path: "x".into(),
         };
@@ -156,6 +172,7 @@ mod tests {
     #[test]
     fn is_rate_limited_404_is_not() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 404,
             path: "x".into(),
         };
@@ -176,6 +193,7 @@ mod tests {
     #[test]
     fn test_http_404_not_retryable() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 404,
             path: "x".into(),
         };
@@ -186,6 +204,7 @@ mod tests {
     fn refused_url_statuses_are_not_retried_on_the_same_url() {
         for status in [401, 403, 404, 410] {
             let e = DownloadError::HttpStatus {
+                retry_after: None,
                 status,
                 path: "x".into(),
             };
@@ -194,6 +213,7 @@ mod tests {
         }
         for status in [400, 416, 429, 500, 503] {
             let e = DownloadError::HttpStatus {
+                retry_after: None,
                 status,
                 path: "x".into(),
             };
@@ -204,6 +224,7 @@ mod tests {
     #[test]
     fn test_http_401_not_retryable() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 401,
             path: "x".into(),
         };
@@ -213,6 +234,7 @@ mod tests {
     #[test]
     fn test_http_403_not_retryable() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 403,
             path: "x".into(),
         };
@@ -222,6 +244,7 @@ mod tests {
     #[test]
     fn test_http_429_retryable() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 429,
             path: "x".into(),
         };
@@ -231,6 +254,7 @@ mod tests {
     #[test]
     fn test_http_500_retryable() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 500,
             path: "x".into(),
         };
@@ -240,6 +264,7 @@ mod tests {
     #[test]
     fn test_http_503_retryable() {
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 503,
             path: "x".into(),
         };
@@ -339,6 +364,7 @@ mod tests {
     fn display_http_status_includes_status_and_path() {
         // Arrange
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 502,
             path: "/photos/abc.heic".into(),
         };
@@ -431,6 +457,7 @@ mod tests {
         // which requires implementing std::error::Error.
         // Arrange
         let e = DownloadError::HttpStatus {
+            retry_after: None,
             status: 500,
             path: "test.jpg".into(),
         };

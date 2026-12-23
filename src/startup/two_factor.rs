@@ -7,25 +7,32 @@ use anyhow::Context;
 
 use super::session::{AuthErrorClass, classify_auth_error};
 use crate::auth;
-use crate::auth::error::SignInError;
+use crate::auth::error::{AuthError, SignInError, SignInFailure};
 
 /// Interval between polls when waiting for a 2FA code submission.
 const TWO_FA_POLL_SECS: u64 = 5;
 
-/// Maximum time to wait for `submit-code` to update persisted auth state.
-const TWO_FA_WAIT_TIMEOUT_SECS: u64 = 10 * 60;
+/// How often the log repeats that kei is still waiting for a code. The wait
+/// has no end: an unattended kei keeps waiting, and reports it in health,
+/// until a code arrives or it is stopped.
+const TWO_FA_REMINDER_SECS: u64 = 60 * 60;
+
+/// First and longest pause before signing in is tried again when Apple is
+/// busy or cannot be reached. The pause doubles in between.
+const SIGN_IN_RETRY: Duration = Duration::from_secs(60);
+const SIGN_IN_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Copy, Debug)]
 struct WaitConfig {
     poll_interval: Duration,
-    timeout: Duration,
+    reminder_interval: Duration,
 }
 
 impl Default for WaitConfig {
     fn default() -> Self {
         Self {
             poll_interval: Duration::from_secs(TWO_FA_POLL_SECS),
-            timeout: Duration::from_secs(TWO_FA_WAIT_TIMEOUT_SECS),
+            reminder_interval: Duration::from_secs(TWO_FA_REMINDER_SECS),
         }
     }
 }
@@ -108,12 +115,12 @@ async fn read_auth_signal_snapshot(
 /// Protection 409 shape can accept the code without changing the session file.
 /// `submit-code` still writes a fresh validation cache after accountLogin
 /// succeeds, and that is enough to wake the service loop so it can retry auth.
-async fn wait_for_2fa_submit_until(
+async fn wait_for_2fa_submit(
     cookie_dir: &Path,
     username: &str,
     config: WaitConfig,
-    deadline: tokio::time::Instant,
     realm: &str,
+    instructions: &str,
 ) -> anyhow::Result<()> {
     let signal_paths = auth_signal_paths(cookie_dir, username, realm);
     let initial = read_auth_signal_snapshot(&signal_paths).await?;
@@ -122,31 +129,13 @@ async fn wait_for_2fa_submit_until(
     tracing::info!(
         session_path = %session_path.display(),
         wait_mode = "auth_state_update",
-        timeout_secs = config.timeout.as_secs(),
         poll_secs = config.poll_interval.as_secs(),
         "Waiting for a two-factor code; follow the steps shown above"
     );
 
+    let mut next_reminder = tokio::time::Instant::now() + config.reminder_interval;
     loop {
-        let remaining = deadline
-            .checked_duration_since(tokio::time::Instant::now())
-            .unwrap_or_default();
-        if remaining.is_zero() {
-            tracing::warn!(
-                session_path = %session_path.display(),
-                wait_mode = "auth_state_update",
-                timeout_secs = config.timeout.as_secs(),
-                "No two-factor code arrived in time"
-            );
-            anyhow::bail!(
-                "No two-factor code arrived within {timeout_secs} seconds. Follow the two-factor steps \
-                 shown above with the same data directory ({path}), then restart the service or run kei again.",
-                timeout_secs = config.timeout.as_secs(),
-                path = cookie_dir.display()
-            );
-        }
-
-        tokio::time::sleep(config.poll_interval.min(remaining)).await;
+        tokio::time::sleep(config.poll_interval).await;
 
         let current = read_auth_signal_snapshot(&signal_paths).await?;
         if current != initial {
@@ -157,7 +146,23 @@ async fn wait_for_2fa_submit_until(
             );
             return Ok(());
         }
+        if tokio::time::Instant::now() >= next_reminder {
+            next_reminder += config.reminder_interval;
+            tracing::warn!(
+                "Still waiting for a two-factor code. {instructions} Use the same data directory ({})",
+                cookie_dir.display()
+            );
+        }
     }
+}
+
+/// A wait for a code that ended without one still means signing in needs
+/// the user: it exits 3 like any other missing code, not 1 with the
+/// bug-report footer. The message says why the wait ended.
+fn wait_ended(error: anyhow::Error) -> SignInError {
+    SignInError::other(
+        anyhow::Error::new(AuthError::TwoFactorRequired).context(format!("{error:#}")),
+    )
 }
 
 /// Wait for a 2FA code submission, then retry authentication.
@@ -167,23 +172,27 @@ async fn wait_for_2fa_submit_until(
 /// hold the session lock when auth state changes. A false wakeup from
 /// `get-code`'s SRP writes loops back to waiting when Apple still reports
 /// 2FA required.
+///
+/// When Apple is busy or cannot be reached, `auth_fn` is tried again until
+/// Apple answers. Going back to waiting for a change instead could wait
+/// forever: the change that woke kei may have been the code.
 pub(super) async fn wait_and_retry_2fa<T, F, Fut>(
     cookie_dir: &Path,
     username: &str,
     auth_fn: F,
     realm: &str,
+    instructions: &str,
 ) -> Result<T, SignInError>
 where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Result<T, SignInError>>,
 {
     let config = WaitConfig::default();
-    let deadline = tokio::time::Instant::now() + config.timeout;
 
     loop {
-        wait_for_2fa_submit_until(cookie_dir, username, config, deadline, realm)
+        wait_for_2fa_submit(cookie_dir, username, config, realm, instructions)
             .await
-            .map_err(SignInError::other)?;
+            .map_err(wait_ended)?;
 
         // Invalidate the validation cache so authenticate() actually checks
         // with Apple instead of returning stale cached data from before 2FA.
@@ -194,24 +203,166 @@ where
             tracing::debug!(error = %e, "Could not remove validation cache");
         }
 
-        for attempt in 0..3 {
-            if attempt > 0 {
-                tokio::time::sleep(config.poll_interval).await;
-            }
-            match (auth_fn)().await {
+        let mut lock_attempts = 0;
+        let mut retry_delay = SIGN_IN_RETRY;
+        loop {
+            let e = match (auth_fn)().await {
                 Ok(result) => return Ok(result),
-                Err(e) => match classify_auth_error(&e) {
-                    AuthErrorClass::TwoFactorRequired => {
-                        tracing::debug!("Session not yet trusted, continuing to wait...");
+                Err(e) => e,
+            };
+            match classify_auth_error(&e) {
+                AuthErrorClass::TwoFactorRequired => {
+                    tracing::debug!("Session not yet trusted, continuing to wait...");
+                    break;
+                }
+                AuthErrorClass::LockContention => {
+                    lock_attempts += 1;
+                    if lock_attempts == 3 {
+                        tracing::debug!("Lock still held after retries, resuming wait...");
                         break;
                     }
-                    AuthErrorClass::LockContention => {
-                        tracing::debug!("Lock held by another process, retrying...");
-                    }
-                    _ => return Err(e),
-                },
+                    tracing::debug!("Lock held by another process, retrying...");
+                    tokio::time::sleep(config.poll_interval).await;
+                }
+                class if class == AuthErrorClass::AppleBusy || is_network_failure(&e) => {
+                    tracing::warn!(
+                        error = %e,
+                        retry_delay_secs = retry_delay.as_secs(),
+                        "Could not reach Apple's sign-in service, or it is busy; kei tries again"
+                    );
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(SIGN_IN_RETRY_MAX);
+                }
+                _ => return Err(e),
             }
         }
-        tracing::debug!("Lock still held after retries, resuming wait...");
+    }
+}
+
+/// Whether a sign-in failed because a request did not reach Apple or its
+/// answer did not arrive, as when the network is down. Such a failure is
+/// [`SignInFailure::Other`]; only an answer kei could not read is an
+/// [`AuthError`].
+fn is_network_failure(error: &SignInError) -> bool {
+    let error = match error.failure() {
+        SignInFailure::Auth(AuthError::Http(error)) => Some(&**error),
+        SignInFailure::Other(error) => error.downcast_ref::<reqwest::Error>(),
+        SignInFailure::Auth(_) | SignInFailure::RetryWithCleanAuth(_) => None,
+    };
+    error.is_some_and(|error| {
+        error.is_connect() || error.is_timeout() || error.is_request() || error.is_body()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exit_code(error: SignInError) -> (u8, bool, String) {
+        let error = anyhow::Error::from(error);
+        let class = crate::classify_exit_error(&error);
+        (
+            class.exit_code(),
+            class.should_suggest_diagnostics(),
+            format!("{error:#}"),
+        )
+    }
+
+    /// The wait has no end of its own: it ends when the saved session
+    /// changes, as `kei login submit-code` changes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_lasts_until_the_session_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let [_, session, _] =
+            auth::session::persisted_auth_files(dir.path(), "user@test.com", "com");
+        std::fs::write(&session, b"{}").unwrap();
+        let config = WaitConfig {
+            poll_interval: Duration::from_secs(60),
+            reminder_interval: Duration::from_secs(3600),
+        };
+        let wait = wait_for_2fa_submit(dir.path(), "user@test.com", config, "com", "");
+        tokio::pin!(wait);
+        tokio::select! {
+            result = &mut wait => panic!("the wait ended on its own: {result:?}"),
+            () = tokio::time::sleep(Duration::from_secs(2 * 24 * 3600)) => {}
+        }
+        std::fs::write(&session, br#"{"trusted":true}"#).unwrap();
+        wait.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wait_without_a_saved_session_exits_as_a_sign_in_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = WaitConfig::default();
+        let error = wait_for_2fa_submit(dir.path(), "user@test.com", config, "com", "")
+            .await
+            .unwrap_err();
+
+        let (code, bug_footer, message) = exit_code(wait_ended(error));
+        assert_eq!(code, 3);
+        assert!(!bug_footer);
+        assert!(
+            message.contains("saved session file is missing"),
+            "{message}"
+        );
+    }
+
+    /// Apple being busy or out of reach when kei signs in after a code
+    /// arrives does not end the wait. kei signs in again without another
+    /// change to the saved session, because that change may have been the
+    /// code. An error a retry cannot fix still ends it.
+    #[tokio::test]
+    async fn a_busy_or_unreachable_apple_does_not_end_the_wait() {
+        // A connection refused on a port nothing listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = listener.local_addr().unwrap();
+        drop(listener);
+        let unreachable = reqwest::Client::new()
+            .get(format!("http://{closed}/"))
+            .send()
+            .await
+            .unwrap_err();
+        let unreachable = SignInError::from(auth::session::RequestError::from(unreachable));
+        let busy = || {
+            SignInError::from(AuthError::ServiceError {
+                code: "http_503".into(),
+                message: "busy".into(),
+            })
+        };
+        let run = |answers: Vec<Result<(), SignInError>>| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let [_, session, _] =
+                auth::session::persisted_auth_files(dir.path(), "user@test.com", "com");
+            std::fs::write(&session, b"{}").unwrap();
+            let answers = std::sync::Mutex::new(answers.into_iter());
+            let wait = wait_and_retry_2fa(
+                dir.path(),
+                "user@test.com",
+                || {
+                    let answer = answers.lock().unwrap().next().expect("no more sign-ins");
+                    async move { answer }
+                },
+                "com",
+                "",
+            );
+            tokio::pin!(wait);
+            tokio::select! {
+                _ = &mut wait => panic!("the wait ended before the session changed"),
+                () = tokio::time::sleep(Duration::from_secs(60)) => {}
+            }
+            std::fs::write(&session, br#"{"trusted":true}"#).unwrap();
+            tokio::time::timeout(Duration::from_secs(3600), wait)
+                .await
+                .expect("kei signs in again on its own")
+        };
+        tokio::time::pause();
+        run(vec![Err(busy()), Err(unreachable), Err(busy()), Ok(())])
+            .await
+            .unwrap();
+        run(vec![Err(
+            AuthError::FailedLogin("wrong password".into()).into()
+        )])
+        .await
+        .unwrap_err();
     }
 }

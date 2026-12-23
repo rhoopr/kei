@@ -332,6 +332,12 @@ docker MODE:
             ;;
     esac
 
+# Offline benchmark: the real kei, release build, against a local fake iCloud.
+# PHOTOS photos of SIZE each (such as 256K or 2M). Measures kei's own cost, not
+# Apple's. Prints a table and writes target/bench.json. Not part of the gate.
+bench PHOTOS="1000" SIZE="256K":
+    KEI_BENCH_PHOTOS={{PHOTOS}} KEI_BENCH_SIZE={{SIZE}} cargo test --locked --release --features __test_kill_points --test bench -- --ignored --nocapture bench_offline_sync
+
 # Reproduce release.yml's build + archive locally for TARGET (default host).
 release TARGET="":
     #!/usr/bin/env bash

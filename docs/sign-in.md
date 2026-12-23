@@ -12,7 +12,7 @@ kei can back up an Apple ID that has:
 - **iCloud data access on the web turned on.** This is needed as well as ADP being off. Web access alone is not enough.
 - **iCloud Photos turned on.**
 - **Two-factor codes sent to a trusted Apple device.** kei asks Apple to send the code to your iPhone, iPad or Mac. Codes by text message only (SMS) are not supported.
-- **No hardware security keys.** Apple IDs with FIDO security keys (such as a YubiKey) registered are not supported yet ([#221](https://github.com/rhoopr/kei/issues/221)).
+- **No hardware security keys.** Apple IDs with FIDO security keys (such as a YubiKey) registered are not supported. kei stops with an error at sign-in ([#221](https://github.com/rhoopr/kei/issues/221) has the original report).
 
 Sign in with your Apple ID password. App-specific passwords don't work.
 
@@ -64,7 +64,7 @@ Apple decides how long a saved session lasts and can end it at any time. kei can
 
 - **In a terminal**, kei asks for the code, as on the first sign-in.
 - **`kei sync` and `kei login` without a terminal** stop with exit code 3 and the message `iCloud needs a two-factor code to sign in.` Get a code as described in [Two-factor codes without a terminal](#two-factor-codes-without-a-terminal), then run the command again.
-- **`kei service run`, and `kei sync` with `[watch].interval` set,** log the steps to follow and wait for the code. Send the code with `kei login submit-code`, and the sync continues. If no code arrives within 10 minutes, kei stops waiting and logs what to do: send a code, then restart the service.
+- **`kei service run`, and `kei sync` with `[watch].interval` set,** log the steps to follow and wait for the code. Send the code with `kei login submit-code`, and the sync continues. kei waits until a code arrives or you stop it, and repeats the steps in the log every hour. While it waits, `health.json` and `/healthz` report it as a problem; see [Health](monitoring.md#health).
 
 `kei sync` and `kei service run` also run your [notification script](monitoring.md#notification-scripts) with `KEI_EVENT=2fa_required`. Use it to get an alert on your phone or by email when a code is needed. If signing in again fails for another reason during a sync, the script gets `KEI_EVENT=session_expired`.
 
@@ -105,7 +105,7 @@ kei stops instead of retrying when retrying can't help, because each password si
 |---|---|
 | Apple error `-20101` | Apple rejected the password. Save the right one with `kei password set` (or update your password file or command), then run kei again or restart the service. kei exits with code 4. |
 | Apple error `-20209` | Apple locked the account. Unlock it at [iforgot.apple.com](https://iforgot.apple.com), save the new password, then restart kei. kei exits with code 4. |
-| HTTP 429, or an HTTP 5xx code such as `HTTP 503` | Apple's sign-in service is busy. Wait a while, then run kei again. |
+| HTTP 429, or an HTTP 5xx code such as `HTTP 503` | Apple's sign-in service is busy. Wait a while, then run kei again. kei exits with code 6. |
 | `Two-factor sign-in did not finish` | Run `kei login` (or `get-code` and `submit-code`) again and use the newest code. |
 | `This Apple ID uses ...` and a `[auth].domain` value | Set that value; see [Accounts in mainland China](#accounts-in-mainland-china). |
 | `iCloud signed in to a different Apple ID than expected` | Check `[auth].username` and `ICLOUD_USERNAME`, then run kei again. kei changed nothing. |

@@ -28,6 +28,7 @@
 
 mod account;
 mod auth;
+mod busy;
 mod cli;
 mod commands;
 mod config;
@@ -77,10 +78,10 @@ use password::SecretString;
 
 pub(crate) use self::disk_space::check_download_folder;
 use self::disk_space::explain_full_data_folder;
+pub(crate) use self::exit_code::{BusySyncError, NeedsUserError, PartialSyncError};
 use self::exit_code::{
     CliParseRenderStream, ExitClassification, classify_cli_parse_exit, classify_exit_error,
 };
-pub(crate) use self::exit_code::{NeedsUserError, PartialSyncError};
 use self::hardening::harden_process;
 use self::logging::{LOG_PROGRESS, StartupOutput, initialize_logging, resolve_startup_output};
 pub(crate) use self::logging::{build_redacting_writer, wait_for_log_output};

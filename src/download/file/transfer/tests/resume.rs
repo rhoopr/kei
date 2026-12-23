@@ -146,6 +146,7 @@ impl InterruptingResumeClient {
             }
         });
         DownloadResponse {
+            retry_after: None,
             status: 200,
             content_length: Some(self.body.len() as u64),
             content_range: None,
@@ -159,6 +160,7 @@ impl InterruptingResumeClient {
         let chunks: Vec<Result<Bytes, BoxError>> =
             vec![Ok(Bytes::from(self.body[offset..].to_vec()))];
         DownloadResponse {
+            retry_after: None,
             status: 206,
             content_length: Some((self.body.len() - offset) as u64),
             content_range: Some(format!(
@@ -314,6 +316,7 @@ async fn resume_leaf_swap_during_body_never_redirects_writes_or_publishes() {
             let sentinel = self.sentinel.clone();
             let symlink = self.symlink;
             Ok(DownloadResponse {
+                retry_after: None,
                 status: 206,
                 content_length: Some(6),
                 content_range: Some("bytes 2-7/8".to_string()),
@@ -379,6 +382,7 @@ impl DownloadClient for EofRangeClient {
             (self.fresh_status, self.body.clone())
         };
         Ok(DownloadResponse {
+            retry_after: None,
             status,
             content_length: Some(body.len() as u64),
             content_range: None,

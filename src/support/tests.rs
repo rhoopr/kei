@@ -135,6 +135,7 @@ fn every_sync_stats_field_is_retained() {
         exif_failures: 1,
         elapsed_secs: 0.5,
         interrupted: true,
+        rate_limited: 3,
         full_enumeration_reason: Some(crate::sync_stats::FullEnumerationReason::PositionRejected),
         failed_this_cycle: 1,
         metadata_failed: 1,
@@ -250,6 +251,7 @@ fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
     use crate::download::error::DownloadError;
     for status in [401u16, 403, 404, 410] {
         let refused = || DownloadError::HttpStatus {
+            retry_after: None,
             status,
             path: "x".into(),
         };

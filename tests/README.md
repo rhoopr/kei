@@ -22,10 +22,12 @@ On Unix, `cargo test --test cli setup_enter_default` drives the real wizard thro
 ```
 tests/
   common/mod.rs       shared Rust helpers (require_preauth, walkdir, auth-retry)
+  common/fake_icloud.rs  local fake iCloud and real-binary fixture, counting requests by endpoint
   data/               media fixtures (see "Media fixtures" below)
   cli.rs                       argument parsing and help output
   behavioral.rs                offline end-to-end behavior (pre-seeded DB, real binary)
   kill_recovery.rs             real `kei sync` killed at named points, then run again (__test_kill_points feature)
+  bench.rs                     offline benchmark of the real `kei sync` (#[ignore]; `just bench`)
   branch_static.rs             offline packaging, migration, and tooling checks (Linux only)
   sync.rs                      live sync flow against iCloud (#[ignore] live tests)
   state_auth.rs                live status / reset / verify / import commands
@@ -45,6 +47,7 @@ tests/
 | `cargo test --test cli` | no | `just test fast` |
 | `cargo test --test behavioral` | no | `just test fast` |
 | `cargo test --features __test_kill_points --test kill_recovery` | no | `just test`, `just gate`, the PR baseline's offline suite |
+| `cargo test --release --features __test_kill_points --test bench -- --ignored` | no | `just bench [PHOTOS] [SIZE]` only; never part of the gate. See [Performance](../docs/performance.md) |
 | `cargo test --test branch_static` | no | `just test offline`, selected scenario slices |
 | `cargo test --all-features --test sync -- --ignored --test-threads=1` | yes | `just test live` |
 | `cargo test --all-features --test state_auth -- --ignored --test-threads=1` | yes | `just test live` |
@@ -110,7 +113,7 @@ Three checks make a change users would notice show up in review. Each can be cha
 
 ## Process-kill recovery
 
-`cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud. A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted. The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. At the chosen point kei writes a marker file and stops; the test then kills it with SIGKILL on Unix or TerminateProcess on Windows, runs it again normally and checks the files, the state rows, temporary files and an unchanged repeat run. The cases cover downloads, replacements by a new version, metadata rewrites, listing pages, schema steps, an upgrade's build, rename and cleanup, `kei reset state` and a moved download folder. Without the feature the target is not built and the points compile to nothing. The complete offline suite (`cargo test --all-features`) runs it on Linux for every code PR, on macOS and Windows as well for PRs with platform-sensitive changes, and on all three for pushes to main. On Linux, `scripts/ci/named_tests.py` requires every `contract_` test, the kill cases included, to run and pass.
+`cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud (`tests/common/fake_icloud.rs`). A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted. The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. At the chosen point kei writes a marker file and stops; the test then kills it with SIGKILL on Unix or TerminateProcess on Windows, runs it again normally and checks the files, the state rows, temporary files and an unchanged repeat run. The cases cover downloads, replacements by a new version, metadata rewrites, listing pages, schema steps, an upgrade's build, rename and cleanup, `kei reset state` and a moved download folder. Without the feature the target is not built and the points compile to nothing. The complete offline suite (`cargo test --all-features`) runs it on Linux for every code PR, on macOS and Windows as well for PRs with platform-sensitive changes, and on all three for pushes to main. On Linux, `scripts/ci/named_tests.py` requires every `contract_` test, the kill cases included, to run and pass.
 
 `icloudpd_layout` stages libraries with icloudpd's own fixture names and sizes and runs the adopt-only cycle `import-existing` uses. A divergence from icloudpd's layout leaves a copy owed. Collisions under the default policy get `<stem>-<size><ext>` first, as icloudpd and earlier kei did.
 

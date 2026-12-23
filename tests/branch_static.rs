@@ -1470,7 +1470,9 @@ fn typed_error_downcasts_stay_in_named_classifier_boundaries() {
         "classify_heif_metadata_limit",
         "classify_state_full_error",
         "classify_support_error",
+        "is_busy_error",
         "is_lasting_refusal",
+        "is_network_failure",
         "is_session_error",
     ]
     .into_iter()

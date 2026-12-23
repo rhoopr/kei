@@ -6,6 +6,10 @@ pub enum ICloudError {
     IndexingUnavailable(&'static str),
     #[error("Could not connect to iCloud: {0}")]
     Connection(String),
+    /// iCloud refused the request as busy after kei's retries: HTTP 429 or
+    /// 503, or a CloudKit answer to try again later.
+    #[error("iCloud is busy: {0}")]
+    Busy(String),
     #[error(
         "iCloud Photos is not available through Apple's web API ({code}): {reason}\n\n\
          This usually means one of:\n  \

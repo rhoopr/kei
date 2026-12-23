@@ -80,7 +80,7 @@ docker compose exec --user 1000:1000 kei kei login get-code
 docker compose exec --user 1000:1000 kei kei login submit-code 123456
 ```
 
-Use your `PUID:PGID` and the code from your device. kei carries on by itself. If more than 10 minutes have passed, send the code the same way, then run `docker compose restart kei`. [Monitor kei](monitoring.md#notification-scripts) shows how to get an alert when a code is needed.
+Use your `PUID:PGID` and the code from your device. kei carries on by itself. [Monitor kei](monitoring.md#notification-scripts) shows how to get an alert when a code is needed.
 
 ## Next steps
 

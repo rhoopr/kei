@@ -68,9 +68,13 @@ impl SyncNotificationData {
 
 /// Notification dispatcher. Holds an optional script path.
 /// When no script is configured, all methods are no-ops.
+///
+/// It also carries the process's [`Health`](crate::health::Health), because
+/// every path that can wait for a two-factor code already has the notifier.
 #[derive(Debug, Clone)]
 pub(crate) struct Notifier {
     script: Option<PathBuf>,
+    health: crate::health::Health,
     /// Bounds how many notification scripts can run concurrently. A
     /// misbehaving or long-running script can't queue an unbounded
     /// number of spawned tasks behind itself under load.
@@ -128,13 +132,27 @@ impl Notifier {
             );
             return Self {
                 script: None,
+                health: crate::health::Health::default(),
                 concurrency: Arc::new(tokio::sync::Semaphore::new(NOTIFIER_MAX_INFLIGHT)),
             };
         }
         Self {
             script,
+            health: crate::health::Health::default(),
             concurrency: Arc::new(tokio::sync::Semaphore::new(NOTIFIER_MAX_INFLIGHT)),
         }
+    }
+
+    /// Report health through `health` as well.
+    #[must_use]
+    pub(crate) fn with_health(mut self, health: crate::health::Health) -> Self {
+        self.health = health;
+        self
+    }
+
+    /// The health this process reports.
+    pub(crate) const fn health(&self) -> &crate::health::Health {
+        &self.health
     }
 
     /// Fire the notification script with the given event.

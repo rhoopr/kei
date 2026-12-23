@@ -52,7 +52,7 @@ This asks for your Apple ID, where to save photos, how to sort them into folders
 kei sync
 ```
 
-The first time, kei asks for the six-digit code Apple sends to your devices. It then lists your library and downloads everything. A large library can take hours. You can stop it with Ctrl-C at any time: the next `kei sync` carries on where it left off. `kei status` shows what is saved and what is still to do.
+The first time, kei asks for the six-digit code Apple sends to your devices. It then lists your library and downloads everything. A large library can take hours; see [Performance](docs/performance.md). You can stop it with Ctrl-C at any time: the next `kei sync` carries on where it left off. `kei status` shows what is saved and what is still to do.
 
 **4. Keep it up to date.**
 
@@ -116,7 +116,7 @@ kei downloads your library, then syncs once a day. The `0.30` tag gets fixes for
 
 ## Choose what to back up
 
-With the defaults, kei backs up your personal library. Each album gets its own folder, and photos in no album go into date folders such as `2024/03/15`. A photo in three albums is saved three times. To keep one copy of each photo in the date folders instead, add this to your config before the first sync:
+With the defaults, kei backs up your personal library. Each album gets its own folder, and photos in no album go into date folders such as `2024/03/15`. A photo in three albums is saved three times. To keep one copy of each photo in the date folders instead, add this to your config before the first sync. Switching later downloads those photos again (see [Albums](docs/configuration.md#albums)):
 
 ```toml
 [filters]

@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- kei now exits with the new status 6 when it stopped only because iCloud was busy (HTTP 429 or 503), so a scheduler can wait and run it again. Before, it exited with 1, 3 or 5; see [Exit codes](docs/backup-maintenance.md#exit-codes).
+- The sync report has a new count, `stats.rate_limited`: how often iCloud refused kei as busy. The report's schema version is now 9.
+- `kei service run`, and `kei sync` with `[watch].interval` set, now wait for a two-factor code until it arrives, instead of exiting after 10 minutes. Without a terminal, as in Docker, a stop now ends the wait at once ([#1300](https://github.com/rhoopr/kei/issues/1300)).
+- While kei waits for a two-factor code, `health.json` and `/healthz` now report a problem, so a Docker container shows as unhealthy. See [Health](docs/monitoring.md#health).
+- `consecutive_failures` and the last healthy sync in `health.json` and the metrics now carry over when kei restarts.
 - kei now checks the date codes in folder templates before it starts, instead of stopping a sync partway on an unknown code. A code that would name folders differently from earlier versions, such as `%x`, is refused, and the error suggests a replacement where there is one; see [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - Times in `health.json`, the sync report, `kei manifest` and support bundles now end in `Z` and leave out trailing zeros, such as `2024-01-02T09:31:12.5Z` for `2024-01-02T09:31:12.500+00:00`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - If you change `[download].directory` to a folder that holds none of your saved photos, such as a mistyped path or an unmounted drive, kei now stops instead of downloading the whole library there. To start over in a new, empty folder on purpose, run `kei reconcile`, then sync ([#1260](https://github.com/rhoopr/kei/issues/1260)).

@@ -111,7 +111,7 @@ Set either `password_file` or `password_command`, not both. kei does not accept 
 | `folder_structure` | `%Y/%m/%d` | Folders for photos in no selected album or smart folder. `none` puts them straight in the download folder. See [Folder layout](#folder-layout). |
 | `folder_structure_albums` | `{album}` | Folders for album copies. |
 | `folder_structure_smart_folders` | `{smart-folder}` | Folders for smart-folder copies. |
-| `threads` | `10`, or `1` when `bandwidth_limit` is set | Most downloads at once, from 1 to 64. |
+| `threads` | `10`, or `1` when `bandwidth_limit` is set | Most downloads at once, from 1 to 64. Lower it if iCloud often refuses kei as busy; see [When iCloud is busy](how-sync-works.md#when-icloud-is-busy). |
 | `bandwidth_limit` | unset | Total download speed limit in bytes per second, such as `500K` or `10M`. `K`, `M` and `G` count in thousands; `Ki`, `Mi` and `Gi` in 1024s. |
 
 A download in progress is saved as a `.kei-tmp` file next to its final name until kei has checked it. Tell tools that watch the download folder to skip `*.kei-tmp`. A metadata write can leave a `.kei-metadata-*.kei-tmp` file if kei is stopped during it; see [Temporary metadata files](backup-maintenance.md#temporary-metadata-files). A failed download is retried 3 times in a row, then again on later syncs. Neither is configurable.
@@ -215,7 +215,9 @@ albums = ["all", "!Screenshots to sort"]
 | an album name | That album. List several to select several. |
 | `!name` | Every album except this one. Several are allowed. |
 
-A photo gets one copy in each selected album it is in. To keep one copy of each photo in the date folders instead, set `albums = ["none"]`.
+A photo gets one copy in each selected album it is in. To keep one copy of each photo in the date folders instead, set `albums = ["none"]`. Do this before the first sync if you can.
+
+If you switch to `albums = ["none"]` after a sync, kei never moves or deletes files, so the next sync downloads every photo that was saved only in album folders again, into the date folders. Until it finishes, you need room for both. The album copies stay on disk as copies kei no longer selects. `kei verify` lists the ones still on disk, and [`kei manifest`](manifest.md) has every one with `selected` false; once the date folders hold every photo, you can delete the album folders yourself, with their `.xmp` sidecars. kei does not download them again ([#1258](https://github.com/rhoopr/kei/issues/1258) tracks a way to do this in kei).
 
 Names must match the album's name exactly, as `kei list albums` shows it. An album inside a folder in Photos can be named on its own, such as `"Paris"`, or by its full path, such as `"Travel/Paris"`. If a name matches no album in the selected libraries, the sync stops with an error and downloads nothing.
 

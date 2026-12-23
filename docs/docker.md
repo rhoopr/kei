@@ -157,14 +157,14 @@ Enter the two-factor code from your Apple device. The session is saved in `/conf
 
 ## Two-factor codes
 
-When Apple asks for a new code later, the running service logs the steps, runs your notification script with `KEI_EVENT=2fa_required` and waits up to 10 minutes. From the Compose folder on the host:
+When Apple asks for a new code later, the running service logs the steps, runs your notification script with `KEI_EVENT=2fa_required` and waits for the code. Until it arrives, the container's health check fails, so `docker compose ps` shows it as unhealthy after the health check's start period. From the Compose folder on the host:
 
 ```sh
 docker compose exec --user 1000:1000 kei kei login get-code --config /config/config.toml
 docker compose exec --user 1000:1000 kei kei login submit-code 123456 --config /config/config.toml
 ```
 
-Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code --config /config/config.toml`. The service carries on with the new session. If the 10 minutes passed, send the code the same way, then run `docker compose restart kei`.
+Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code --config /config/config.toml`. The service carries on with the new session.
 
 `get-code` may need your password, so the container needs a saved password or a password file. With `docker run` or a container named `kei`, use `docker exec --user 1000:1000 kei kei login ...` instead.
 
@@ -203,7 +203,7 @@ Make the script executable and readable by the `PUID` user. [Report and notifica
 
 1. Read the [upgrade checklist](upgrade.md) and the [changelog](../CHANGELOG.md) for every version you skip.
 2. Stop the service: `docker compose stop kei`.
-3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back.
+3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back. A newer kei may update the backup state in `/config` so that an older kei refuses to open it, with `The state database was written by a newer kei`. Going back then means restoring this copy of `/config` along with the old tag; see [Going back to an older kei](upgrade.md#going-back-to-an-older-kei).
 4. Change the tag in your Compose file, then run `docker compose pull`.
 5. Check the config with `docker compose run --rm kei config show --config /config/config.toml`. For v0.30, also run a dry run as the checklist describes.
 6. Start the service: `docker compose up -d`, then follow `docker compose logs -f kei` through the first cycle.

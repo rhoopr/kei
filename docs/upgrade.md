@@ -111,4 +111,16 @@ Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal
 - `kei status` no longer starts with a `Service:` line. Ask the supervisor (`systemctl --user status kei`, `launchctl print`, Task Scheduler, `docker compose ps`) whether kei is running.
 - Setup no longer suggests `kei install` or asks for a PID file. It points to [Background sync](background-sync.md) when you choose watch mode.
 
+## Going back to an older kei
+
+A newer kei may update the state database (`<account>.sync.db`) when it first opens it. After that, an older kei refuses to open it and stops with `The state database was written by a newer kei`. kei does not keep a copy of the state from before the update, so the backup you made before upgrading is the only way back:
+
+1. Stop every kei process or container.
+2. Restore the data directory from the backup, including the `-wal` and `-shm` files. In Docker, that is `/config`.
+3. Start the older kei or image.
+
+Photos saved after the backup stay on disk. The older kei has no record of them. It treats each as a file already in the download folder, as it would on a first sync, and downloads again any it does not take over.
+
+Before you upgrade, check the [changelog](../CHANGELOG.md) of each version you skip for a note that older releases refuse the updated state.
+
 See [the sync core](dev/sync-core.md) for the full design and [Backup maintenance](backup-maintenance.md) for checking and repairing a backup.

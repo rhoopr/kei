@@ -60,6 +60,7 @@ impl DownloadClient for GatedStubDownloadClient {
         self.barrier.wait().await;
         let chunks: Vec<Result<Bytes, BoxError>> = vec![Ok(Bytes::from(self.body.clone()))];
         Ok(DownloadResponse {
+            retry_after: None,
             status: 200,
             content_length: Some(self.body.len() as u64),
             content_range: None,

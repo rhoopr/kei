@@ -300,12 +300,52 @@ fn one_shot_sync_two_factor_required_runs_notification_script_before_exit() {
     );
 }
 
+/// A one-time sync that needs a code records it in `health.json` before it
+/// exits, keeping the last healthy sync an earlier run recorded.
+#[cfg(debug_assertions)]
+#[test]
+fn one_shot_sync_two_factor_required_records_it_in_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = write_fake_two_factor_config(dir.path(), "test@example.com");
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::write(
+        data_dir.join("health.json"),
+        r#"{"last_sync_at":"2026-12-01T03:00:00Z","last_success_at":"2026-12-01T03:00:00Z","consecutive_failures":0,"last_error":null}"#,
+    )
+    .unwrap();
+
+    clean_cmd()
+        .env("KEI_DATA_DIR", &data_dir)
+        .env("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS", "1")
+        .args(["sync", "--config", config_path.to_str().unwrap()])
+        .assert()
+        .code(3);
+
+    let health: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data_dir.join("health.json")).unwrap()).unwrap();
+    assert_eq!(health["consecutive_failures"], 1, "{health}");
+    // The commands name the config this run used.
+    let last_error = health["last_error"].as_str().unwrap();
+    assert!(
+        last_error.starts_with("iCloud needs a two-factor code. Run `kei --config "),
+        "{last_error}"
+    );
+    assert!(
+        last_error.contains(config_path.to_str().unwrap()),
+        "{last_error}"
+    );
+    assert!(last_error.contains("login submit-code"), "{last_error}");
+    assert_eq!(health["last_success_at"], "2026-12-01T03:00:00Z");
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn service_two_factor_required_keeps_waiting_for_submitted_code() {
     let dir = tempfile::tempdir().unwrap();
     let username = "test@example.com";
     let config_path = write_fake_two_factor_config(dir.path(), username);
+    let port = serve_on_a_free_port(&config_path);
     let data_dir = dir.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
     std::fs::write(
@@ -337,13 +377,88 @@ fn service_two_factor_required_keeps_waiting_for_submitted_code() {
         );
     }
 
+    let health = std::fs::read_to_string(data_dir.join("health.json")).unwrap_or_default();
+    let healthz = http_get(port, "/healthz");
+
+    // A stop ends the wait at once, as after signing in (#1300).
+    #[cfg(unix)]
+    {
+        let stopping = std::time::Instant::now();
+        // SAFETY: `kill` only sends a signal to the child this test spawned.
+        let sent = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        assert_eq!(sent, 0);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                stopping.elapsed() < Duration::from_secs(10),
+                "a stop did not end the wait for a code"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "a requested stop in watch mode exits 0"
+        );
+    }
+    #[cfg(not(unix))]
     child.kill().unwrap();
     let output = child.wait_with_output().unwrap();
+    assert!(
+        healthz.starts_with("HTTP/1.1 503"),
+        "/healthz must answer, and report the wait, before kei is signed in:\n{healthz}"
+    );
+    assert!(
+        healthz.contains("iCloud needs a two-factor code"),
+        "{healthz}"
+    );
+    assert!(
+        health.contains("iCloud needs a two-factor code"),
+        "a service waiting for a code must say so in health.json: {health}"
+    );
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("Waiting for a two-factor code"),
         "service did not enter durable 2FA wait:\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
+}
+
+/// Point `config_path`'s HTTP server at a free port on the loopback.
+#[cfg(debug_assertions)]
+fn serve_on_a_free_port(config_path: &std::path::Path) -> u16 {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut config = std::fs::read_to_string(config_path).unwrap();
+    config.push_str(&format!(
+        "\n[server]\nbind = \"127.0.0.1\"\nport = {port}\n"
+    ));
+    std::fs::write(config_path, config).unwrap();
+    port
+}
+
+/// The raw response to `GET path` on the loopback, or what went wrong.
+#[cfg(debug_assertions)]
+fn http_get(port: u16, path: &str) -> String {
+    use std::io::{Read, Write};
+    let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return format!("nothing listens on port {port}");
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    response
 }
 
 /// Release must ignore the synthetic hook and follow real missing-credential

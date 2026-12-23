@@ -15,6 +15,7 @@ pub(super) const NUMERIC_STATS: &[&str] = &[
     "exif_failures",
     "elapsed_secs",
     "interrupted",
+    "rate_limited",
 ];
 
 /// `SyncStats::full_enumeration_reason` labels.

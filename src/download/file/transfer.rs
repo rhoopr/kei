@@ -34,6 +34,9 @@ pub(crate) struct DownloadResponse {
     pub content_length: Option<u64>,
     pub content_range: Option<String>,
     pub content_type: Option<String>,
+    /// How long the server asked kei to wait before trying again, from a
+    /// `Retry-After` header, capped at [`crate::retry::RETRY_AFTER_LIMIT`].
+    pub retry_after: Option<std::time::Duration>,
     pub stream: Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>,
 }
 
@@ -76,6 +79,10 @@ impl DownloadClient for Client {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(std::string::ToString::to_string);
+        let retry_after = crate::retry::parse_retry_after_header(
+            response.headers(),
+            crate::retry::RETRY_AFTER_LIMIT,
+        );
         let stream = response
             .bytes_stream()
             .map(|r| r.map_err(|e| Box::new(e.without_url()) as BoxError));
@@ -84,6 +91,7 @@ impl DownloadClient for Client {
             content_length,
             content_range,
             content_type,
+            retry_after,
             stream: Box::pin(stream),
         })
     }
@@ -127,6 +135,21 @@ pub(in crate::download) struct DownloadOpts<'a> {
 pub(in crate::download) struct DownloadLimits<'a> {
     pub bandwidth_limiter: Option<&'a BandwidthLimiter>,
     pub shutdown_token: Option<&'a CancellationToken>,
+}
+
+/// How long to wait after `error` before attempt `attempt + 1` is retried.
+///
+/// A busy server that says how long to wait gets at least that wait. A
+/// shorter one does not cut kei's own pause: every download would spend its
+/// attempts within seconds and its copy would be marked failed.
+pub(super) fn retry_delay(
+    error: &DownloadError,
+    config: &RetryConfig,
+    attempt: u32,
+) -> std::time::Duration {
+    config
+        .delay_for_retry(attempt)
+        .max(error.retry_after().unwrap_or_default())
 }
 
 /// Download a file from URL into its verified `.part` staging file.
@@ -173,13 +196,16 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
             "support_task_error_v1",
             crate::support::download_error_fields("download", &error),
         );
+        if error.is_rate_limited() {
+            crate::busy::refused();
+        }
         if !error.is_retryable() {
             return Err(error);
         }
         if attempt + 1 >= total_attempts {
             return Err(error);
         }
-        let delay = retry_config.delay_for_retry(attempt);
+        let delay = retry_delay(&error, retry_config, attempt);
         tracing::warn!(
             attempt = attempt + 1,
             total_attempts,
@@ -379,6 +405,7 @@ async fn attempt_download<C: DownloadClient>(
             return Err(DownloadError::HttpStatus {
                 status,
                 path: path_str.into(),
+                retry_after: response.retry_after,
             });
         }
     };
