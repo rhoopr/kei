@@ -163,7 +163,7 @@ mod tests {
             fresh_heic(dir.path(), "IMG_0002.HEIC"),
         ] {
             let temp = dir.path().join(format!(
-                ".kei-metadata-1-{}.kei-tmp",
+                "kei-metadata-1-{}.kei-tmp",
                 media.file_name().unwrap().to_string_lossy()
             ));
             let reserved = crate::fs_util::ConfinedPath::open(
@@ -215,7 +215,7 @@ mod tests {
         let media = relative.join(fresh_jpeg(dir.path(), "IMG_0001.JPG").file_name().unwrap());
         let reserved = crate::fs_util::ConfinedPath::open(
             relative,
-            &relative.join(".kei-metadata-1-1.kei-tmp"),
+            &relative.join("kei-metadata-1-1.kei-tmp"),
             crate::fs_util::ConfinedRoot::Exact,
         )
         .unwrap();
@@ -291,7 +291,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let album = root.path().join("album");
         let media = fresh_jpeg(&album, "IMG_0001.JPG");
-        let temp = album.join(".kei-metadata-1-1.kei-tmp");
+        let temp = album.join("kei-metadata-1-1.kei-tmp");
         let reserved = crate::fs_util::ConfinedPath::open(
             root.path(),
             &temp,
@@ -314,7 +314,7 @@ mod tests {
         // link to it: a lookup by path would land there.
         let outside = tempfile::tempdir().unwrap();
         fs::copy(&media, outside.path().join("IMG_0001.JPG")).unwrap();
-        fs::copy(&temp, outside.path().join(".kei-metadata-1-1.kei-tmp")).unwrap();
+        fs::copy(&temp, outside.path().join("kei-metadata-1-1.kei-tmp")).unwrap();
         let moved = root.path().join("album-moved");
         fs::rename(&album, &moved).unwrap();
         std::os::unix::fs::symlink(outside.path(), &album).unwrap();

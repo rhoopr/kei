@@ -89,11 +89,21 @@ After you change `[download].directory`, `kei reconcile` also makes the new fold
 
 ## Temporary metadata files
 
-With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `.kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync removes it when it can prove the file is the one kei wrote. If kei stopped right after swapping the new version in, the file holds the photo's previous version, and the next sync removes that too.
+With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Before v0.31 the name began with a dot. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync removes it when it can prove the file is the one kei wrote. If kei stopped right after swapping the new version in, the file holds the photo's previous version, and the next sync removes that too.
 
 kei cannot prove that for a copy it was still writing when it stopped, and it never deletes a file it cannot prove is its own. It keeps the file and logs a warning. `kei status` counts these files as `Temporary files:`, and `kei status --leftovers` lists them. The photo itself is correct and recorded.
 
 These files are safe to delete while kei is not running. Once you delete one, `kei status` stops listing it. A file an earlier release left may not be listed, and is safe to delete the same way. `kei reset leftovers` dismisses the list and leaves the files on disk.
+
+## Photos hidden on a Samba share
+
+Before v0.31, photos kei wrote metadata into with `[metadata].embed` could be marked hidden on a Samba share. The photos are complete, but Windows and other programs may not show them. kei does not change the mark on photos it already saved.
+
+To show them again, clear the mark from Windows, with your own drive letter and folder. This also shows any other file marked hidden there:
+
+```bat
+attrib -h "Z:\Photos\*" /s
+```
 
 ## Move the backup or change its layout
 

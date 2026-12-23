@@ -169,7 +169,7 @@ async fn contract_metadata_completes_after_restart_killed_after_a_metadata_recei
                 .rsplit('/')
                 .next()
                 .unwrap()
-                .starts_with(".kei-metadata-"),
+                .starts_with("kei-metadata-"),
             "{temp_path}"
         );
         assert!(!temp_bytes.is_empty() && temp_bytes != &downloaded);

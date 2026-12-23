@@ -362,7 +362,8 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_th
 }
 
 /// A copy saved by a reset-ready state, with the receipt a run killed after
-/// preparing a metadata rewrite left for `2023/.kei-metadata-999-0.kei-part`.
+/// preparing a metadata rewrite left for `2023/.kei-metadata-999-0.kei-part`,
+/// the dot name v0.30 gave these files (#1403).
 async fn reset_ready_with_a_temp_receipt(h: &Harness, owner: &AccountOwner) -> PathBuf {
     saved_photo(h, owner).await;
     let temp_rel = "2023/.kei-metadata-999-0.kei-part";

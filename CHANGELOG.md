@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One saved photo kei could not check no longer stops every later download in its library. That photo is marked failed and retried.
 - A file where kei needs a folder, such as a file named `2023`, or a folder kei cannot read, no longer stops every sync. Only the photos that go there wait.
 - Photos and videos saved to an NFS share get the time they were taken as their file date. Files saved earlier keep the download time ([#1348](https://github.com/rhoopr/kei/issues/1348)).
+- With `[metadata].embed` set, photos saved to a Samba share could be marked hidden. New ones no longer are; to show photos already hidden, see [Photos hidden on a Samba share](docs/backup-maintenance.md#photos-hidden-on-a-samba-share) ([#1403](https://github.com/rhoopr/kei/issues/1403)).
 - On macOS, a new iCloud version of a photo on some network shares failed on every sync. It is now saved.
 - On Windows, kei stops if the drive holding the download folder goes away during a sync, instead of saving photos to the drive underneath.
 - kei stops before syncing to a filesystem that does not reliably refuse to replace files, as some FUSE and SMB servers do not.

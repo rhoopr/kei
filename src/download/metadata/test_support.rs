@@ -114,7 +114,7 @@ pub(super) fn fresh_heic(dir: &Path, name: &str) -> PathBuf {
 
 #[cfg(feature = "xmp")]
 pub(super) fn embed_temp_entries(dir: &Path, temp_suffix: &str) -> Vec<PathBuf> {
-    let prefix = format!(".kei-metadata-{}-", std::process::id());
+    let prefix = format!("kei-metadata-{}-", std::process::id());
     fs::read_dir(dir)
         .unwrap()
         .filter_map(Result::ok)

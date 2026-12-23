@@ -42,11 +42,30 @@ async fn contract_metadata_completes_after_restart_kei_bytes_published_before_a_
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), saved);
 }
 
+/// #1403: Samba stores a file created under a dot name as hidden, the flag
+/// stays when the file is renamed, and opening a hidden file to overwrite it
+/// fails. On a Samba share this fails for a rewrite prepared under such a name.
+#[tokio::test]
+async fn a_photo_and_sidecar_kei_wrote_metadata_into_can_be_overwritten() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(super::rating_and_sidecar);
+    downloaded_photo(&h).await;
+    assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    let refused: Vec<_> = ["2023/IMG_0001.JPG", "2023/IMG_0001.JPG.xmp"]
+        .into_iter()
+        .filter_map(|name| {
+            let error = std::fs::write(h.photos().join(name), b"edited").err()?;
+            Some((name, error))
+        })
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
 /// Where a run killed mid-rewrite of `2023/IMG_0001.JPG` left its
 /// temporary file, relative to the download folder.
-const KILLED_TEMP: &str = "2023/.kei-metadata-999-0.kei-part";
+const KILLED_TEMP: &str = "2023/kei-metadata-999-0.kei-part";
 
-/// One photo, downloaded with no metadata written.
+/// One photo, downloaded with the harness's settings.
 async fn downloaded_photo(h: &Harness) {
     let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
     h.push(m1);
@@ -172,7 +191,7 @@ async fn contract_temp_file_delete_requires_durable_ownership_another_file_at_th
         );
         assert_eq!(
             sorted_files(&h.photos()),
-            ["2023/.kei-metadata-999-0.kei-part", "2023/IMG_0001.JPG"]
+            ["2023/IMG_0001.JPG", "2023/kei-metadata-999-0.kei-part"]
         );
         assert_written_then_quiet(&h, &report).await;
         assert_eq!(std::fs::read(&temp).unwrap(), kept);

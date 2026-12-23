@@ -303,7 +303,7 @@ async fn a_kept_temporary_file_is_listed_but_never_claimed_by_a_photo() {
         .unwrap()
         .unwrap()
         .id;
-    let temp = "2023/.kei-metadata-7-0.kei-tmp";
+    let temp = "2023/kei-metadata-7-0.kei-tmp";
     state
         .record_left_temp(id, temp.to_owned(), 9, false)
         .await

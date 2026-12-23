@@ -70,8 +70,21 @@ pub(super) fn fingerprint_bytes(
     })
 }
 
-/// How every embedded rewrite's temporary file name starts.
-pub(crate) const EMBED_TEMP_PREFIX: &str = ".kei-metadata-";
+/// How every embedded rewrite's temporary file name starts. No leading dot:
+/// Samba stores files created under a dot name as hidden, and the flag stays
+/// when the rewrite takes the photo's name (#1403).
+pub(super) const EMBED_TEMP_PREFIX: &str = "kei-metadata-";
+
+/// The prefix v0.30 and earlier used. Receipts they recorded still name it.
+const DOT_EMBED_TEMP_PREFIX: &str = ".kei-metadata-";
+
+/// Whether `name` is one kei gives, or gave, an embedded rewrite's temporary
+/// file.
+pub(crate) fn is_embed_temp_name(name: &str) -> bool {
+    [EMBED_TEMP_PREFIX, DOT_EMBED_TEMP_PREFIX]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
 
 fn embed_temp_path(path: &Path, temp_suffix: &str, sequence: u64) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -84,7 +97,7 @@ fn embed_temp_path(path: &Path, temp_suffix: &str, sequence: u64) -> PathBuf {
 /// Where an embedded rewrite's temporary file is created.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::download) enum EmbedTemp<'a> {
-    /// The next free `.kei-metadata-<pid>-<n><suffix>` beside the media.
+    /// The next free `kei-metadata-<pid>-<n><suffix>` beside the media.
     Unique(&'a str),
     /// Exactly this path beside the media, from [`free_embed_temp_path`]. The
     /// metadata pass records it before the file is created, and opens it
@@ -369,6 +382,18 @@ mod tests {
     use super::super::test_support::test_tmp_dir;
     use super::{TmpGuard, create_unique_embed_temp_with_sequence, embed_temp_path};
     use std::fs;
+
+    /// #1403: Samba hides a file created under a dot name, and the flag
+    /// stays when the file becomes the photo.
+    #[test]
+    fn embed_temp_names_have_no_leading_dot_and_the_old_ones_are_recognized() {
+        let temp = embed_temp_path(std::path::Path::new("2023/IMG_0001.JPG"), ".kei-tmp", 3);
+        let name = temp.file_name().unwrap().to_str().unwrap();
+        assert!(!name.starts_with('.'), "{name}");
+        assert!(super::is_embed_temp_name(name), "{name}");
+        assert!(super::is_embed_temp_name(".kei-metadata-7-3.kei-tmp"));
+        assert!(!super::is_embed_temp_name("IMG_0001.JPG"));
+    }
 
     #[test]
     fn tmp_guard_cleans_up_on_drop() {

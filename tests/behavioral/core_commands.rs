@@ -536,8 +536,8 @@ fn status_lists_temporary_metadata_files_kei_kept_apart_from_leftovers() {
     let dir = tempfile::tempdir().unwrap();
     let state = core_state(dir.path());
     std::fs::create_dir(dir.path().join("2023")).unwrap();
-    let temp = "2023/.kei-metadata-7-0.kei-tmp";
-    let gone = "2023/.kei-metadata-7-1.kei-tmp";
+    let temp = "2023/kei-metadata-7-0.kei-tmp";
+    let gone = "2023/kei-metadata-7-1.kei-tmp";
     std::fs::write(dir.path().join(temp), b"partial").unwrap();
     std::fs::write(dir.path().join("old.jpg"), b"old").unwrap();
     let conn = rusqlite::Connection::open(&state).unwrap();
