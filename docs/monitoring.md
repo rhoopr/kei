@@ -48,12 +48,11 @@ After each cycle, kei writes `health.json` to its data directory (`/config/healt
 |---|---|
 | `last_sync_at` | When the last cycle ended. |
 | `last_success_at` | When the last healthy cycle ended. |
-| `consecutive_failures` | Cycles in a row that had a problem, counted across restarts. A healthy cycle resets it to 0. |
-| `last_error` | What went wrong in the last cycle, or `null`. |
+| `consecutive_failures` | Cycles in a row that had a problem, counted across restarts. A wait for a two-factor code adds one until signing in works. A healthy cycle resets it to 0. |
+| `last_error` | What went wrong in the last cycle, or how to send the two-factor code kei waits for. `null` when nothing did. |
 
 A cycle has a problem when:
 
-- kei needs a two-factor code. `last_error` then says so, and it counts as soon as kei starts waiting, so `/healthz` returns 503 and `consecutive_failures` goes up while the backup waits for you;
 - it stopped before reading iCloud, for example because the download folder [looks unmounted or emptied](storage.md#an-unmounted-or-emptied-download-folder);
 - a library could not be read;
 - the metadata pass stopped early; or
@@ -61,15 +60,17 @@ A cycle has a problem when:
 
 Copies still owed, failed downloads in a cycle that saved others, failed metadata writes and [copies that need you](backup-maintenance.md#copies-that-need-you) do not make a cycle unhealthy. A healthy cycle is not the same as a complete backup: check `backup` in the [JSON report](#json-report) or run `kei status` for that. A cycle stopped by a signal leaves health unchanged.
 
+A wait for a two-factor code counts as a problem from the moment kei starts waiting, and `last_error` gives the commands to run. It stops counting once kei is signed in, before the next sync ends.
+
 `/healthz` answers:
 
 | Status | When |
 |---|---|
-| HTTP 200 with `{"status":"no sync cycle completed yet"}` | Before the first cycle ends, while kei signs in and lists your library. |
+| HTTP 200 with `{"status":"no sync cycle completed yet"}` | From when kei starts until its first cycle ends, unless it waits for a two-factor code. |
 | HTTP 200 with the fields above | The last cycle was healthy and the last healthy cycle ended less than twice the watch interval ago. |
-| HTTP 503 with the fields above | The last cycle had a problem, or the last healthy cycle is older than twice the watch interval. |
+| HTTP 503 with the fields above | kei waits for a two-factor code, the last cycle had a problem, or the last healthy cycle is older than twice the watch interval. |
 
-The server starts before kei signs in. While kei waits for a two-factor code, at startup or later, `/healthz` returns 503 with `last_error` saying so. kei keeps waiting until a code arrives or it is stopped. Without a terminal, as under Docker or a service manager, a stop ends the wait at once and kei exits with code 0.
+The server starts before kei signs in. While kei waits for a two-factor code, at startup or later, `/healthz` returns 503. kei keeps waiting until a code arrives or it is stopped. Without a terminal, as under Docker or a service manager, a stop ends the wait at once and kei exits with code 0.
 
 ### HTTP server settings
 
@@ -95,7 +96,7 @@ In watch mode, `/metrics` returns Prometheus (OpenMetrics) text. Counters start 
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `kei_health_consecutive_failures` | Gauge | Same as `consecutive_failures` in `health.json`. |
+| `kei_health_consecutive_failures` | Gauge | Same as `consecutive_failures` in `health.json`. It keeps its value when kei restarts, while `/healthz` starts over. |
 | `kei_health_last_success_timestamp_seconds` | Gauge | Unix time of the last healthy cycle, or 0 before the first one. |
 | `kei_db_assets_total{status="..."}` | Gauge | Copies in the backup record after the last cycle, by status. |
 | `kei_db_assets_size_bytes{status="..."}` | Gauge | Size of those copies in bytes, by status. |
@@ -216,7 +217,7 @@ Top-level fields, schema version `"9"`:
 | `exif_failures` | Metadata writes in this cycle that failed, were refused for the file's layout, or are waiting. |
 | `elapsed_secs` | How long the cycle took. |
 | `interrupted` | `true` when a signal stopped the cycle. |
-| `rate_limited` | Times in this cycle iCloud refused kei as busy (HTTP 429 or 503, or an answer to try again later). kei waits and tries again each time; see [When iCloud is busy](how-sync-works.md#when-icloud-is-busy). |
+| `rate_limited` | Times in this cycle iCloud refused kei as busy (HTTP 429 or 503, or an answer to try again later). kei tries each request a few times; see [When iCloud is busy](how-sync-works.md#when-icloud-is-busy). |
 | `full_enumeration_reason` | `no_stored_token` or `position_rejected` when a library was listed from the start. Left out otherwise. |
 
 The `Backup status` line in the sync log carries the same `backup`, reasons and scope.

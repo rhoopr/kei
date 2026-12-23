@@ -18,10 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A one-time `kei sync` whose only failures were iCloud refusing it as busy (HTTP 429 or 503) now exits with status 6 instead of 5, so a scheduler can wait and run it again. The sync report has a new `stats.rate_limited` count, and the log says how often iCloud was busy. The report's schema version is now 9.
-- When Apple's sign-in service is busy (HTTP 429 or 5xx) and kei gives up for now, kei now exits with the new status 6 instead of 3. Status 3 means signing in needs you, so alerts that ask you to sign in no longer fire when you only need to wait. See [Exit codes](docs/backup-maintenance.md#exit-codes).
-- `kei service run`, and `kei sync` with `[watch].interval` set, now wait for a two-factor code until it arrives, instead of exiting after 10 minutes and restarting. `/healthz` now answers before kei signs in, so a Docker container waiting for a code shows as unhealthy instead of restarting every few minutes. Without a terminal, as in Docker, a stop now ends the wait at once ([#1300](https://github.com/rhoopr/kei/issues/1300)).
-- When kei needs a two-factor code, `health.json` now says so, and in watch mode `/healthz` returns 503 and `kei_health_consecutive_failures` goes up until a sync finishes. Before, health kept showing the last healthy sync while the backup waited for you. `consecutive_failures` and the last healthy sync now also carry over when kei restarts. See [Health](docs/monitoring.md#health).
+- kei now exits with the new status 6 when it stopped only because iCloud was busy (HTTP 429 or 503), so a scheduler can wait and run it again. Before, it exited with 1, 3 or 5; see [Exit codes](docs/backup-maintenance.md#exit-codes).
+- The sync report has a new count, `stats.rate_limited`: how often iCloud refused kei as busy. The report's schema version is now 9.
+- `kei service run`, and `kei sync` with `[watch].interval` set, now wait for a two-factor code until it arrives, instead of exiting after 10 minutes. Without a terminal, as in Docker, a stop now ends the wait at once ([#1300](https://github.com/rhoopr/kei/issues/1300)).
+- While kei waits for a two-factor code, `health.json` and `/healthz` now report a problem, so a Docker container shows as unhealthy. See [Health](docs/monitoring.md#health).
+- `consecutive_failures` and the last healthy sync in `health.json` and the metrics now carry over when kei restarts.
 - kei now checks the date codes in folder templates before it starts, instead of stopping a sync partway on an unknown code. A code that would name folders differently from earlier versions, such as `%x`, is refused, and the error suggests a replacement where there is one; see [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - Times in `health.json`, the sync report, `kei manifest` and support bundles now end in `Z` and leave out trailing zeros, such as `2024-01-02T09:31:12.5Z` for `2024-01-02T09:31:12.500+00:00`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - If you change `[download].directory` to a folder that holds none of your saved photos, such as a mistyped path or an unmounted drive, kei now stops instead of downloading the whole library there. To start over in a new, empty folder on purpose, run `kei reconcile`, then sync ([#1260](https://github.com/rhoopr/kei/issues/1260)).
@@ -33,7 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- When `kei service run`, or `kei sync` with `[watch].interval` set, gave up waiting for a two-factor code, it exited with status 1 and asked for a bug report. It now exits with status 3, as other sign-in problems do.
 - A `--skip-created-before` or `--skip-created-after` date with a two-digit year, such as `25-01-02`, was read as the year 0025, which kept or left out every photo. kei now asks for the year in full, such as `2025-01-02`.
 - When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. kei now blanks the old metadata. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
 - kei now checks JPEG and TIFF files after writing metadata into them, as it already did for PNG, HEIC and videos. A write that would change anything but the metadata is refused and the photo kept as it was; its sidecar is still written.
