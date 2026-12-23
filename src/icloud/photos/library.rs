@@ -54,6 +54,7 @@ fn map_library_init_error(error: &PhotosRequestError) -> ICloudError {
                 status: http_err.status,
             }
         }
+        error if super::session::is_busy_request(error) => ICloudError::Busy(error.to_string()),
         PhotosRequestError::CloudKit(_)
         | PhotosRequestError::Status(_)
         | PhotosRequestError::Transport(_)

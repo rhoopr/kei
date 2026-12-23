@@ -114,6 +114,104 @@ async fn unknown_indexing_state_does_not_hold_up_discovery() {
     server.verify().await;
 }
 
+/// A saved session that works ends a wait for a code an earlier run
+/// recorded. When iCloud is then too busy to open the library, at either
+/// request that can refuse it, kei exits 6 without asking for a bug report.
+#[tokio::test]
+async fn a_busy_icloud_at_library_discovery_exits_6_after_the_code_wait_ends() {
+    use wiremock::matchers::path_regex;
+    use wiremock::{Mock, ResponseTemplate};
+
+    for busy_path in ["/private/zones/list$", "/private/records/query$"] {
+        let server = crate::start_wiremock_or_skip!(
+            "a_busy_icloud_at_library_discovery_exits_6_after_the_code_wait_ends"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let username = "busy@example.invalid";
+        let base = server.uri();
+        let data = synthetic_cloudkit_auth_account(&base, "synthetic-principal-a");
+        tokio::fs::write(
+            auth::session_file_path(directory.path(), username, "com"),
+            br#"{"session_token":"fixture"}"#,
+        )
+        .await
+        .unwrap();
+        let session =
+            auth::session::Session::new(directory.path(), username, "https://www.icloud.com", None)
+                .await
+                .unwrap();
+        session.save_validation_cache(&data).await;
+        drop(session);
+        Mock::given(path_regex(busy_path))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(path_regex("/zones/list$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"zones":[{"zoneID":{"zoneName":"PrimarySync","ownerRecordName":"_defaultOwner"}}]})))
+            .mount(&server)
+            .await;
+        Mock::given(path_regex("/records/query$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"records":[{"fields":{"state":{"value":"FINISHED"}}}]}),
+            ))
+            .mount(&server)
+            .await;
+
+        let mut config = make_run_cycle_config();
+        config.auth.username = username.to_owned();
+        config.auth.cookie_directory = directory.path().to_owned();
+        config.watch.interval = None;
+        let password_provider: crate::password::PasswordProvider =
+            std::sync::Arc::new(|| panic!("the saved session is enough"));
+        crate::health::Health::load(directory.path())
+            .await
+            .record_code_wait("Run `kei login get-code`.")
+            .await;
+        let notifier = crate::notifications::Notifier::new(None)
+            .with_health(crate::health::Health::load(directory.path()).await);
+        let no_retries = crate::retry::RetryConfig {
+            max_retries: 0,
+            base_delay_secs: 0,
+            max_delay_secs: 0,
+        };
+
+        let startup = crate::auth::endpoints::with_test_endpoint(
+            &base,
+            Box::pin(async {
+                let signed_in = super::super::authenticate_initial_session(
+                    &config,
+                    &password_provider,
+                    &notifier,
+                    crate::InputMode::NoInput,
+                )
+                .await?;
+                super::super::initialize_libraries(
+                    signed_in,
+                    no_retries,
+                    &config,
+                    &password_provider,
+                    &notifier,
+                    crate::InputMode::NoInput,
+                )
+                .await
+                .map(|_| ())
+            }),
+        );
+        let error = startup.await.unwrap_err();
+
+        let class = crate::classify_exit_error(&error);
+        assert_eq!(class.exit_code(), 6, "{busy_path}: {error:#}");
+        assert!(!class.should_suggest_diagnostics());
+        assert!(error.to_string().contains("Run kei again later"));
+        let health: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.path().join("health.json")).unwrap())
+                .unwrap();
+        assert_eq!(health["consecutive_failures"], 0, "{health}");
+        assert_eq!(health["last_error"], serde_json::Value::Null, "{health}");
+    }
+}
+
 #[tokio::test]
 async fn no_auth_method_found_recovers_once_then_terminates_without_acceptance_or_reset() {
     use wiremock::matchers::{method, path};

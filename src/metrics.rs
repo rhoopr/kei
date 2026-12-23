@@ -286,6 +286,18 @@ impl MetricsHandle {
 
     /// Serve `health` from `/healthz` and the health gauges.
     pub(crate) async fn set_health(&self, health: &HealthStatus) {
+        self.set_health_gauges(health);
+        self.inner.lock().await.health_snapshot = Some(health.clone());
+    }
+
+    /// Serve `health`, which an earlier run left, from the gauges only.
+    /// `/healthz` says no cycle has completed yet.
+    pub(crate) async fn carry_over_health(&self, health: &HealthStatus) {
+        self.set_health_gauges(health);
+        self.inner.lock().await.health_snapshot = None;
+    }
+
+    fn set_health_gauges(&self, health: &HealthStatus) {
         self.consecutive_failures
             .set(i64::from(health.consecutive_failures));
         let last_success_ts = health
@@ -297,14 +309,6 @@ impl MetricsHandle {
             })
             .unwrap_or(0.0);
         self.last_success_timestamp.set(last_success_ts);
-
-        let mut inner = self.inner.lock().await;
-        inner.health_snapshot = Some(HealthStatus {
-            last_sync_at: health.last_sync_at,
-            last_success_at: health.last_success_at,
-            consecutive_failures: health.consecutive_failures,
-            last_error: health.last_error.clone(),
-        });
     }
 }
 
@@ -785,11 +789,14 @@ mod tests {
         let (status, _) = render_healthz(&handle).await;
         assert_eq!(status, axum::http::StatusCode::OK, "nothing pushed yet");
 
-        health.record_code_wait().await;
+        health.record_code_wait("Run `kei login get-code`.").await;
         let (status, body) = render_healthz(&handle).await;
         assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(json["last_error"], crate::health::WAITING_FOR_CODE);
+        assert_eq!(
+            json["last_error"],
+            "iCloud needs a two-factor code. Run `kei login get-code`."
+        );
         assert_eq!(json["consecutive_failures"], 1);
         assert!(
             render_metrics_for_test(&handle)
@@ -797,11 +804,44 @@ mod tests {
                 .contains("kei_health_consecutive_failures 1")
         );
 
+        // The first sync can take hours; it must not read as still waiting.
+        health.record_signed_in().await;
+        let (status, body) = render_healthz(&handle).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        assert!(body.contains("no sync cycle completed yet"), "{body}");
+
         health
             .record(crate::health::HealthStatus::record_success)
             .await;
         let (status, _) = render_healthz(&handle).await;
         assert_eq!(status, axum::http::StatusCode::OK);
+    }
+
+    /// After a restart the gauges keep the count and the last healthy sync,
+    /// so an alert does not resolve. `/healthz` starts over, so the sync
+    /// that could fix it is not cut short by a restart of an unhealthy
+    /// container.
+    #[tokio::test]
+    async fn a_restart_keeps_the_health_gauges_and_starts_healthz_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = crate::health::Health::load(dir.path()).await;
+        before.record(|h| h.record_success()).await;
+        let status = before.record(|h| h.record_failure("no disk")).await;
+
+        let health = crate::health::Health::load(dir.path()).await;
+        let handle = MetricsHandle::new(None);
+        health.attach_metrics(handle.clone()).await;
+
+        let metrics = render_metrics_for_test(&handle).await;
+        assert!(
+            metrics.contains("kei_health_consecutive_failures 1"),
+            "{metrics}"
+        );
+        #[allow(clippy::cast_precision_loss, reason = "a recent Unix time fits")]
+        let last_success = status.last_success_at.unwrap().as_second() as f64;
+        assert!((handle.last_success_timestamp.get() - last_success).abs() < 1.0);
+        let (status, body) = render_healthz(&handle).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@
 use super::photos::{init_photos_service, resolve_libraries};
 use super::two_factor::wait_and_retry_2fa;
 use crate::auth::error::{AuthError, SignInError, SignInFailure};
-use crate::icloud::photos::session::is_session_error;
+use crate::icloud::photos::session::{is_busy_error, is_session_error};
 use crate::notifications::Notifier;
 use crate::{auth, config, notifications};
 
@@ -72,7 +72,8 @@ async fn notify_two_factor_required(config: &config::Config, notifier: &Notifier
 /// notification script without logging the instructions, for a one-time
 /// sync whose exit message prints them.
 async fn send_two_factor_event(config: &config::Config, notifier: &Notifier) {
-    notifier.health().record_code_wait().await;
+    let instructions = crate::cli::two_factor_instructions(config.runtime.config_path.as_deref());
+    notifier.health().record_code_wait(&instructions).await;
     notifier.notify(
         notifications::Event::TwoFaRequired,
         "Two-factor authentication required. Follow the instructions on the sync host.",
@@ -378,13 +379,16 @@ async fn notify_and_wait_for_2fa(
     expected_generation: Option<auth::session::SessionGeneration>,
 ) -> Result<auth::AuthResult, SignInError> {
     notify_two_factor_required(config, notifier).await;
-    wait_and_retry_2fa(
+    let result = wait_and_retry_2fa(
         &config.auth.cookie_directory,
         &config.auth.username,
         || authenticate_sync_session(config, password_provider, input_mode, expected_generation),
         config.auth.domain.as_str(),
+        &crate::cli::two_factor_instructions(config.runtime.config_path.as_deref()),
     )
-    .await
+    .await?;
+    notifier.health().record_signed_in().await;
+    Ok(result)
 }
 
 /// Decide whether session recovery should block on a 2FA prompt or surface
@@ -565,7 +569,12 @@ pub(super) async fn authenticate_initial_session(
             send_two_factor_event(config, notifier).await;
             Err(error)
         }
-        result => result,
+        Err(error) => Err(error),
+        Ok(result) => {
+            // An earlier run may have stopped while it needed a code.
+            notifier.health().record_signed_in().await;
+            Ok(result)
+        }
     }
 }
 
@@ -626,7 +635,13 @@ pub(super) async fn initialize_libraries(
             }
         };
         if !should_retry_session_init(&error, retried_after_session_error) {
-            return Err(error);
+            return Err(if is_busy_error(&error) {
+                error.context(
+                    "iCloud is busy, so kei could not open your library. Run kei again later",
+                )
+            } else {
+                error
+            });
         }
         if let Some((ss, ps)) = live {
             // Release the live session so recovery can take the lock.

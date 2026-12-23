@@ -325,10 +325,17 @@ fn one_shot_sync_two_factor_required_records_it_in_health() {
     let health: serde_json::Value =
         serde_json::from_slice(&std::fs::read(data_dir.join("health.json")).unwrap()).unwrap();
     assert_eq!(health["consecutive_failures"], 1, "{health}");
-    assert_eq!(
-        health["last_error"],
-        "iCloud needs a two-factor code. Send one with `kei login submit-code`."
+    // The commands name the config this run used.
+    let last_error = health["last_error"].as_str().unwrap();
+    assert!(
+        last_error.starts_with("iCloud needs a two-factor code. Run `kei --config "),
+        "{last_error}"
     );
+    assert!(
+        last_error.contains(config_path.to_str().unwrap()),
+        "{last_error}"
+    );
+    assert!(last_error.contains("login submit-code"), "{last_error}");
     assert_eq!(health["last_success_at"], "2026-12-01T03:00:00Z");
 }
 

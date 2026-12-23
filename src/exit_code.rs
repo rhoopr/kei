@@ -114,6 +114,9 @@ pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
             .is_some()
     {
         ExitClassification::NeedsUser
+    } else if crate::icloud::photos::session::is_busy_error(e) {
+        // iCloud was too busy to open the library, before any sync cycle.
+        ExitClassification::Busy
     } else {
         ExitClassification::Other
     }

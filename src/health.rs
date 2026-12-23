@@ -4,9 +4,10 @@ use std::sync::Arc;
 use crate::dates::Timestamp;
 use serde::{Deserialize, Serialize};
 
-/// `last_error` while kei waits for a two-factor code.
-pub(crate) const WAITING_FOR_CODE: &str =
-    "iCloud needs a two-factor code. Send one with `kei login submit-code`.";
+/// How `last_error` starts while kei waits for a two-factor code. The
+/// commands to run follow it. A wait an earlier run recorded is recognized
+/// by it.
+pub(crate) const WAITING_FOR_CODE: &str = "iCloud needs a two-factor code.";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,11 +36,31 @@ impl HealthStatus {
         self.last_error = None;
     }
 
-    /// Signing in needs a two-factor code. Not the end of a cycle, so
-    /// `last_sync_at` stays as it was.
-    pub(crate) fn record_code_wait(&mut self) {
-        self.consecutive_failures += 1;
-        self.last_error = Some(WAITING_FOR_CODE.to_owned());
+    /// Signing in needs a two-factor code; `instructions` say how to send
+    /// one. Not the end of a cycle, so `last_sync_at` stays as it was. The
+    /// whole wait counts once, also when kei restarts during it.
+    fn record_code_wait(&mut self, instructions: &str) {
+        if !self.waits_for_code() {
+            self.consecutive_failures += 1;
+        }
+        self.last_error = Some(format!("{WAITING_FOR_CODE} {instructions}"));
+    }
+
+    fn waits_for_code(&self) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(WAITING_FOR_CODE))
+    }
+
+    /// Signing in worked, so the wait for a code no longer counts. Problems
+    /// from before it still do, with `earlier_error` when it is known.
+    fn end_code_wait(&mut self, earlier_error: Option<String>) {
+        self.consecutive_failures = self.consecutive_failures.saturating_sub(1);
+        self.last_error = (self.consecutive_failures > 0).then(|| {
+            earlier_error.unwrap_or_else(|| {
+                "A sync before the last sign-in had a problem; see the log.".to_owned()
+            })
+        });
     }
 
     pub(crate) fn record_failure(&mut self, error: &str) {
@@ -111,6 +132,24 @@ struct Shared {
 struct Record {
     status: HealthStatus,
     metrics: Option<crate::metrics::MetricsHandle>,
+    /// `last_error` from before the wait for a code that is under way.
+    error_before_wait: Option<String>,
+    /// This process ended a cycle, so `/healthz` has one to report.
+    cycled: bool,
+}
+
+impl Record {
+    /// Write `health.json` and update the gauges and `/healthz`.
+    async fn publish(&self, dir: &Path) {
+        self.status.write(dir).await;
+        if let Some(metrics) = &self.metrics {
+            if self.cycled || self.status.waits_for_code() {
+                metrics.set_health(&self.status).await;
+            } else {
+                metrics.carry_over_health(&self.status).await;
+            }
+        }
+    }
 }
 
 impl Health {
@@ -132,22 +171,28 @@ impl Health {
                 record: tokio::sync::Mutex::new(Record {
                     status,
                     metrics: None,
+                    error_before_wait: None,
+                    cycled: false,
                 }),
             })),
         }
     }
 
-    /// Also report to `/healthz` and the health gauges from now on. Nothing
-    /// is pushed until the next change, so `/healthz` says no cycle has
-    /// completed until one does.
+    /// Also report to `/healthz` and the health gauges from now on. The
+    /// gauges start with what an earlier run left, so a restart does not
+    /// resolve an alert. `/healthz` does not: until this process ends a
+    /// cycle or waits for a code it says no cycle has completed, so a tool
+    /// that restarts unhealthy containers does not cut the next sync short.
     pub(crate) async fn attach_metrics(&self, metrics: crate::metrics::MetricsHandle) {
         if let Some(shared) = &self.shared {
-            shared.record.lock().await.metrics = Some(metrics);
+            let mut record = shared.record.lock().await;
+            metrics.carry_over_health(&record.status).await;
+            record.metrics = Some(metrics);
         }
     }
 
-    /// Change the record, write `health.json` and update `/healthz`.
-    /// Returns the record after the change.
+    /// A cycle ended: change the record, write `health.json` and update
+    /// `/healthz`. Returns the record after the change.
     pub(crate) async fn record(&self, change: impl FnOnce(&mut HealthStatus)) -> HealthStatus {
         let Some(shared) = &self.shared else {
             let mut status = HealthStatus::new();
@@ -156,17 +201,39 @@ impl Health {
         };
         let mut record = shared.record.lock().await;
         change(&mut record.status);
-        record.status.write(&shared.dir).await;
-        if let Some(metrics) = &record.metrics {
-            metrics.set_health(&record.status).await;
-        }
+        record.cycled = true;
+        record.publish(&shared.dir).await;
         record.status.clone()
     }
 
-    /// kei is waiting for a two-factor code. It counts as a cycle with a
-    /// problem until a cycle ends.
-    pub(crate) async fn record_code_wait(&self) {
-        self.record(HealthStatus::record_code_wait).await;
+    /// kei needs a two-factor code; `instructions` say how to send one. It
+    /// counts as a cycle with a problem until signing in works.
+    pub(crate) async fn record_code_wait(&self, instructions: &str) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let mut record = shared.record.lock().await;
+        if !record.status.waits_for_code() {
+            record.error_before_wait = record.status.last_error.clone();
+        }
+        record.status.record_code_wait(instructions);
+        record.publish(&shared.dir).await;
+    }
+
+    /// Signing in worked. A wait for a code, in this process or one an
+    /// earlier run recorded, no longer counts; the sync that follows can
+    /// take hours and must not read as still waiting.
+    pub(crate) async fn record_signed_in(&self) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let mut record = shared.record.lock().await;
+        if !record.status.waits_for_code() {
+            return;
+        }
+        let earlier = record.error_before_wait.take();
+        record.status.end_code_wait(earlier);
+        record.publish(&shared.dir).await;
     }
 }
 
@@ -220,29 +287,67 @@ pub(crate) fn surface_sample() -> String {
 mod tests {
     use super::*;
 
+    const HOW: &str = "Run `kei login get-code`.";
+
+    fn on_disk(dir: &Path) -> HealthStatus {
+        serde_json::from_slice(&std::fs::read(dir.join("health.json")).unwrap()).unwrap()
+    }
+
     /// A restart keeps the last healthy cycle and the count of cycles in a
-    /// row with a problem, so a kei that keeps restarting while it waits
-    /// for a code counts up instead of starting from zero.
+    /// row with a problem. A wait for a code counts once, however often kei
+    /// restarts during it.
     #[tokio::test]
-    async fn health_carries_over_a_restart_and_counts_code_waits() {
+    async fn health_carries_over_a_restart_and_counts_a_code_wait_once() {
         let dir = tempfile::tempdir().unwrap();
         let first = Health::load(dir.path()).await;
         let healthy = first.record(HealthStatus::record_success).await;
-        first.record_code_wait().await;
+        first.record_code_wait(HOW).await;
 
         let restarted = Health::load(dir.path()).await;
-        restarted.record_code_wait().await;
+        restarted.record_code_wait(HOW).await;
 
-        let on_disk: HealthStatus =
-            serde_json::from_slice(&std::fs::read(dir.path().join("health.json")).unwrap())
-                .unwrap();
-        assert_eq!(on_disk.consecutive_failures, 2);
-        assert_eq!(on_disk.last_error.as_deref(), Some(WAITING_FOR_CODE));
+        let on_disk = on_disk(dir.path());
+        assert_eq!(on_disk.consecutive_failures, 1);
+        assert_eq!(
+            on_disk.last_error.as_deref(),
+            Some("iCloud needs a two-factor code. Run `kei login get-code`.")
+        );
         assert_eq!(on_disk.last_success_at, healthy.last_success_at);
         assert_eq!(
             on_disk.last_sync_at, healthy.last_sync_at,
             "a wait for a code is not the end of a cycle"
         );
+    }
+
+    /// Once signing in works, the wait no longer counts, in this process or
+    /// after a restart. A problem from before the wait still does.
+    #[tokio::test]
+    async fn signing_in_ends_a_code_wait_and_keeps_earlier_problems() {
+        for restart in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut health = Health::load(dir.path()).await;
+            health.record_code_wait(HOW).await;
+            if restart {
+                health = Health::load(dir.path()).await;
+            }
+            health.record_signed_in().await;
+            let healthy = on_disk(dir.path());
+            assert_eq!(healthy.consecutive_failures, 0, "restart: {restart}");
+            assert_eq!(healthy.last_error, None, "restart: {restart}");
+
+            health.record(|h| h.record_failure("no disk")).await;
+            health.record_code_wait(HOW).await;
+            assert_eq!(on_disk(dir.path()).consecutive_failures, 2);
+            if restart {
+                health = Health::load(dir.path()).await;
+            }
+            health.record_signed_in().await;
+            let failing = on_disk(dir.path());
+            assert_eq!(failing.consecutive_failures, 1, "restart: {restart}");
+            let error = failing.last_error.unwrap();
+            assert!(!error.starts_with(WAITING_FOR_CODE), "{error}");
+            assert_eq!(error == "no disk", !restart, "{error}");
+        }
     }
 
     #[tokio::test]
@@ -258,7 +363,9 @@ mod tests {
     #[tokio::test]
     async fn default_health_writes_nothing() {
         let health = Health::default();
-        let status = health.record(HealthStatus::record_code_wait).await;
+        health.record_code_wait(HOW).await;
+        health.record_signed_in().await;
+        let status = health.record(|h| h.record_failure("no disk")).await;
         assert_eq!(status.consecutive_failures, 1);
     }
 

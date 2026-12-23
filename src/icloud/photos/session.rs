@@ -361,19 +361,12 @@ pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
 /// kei to try again later.
 pub(crate) fn is_busy_error(error: &anyhow::Error) -> bool {
     use super::feed::FeedError;
+    use crate::icloud::error::ICloudError;
     match error.downcast_ref::<FeedError>() {
-        Some(FeedError::Request(PhotosRequestError::Status(http))) => {
-            crate::busy::is_busy_status(http.status)
-        }
-        Some(FeedError::Request(PhotosRequestError::CloudKit(cloudkit))) => {
-            crate::busy::is_busy_code(&cloudkit.code)
-        }
         Some(FeedError::Request(PhotosRequestError::Other(error)) | FeedError::Other(error)) => {
             is_busy_error(error)
         }
-        Some(FeedError::Request(PhotosRequestError::Transport(error))) => error
-            .status()
-            .is_some_and(|status| crate::busy::is_busy_status(status.as_u16())),
+        Some(FeedError::Request(error)) => is_busy_request(error),
         Some(FeedError::PositionRejected(_)) => false,
         None => {
             error
@@ -382,10 +375,26 @@ pub(crate) fn is_busy_error(error: &anyhow::Error) -> bool {
                 || error
                     .downcast_ref::<CloudKitServerError>()
                     .is_some_and(|cloudkit| crate::busy::is_busy_code(&cloudkit.code))
+                || matches!(
+                    error.downcast_ref::<ICloudError>(),
+                    Some(ICloudError::Busy(_))
+                )
                 || error
                     .downcast_ref::<crate::download::error::DownloadError>()
                     .is_some_and(crate::download::error::DownloadError::is_rate_limited)
         }
+    }
+}
+
+/// Whether one request was refused because iCloud is busy.
+pub(super) fn is_busy_request(error: &PhotosRequestError) -> bool {
+    match error {
+        PhotosRequestError::Status(http) => crate::busy::is_busy_status(http.status),
+        PhotosRequestError::CloudKit(cloudkit) => crate::busy::is_busy_code(&cloudkit.code),
+        PhotosRequestError::Transport(error) => error
+            .status()
+            .is_some_and(|status| crate::busy::is_busy_status(status.as_u16())),
+        PhotosRequestError::Other(_) => false,
     }
 }
 
@@ -616,15 +625,7 @@ fn classify_api_error(e: &PhotosRequestError) -> RetryAction {
 
 /// [`classify_api_error`], counting each attempt iCloud refused as busy.
 fn classify_and_count(e: &PhotosRequestError) -> RetryAction {
-    let busy = match e {
-        PhotosRequestError::Status(http) => crate::busy::is_busy_status(http.status),
-        PhotosRequestError::CloudKit(cloudkit) => crate::busy::is_busy_code(&cloudkit.code),
-        PhotosRequestError::Transport(error) => error
-            .status()
-            .is_some_and(|status| crate::busy::is_busy_status(status.as_u16())),
-        PhotosRequestError::Other(_) => false,
-    };
-    if busy {
+    if is_busy_request(e) {
         crate::busy::refused();
     }
     classify_api_error(e)
