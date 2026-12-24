@@ -309,13 +309,14 @@ mod native_tests {
     use super::super::embedded::apply_metadata;
     use super::super::prepared::publish_prepared_embed;
     use super::super::probe::probe_exif;
-    use super::super::test_support::fresh_jpeg;
+    use super::super::test_support::{assert_location, fresh_jpeg, minimal_jpeg, native_location};
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::{WINDOWS_RATING_PERCENT_TAG, WINDOWS_RATING_TAG, prepare_metadata_native};
     use crate::download::metadata::test_support::current_fingerprint;
     use little_exif::exif_tag::ExifTag;
     use little_exif::ifd::ExifTagGroup;
     use little_exif::metadata::Metadata;
+    use little_exif::rational::uR64;
     use std::fs;
 
     fn first_unknown_int16(metadata: &Metadata, tag_id: u16) -> Option<u16> {
@@ -379,6 +380,19 @@ mod native_tests {
                 _ => None,
             });
         assert_eq!(description, Some("Beach day"));
+
+        assert_location(native_location(&path), (37.7749, -122.4194));
+        let altitude: Vec<_> = (&metadata)
+            .into_iter()
+            .filter(|tag| matches!(tag, ExifTag::GPSAltitude(_) | ExifTag::GPSAltitudeRef(_)))
+            .cloned()
+            .collect();
+        assert_eq!(altitude.len(), 2, "{altitude:?}");
+        assert!(altitude.contains(&ExifTag::GPSAltitude(vec![uR64 {
+            nominator: 17,
+            denominator: 1
+        }])));
+        assert!(altitude.contains(&ExifTag::GPSAltitudeRef(vec![0])));
 
         assert_eq!(first_unknown_int16(&metadata, WINDOWS_RATING_TAG), Some(5));
         assert_eq!(
@@ -656,33 +670,43 @@ mod native_tests {
     }
 
     #[test]
-    fn native_apply_metadata_skips_heic_without_xmp_feature() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("image.heic");
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0x18_u32.to_be_bytes());
-        bytes.extend_from_slice(b"ftyp");
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(&0_u32.to_be_bytes());
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(b"mif1");
-        fs::write(&path, &bytes).unwrap();
+    fn native_builds_embed_only_into_jpeg_and_tiff() {
+        use super::super::formats::is_embed_writable_path;
 
-        apply_metadata(
+        let dir = tempfile::tempdir().unwrap();
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0heicmif1";
+        for (name, bytes, writable) in [
+            ("photo.jpg", &minimal_jpeg()[..], true),
+            ("scan.tif", b"II*\0", true),
+            ("jpeg-part.kei-tmp", &minimal_jpeg()[..], true),
+            ("photo.heic", heic, false),
+            ("heic-part.kei-tmp", heic, false),
+            ("image.png", b"\x89PNG\r\n\x1a\n", false),
+            ("movie.mov", b"\0\0\0\x14ftypqt  ", false),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(is_embed_writable_path(&path), writable, "{name}");
+        }
+
+        // The writer refuses HEIC itself too.
+        let path = dir.path().join("photo.heic");
+        let error = prepare_metadata_native(
             &path,
             &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
+                rating: Some(3),
                 ..MetadataWrite::default()
             },
             ".kei-tmp",
+            current_fingerprint(&path),
         )
-        .unwrap();
-
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            bytes,
-            "HEIC should be skipped unchanged when XMP support is disabled"
+        .err()
+        .expect("a build without XMP cannot write HEIC metadata");
+        assert!(error.to_string().contains("it is a HEIC file"), "{error:#}");
+        assert!(
+            super::super::prepared::is_lasting_refusal(&error),
+            "{error:#}"
         );
-        assert!(!dir.path().join("image.heic.kei-tmp").exists());
+        assert_eq!(fs::read(&path).unwrap(), heic);
     }
 }

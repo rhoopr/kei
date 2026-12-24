@@ -222,3 +222,85 @@ async fn watch_lock_release_still_allows_reacquire_success() {
         ),
     }
 }
+
+/// A photo library with nothing in it.
+struct EmptyLibrary;
+
+#[async_trait::async_trait]
+impl crate::icloud::photos::PhotosSession for EmptyLibrary {
+    async fn post(
+        &self,
+        _url: &str,
+        _body: String,
+        _headers: &[(&str, &str)],
+    ) -> Result<serde_json::Value, crate::icloud::photos::session::PhotosRequestError> {
+        Ok(serde_json::json!({"zones": [{
+            "zoneID": {"zoneName": "PrimarySync"},
+            "syncToken": "listed",
+            "moreComing": false,
+            "records": [],
+        }]}))
+    }
+
+    fn clone_box(&self) -> Box<dyn crate::icloud::photos::PhotosSession> {
+        Box::new(Self)
+    }
+}
+
+/// A stop request ends a watch-mode sync while it waits for its next cycle,
+/// however long the interval is.
+#[tokio::test]
+async fn watch_sleep_exits_promptly_on_shutdown() {
+    use crate::icloud::photos::PhotoLibrary;
+    use std::time::Duration;
+
+    let (directory, session) = make_shared_session_for_run_cycle().await;
+    let data = synthetic_cloudkit_auth_account("https://example.com", "synthetic-principal-a");
+    let mut config = make_run_cycle_config();
+    let owner = crate::account::AccountOwner::authenticated(&config.auth.username, "com", &data)
+        .expect("account owner");
+    config.auth.cookie_directory = directory.path().to_path_buf();
+    config.download.directory = directory.path().join("photos");
+    std::fs::create_dir(&config.download.directory).unwrap();
+    config.runtime.dry_run = false;
+    config.watch.interval = Some(3600);
+    let report = directory.path().join("report.json");
+    config.report.json = Some(report.clone());
+    let password: crate::password::PasswordProvider =
+        std::sync::Arc::new(|| panic!("a waiting sync reads no password"));
+    let notifier = crate::notifications::Notifier::new(None);
+    let shutdown = tokio_util::sync::CancellationToken::new();
+
+    let run = Box::pin(crate::sync_core::runner::run(
+        crate::sync_core::runner::Run {
+            config: &config,
+            libraries: vec![PhotoLibrary::new_stub(Box::new(EmptyLibrary))],
+            session,
+            owner: &owner,
+            retry: crate::retry::RetryConfig::default(),
+            shutdown: &shutdown,
+            notifier: &notifier,
+            metrics: None,
+            password: &password,
+            input_mode: crate::InputMode::NoInput,
+            systemd: crate::systemd::SystemdNotifier::new(false),
+            service_mode: false,
+        },
+    ));
+    let stop_after_the_first_cycle = async {
+        while !report.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        shutdown.cancel();
+    };
+    let (ran, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(run, stop_after_the_first_cycle)
+    })
+    .await
+    .expect("the sync stops without waiting for the interval");
+    ran.expect("the watch stops cleanly");
+
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(report["status"], "success", "{report}");
+}

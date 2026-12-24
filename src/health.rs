@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_health_writes_nothing() {
+    async fn default_health_records_without_a_folder() {
         let health = Health::default();
         health.record_code_wait(HOW).await;
         health.record_signed_in().await;
@@ -457,8 +457,22 @@ mod tests {
 
     #[tokio::test]
     async fn write_nonexistent_dir_does_not_panic() {
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
         let dir = tempfile::tempdir().unwrap();
-        let h = HealthStatus::new();
-        h.write(&dir.path().join("nonexistent_subdir")).await;
+        let missing = dir.path().join("nonexistent_subdir");
+
+        HealthStatus::new().write(&missing).await;
+
+        assert!(!missing.exists(), "the folder is not created");
+        assert!(
+            capture.contains_event(|event| {
+                event.level == tracing::Level::WARN
+                    && event
+                        .message()
+                        .is_some_and(|message| message.starts_with("Could not update health.json"))
+            }),
+            "{:?}",
+            capture.events()
+        );
     }
 }

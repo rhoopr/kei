@@ -55,13 +55,12 @@ run() {
 
 # Wrappers for commands that need shell composition (rc check, etc.).
 verify_wrapper() {
-    set +e
-    env ICLOUD_USERNAME="$USR" KEI_DATA_DIR="$DD" "$binary" verify --config "$sync_config"
-    rc=$?
-    set -e
-    # rc=2 is clap parse error; everything else (including non-zero data
-    # mismatches) means the command at least reached the binary correctly.
-    [[ $rc -ne 2 ]]
+    local rc=0
+    env ICLOUD_USERNAME="$USR" KEI_DATA_DIR="$DD" "$binary" verify --config "$sync_config" || rc=$?
+    # The data dir this script seeds holds no saved copies, so verify has
+    # nothing to report. In a KEI_TEST_DATA_DIR it may find real differences,
+    # which exit 1.
+    [[ $rc -eq 0 || ($seed_data -eq 0 && $rc -eq 1) ]]
 }
 # List the library once into the scratch data dir (about six minutes on a
 # 40k-record account), so the smokes below read a real catalog.
@@ -75,7 +74,7 @@ seed_wrapper() {
     kei_drop_listed_state
 }
 export -f verify_wrapper seed_wrapper
-export USR DD binary PROJECT_DIR sync_config
+export USR DD binary PROJECT_DIR sync_config seed_data
 
 if [[ "$seed_data" == 1 ]]; then
     run live_smoke_listing bash -c seed_wrapper

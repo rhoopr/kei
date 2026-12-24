@@ -403,15 +403,6 @@ mod tests {
         );
     }
     #[test]
-    fn test_toml_reject_unknown_fields() {
-        let toml_str = r#"
-            [auth]
-            username = "test@example.com"
-            bogus_field = true
-        "#;
-        assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
-    }
-    #[test]
     fn test_load_toml_config_missing_file_not_required() {
         let result = load_toml_config(Path::new("/nonexistent/path/config.toml"), false).unwrap();
         assert!(result.is_none());
@@ -427,27 +418,6 @@ mod tests {
         );
     }
     #[test]
-    fn test_toml_reject_all_retired_resolution_variants() {
-        for input in ["original", "medium", "thumb", "none"] {
-            let toml_str = format!("[photos]\nresolution = \"{input}\"\nedited = true");
-            assert!(toml::from_str::<TomlConfig>(&toml_str).is_err());
-        }
-    }
-    #[test]
-    fn test_toml_reject_all_retired_live_resolution_variants() {
-        for input in ["original", "medium", "thumb"] {
-            let toml_str = format!("[photos]\nlive_resolution = \"{input}\"");
-            assert!(toml::from_str::<TomlConfig>(&toml_str).is_err());
-        }
-    }
-    #[test]
-    fn test_toml_reject_all_retired_raw_policy_variants() {
-        for input in ["as-is", "prefer-raw", "prefer-jpeg"] {
-            let toml_str = format!("[photos]\nraw_policy = \"{input}\"");
-            assert!(toml::from_str::<TomlConfig>(&toml_str).is_err());
-        }
-    }
-    #[test]
     fn test_toml_reject_invalid_enum_value() {
         let toml_str = r#"
             [photos]
@@ -457,32 +427,27 @@ mod tests {
     }
     #[test]
     fn test_toml_reject_unknown_fields_in_each_section() {
-        for (section, field) in [
-            ("[download]\nbogus = 1", "download"),
-            ("[filters]\nbogus = true", "filters"),
-            ("[photos]\nbogus = true", "photos"),
-            ("[watch]\nbogus = 1", "watch"),
-            ("[notifications]\nbogus = true", "notifications"),
-            ("bogus = true", "top-level"),
+        for section in [
+            "",
+            "[auth]",
+            "[download]",
+            "[filters]",
+            "[photos]",
+            "[metadata]",
+            "[watch]",
+            "[notifications]",
+            "[server]",
+            "[report]",
+            "[ui]",
         ] {
+            let error = toml::from_str::<TomlConfig>(&format!("{section}\nbogus = true"))
+                .expect_err(section)
+                .to_string();
             assert!(
-                toml::from_str::<TomlConfig>(section).is_err(),
-                "should reject unknown field in {field}"
+                error.contains("unknown field `bogus`"),
+                "{section}: {error}"
             );
         }
-    }
-    #[test]
-    fn test_toml_server_unknown_field_rejected() {
-        let toml_str = r#"
-            [server]
-            port = 9090
-            unknown_field = true
-        "#;
-        let result: Result<TomlConfig, _> = toml::from_str(toml_str);
-        assert!(
-            result.is_err(),
-            "unknown fields in [server] should be rejected"
-        );
     }
     #[test]
     fn test_load_toml_config_invalid_toml_syntax() {
@@ -605,6 +570,56 @@ mod tests {
                 "temp_suffix",
                 "exclude *.kei-tmp",
             ),
+            (
+                "config_version = 2\n[photos]\nedited_naming = \"primary\"\n",
+                "edited_naming",
+                "Set edited_as_primary = true",
+            ),
+            (
+                "config_version = 2\n[filters]\nfilename_exclude = [\"*.AAE\"]\n",
+                "filename_exclude",
+                "Filename-based selection is no longer supported",
+            ),
+            (
+                "config_version = 2\n[photos]\nresolution = \"original\"\n",
+                "resolution",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nlive_resolution = \"medium\"\n",
+                "live_resolution",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nraw_policy = \"prefer-raw\"\n",
+                "raw_policy",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nlive_photo_mode = \"skip\"\n",
+                "live_photo_mode",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nedited = false\n",
+                "edited",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nalternative = false\n",
+                "alternative",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nforce_resolution = true\n",
+                "force_resolution",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[filters]\nmedia = [\"photos\"]\n",
+                "media",
+                "Rendition restrictions are retired",
+            ),
         ] {
             std::fs::write(&path, text).unwrap();
             let error = load_toml_config(&path, false).unwrap_err().to_string();
@@ -634,17 +649,5 @@ mod tests {
         );
         assert!(error.contains("Configuration was not changed."), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-    }
-    #[test]
-    fn test_toml_ui_rejects_unknown_keys() {
-        // `deny_unknown_fields` is the standard guard against typos like
-        // `friendlly`. Lock the behaviour in so a future refactor can't
-        // silently drop it.
-        let err = toml::from_str::<TomlConfig>("[ui]\nfriend = true\n")
-            .expect_err("unknown key in [ui] must error");
-        assert!(
-            err.to_string().contains("unknown field"),
-            "error must mention unknown field, got: {err}"
-        );
     }
 }

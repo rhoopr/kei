@@ -32,9 +32,9 @@ async fn test_expired_cookies_pruned_on_load() {
         .await
         .unwrap();
 
-    // The expired cookie should have been pruned; valid one kept
-    // We can't directly inspect the cookie jar, but we can verify the session loaded
-    assert!(session.cookiejar_path().exists());
+    let url: url::Url = "https://example.com/".parse().unwrap();
+    let cookies = session.cookie_jar.cookies(&url).unwrap();
+    assert_eq!(cookies.to_str().unwrap(), "valid_cookie=val");
 }
 
 #[tokio::test]
@@ -216,39 +216,48 @@ async fn persist_jar_cookies_replaces_malformed_cookiejar() {
 
 #[tokio::test]
 async fn test_reset_http_clients_preserves_cookie_jar() {
+    let server = crate::start_wiremock_or_skip!();
     let (_td, dir) = test_dir("reset_cookies");
-    let mut session = Session::new(&dir, "user@test.com", "https://example.com", None)
+    let mut session = Session::new(&dir, "user@test.com", &server.uri(), None)
         .await
         .unwrap();
-
-    // Get a pointer to the cookie jar before reset.
-    let jar_before = Arc::as_ptr(&session.cookie_jar);
+    session
+        .cookie_jar
+        .add_cookie_str("signed_in=yes", &server.uri().parse().unwrap());
 
     session.reset_http_clients().unwrap();
 
-    // Same Arc, same underlying jar.
-    let jar_after = Arc::as_ptr(&session.cookie_jar);
-    assert_eq!(
-        jar_before, jar_after,
-        "reset_http_clients must reuse the existing cookie jar"
-    );
+    for client in [session.http_client(), session.download_client()] {
+        client.get(server.uri()).send().await.unwrap();
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.headers["cookie"], "signed_in=yes");
+    }
 }
 
 #[tokio::test]
 async fn test_reset_http_clients_preserves_api_timeout() {
+    let server = crate::start_wiremock_or_skip!();
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(4)))
+        .mount(&server)
+        .await;
     let (_td, dir) = test_dir("reset_timeout");
-    let custom_timeout = Some(45);
-    let mut session = Session::new(&dir, "user@test.com", "https://example.com", custom_timeout)
+    let mut session = Session::new(&dir, "user@test.com", &server.uri(), Some(1))
         .await
         .unwrap();
 
-    assert_eq!(session.api_timeout, Duration::from_secs(45));
     session.reset_http_clients().unwrap();
-    assert_eq!(
-        session.api_timeout,
-        Duration::from_secs(45),
-        "reset_http_clients must preserve the configured timeout"
-    );
+
+    let error = session
+        .http_client()
+        .get(server.uri())
+        .send()
+        .await
+        .expect_err("the reset client must keep the 1 second timeout");
+    assert!(error.is_timeout(), "{error:?}");
 }
 
 #[test]

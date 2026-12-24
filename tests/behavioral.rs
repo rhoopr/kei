@@ -25,6 +25,12 @@
 )]
 
 mod common;
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the fake iCloud indexes JSON and bytes it built itself"
+)]
+#[path = "common/fake_icloud.rs"]
+mod fake_icloud;
 
 #[path = "behavioral/account_ownership.rs"]
 mod account_ownership;

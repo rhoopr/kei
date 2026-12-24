@@ -1,69 +1,104 @@
 """Fuzz budgets and the nightly corpus cache must stay explicit in CI."""
 
 import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+CARGO_STUB = """#!/bin/bash
+shift  # the toolchain
+echo "$*" >>calls
+if [[ "$*" == "fuzz list" ]]; then printf 'seeded\\nunseeded\\n'; fi
+"""
 
 
 def read(relative: str) -> str:
     return (ROOT / relative).read_text()
 
 
+def fuzz_job(name: str, next_job: str) -> str:
+    return read(f".github/workflows/{name}").split("\n  fuzz:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
+
+
+def run_seeded_fuzz(symbolizer: bool = True, **env: str) -> tuple[int, list[str]]:
+    """Run the script in an empty folder with a stub cargo. Returns its status and cargo's calls."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "fuzz/seeds/seeded").mkdir(parents=True)
+        (root / "bin").mkdir()
+        (root / "bin/mkdir").symlink_to(shutil.which("mkdir"))
+        stubs = {"cargo": CARGO_STUB}
+        if symbolizer:
+            stubs["llvm-symbolizer"] = "#!/bin/bash\n"
+        for name, body in stubs.items():
+            (root / "bin" / name).write_text(body)
+            (root / "bin" / name).chmod(0o755)
+        result = subprocess.run([shutil.which("bash"), str(ROOT / "scripts/ci/seeded-fuzz.sh")], cwd=root,
+                                env={"PATH": str(root / "bin"), **env}, capture_output=True, check=False)
+        calls = root / "calls"
+        return result.returncode, calls.read_text().splitlines() if calls.exists() else []
+
+
 class SeededFuzzScriptTests(unittest.TestCase):
+    def assert_runs(self, options: str, **env: str):
+        self.assertEqual(run_seeded_fuzz(**env), (0, [
+            "fuzz build",
+            "fuzz list",
+            f"fuzz run seeded fuzz/corpus/seeded fuzz/seeds/seeded -- {options}",
+            f"fuzz run unseeded fuzz/corpus/unseeded -- {options}",
+        ]))
+
     def test_reads_budgets_and_passes_them_to_cargo_fuzz(self):
-        script = read("scripts/ci/seeded-fuzz.sh")
-        self.assertRegex(script, r"FUZZ_MAX_TOTAL_TIME:-120")
-        self.assertRegex(script, r"FUZZ_TIMEOUT:-10")
-        self.assertRegex(script, r'-max_total_time=\s*"\$fuzz_max_total_time"')
-        self.assertRegex(script, r'-timeout=\s*"\$fuzz_timeout"')
+        self.assert_runs("-max_total_time=120 -timeout=10")
+        self.assert_runs("-max_total_time=7 -timeout=3", FUZZ_MAX_TOTAL_TIME="7", FUZZ_TIMEOUT="3")
 
     def test_requires_a_symbolizer_before_building(self):
-        script = read("scripts/ci/seeded-fuzz.sh")
-        check = script.index("command -v llvm-symbolizer")
-        self.assertLess(check, script.index("fuzz build"))
+        status, calls = run_seeded_fuzz(symbolizer=False)
+        self.assertNotEqual(status, 0)
+        self.assertEqual(calls, [])
 
     def test_every_fuzz_job_installs_the_symbolizer(self):
         for name, next_job in (("nightly.yml", "audit"), ("qualification.yml", "optimized")):
-            workflow = read(f".github/workflows/{name}")
-            fuzz = workflow.split("\n  fuzz:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
-            self.assertRegex(fuzz, r"apt-install\.sh [^\n]*\bllvm\b", name)
+            self.assertRegex(fuzz_job(name, next_job), r"apt-install\.sh [^\n]*\bllvm\b", name)
 
     def test_replay_runs_each_saved_input_once(self):
-        script = read("scripts/ci/seeded-fuzz.sh")
-        self.assertIn('if [[ "${FUZZ_REPLAY:-0}" == 1 ]]; then\n    budget=(-runs=0)\n', script)
-        self.assertIn('"${budget[@]}" -timeout="$fuzz_timeout"', script)
+        self.assert_runs("-runs=0 -timeout=10", FUZZ_REPLAY="1", FUZZ_MAX_TOTAL_TIME="7")
 
 
 class NightlyFuzzTests(unittest.TestCase):
     def test_budgets_and_timeout_cover_every_target(self):
-        workflow = read(".github/workflows/nightly.yml")
-        self.assertRegex(workflow, r'FUZZ_MAX_TOTAL_TIME:\s*"120"')
-        self.assertRegex(workflow, r'FUZZ_TIMEOUT:\s*"10"')
-        self.assertRegex(workflow, r"timeout-minutes:\s*90")
-        self.assertIn("bash scripts/ci/seeded-fuzz.sh", workflow)
+        fuzz = fuzz_job("nightly.yml", "audit")
+        self.assertIn("run: bash scripts/ci/seeded-fuzz.sh", fuzz)
+        targets = len(tomllib.loads(read("fuzz/Cargo.toml"))["bin"])
+        seconds = int(re.search(r'(?m)^ +FUZZ_MAX_TOTAL_TIME: "(\d+)"$', fuzz)[1])
+        job_minutes = int(re.search(r"(?m)^    timeout-minutes: (\d+)$", fuzz)[1])
+        build_minutes = 30
+        self.assertLessEqual(targets * seconds / 60 + build_minutes, job_minutes)
 
     def test_corpus_is_restored_and_saved(self):
-        workflow = read(".github/workflows/nightly.yml")
-        for action in ("actions/cache/restore@", "actions/cache/save@"):
-            self.assertRegex(workflow, re.escape(action) + r"[0-9a-f]{40}")
-        self.assertRegex(workflow, r"(?m)^\s*path:\s*fuzz/corpus\s*$")
-        self.assertRegex(
-            workflow,
-            r"(?m)^\s*key:\s*fuzz-corpus-\$\{\{\s*github\.run_id\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}\s*$",
-        )
-        self.assertRegex(workflow, r"(?m)^\s*restore-keys:\s*fuzz-corpus-\s*$")
-        self.assertRegex(
-            workflow,
-            r"(?ms)actions/cache/save@[0-9a-f]{40}.*?if:\s*always\(\)",
-        )
+        steps = fuzz_job("nightly.yml", "audit").split("\n      - ")
+        [restore] = [step for step in steps if step.startswith("uses: actions/cache/restore@")]
+        [save] = [step for step in steps if step.startswith("uses: actions/cache/save@")]
+        [run] = [step for step in steps if "scripts/ci/seeded-fuzz.sh" in step]
+        self.assertLess(steps.index(restore), steps.index(run))
+        self.assertLess(steps.index(run), steps.index(save))
+        # A crash fails the run, and its corpus is still worth keeping.
+        self.assertRegex(save, r"(?m)^        if: always\(\)$")
+        key = "fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}"
+        for step in (restore, save):
+            self.assertRegex(step, r"(?m)^          path: fuzz/corpus$")
+            self.assertRegex(step, rf"(?m)^          key: {re.escape(key)}$")
+        self.assertRegex(restore, r"(?m)^          restore-keys: fuzz-corpus-$")
 
 
 class QualificationFuzzTests(unittest.TestCase):
     def test_replays_the_nightly_corpus_after_checking_nightly_fuzzing(self):
         workflow = read(".github/workflows/qualification.yml")
-        fuzz = workflow.split("\n  fuzz:\n", 1)[1].split("\n  optimized:\n", 1)[0]
+        fuzz = fuzz_job("qualification.yml", "optimized")
         self.assertIn('FUZZ_REPLAY: "1"', fuzz)
         self.assertNotIn("FUZZ_MAX_TOTAL_TIME", fuzz)
         evidence = fuzz.index("run: python3 scripts/ci/nightly_evidence.py fuzz")

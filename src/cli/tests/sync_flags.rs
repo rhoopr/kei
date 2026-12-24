@@ -22,24 +22,16 @@ fn sync_repair_capture_timestamps_requires_metadata_refresh() {
 }
 
 #[test]
-fn sync_repair_truncated_rejects_non_download_modes() {
-    for conflicting in ["--dry-run", "--only-print-filenames", "--refresh-metadata"] {
-        assert!(
-            Cli::try_parse_from(["kei", "sync", "--repair-truncated", conflicting]).is_err(),
-            "{conflicting} must conflict with --repair-truncated"
+fn sync_refresh_metadata_rejects_non_download_modes() {
+    for conflicting in ["--dry-run", "--only-print-filenames"] {
+        let err = Cli::try_parse_from(["kei", "sync", "--refresh-metadata", conflicting])
+            .expect_err(conflicting);
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{conflicting}: {err}"
         );
     }
-}
-
-#[test]
-fn test_skip_created_before() {
-    let mut args = base_args();
-    args.extend(["--skip-created-before", "2024-01-01"]);
-    let cli = parse(&args);
-    let Command::Sync { sync, .. } = cli.command else {
-        panic!("expected Sync command");
-    };
-    assert_eq!(sync.skip_created_before.as_deref(), Some("2024-01-01"));
 }
 
 #[test]
@@ -75,22 +67,26 @@ fn date_arguments_reject_relative_and_invalid_fixed_values_before_startup() {
 
 #[test]
 fn date_arguments_preserve_fixed_date_and_datetime_text() {
-    for value in ["2024-01-01", "2025-06-01T14:30:00"] {
+    for (before, after) in [
+        ("2024-01-01", "2025-06-01T14:30:00"),
+        ("2024-01-01T14:30:00", "2025-06-01"),
+    ] {
         let cli = parse(&[
             "kei",
             "sync",
             "--skip-created-before",
-            value,
+            before,
             "--skip-created-after",
-            value,
+            after,
         ]);
         let Command::Sync { sync, .. } = cli.command else {
             panic!("expected sync command");
         };
-        assert_eq!(sync.skip_created_before.as_deref(), Some(value));
-        assert_eq!(sync.skip_created_after.as_deref(), Some(value));
+        assert_eq!(sync.skip_created_before.as_deref(), Some(before));
+        assert_eq!(sync.skip_created_after.as_deref(), Some(after));
     }
 }
+
 // ── friendly_request() resolution ───────────────────────────────────
 //
 // The helper distils the `--friendly` / `--no-friendly` pair into the
@@ -100,8 +96,10 @@ fn date_arguments_preserve_fixed_date_and_datetime_text() {
 
 #[test]
 fn friendly_request_none_when_neither_flag() {
-    let cli = parse(&["kei", "status"]);
-    assert_eq!(cli.friendly_request(), None);
+    for command in ["sync", "status"] {
+        let cli = parse(&["kei", command]);
+        assert_eq!(cli.friendly_request(), None, "{command}");
+    }
 }
 
 #[test]

@@ -2,8 +2,8 @@
 //!
 //! kei keeps `kei service run`, the long-running worker a supervisor starts.
 //! `kei install`, `kei uninstall` and `kei service status` were removed: each
-//! is refused with a pointer to `docs/background-sync.md`. `kei status` no
-//! longer probes for a registered service, and `[watch].pid_file` is refused.
+//! is refused with a pointer to `docs/background-sync.md`. `[watch].pid_file`
+//! is refused.
 //!
 //! These tests must hold on every target.
 
@@ -120,21 +120,4 @@ fn service_run_refuses_repair_truncated_pointing_to_reconcile() {
         !stderr.contains("Run `kei sync --repair-truncated`"),
         "{stderr}"
     );
-}
-
-// ── `kei status` ────────────────────────────────────────────────────────
-
-#[test]
-fn status_no_longer_prints_a_service_line() {
-    let tmp = TempDir::new().expect("tempdir");
-    let assert = cmd()
-        .env("ICLOUD_USERNAME", "service-cli@example.invalid")
-        .env("KEI_DATA_DIR", tmp.path())
-        .arg("status")
-        .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-    assert!(!stdout.contains("Service:"), "{stdout}");
-    assert!(!stdout.contains("kei install"), "{stdout}");
-    assert!(stdout.contains("No state database found"), "{stdout}");
 }

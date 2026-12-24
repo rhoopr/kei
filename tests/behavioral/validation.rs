@@ -250,7 +250,7 @@ fn sync_unwritable_download_directory_errors_before_auth() {
 fn domain_invalid_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
-    std::fs::write(
+    common::write_versioned_config(
         &config_path,
         "[auth]\nusername = \"x@x.com\"\ndomain = \"uk\"\n",
     )
@@ -258,7 +258,10 @@ fn domain_invalid_rejected() {
     clean_cmd()
         .args(["config", "show", "--config", config_path.to_str().unwrap()])
         .assert()
-        .code(1);
+        .code(1)
+        .stderr(predicate::str::contains(
+            "unknown variant `uk`, expected `com` or `cn`",
+        ));
 }
 
 /// Every per-category selection flag composed in a single
@@ -276,36 +279,17 @@ fn domain_invalid_rejected() {
 ///   --unfiled false           → Selection.unfiled = false
 ///   --library shared          → LibrarySelector { primary=false, shared_all=true }
 ///
-/// The binary may exit non-zero for downstream reasons (no password
-/// available, network unreachable, auth bail) — those are
-/// out-of-scope. What matters is that none of the parser-level bail
-/// strings ("must not be empty", "not supported", "cannot be combined")
-/// reach stderr.
+/// The selection is resolved before the password is read, so a run that
+/// stops for want of a password got past it.
 #[test]
 fn sync_validation_accepts_full_selection_combo() {
-    let out = sync_cmd_for_config_body(
+    sync_cmd_for_config_body(
         "\n[filters]\nalbums = [\"none\"]\nsmart_folders = [\"all\"]\nunfiled = false\nlibraries = [\"shared\"]\n",
     )
         .arg("--only-print-filenames")
         .assert()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    // No parser-level bail strings — those would mean the combo got
-    // rejected at parse time, which the per-category tests already
-    // disprove for each flag in isolation.
-    assert!(
-        !stderr.contains("must not be empty"),
-        "no parser empty-input bail expected; stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("not supported"),
-        "no friendly-alias bail expected; stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("cannot be combined"),
-        "no sentinel-mix bail expected; stderr: {stderr}"
-    );
+        .code(3)
+        .stderr(predicate::str::contains("No password was available"));
 }
 
 #[test]

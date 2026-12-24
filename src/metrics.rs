@@ -615,17 +615,22 @@ mod tests {
     // ── interrupted counter ───────────────────────────────────────────────────
 
     #[tokio::test]
-    async fn non_interrupted_cycle_does_not_increment_counter() {
+    async fn only_interrupted_cycles_increment_the_counter() {
         let handle = MetricsHandle::new(None);
-        handle
-            .update(&SyncStats::default(), &healthy_status(0))
-            .await;
+        for (interrupted, total) in [(false, 0), (true, 1)] {
+            let stats = SyncStats {
+                interrupted,
+                ..SyncStats::default()
+            };
+            handle.update(&stats, &healthy_status(0)).await;
 
-        let output = render_metrics(&handle).await;
-        assert!(
-            !output.contains("kei_sync_interrupted_cycles_total 1"),
-            "output:\n{output}"
-        );
+            let output = render_metrics(&handle).await;
+            let line = format!("kei_sync_interrupted_cycles_total {total}");
+            assert!(
+                output.lines().any(|found| found == line),
+                "missing {line:?} in:\n{output}"
+            );
+        }
     }
 
     // ── session expiration counter ────────────────────────────────────────────
@@ -662,18 +667,18 @@ mod tests {
     #[tokio::test]
     async fn consecutive_failures_gauge_resets_on_success() {
         let handle = MetricsHandle::new(None);
-        handle
-            .update(&SyncStats::default(), &healthy_status(3))
-            .await;
-        handle
-            .update(&SyncStats::default(), &healthy_status(0))
-            .await;
+        for failures in [3, 0] {
+            handle
+                .update(&SyncStats::default(), &healthy_status(failures))
+                .await;
 
-        let output = render_metrics(&handle).await;
-        assert!(
-            output.contains("kei_health_consecutive_failures 0"),
-            "output:\n{output}"
-        );
+            let output = render_metrics(&handle).await;
+            let line = format!("kei_health_consecutive_failures {failures}");
+            assert!(
+                output.lines().any(|found| found == line),
+                "missing {line:?} in:\n{output}"
+            );
+        }
     }
 
     // ── /healthz endpoint ─────────────────────────────────────────────────────
@@ -855,38 +860,32 @@ mod tests {
                 failed: 3,
                 modified: 4,
                 needs_you: 5,
-                bytes: [1024, 0, 0, 0, 0],
+                bytes: [1024, 2048, 4096, 8192, 16384],
             },
-            1,
+            42,
         );
 
         let output = render_metrics(&handle).await;
-        for (status, count) in [
-            ("saved", 1),
-            ("owed", 2),
-            ("failed", 3),
-            ("locally_modified", 4),
-            ("needs_you", 5),
+        let has_line = |line: &str| output.lines().any(|found| found == line);
+        for (status, count, bytes) in [
+            ("saved", 1, 1024),
+            ("owed", 2, 2048),
+            ("failed", 3, 4096),
+            ("locally_modified", 4, 8192),
+            ("needs_you", 5, 16384),
         ] {
-            let line = format!("kei_db_assets_total{{status=\"{status}\"}} {count}");
-            assert!(output.contains(&line), "missing {line:?} in:\n{output}");
+            for line in [
+                format!("kei_db_assets_total{{status=\"{status}\"}} {count}"),
+                format!("kei_db_assets_size_bytes{{status=\"{status}\"}} {bytes}"),
+            ] {
+                assert!(has_line(&line), "missing {line:?} in:\n{output}");
+            }
         }
         assert!(
             !output.contains("status=\"downloaded\"") && !output.contains("status=\"pending\""),
             "{output}"
         );
-        assert!(
-            output.contains("kei_db_assets_total"),
-            "kei_db_assets_total missing from /metrics output:\n{output}"
-        );
-        assert!(
-            output.contains("kei_db_assets_size_bytes"),
-            "kei_db_assets_size_bytes missing from /metrics output:\n{output}"
-        );
-        assert!(
-            output.contains("kei_db_last_sync_assets_seen"),
-            "kei_db_last_sync_assets_seen missing from /metrics output:\n{output}"
-        );
+        assert!(has_line("kei_db_last_sync_assets_seen 42"), "{output}");
     }
 
     #[tokio::test]

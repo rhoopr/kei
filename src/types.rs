@@ -218,18 +218,19 @@ mod tests {
 
     #[test]
     fn asset_version_size_round_trips_through_its_stored_name() {
-        for key in [
-            AssetVersionSize::Original,
-            AssetVersionSize::Medium,
-            AssetVersionSize::Thumb,
-            AssetVersionSize::Adjusted,
-            AssetVersionSize::Alternative,
-            AssetVersionSize::LiveOriginal,
-            AssetVersionSize::LiveMedium,
-            AssetVersionSize::LiveThumb,
-            AssetVersionSize::LiveAdjusted,
+        for (size, stored) in [
+            (AssetVersionSize::Original, "original"),
+            (AssetVersionSize::Medium, "medium"),
+            (AssetVersionSize::Thumb, "thumb"),
+            (AssetVersionSize::Adjusted, "adjusted"),
+            (AssetVersionSize::Alternative, "alternative"),
+            (AssetVersionSize::LiveOriginal, "live_original"),
+            (AssetVersionSize::LiveMedium, "live_medium"),
+            (AssetVersionSize::LiveThumb, "live_thumb"),
+            (AssetVersionSize::LiveAdjusted, "live_adjusted"),
         ] {
-            assert_eq!(AssetVersionSize::from_str(key.as_str()), Some(key));
+            assert_eq!(size.as_str(), stored);
+            assert_eq!(AssetVersionSize::from_str(stored), Some(size));
         }
     }
 

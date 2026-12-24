@@ -64,18 +64,13 @@ fn test_toml_skip_dates_reject_relative_syntax_before_resolution() {
 }
 #[test]
 fn test_build_invalid_date_from_toml_errors() {
-    let toml_str = r#"
-        [filters]
-        skip_created_before = "not-a-date"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let result = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    );
-    assert!(result.is_err());
+    for key in ["skip_created_before", "skip_created_after"] {
+        let err = build_from_toml(&format!("[filters]\n{key} = \"not-a-date\"\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("[filters].{key}")), "{err}");
+        assert!(err.contains("a fixed date like 2025-01-02"), "{err}");
+    }
 }
 
 #[test]
@@ -134,18 +129,21 @@ fn test_build_relative_skip_created_after_rejected_with_fixed_lower_bound() {
     assert!(err.contains("YYYY-MM-DD"), "{err}");
 }
 #[test]
-fn test_build_toml_fixed_skip_created_before() {
-    let toml_str = r#"
-        [filters]
-        skip_created_before = "2024-01-01"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let sync = default_sync();
-    let cfg = Config::build(&default_globals(), &default_password(), sync, Some(&toml)).unwrap();
+fn test_build_toml_fixed_skip_created_dates() {
+    let cfg = build_from_toml(
+        "[filters]\nskip_created_before = \"2024-01-01\"\nskip_created_after = \"2025-06-02\"\n",
+    )
+    .unwrap();
     assert_eq!(
         cfg.filters.skip_created_before,
         Some(CreatedDateFilter::CaptureDate(jiff::civil::date(
             2024, 1, 1
+        )))
+    );
+    assert_eq!(
+        cfg.filters.skip_created_after,
+        Some(CreatedDateFilter::CaptureDate(jiff::civil::date(
+            2025, 6, 2
         )))
     );
 }

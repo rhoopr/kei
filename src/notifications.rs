@@ -352,11 +352,21 @@ mod tests {
         assert!(notifier.script.is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn notify_with_nonexistent_script() {
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
         let notifier = Notifier::new(Some(PathBuf::from("/nonexistent/kei/notify.sh")));
-        // Should not panic, just log a warning (script existence checked synchronously)
         notifier.notify(Event::SyncComplete, "test message", "user", None, None);
+        assert!(
+            capture.contains_event(|event| {
+                event.level == tracing::Level::WARN
+                    && event.message()
+                        == Some("Notification script not found; check [notifications].script")
+            }),
+            "{:?}",
+            capture.events()
+        );
     }
 
     /// Write a shell script to a temp dir. No executable permission needed

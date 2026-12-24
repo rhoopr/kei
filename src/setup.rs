@@ -1543,20 +1543,12 @@ mod tests {
     #[test]
     fn setup_number_prompts_accept_exactly_what_config_validation_accepts() {
         let threads = crate::config::THREADS_RANGE;
-        for n in [0, 1, 64, 65] {
-            assert_eq!(
-                in_range(&n, &threads, "").is_ok(),
-                threads.contains(&n),
-                "{n}"
-            );
+        for (n, accepted) in [(0, false), (1, true), (64, true), (65, false)] {
+            assert_eq!(in_range(&n, &threads, "").is_ok(), accepted, "{n}");
         }
         let watch = crate::config::WATCH_INTERVAL_RANGE;
-        for n in [59, 60, 86_400, 86_401] {
-            assert_eq!(
-                in_range(&n, &watch, " seconds").is_ok(),
-                watch.contains(&n),
-                "{n}"
-            );
+        for (n, accepted) in [(59, false), (60, true), (86_400, true), (86_401, false)] {
+            assert_eq!(in_range(&n, &watch, " seconds").is_ok(), accepted, "{n}");
         }
         assert_eq!(
             in_range(&65u16, &threads, "").unwrap_err(),

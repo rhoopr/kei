@@ -372,7 +372,9 @@ async fn an_unhidden_photo_with_its_file_in_place_downloads_nothing() {
         asset("A1", "M1"),
         json!({"isHidden": {"value": 1}}),
     ));
-    h.run().await;
+    let hidden = h.run().await;
+    assert_eq!(hidden.completeness.done, 1, "{hidden:?}");
+    assert!(!row_at(&h, "2023/IMG_0001.JPG").await.wanted);
     let before = media_requests(&h).await;
 
     h.push(asset("A1", "M1"));
@@ -797,4 +799,19 @@ async fn stand_ins_for_an_unselected_shared_library_are_counted() {
         (report.unselected_shared, report.unlinked_stand_ins),
         (0, 1)
     );
+}
+
+/// A slash in an album's name is part of the name, not a folder of its own.
+#[tokio::test]
+async fn an_album_with_a_slash_in_its_name_is_one_folder() {
+    let h = Harness::new().await;
+    h.push(album("AL", "Trip/2024"));
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    h.push(member("A1", "AL"));
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["Trip_2024/IMG_0001.JPG"]);
 }

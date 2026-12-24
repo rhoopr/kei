@@ -691,7 +691,16 @@ mod tests {
         let part = dir.path().join("missing.part");
         let final_path = dir.path().join("photo.jpg");
 
-        let result = publish_path_to_final(&part, &final_path, FinalPublication::NoReplace).await;
-        assert!(result.is_err(), "should fail when .part doesn't exist");
+        let error = publish_path_to_final(&part, &final_path, FinalPublication::NoReplace)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{error:#}"
+        );
+        assert!(!final_path.exists(), "nothing is published");
     }
 }

@@ -9,23 +9,6 @@ fn local(text: &str, offset_seconds: i32) -> LocalTime {
 }
 
 #[test]
-fn unix_seconds_round_down_before_1970() {
-    // File times for photos taken before 1970 must not move by a second.
-    for (millis, seconds) in [
-        (-1_500, -2),
-        (-1_000, -1),
-        (-1, -1),
-        (0, 0),
-        (999, 0),
-        (1_500, 1),
-        (1_736_937_000_629, 1_736_937_000),
-    ] {
-        let instant = Timestamp::from_millisecond(millis).unwrap();
-        assert_eq!(unix_seconds(instant), seconds, "{millis} ms");
-    }
-}
-
-#[test]
 fn icloud_millis_keep_millisecond_precision() {
     let instant = from_unix_millis_f64(1_736_937_000_629.0).unwrap();
     assert_eq!(instant.as_millisecond(), 1_736_937_000_629);
@@ -242,6 +225,7 @@ fn capture_and_file_times_keep_their_precision() {
         ),
         (1_736_937_000_000.0, "2025-01-15T10:30:00Z", 1_736_937_000),
         (-1.0, "1969-12-31T23:59:59.999Z", -1),
+        (-1_000.0, "1969-12-31T23:59:59Z", -1),
         (-86_400_001.0, "1969-12-30T23:59:59.999Z", -86_401),
     ] {
         let instant = from_unix_millis_f64(millis).unwrap();

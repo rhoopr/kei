@@ -70,8 +70,11 @@ slice when changing packaging, migration guidance, or validation tooling.
 
 The three live Rust integration targets also contain offline tests. Without `--ignored`,
 they run shared helper tests; `import_existing_live` also checks fixture
-isolation, command construction, and rejection of a removed CLI flag. These
-offline tests run in `just test offline` and `just gate` without credentials.
+isolation, command construction, rejection of a removed CLI flag, and two
+imports at once; `sync` also checks a selection that names nothing and the
+notification script. The last three run the real binary against
+`tests/common/fake_icloud.rs`. These offline tests run in `just test offline`
+and `just gate` without credentials.
 
 ## Focused scenario slices
 
@@ -382,6 +385,7 @@ happens:
   the network (status flags, reconcile routing, config resolution).
 - **`sync.rs`** - live iCloud, `#[ignore]` gated. Covers the happy-path
   bounded download flow, state, watch, reports, and filesystem recovery.
+  Offline, it covers unmatched selections and the notification script.
   Content policies are covered offline by the sync core acceptance tests.
 - **`state_auth.rs`** - live iCloud, `#[ignore]` gated. Covers status /
   reset state / verify / import-existing / automatic retry through ordinary sync.
@@ -453,8 +457,8 @@ kei no longer installs or queries services; supervisors own that (see
   `kei service status`, with any of their old flags, are refused with exit
   status 2 and a pointer to the background-sync guide, before any config,
   state or log file is created. `kei service run --help` keeps the runtime
-  sync flags, `kei status` prints no `Service:` line, and a
-  `[watch].pid_file` setting stops `kei service run` before it starts.
+  sync flags, and a `[watch].pid_file` setting stops `kei service run`
+  before it starts.
 - `src/cli/tests/` unit tests: the same refusals through `parse_cli_with_sources`,
   unrelated unknown subcommands keep clap's message, and
   `kei service run --config` still parses.

@@ -113,7 +113,9 @@ class PullRequestTests(unittest.TestCase):
             checker = copy_contract_checker(root)
             catalog = root / "docs/dev/architecture.md"
             catalog.write_text("| `SAFE_MEDIA` | `src/owner.rs` | synthetic contract |\n")
-            (root / "src/owner.rs").write_text("// CONTRACT: SAFE_MEDIA\n#[test]\nfn contract_safe_media() {}\n")
+            owner = root / "src/owner.rs"
+            marker, test = "// CONTRACT: SAFE_MEDIA\n", "#[test]\nfn contract_safe_media() {}\n"
+            owner.write_text(marker + test)
             (root / "src/other.rs").write_text("fn other() {}\n")
             command = ["python3", str(checker)]
             result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -124,12 +126,18 @@ class PullRequestTests(unittest.TestCase):
                  "owner src/other.rs has no `CONTRACT: SAFE_MEDIA` marker"),
                 ("| `SAFE_MEDIA` | `src/gone.rs`, `src/owner.rs` | invalid |", "owner src/gone.rs does not exist"),
                 ("| `SAFE_MEDIA` | `src/other.rs` | invalid |", "src/owner.rs has a marker but is not listed"),
+                ("", "SAFE_MEDIA: production marker is not documented (src/owner.rs:1)"),
             ]:
                 with self.subTest(row=row):
                     catalog.write_text(row + "\n")
                     result = subprocess.run(command, capture_output=True, text=True, check=False)
-                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.returncode, 1)
                     self.assertIn(message, result.stderr)
+            catalog.write_text("| `SAFE_MEDIA` | `src/owner.rs` | synthetic contract |\n")
+            owner.write_text(marker + test.replace("safe_media", "other_media"))
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("SAFE_MEDIA: missing contract_ test name containing 'safe_media'", result.stderr)
 
     def test_contract_catalog_links_each_detail_clause_to_a_test(self):
         with tempfile.TemporaryDirectory() as directory:

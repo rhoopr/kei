@@ -58,21 +58,13 @@ fn validate_rejects_json_error_envelope_as_jpeg() {
 }
 
 #[test]
-fn validate_rejects_json_error_envelope_case_insensitive_key() {
-    // Sentinel should match the quoted key regardless of case
-    let body = b"{\"ERROR\": \"nope\"}";
-    let (part, dest, _dir) = write_temp_file("photo.png", body);
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-}
-
-#[test]
 fn detect_error_sentinel_unit() {
     assert!(detect_error_sentinel(b"<!doctype html>").is_some());
     assert!(detect_error_sentinel(b"<!DOCTYPE HTML>").is_some());
     assert!(detect_error_sentinel(b"<html><body>x</body></html>").is_some());
     assert!(detect_error_sentinel(b"  \n<HTML>").is_some());
     assert!(detect_error_sentinel(b"{\"error\": 1}").is_some());
+    assert!(detect_error_sentinel(b"{\"ERROR\": 1}").is_some());
     assert!(detect_error_sentinel(b"{\"errors\":[]}").is_some());
     assert!(detect_error_sentinel(b"{\"message\":\"foo\"}").is_some());
     assert!(detect_error_sentinel(b"{\"code\":403}").is_some());
@@ -109,9 +101,15 @@ fn rejecting_content_type_reason_classifies_error_document_types() {
 
 #[test]
 fn validate_rejects_empty_file() {
-    let (part, dest, _dir) = write_temp_file("empty.jpg", b"");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
+    for name in ["empty.jpg", "empty.aae", "empty.xyz"] {
+        let (part, dest, _dir) = write_temp_file(name, b"");
+        let err = validate_downloaded_content(&part, &dest).unwrap_err();
+        assert!(
+            matches!(&err, DownloadError::InvalidContent { reason, .. }
+                if reason.contains("empty (zero bytes)")),
+            "{name}: {err}"
+        );
+    }
 }
 
 /// Build a 12-byte ISO-BMFF-style header with `box_type` at offset 4.
@@ -246,14 +244,16 @@ fn validate_accepts_known_media_with_mismatched_jpeg_extension() {
 
 #[test]
 fn validate_rejects_unrecognized_header_for_known_extension() {
-    let (part, dest, _dir) = write_temp_file("photo.jpg", b"not media bytes");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-    assert!(
-        err.to_string()
-            .contains("not recognized as another supported media type"),
-        "error should explain why unknown media bytes failed: {err}"
-    );
+    for name in ["photo.jpg", "IMG_0001.JPG"] {
+        let (part, dest, _dir) = write_temp_file(name, b"not media bytes");
+        let err = validate_downloaded_content(&part, &dest).unwrap_err();
+        assert!(matches!(err, DownloadError::InvalidContent { .. }));
+        assert!(
+            err.to_string()
+                .contains("not recognized as another supported media type"),
+            "error should explain why unknown media bytes failed: {err}"
+        );
+    }
 }
 
 #[test]

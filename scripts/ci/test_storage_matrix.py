@@ -22,13 +22,19 @@ class StorageMatrixTests(unittest.TestCase):
     def test_filesystem_tiers_are_pinned(self):
         listed = subprocess.run(["bash", str(SCRIPT), "list"], capture_output=True, text=True, check=True).stdout
         tiers = dict(line.split(": ", 1) for line in listed.splitlines())
-        self.assertEqual(tiers["verified"].split(), ["ext4", "xfs", "btrfs", "ext4-casefold"])
-        self.assertEqual(tiers["unverified"].split(), ["exfat", "nfs", "smb"])
-        script = SCRIPT.read_text()
-        self.assertIn("mkfs.ext4 -q -F -m 0 -O casefold", script)
-        self.assertIn('sudo chattr +F "$tmp"', script)
-        self.assertIn('local vars=(TMPDIR="$tmp")', script)
-        self.assertIn('env "${vars[@]}" scripts/require-tests.sh "$bin" "${SUITES[@]}"', script)
+        verified, unverified = tiers["verified"].split(), tiers["unverified"].split()
+        docs = (ROOT / "docs/storage.md").read_text()
+        supported = re.search(r"\| Supported \| [^|]*? local filesystem of the machine running kei: ([^|.]*)\.", docs)[1]
+        # Nothing tests ZFS; APFS and NTFS run in the macOS and Windows platform tests.
+        elsewhere = {"ZFS", "APFS", "NTFS"}
+        self.assertEqual({name.removesuffix("-casefold") for name in verified},
+                         set(re.split(r", | or ", supported)) - elsewhere)
+        self.assertIn("ext4-casefold", verified)
+        by_hand = re.search(r"A CI job, run by hand, tests the download folder on ([^.]*)\.", docs)[1]
+        self.assertEqual(set(unverified), {name.lower() for name in re.findall(r"\b(?=\w*[A-Z])\w+", by_hand)})
+        row = re.search(r"\| Unverified \| ([^|]*)\|", docs)[1].lower()
+        for name in unverified:
+            self.assertRegex(row, rf"\b{name}\b")
 
     def test_the_unverified_tier_keeps_the_state_on_the_runners_disk(self):
         # kei does not support its data directory on a network share, so only

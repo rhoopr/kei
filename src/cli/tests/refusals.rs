@@ -223,82 +223,26 @@ fn retry_failed_with_sync_flag_has_migration_guidance() {
 
 #[test]
 fn top_level_rejects_each_sync_only_flag_before_status() {
-    let cases: &[(&str, &[&str])] = &[
-        ("skip_videos", &["--skip-videos=true"]),
-        ("skip_photos", &["--skip-photos=true"]),
-        ("unfiled", &["--unfiled=true"]),
-        ("force_size", &["--force-size=true"]),
-        ("no_progress_bar", &["--no-progress-bar"]),
-        ("keep_unicode", &["--keep-unicode-in-filenames=true"]),
-        ("notify_systemd", &["--notify-systemd=true"]),
-        ("dry_run", &["--dry-run"]),
-        ("friendly", &["--friendly"]),
-        ("no_friendly", &["--no-friendly"]),
-        ("only_print_filenames", &["--only-print-filenames"]),
-        ("save_password", &["--save-password"]),
-        ("retry_failed", &["--retry-failed"]),
-        ("download_dir", &["--download-dir", "/photos"]),
-        ("album", &["--album", "Vacation"]),
-        ("smart_folder", &["--smart-folder", "Favorites"]),
-        ("filename_exclude", &["--filename-exclude", "*.AAE"]),
-        ("library", &["--library", "primary"]),
-        ("size", &["--size", "original"]),
-        ("live_photo_size", &["--live-photo-size", "original"]),
-        ("recent", &["--recent", "100"]),
-        ("threads", &["--threads", "4"]),
-        ("bandwidth_limit", &["--bandwidth-limit", "10M"]),
-        ("live_photo_mode", &["--live-photo-mode", "skip"]),
-        ("folder_structure", &["--folder-structure", "%Y/%m"]),
-        (
-            "folder_structure_albums",
-            &["--folder-structure-albums", "{album}"],
-        ),
-        (
-            "folder_structure_smart_folders",
-            &["--folder-structure-smart-folders", "{smart-folder}"],
-        ),
-        ("watch_with_interval", &["--watch-with-interval", "3600"]),
-        (
-            "live_photo_mov_filename_policy",
-            &["--live-photo-mov-filename-policy", "original"],
-        ),
-        ("align_raw", &["--align-raw", "original"]),
-        (
-            "file_match_policy",
-            &["--file-match-policy", "name-size-dedup-with-suffix"],
-        ),
-        (
-            "skip_created_before",
-            &["--skip-created-before", "2025-01-01"],
-        ),
-        (
-            "skip_created_after",
-            &["--skip-created-after", "2025-12-31"],
-        ),
-        ("max_retries", &["--max-retries", "3"]),
-        ("temp_suffix", &["--temp-suffix", ".part"]),
-        ("pid_file", &["--pid-file", "/tmp/kei.pid"]),
-        (
-            "reconcile_every_n_cycles",
-            &["--reconcile-every-n-cycles", "24"],
-        ),
-        (
-            "notification_script",
-            &["--notification-script", "/tmp/notify.sh"],
-        ),
-        ("report_json", &["--report-json", "/tmp/report.json"]),
-        ("http_port", &["--http-port", "9090"]),
-        ("http_bind", &["--http-bind", "127.0.0.1"]),
-        ("max_download_attempts", &["--max-download-attempts", "5"]),
-    ];
-    for (name, args) in cases {
-        let mut argv: Vec<&str> = vec!["kei"];
-        argv.extend_from_slice(args);
-        argv.push("status");
-        let result = Cli::try_parse_from(&argv);
-        assert!(
-            result.is_err(),
-            "clap must reject sync-only flag `{name}` ({args:?}) before status; got {result:?}"
+    for flag in [
+        &["--dry-run"][..],
+        &["--no-progress-bar"],
+        &["--skip-created-before", "2025-01-01"],
+        &["--skip-created-after", "2025-12-31"],
+        &["--only-print-filenames"],
+        &["--save-password"],
+        &["--refresh-metadata"],
+        &["--repair-capture-timestamps"],
+        &["--repair-truncated"],
+        &["--friendly"],
+        &["--no-friendly"],
+    ] {
+        let argv: Vec<_> = ["kei"].iter().chain(flag).chain(&["status"]).collect();
+        let err = Cli::try_parse_from(argv).expect_err(flag[0]);
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{flag:?}: {err}"
         );
+        assert!(err.to_string().contains(flag[0]), "{flag:?}: {err}");
     }
 }

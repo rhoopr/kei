@@ -64,12 +64,12 @@ DOCS_FILES = frozenset({"LICENSE"})
 DOC_TESTS = ("tests/branch_static.rs", "tests/behavioral/validation.rs", "tests/media_fixtures.rs")
 DOC_TEST_INPUTS = frozenset({
     ".github/pull_request_template.md",
-    "CHANGELOG.md",
     "CONTRIBUTING.md",
     "docs/background-sync.md",
     "docs/backup-maintenance.md",
     "docs/dev/sync-core.md",
     "docs/migration-from-icloudpd.md",
+    "docs/monitoring.md",
     "docs/upgrade.md",
     "tests/README.md",
     "tests/data/README.md",

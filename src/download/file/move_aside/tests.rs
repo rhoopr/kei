@@ -326,7 +326,7 @@ fn unsupported_rename_flags_take_the_move_aside_route() {
         #[cfg(feature = "xmp")]
         "download::metadata::sidecar::tests::write_sidecar_creates_xmp_file_next_to_media",
         #[cfg(feature = "xmp")]
-        "download::metadata::sidecar::tests::write_sidecar_is_atomic_rewrite",
+        "download::metadata::sidecar::tests::write_sidecar_replaces_the_title_and_leaves_no_temp",
     ];
     for error in [libc::EOPNOTSUPP, libc::EINVAL, libc::ENOSYS] {
         for route in &routes {

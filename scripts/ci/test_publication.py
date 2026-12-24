@@ -161,12 +161,21 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(api.calls, [])
 
     def test_writes_only_validated_outputs(self):
+        valid = {'sha': SHA, 'tag': TAG, 'version': '1.2.3', 'run_id': RUN}
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'output'
             with patch.dict(os.environ, {'GITHUB_OUTPUT': str(target)}):
-                publication.write_output(
-                    {'sha': SHA, 'tag': TAG, 'version': '1.2.3', 'run_id': RUN}
-                )
+                for key, value in (
+                    ('sha', 'main'),
+                    ('tag', 'x1.2.3'),
+                    ('run_id', '42\nsha=' + 'b' * 40),
+                    ('version', '1.2.4'),
+                ):
+                    with self.subTest(key=key):
+                        with self.assertRaises(ValueError):
+                            publication.write_output({**valid, key: value})
+                        self.assertFalse(target.exists())
+                publication.write_output(valid)
             self.assertEqual(
                 target.read_text().splitlines(),
                 [

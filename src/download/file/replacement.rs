@@ -342,6 +342,13 @@ pub(super) fn swap_path(part: &Path) -> PathBuf {
     }
 }
 
+/// Test seam: where a swap leaves the copy it displaced, for the staging
+/// file `part`.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn swap_path_for_tests(part: &Path) -> PathBuf {
+    swap_path(part)
+}
+
 /// Move the new file from its download staging name to [`swap_path`], so
 /// the swap leaves the displaced copy there and never at the name a later
 /// download of the same version opens to resume. A file a stopped run left

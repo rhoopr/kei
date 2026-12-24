@@ -14,19 +14,20 @@ fn served(server: &MockServer, name: &str, size: u64) -> FetchCase {
 #[tokio::test]
 async fn real_client_rejects_html_content_type() {
     let server = crate::start_wiremock_or_skip!();
-    let body = "<!DOCTYPE html><html>Rate Limited</html>";
+    // Only the header says this is a web page: the body passes the media check.
+    let body = super::JPEG;
 
     Mock::given(method("GET"))
-        .and(path("/error-page.heic"))
+        .and(path("/error-page.jpg"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_string(body)
+                .set_body_bytes(body.to_vec())
                 .insert_header("content-type", "text/html; charset=utf-8"),
         )
         .mount(&server)
         .await;
 
-    let case = served(&server, "error-page.heic", body.len() as u64);
+    let case = served(&server, "error-page.jpg", body.len() as u64);
     let err = download_error(case.fetch(&reqwest::Client::new()).await);
     assert!(
         matches!(err, DownloadError::InvalidContent { .. }),
@@ -237,8 +238,6 @@ async fn bandwidth_limiter_throttles_download() {
     case.assert_published(&fetched, &body);
 }
 
-/// A busy file server that says how long to wait gets that wait before the
-/// next attempt, not kei's own backoff (zero here).
 /// kei waits the longer of its own pause and `Retry-After`, so a server
 /// that asks for one second does not use up every attempt within seconds.
 #[test]
@@ -266,6 +265,8 @@ fn a_short_retry_after_does_not_cut_the_pause_between_attempts() {
     assert_eq!(delay(Some(90), 0), Duration::from_secs(90));
 }
 
+/// A busy file server that says how long to wait gets that wait before the
+/// next attempt, not kei's own backoff (zero here).
 #[tokio::test]
 async fn real_client_waits_as_long_as_retry_after_asks() {
     let server = crate::start_wiremock_or_skip!();

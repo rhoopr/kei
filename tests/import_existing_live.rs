@@ -15,7 +15,7 @@
 //!    and must find every file on disk.
 //!
 //! Live tests are `#[ignore]`. Fixture-helper, command-builder, CLI-removal,
-//! and shared helper tests run offline without `--ignored`.
+//! concurrent-import and shared helper tests run offline without `--ignored`.
 //! Run the live tests with:
 //!
 //! ```sh
@@ -43,6 +43,12 @@
 )]
 
 mod common;
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the fake iCloud indexes JSON and bytes it built itself"
+)]
+#[path = "common/fake_icloud.rs"]
+mod fake_icloud;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -376,13 +382,13 @@ fn import_fixture_summary(
     parse_summary(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Exactly one copy lost its file: it is no longer adopted and is owed
-/// instead. A copy whose file is shorter is not adopted either; it is
-/// planned at another path and owed there.
-fn assert_one_version_lost(before: &ImportSummary, after: &ImportSummary) {
+/// Exactly `lost` copies lost their files: they are no longer adopted and
+/// are owed instead. A copy whose file is shorter is not adopted either; it
+/// is planned at another path and owed there.
+fn assert_versions_lost(before: &ImportSummary, after: &ImportSummary, lost: u64) {
     assert!(
-        before.matched > 0,
-        "healthy import must match the mutation target"
+        before.matched >= lost,
+        "healthy import must match the mutation targets"
     );
     assert_eq!(
         after.matched + after.missing,
@@ -390,9 +396,9 @@ fn assert_one_version_lost(before: &ImportSummary, after: &ImportSummary) {
         "the planned copies changed during the mutation test"
     );
     assert_eq!(
-        after.matched + 1,
+        after.matched + lost,
         before.matched,
-        "exactly one known match must be lost"
+        "exactly {lost} known matches must be lost"
     );
     assert_eq!(after.refused, before.refused);
 }
@@ -412,21 +418,22 @@ fn fixture_oracles_require_every_copy_and_exactly_one_loss() {
         missing: 9,
         refused: 0,
     };
-    assert_one_version_lost(&healthy, &one_lost);
+    assert_versions_lost(&healthy, &one_lost, 1);
+    assert!(std::panic::catch_unwind(|| assert_versions_lost(&healthy, &one_lost, 2)).is_err());
     assert!(std::panic::catch_unwind(|| assert_fixture_matches(&healthy, 3)).is_err());
     let refused = ImportSummary {
         refused: 1,
         ..healthy
     };
     assert!(std::panic::catch_unwind(|| assert_fixture_matches(&refused, 2)).is_err());
-    assert!(std::panic::catch_unwind(|| assert_one_version_lost(&healthy, &healthy)).is_err());
+    assert!(std::panic::catch_unwind(|| assert_versions_lost(&healthy, &healthy, 1)).is_err());
     let replanned = ImportSummary {
         matched: 1,
         already: 0,
         missing: 10,
         refused: 0,
     };
-    assert!(std::panic::catch_unwind(|| assert_one_version_lost(&healthy, &replanned)).is_err());
+    assert!(std::panic::catch_unwind(|| assert_versions_lost(&healthy, &replanned, 1)).is_err());
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -591,12 +598,12 @@ fn import_recent_days_form_is_rejected() {
     );
 }
 
-/// Truncating one of the fixture's files makes that version come up
-/// `unmatched`. Operates on a copy of a small slice of the fixture so
-/// the shared fixture itself stays intact.
+/// Truncating one of the fixture's files and removing another makes both
+/// versions come up `unmatched`. Operates on a copy of a small slice of the
+/// fixture so the shared fixture itself stays intact.
 #[test]
 #[ignore]
-fn import_unmatches_truncated_file() {
+fn import_unmatches_truncated_and_missing_files() {
     let (username, password, cookie_dir) = common::require_preauth();
     let (download_dir, sync_data_dir) = fixture();
 
@@ -628,28 +635,29 @@ fn import_unmatches_truncated_file() {
             healthy_data.path(),
         );
         let matched = selected_fixture_files(healthy_data.path(), &test_dl);
-        assert!(
-            !matched.is_empty(),
-            "healthy import must have a source-backed target"
-        );
-        let truncated = &matched[0];
-        let relative = truncated.strip_prefix(&test_dl).unwrap();
-        assert!(
-            files
-                .iter()
-                .any(|path| path.strip_prefix(download_dir).unwrap() == relative)
-        );
-        assert!(
-            std::fs::read(truncated).unwrap()
-                == std::fs::read(download_dir.join(relative)).unwrap(),
-            "mutation target must retain the source-backed fixture bytes"
-        );
+        let [truncated, removed, ..] = matched.as_slice() else {
+            panic!("healthy import must have two source-backed targets: {matched:?}");
+        };
+        for target in [truncated, removed] {
+            let relative = target.strip_prefix(&test_dl).unwrap();
+            assert!(
+                files
+                    .iter()
+                    .any(|path| path.strip_prefix(download_dir).unwrap() == relative)
+            );
+            assert!(
+                std::fs::read(target).unwrap()
+                    == std::fs::read(download_dir.join(relative)).unwrap(),
+                "mutation target must retain the source-backed fixture bytes"
+            );
+        }
         let f = std::fs::OpenOptions::new()
             .write(true)
             .open(truncated)
             .unwrap();
         let len = f.metadata().unwrap().len();
         f.set_len(len.saturating_sub(1)).unwrap();
+        std::fs::remove_file(removed).unwrap();
 
         let test_data = tempdir().unwrap();
         let after = import_fixture_summary(
@@ -659,67 +667,7 @@ fn import_unmatches_truncated_file() {
             &test_dl,
             test_data.path(),
         );
-        assert_one_version_lost(&before, &after);
-    });
-}
-
-/// Removing a file makes that version come up `unmatched` (file not on disk).
-#[test]
-#[ignore]
-fn import_unmatches_missing_file() {
-    let (username, password, cookie_dir) = common::require_preauth();
-    let (download_dir, sync_data_dir) = fixture();
-
-    common::with_auth_retry(|| {
-        let test_root = tempdir().unwrap();
-        let test_dl = test_root.path().join("photos");
-        std::fs::create_dir_all(&test_dl).unwrap();
-        let files = selected_fixture_files(sync_data_dir, download_dir);
-        assert!(!files.is_empty(), "bounded fixture contains no media");
-        for src in &files {
-            let rel = src.strip_prefix(download_dir).unwrap();
-            let dst = test_dl.join(rel);
-            if let Some(parent) = dst.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::copy(src, &dst).unwrap();
-        }
-
-        let healthy_data = tempdir().unwrap();
-        let before = import_fixture_summary(
-            &username,
-            &password,
-            &cookie_dir,
-            &test_dl,
-            healthy_data.path(),
-        );
-        let matched = selected_fixture_files(healthy_data.path(), &test_dl);
-        assert!(
-            !matched.is_empty(),
-            "healthy import must have a source-backed target"
-        );
-        let missing = &matched[0];
-        let relative = missing.strip_prefix(&test_dl).unwrap();
-        assert!(
-            files
-                .iter()
-                .any(|path| path.strip_prefix(download_dir).unwrap() == relative)
-        );
-        assert!(
-            std::fs::read(missing).unwrap() == std::fs::read(download_dir.join(relative)).unwrap(),
-            "mutation target must retain the source-backed fixture bytes"
-        );
-        std::fs::remove_file(missing).unwrap();
-
-        let test_data = tempdir().unwrap();
-        let after = import_fixture_summary(
-            &username,
-            &password,
-            &cookie_dir,
-            &test_dl,
-            test_data.path(),
-        );
-        assert_one_version_lost(&before, &after);
+        assert_versions_lost(&before, &after, 2);
     });
 }
 
@@ -841,9 +789,9 @@ fn roundtrip_default_layout_sync_skips_after_import() {
 // ── Verify-after-import: kei verify --checksums passes on imported set ──
 
 /// After `import-existing` registers a file, `kei verify --checksums`
-/// must read the file, hash it, and report a clean verification with
-/// zero mismatches. Pins the local-checksum field written during import
-/// is the same shape verify expects.
+/// must read the file, hash it, and report every imported copy as verified
+/// with zero mismatches. Pins that import records a local checksum of the
+/// shape verify expects.
 #[test]
 #[ignore]
 fn verify_checksums_passes_after_import() {
@@ -881,12 +829,17 @@ fn verify_checksums_passes_after_import() {
             .get_output()
             .clone();
         let stdout = String::from_utf8_lossy(&verify_out.stdout);
-        // verify prints a checksum-verified count on success. A positive
-        // different-checksum count indicates DB local_checksum diverges
-        // from re-hashing on disk.
-        assert!(
-            stdout.contains("Checksum verified:"),
-            "verify did not print a checksum-verified line:\n{stdout}",
+        // A copy imported without a checksum is only counted as present, and
+        // a positive different-checksum count means the recorded checksum
+        // diverges from re-hashing on disk.
+        let verified = stdout
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Checksum verified:"))
+            .and_then(|count| count.trim().parse().ok());
+        assert_eq!(
+            verified,
+            Some(summary.matched),
+            "every imported copy must be checksum-verified:\n{stdout}",
         );
         assert!(
             stdout.contains("Different checksum:             0"),
@@ -1016,69 +969,52 @@ fn import_sigint_then_rerun_is_idempotent() {
 // matching rows -- one must wait or bail. These tests pin that contract
 // for import-existing too.
 
-#[cfg(unix)]
-#[test]
-#[ignore]
-fn two_concurrent_imports_do_not_both_succeed_silently() {
-    use std::process::Stdio;
+/// While one import runs, a second for the same account and data folder
+/// stops with the account lock's message, and the first finishes. Runs
+/// offline: the fake iCloud holds back its first answer, so the first import
+/// is still running when the second starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_concurrent_imports_do_not_both_succeed_silently() {
+    use std::time::Instant;
 
-    let (username, password, cookie_dir) = common::require_preauth();
-    let (download_dir, _sync_data_dir) = fixture();
+    use fake_icloud::{Fixture, photo};
 
-    common::with_auth_retry(|| {
-        let test_data = tempdir().unwrap();
-        copy_auth_artifacts(&cookie_dir, test_data.path());
-        common::seed_listed_state(&username, test_data.path());
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], false).await;
+    std::fs::create_dir(&fixture.photos_dir).unwrap();
+    tokio::task::spawn_blocking(move || {
+        let import = || fixture.command_for(&["import-existing", "--no-progress-bar"]);
+        let answers = fixture.fake.photos.lock().unwrap();
+        let mut first = import()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while fixture.requests().is_empty() {
+            if first.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                let _ = first.kill();
+                let output = first.wait_with_output().unwrap();
+                panic!("the first import did not reach iCloud: {output:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
-        let config_path = write_kei_toml(test_data.path(), download_dir, "");
-        let spawn = || {
-            kei_std_command()
-                .env("ICLOUD_USERNAME", &username)
-                .env("KEI_DATA_DIR", test_data.path())
-                .args([
-                    "--config",
-                    config_path.to_str().unwrap(),
-                    "import-existing",
-                    "--password-file",
-                    &common::password_file(&password),
-                    "--no-progress-bar",
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn kei import-existing")
-        };
+        let second = assert_cmd::Command::from_std(import())
+            .timeout(Duration::from_secs(30))
+            .output()
+            .unwrap();
+        drop(answers);
+        let first = first.wait_with_output().unwrap();
 
-        let a = spawn();
-        let b = spawn();
-
-        let out_a = a.wait_with_output().expect("wait a");
-        let out_b = b.wait_with_output().expect("wait b");
-
-        // At least one must succeed (no double bail). The combined
-        // observation we care about: not both running fully unaware of
-        // each other -- one must either wait for the lock, fail with a
-        // lock error, or bail cleanly with a "another instance" message.
-        let a_ok = out_a.status.success();
-        let b_ok = out_b.status.success();
-        let stderr_a = String::from_utf8_lossy(&out_a.stderr);
-        let stderr_b = String::from_utf8_lossy(&out_b.stderr);
-        let lock_text_a = stderr_a.to_lowercase().contains("lock")
-            || stderr_a.to_lowercase().contains("already running");
-        let lock_text_b = stderr_b.to_lowercase().contains("lock")
-            || stderr_b.to_lowercase().contains("already running");
-
-        // If both succeeded *and* neither logged a lock-related message,
-        // there's no concurrency guard for import-existing -- which is
-        // a finding worth surfacing. The state DB is sqlite WAL so
-        // concurrent writers won't corrupt it, but two concurrent
-        // imports could double-count or interleave matches.
-        let both_silent_success = a_ok && b_ok && !lock_text_a && !lock_text_b;
+        assert!(first.status.success(), "{first:?}");
+        assert_eq!(fixture.rows().len(), 1, "the first import finished");
+        assert_eq!(second.status.code(), Some(1), "{second:?}");
         assert!(
-            !both_silent_success,
-            "both concurrent imports succeeded with no lock-related log; \
-             import-existing has no concurrency guard. \
-             stderr_a:\n{stderr_a}\nstderr_b:\n{stderr_b}",
+            String::from_utf8_lossy(&second.stderr)
+                .contains("Another kei instance is running for this account"),
+            "{second:?}"
         );
-    });
+    })
+    .await
+    .unwrap();
 }

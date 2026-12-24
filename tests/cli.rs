@@ -427,6 +427,46 @@ fn submit_code_dash_rejects_malformed_stdin_code_without_echoing_it() {
         .code(1)
         .stderr(predicate::str::contains("exactly 6 digits"))
         .stderr(predicate::str::contains("98765").not());
+    // `-` is not taken as the code itself: with nothing sent there is none.
+    submit_code_cmd(&dir)
+        .args(["login", "submit-code", "-"])
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("No two-factor code was given"));
+}
+
+/// Release builds ignore the test hook that fakes a two-factor challenge: with
+/// no session and no password each command stops for the missing password,
+/// before any request to Apple. CI builds this target in release for every
+/// archive.
+#[cfg(not(debug_assertions))]
+#[test]
+fn release_two_factor_required_hook_is_ignored() {
+    for args in [&["login"][..], &["sync"][..], &["service", "run"][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        // An empty password file keeps kei out of the system keyring.
+        let config = common::write_toml_config(
+            dir.path(),
+            "release-hook",
+            &format!(
+                "[auth]\nusername = \"test@example.com\"\npassword_file = {}\n[download]\ndirectory = {}\n",
+                common::toml_string(&common::password_file("")),
+                common::toml_string(photos.to_str().unwrap()),
+            ),
+        );
+        submit_code_cmd(&dir)
+            .env("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS", "1")
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .assert()
+            .code(3)
+            .stderr(predicate::str::contains("No password was available"))
+            .stderr(predicate::str::contains("two-factor code").not());
+    }
 }
 
 /// A malformed code from `KEI_TWO_FACTOR_CODE` or the argument gets the

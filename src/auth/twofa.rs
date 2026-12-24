@@ -609,17 +609,11 @@ mod tests {
     #[tokio::test]
     async fn submit_2fa_code_rejects_too_short() {
         let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "123").await;
-        assert!(!result.unwrap());
-    }
-
-    #[tokio::test]
-    async fn submit_2fa_code_rejects_empty() {
-        let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "").await;
-        assert!(!result.unwrap());
+        let endpoints = Endpoints::for_test_base("http://127.0.0.1:1");
+        for code in ["", "123"] {
+            let result = submit_2fa_code(&mut session, &endpoints, "client", "com", code).await;
+            assert!(!result.unwrap(), "{code:?}");
+        }
     }
 
     #[test]
@@ -725,27 +719,19 @@ mod tests {
     }
 
     #[test]
-    fn test_check_apple_rscd_200_ok() {
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "200")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert!(check_apple_rscd(&resp).is_none());
-    }
-
-    #[test]
-    fn test_check_apple_rscd_421_ignored() {
+    fn test_check_apple_rscd_ignores_codes_that_are_not_rejections() {
+        // Ordinary replies carry 200, and a two-factor challenge carries 409.
         // 200 + rscd=421 has not been observed in the wild; only rscd=401/403
         // indicates an auth rejection kei needs to act on.
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "421")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert!(check_apple_rscd(&resp).is_none());
+        for rscd in ["200", "409", "421"] {
+            let response = http::Response::builder()
+                .status(200)
+                .header("X-Apple-I-Rscd", rscd)
+                .body("")
+                .unwrap();
+            let resp = Response::from(response);
+            assert!(check_apple_rscd(&resp).is_none(), "{rscd}");
+        }
     }
 
     #[test]
@@ -917,12 +903,20 @@ mod tests {
 
         let (_dir, mut session) = session_for(&server).await;
         let endpoints = Endpoints::for_test_base(&server.uri());
-        // max_delay_secs=0 in TEST_RETRY caps the Retry-After=1s to 0s, so
-        // the retry happens immediately but still structurally honors the
-        // header path (parse + clamp).
-        trigger_push_notification_inner(&mut session, &endpoints, "client-id", "com", &TEST_RETRY)
+        // Without the header this config retries at once.
+        let retry = RetryConfig {
+            max_delay_secs: 1,
+            ..TEST_RETRY
+        };
+        let start = std::time::Instant::now();
+        trigger_push_notification_inner(&mut session, &endpoints, "client-id", "com", &retry)
             .await
             .expect("429 + Retry-After must retry once and succeed");
+        assert!(
+            start.elapsed() >= Duration::from_secs(1),
+            "the retry must wait for Retry-After, waited {:?}",
+            start.elapsed()
+        );
     }
 
     #[tokio::test]
@@ -1137,6 +1131,25 @@ mod tests {
                 assert!(!shown.contains(CANARY), "HTTP {status}: {shown}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn authenticate_with_token_refuses_an_account_of_another_region() {
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/accountLogin"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"domainToUse": "icloud.com.cn"}"#),
+            )
+            .mount(&server)
+            .await;
+        let (_dir, mut session) = session_for(&server).await;
+        let endpoints = Endpoints::for_test_base(&server.uri());
+        let err = authenticate_with_token(&mut session, &endpoints)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[auth].domain = \"cn\""), "{err}");
     }
 
     #[tokio::test]

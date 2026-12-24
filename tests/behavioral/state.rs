@@ -1,8 +1,8 @@
 //! Seeded SQLite verification, reset, reconciliation, and non-mutating dry runs.
 
-use super::{clean_cmd, create_state_db, insert_asset, sanitize_username, write_sync_config};
+use super::fake_icloud::{Fixture, photo};
+use super::{clean_cmd, create_state_db, insert_asset, sanitize_username};
 use predicates::prelude::{PredicateBooleanExt, predicate};
-use rusqlite::OptionalExtension;
 
 #[test]
 fn verify_no_db() {
@@ -98,6 +98,8 @@ fn verify_detects_missing_file() {
 
     let file_path = dir.path().join("gone.jpg");
     // Don't create the file -- it should be detected as missing
+    let present_path = dir.path().join("present.jpg");
+    std::fs::write(&present_path, "exists").unwrap();
 
     insert_asset(
         &conn,
@@ -105,6 +107,15 @@ fn verify_detects_missing_file() {
         "downloaded",
         "gone.jpg",
         Some(file_path.to_str().unwrap()),
+        None,
+        None,
+    );
+    insert_asset(
+        &conn,
+        "a2",
+        "downloaded",
+        "present.jpg",
+        Some(present_path.to_str().unwrap()),
         None,
         None,
     );
@@ -121,6 +132,14 @@ fn verify_detects_missing_file() {
         .clone();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("MISSING"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Present, not checksum-verified: 1"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("Missing:                        1"),
+        "stdout: {stdout}"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("reconcile --inspect-path PATH"),
@@ -292,7 +311,7 @@ fn verify_checksums_reports_unreadable_separately_from_different() {
 
     insert_asset(
         &conn,
-        "DIFFERENT",
+        "ASSET_A",
         "downloaded",
         "different.jpg",
         Some(different_path.to_str().unwrap()),
@@ -301,7 +320,7 @@ fn verify_checksums_reports_unreadable_separately_from_different() {
     );
     insert_asset(
         &conn,
-        "UNREADABLE",
+        "ASSET_B",
         "downloaded",
         "unreadable.jpg",
         Some(unreadable_path.to_str().unwrap()),
@@ -323,13 +342,13 @@ fn verify_checksums_reports_unreadable_separately_from_different() {
     assert!(
         stdout
             .lines()
-            .any(|line| line.starts_with("DIFFERENT:") && line.contains("DIFFERENT")),
+            .any(|line| line.starts_with("DIFFERENT:") && line.contains("(ASSET_A)")),
         "stdout: {stdout}"
     );
     assert!(
         stdout
             .lines()
-            .any(|line| line.starts_with("UNREADABLE:") && line.contains("UNREADABLE")),
+            .any(|line| line.starts_with("UNREADABLE:") && line.contains("(ASSET_B)")),
         "stdout: {stdout}"
     );
     assert!(
@@ -538,23 +557,29 @@ fn reset_sync_token_without_yes_on_non_tty_errors() {
     // out instead of silently re-enumerating every asset on the next sync.
     let dir = tempfile::tempdir().unwrap();
     let username = "test@example.com";
-    let conn = create_state_db(dir.path(), username);
+    drop(create_state_db(dir.path(), username));
+    let kei = |args: &[&str]| {
+        let mut cmd = clean_cmd();
+        cmd.env("ICLOUD_USERNAME", username)
+            .env("KEI_DATA_DIR", dir.path())
+            .args(super::download_config_args(dir.path()))
+            .args(args);
+        cmd
+    };
+    // `status` upgrades the previous release's file to the current state.
+    kei(&["status"]).assert().success();
+    let db_path = dir
+        .path()
+        .join(format!("{}.sync.db", sanitize_username(username)));
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
     conn.execute(
-        "INSERT INTO metadata (key, value) VALUES ('sync_token:PrimarySync', 'tok-abc')",
+        "INSERT INTO zones (zone, position, listed) VALUES ('PrimarySync', 'tok-abc', 1)",
         [],
     )
     .unwrap();
     drop(conn);
 
-    let db_path = dir
-        .path()
-        .join(format!("{}.db", sanitize_username(username)));
-
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", username)
-        .env("KEI_DATA_DIR", dir.path())
-        .args(super::download_config_args(dir.path()))
-        .args(["reset", "sync-token"])
+    let out = kei(&["reset", "sync-token"])
         .assert()
         .failure()
         .get_output()
@@ -565,21 +590,20 @@ fn reset_sync_token_without_yes_on_non_tty_errors() {
         "non-tty error must mention --yes; stderr: {stderr}"
     );
 
-    // Tokens must remain untouched.
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let zone_token: Option<String> = conn
-        .query_row(
-            "SELECT value FROM metadata WHERE key = 'sync_token:PrimarySync'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .unwrap();
-    assert_eq!(
-        zone_token.as_deref(),
-        Some("tok-abc"),
-        "zone token must not be cleared without --yes"
-    );
+    // The saved position must remain untouched, and `--yes` forgets it.
+    let position = || -> Option<String> {
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT position FROM zones WHERE zone = 'PrimarySync'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(position().as_deref(), Some("tok-abc"));
+    kei(&["reset", "sync-token", "--yes"]).assert().success();
+    assert_eq!(position(), None);
 }
 #[test]
 fn verify_empty_db() {
@@ -677,57 +701,6 @@ fn reset_sync_token_empty_metadata() {
 }
 
 #[test]
-fn verify_mixed_present_and_missing() {
-    let dir = tempfile::tempdir().unwrap();
-    let username = "test@example.com";
-    let conn = create_state_db(dir.path(), username);
-
-    let present_path = dir.path().join("present.jpg");
-    std::fs::write(&present_path, "exists").unwrap();
-
-    let missing_path = dir.path().join("missing.jpg");
-
-    insert_asset(
-        &conn,
-        "a1",
-        "downloaded",
-        "present.jpg",
-        Some(present_path.to_str().unwrap()),
-        None,
-        None,
-    );
-    insert_asset(
-        &conn,
-        "a2",
-        "downloaded",
-        "missing.jpg",
-        Some(missing_path.to_str().unwrap()),
-        None,
-        None,
-    );
-    drop(conn);
-
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", username)
-        .env("KEI_DATA_DIR", dir.path())
-        .args(super::download_config_args(dir.path()))
-        .args(["verify"])
-        .assert()
-        .code(1)
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("Present, not checksum-verified: 1"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("Missing:                        1"),
-        "stdout: {stdout}"
-    );
-}
-
-#[test]
 fn verify_truncates_issue_listing_past_cap() {
     // Covers the 200-issue listing cap for `kei verify` on large libraries
     // where many files have gone missing. 250 missing assets should print
@@ -786,37 +759,34 @@ fn verify_truncates_issue_listing_past_cap() {
         "201st missing line should have been suppressed; stdout: {stdout}"
     );
 }
-#[test]
-fn dry_run_creates_no_state_db() {
-    let data_dir = tempfile::tempdir().unwrap();
-    let dl_dir = tempfile::tempdir().unwrap();
-    let config_path = data_dir.path().join("config.toml");
-    write_sync_config(&config_path, dl_dir.path().to_str().unwrap());
-
-    clean_cmd()
-        .args([
-            "sync",
-            "--config",
-            config_path.to_str().unwrap(),
-            "--dry-run",
-        ])
-        .assert()
-        .failure(); // fails at auth, but that's after the dry-run DB skip point
-
-    // No .db file should have been created in data-dir
-    let db_files: Vec<_> = std::fs::read_dir(data_dir.path())
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "db"))
-        .collect();
-    assert!(
-        db_files.is_empty(),
-        "dry-run should not create a state DB, found: {:?}",
-        db_files.iter().map(|e| e.path()).collect::<Vec<_>>()
-    );
+/// A dry run on a new backup lists the library and plans, and leaves no state
+/// file, preview file or download behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dry_run_creates_no_state_db() {
+    let fixture = Fixture::new(
+        vec![photo("still", "IMG_0001.HEIC", "icloud-still.heic")],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        let out = fixture.run(&["sync", "--dry-run", "--only-print-filenames"]);
+        assert!(out.contains("IMG_0001.HEIC"), "{out}");
+        assert_eq!(fixture.take_positions(), [None], "the library was listed");
+        let state_files: Vec<_> = std::fs::read_dir(&fixture.data)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".db"))
+            .collect();
+        assert_eq!(state_files, Vec::<String>::new());
+        assert!(fixture.files().is_empty());
+        assert_eq!(fixture.media_requests(), 0);
+    })
+    .await
+    .unwrap();
 }
+
 #[test]
-fn reconcile_on_empty_db_prints_guidance_and_exits_clean() {
+fn reconcile_without_state_prints_guidance_and_exits_clean() {
     let data_dir = tempfile::tempdir().unwrap();
     let username = "test@example.com";
 

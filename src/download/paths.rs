@@ -985,9 +985,10 @@ mod tests {
     fn test_clean_filename_truncates_long_name_with_extension() {
         let long_stem = "a".repeat(300);
         let filename = format!("{long_stem}.jpg");
-        let result = clean_filename(&filename);
-        assert!(result.len() <= 255);
-        assert!(result.ends_with(".jpg"));
+        assert_eq!(
+            clean_filename(&filename),
+            format!("{}.jpg", "a".repeat(255 - ".jpg".len()))
+        );
     }
 
     #[test]
@@ -1009,12 +1010,11 @@ mod tests {
         // Each '日' is 3 bytes; ensure we don't split mid-character
         let stem = "日".repeat(100); // 300 bytes
         let filename = format!("{stem}.jpg");
-        let result = clean_filename(&filename);
-        assert!(result.len() <= 255);
-        assert!(result.ends_with(".jpg"));
-        // Stem should be truncated to a whole number of 3-byte chars
-        let stem_part = &result[..result.len() - 4];
-        assert_eq!(stem_part.len() % 3, 0);
+        // 251 bytes are left for the stem: 83 whole characters.
+        assert_eq!(
+            clean_filename(&filename),
+            format!("{}.jpg", "日".repeat(83))
+        );
     }
 
     #[test]
@@ -1101,23 +1101,13 @@ mod tests {
     }
 
     #[test]
-    fn test_clean_filename_zero_width_space() {
-        // U+200B (zero-width space) is not a control char in Rust,
-        // so it passes through clean_filename unchanged
-        assert_eq!(
-            clean_filename("photo\u{200B}name.jpg"),
-            "photo\u{200B}name.jpg"
-        );
-    }
-
-    #[test]
-    fn test_clean_filename_rtl_mark() {
-        // U+200F (right-to-left mark) is not a control char in Rust,
-        // so it passes through clean_filename unchanged
-        assert_eq!(
-            clean_filename("photo\u{200F}name.jpg"),
-            "photo\u{200F}name.jpg"
-        );
+    fn test_clean_filename_keeps_invisible_characters() {
+        // Zero-width space, zero-width joiner and right-to-left mark are not
+        // control characters in Rust, so clean_filename leaves them alone.
+        for mark in ['\u{200B}', '\u{200D}', '\u{200F}'] {
+            let name = format!("photo{mark}name.jpg");
+            assert_eq!(clean_filename(&name), name, "{mark:?}");
+        }
     }
 
     #[test]
@@ -1162,21 +1152,15 @@ mod tests {
 
     #[test]
     fn test_album_token_percent_escaped() {
-        let dir = Path::new("/photos");
         let date = local_at(2025, 6, 15, 14, 30, 0);
-        // Album name containing % should not be interpreted as strftime
-        let result =
-            local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some("My %d Album"));
-        let result_str = result.to_str().unwrap();
-        // %d should be literal, not expanded to "15"
-        assert!(
-            result_str.contains("%d"),
-            "percent in album name should be literal, got: {result_str}"
-        );
-        assert!(
-            !result_str.contains("/15/"),
-            "album %d should not expand to day number, got: {result_str}"
-        );
+        // `%` in an album name is not a date code: `%d` would become 15.
+        for album in ["50% Off", "100%done"] {
+            let template = expand_album_components("{album}/%Y", &[album.to_owned()]);
+            assert_eq!(
+                local_download_path(Path::new("/photos"), &template, &date, "photo.jpg", None),
+                Path::new("/photos").join(album).join("2025/photo.jpg")
+            );
+        }
     }
 
     #[test]
@@ -1207,22 +1191,13 @@ mod tests {
 
     #[test]
     fn album_with_slash_does_not_create_subdirectory() {
-        let dir = Path::new("/photos");
-        let date = local_at(2025, 6, 15, 14, 30, 0);
-        let result = local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some("Trip/2024"));
-        assert!(
-            result.starts_with(dir),
-            "path must stay under the root, got: {result:?}"
-        );
-        let filename_part = result.to_string_lossy();
-        assert!(
-            !filename_part.contains("Trip/2024"),
-            "slash in album name must be sanitized, got: {filename_part}"
-        );
-        assert!(
-            filename_part.contains("Trip_2024"),
-            "slash should become underscore, got: {filename_part}"
-        );
+        for (folders, expected) in [
+            (&["Trip/2024"][..], "Trip_2024/%Y"),
+            (&["Family", "Trip/2024"][..], "Family/Trip_2024/%Y"),
+        ] {
+            let folders: Vec<String> = folders.iter().map(|&name| name.to_owned()).collect();
+            assert_eq!(expand_album_components("{album}/%Y", &folders), expected);
+        }
     }
 
     #[test]

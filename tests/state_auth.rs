@@ -103,6 +103,23 @@ fn import_cmd(
     cmd
 }
 
+/// The number after `label` on the first line that starts with it.
+fn count_after(stdout: &str, label: &str) -> u64 {
+    stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(label))
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no `{label}` count in:\n{stdout}"))
+}
+
+#[test]
+fn counts_are_read_from_the_line_with_their_label() {
+    let status = "Backup:\n  Saved:            12\n  Owed:             3 (retried on its own)\n";
+    assert_eq!(count_after(status, "Saved:"), 12);
+    assert_eq!(count_after(status, "Owed:"), 3);
+    assert!(std::panic::catch_unwind(|| count_after(status, "Failed:")).is_err());
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 //  STATUS
 // ══════════════════════════════════════════════════════════════════════════
@@ -120,18 +137,27 @@ fn status_after_sync_shows_counts() {
             .assert()
             .success();
 
-        status_cmd(&username, &cookie_dir)
+        let output = status_cmd(&username, &cookie_dir)
             .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
             .assert()
             .success()
             .stdout(
                 predicate::str::contains("State Database:")
                     .and(predicate::str::contains("Backup:"))
-                    .and(predicate::str::contains("Saved:"))
-                    .and(predicate::str::contains("Owed:"))
-                    .and(predicate::str::contains("Failed:"))
                     .and(predicate::str::contains("Last sync started:")),
-            );
+            )
+            .get_output()
+            .clone();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let files = common::walkdir(download_dir.path()).len();
+        assert!(files > 0, "the bounded selection saved no files");
+        assert_eq!(
+            count_after(&stdout, "Saved:"),
+            u64::try_from(files).unwrap(),
+            "{stdout}"
+        );
+        assert_eq!(count_after(&stdout, "Owed:"), 0, "{stdout}");
+        assert_eq!(count_after(&stdout, "Failed:"), 0, "{stdout}");
     });
 }
 
@@ -155,14 +181,23 @@ fn import_existing_empty_directory_reports_zero_matches() {
     common::with_auth_retry(|| {
         let download_dir = tempfile::tempdir().expect("failed to create download dir");
 
-        import_cmd(&username, &password, &cookie_dir, download_dir.path())
+        let output = import_cmd(&username, &password, &cookie_dir, download_dir.path())
             .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
             .assert()
             .success()
-            .stdout(
-                predicate::str::contains("Adopted 0 existing local files.")
-                    .and(predicate::str::contains("Copies with no local file yet:")),
-            );
+            .stdout(predicate::str::contains("Adopted 0 existing local files."))
+            .get_output()
+            .clone();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            count_after(&stdout, "Copies with no local file yet:") > 0,
+            "{stdout}"
+        );
+        assert_eq!(
+            std::fs::read_dir(download_dir.path()).unwrap().count(),
+            0,
+            "import downloads nothing"
+        );
     });
 }
 

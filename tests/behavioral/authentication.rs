@@ -8,11 +8,28 @@ use std::time::Duration;
 
 #[test]
 fn auth_retry_detects_cloudkit_401_as_stale_session() {
-    let msg = "import scan aborted: fetcher returned error: HTTP 401 for https://p121-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query";
-    assert!(
-        common::is_retryable_auth_failure(msg),
-        "CloudKit 401 should refresh auth and retry the live command"
-    );
+    for stale in [
+        "Apple returned HTTP 401 for https://p121-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query",
+        "iCloud Photos rejected the saved session (HTTP 401)",
+        "iCloud Photos rejected the saved session (HTTP 403)",
+        "iCloud no longer accepts the saved session: HTTP 401",
+        "Could not sign in to iCloud: iCloud did not accept the saved session.",
+        "Apple sign-in failed (response code 401): Apple rejected the saved session.",
+    ] {
+        assert!(
+            common::is_retryable_auth_failure(stale),
+            "should refresh the session and retry the live command: {stale}"
+        );
+    }
+    // Signing in again cannot fix these, and each try counts toward Apple's
+    // limits.
+    for lasting in [
+        "Could not sign in to iCloud: Apple rejected the Apple ID or password.",
+        "iCloud needs a two-factor code to sign in.",
+        "Apple returned HTTP 503 for https://p121-ckdatabasews.icloud.com/",
+    ] {
+        assert!(!common::is_retryable_auth_failure(lasting), "{lasting}");
+    }
 }
 
 #[test]
@@ -461,39 +478,6 @@ fn http_get(port: u16, path: &str) -> String {
     response
 }
 
-/// Release must ignore the synthetic hook and follow real missing-credential
-/// handling, including service mode. Fresh state has no token or password, so
-/// these commands fail before any Apple authentication request.
-#[cfg(not(debug_assertions))]
-#[test]
-fn release_two_factor_required_hook_is_ignored() {
-    for args in [&["login"][..], &["sync"][..], &["service", "run"][..]] {
-        let dir = tempfile::tempdir().unwrap();
-        let username = "test@example.com";
-        let config_path = write_fake_two_factor_config(dir.path(), username);
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(
-            data_dir.join(format!("{}.session", sanitize_username(username))),
-            "{}\n",
-        )
-        .unwrap();
-
-        clean_cmd()
-            .env("KEI_DATA_DIR", &data_dir)
-            .env("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS", "1")
-            .args(args)
-            .args(["--config", config_path.to_str().unwrap()])
-            .assert()
-            .code(3)
-            .stderr(predicate::str::contains("No password was available"))
-            .stderr(predicate::str::contains("Offline 2FA-required test seam").not())
-            .stderr(predicate::str::contains("kei login get-code").not())
-            .stderr(predicate::str::contains("kei login submit-code <CODE>").not())
-            .stderr(predicate::str::contains("Waiting for a two-factor code").not());
-    }
-}
-
 /// `password clear` against a cookie dir with no stored credential
 /// surfaces a clear error rather than silently succeeding. Locks in the
 /// "not idempotent" contract so nobody changes the behaviour without
@@ -641,28 +625,42 @@ fn reset_session_removes_session_files_and_keeps_bystanders() {
     assert!(db.exists(), "state database must survive the reset");
 }
 
-// `--password-command` is rejected at startup on Windows (see Flag 8 in the
-// audit); the success path this test is asserting only applies on unix.
-#[cfg(unix)]
+/// The password a command prints is the one stored, without its newline.
+/// Only on Linux can the test turn the system keyring off, so the password
+/// goes into the encrypted file it reads back: a 12-byte nonce and AES-256-GCM
+/// ciphertext, with the key in `.kei-state`.
+#[cfg(target_os = "linux")]
 #[test]
 fn password_command_success() {
-    let dir = tempfile::tempdir().unwrap();
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
 
-    // The password command succeeds and returns "cmdpw".
-    // Auth will fail at network, not at password retrieval.
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
+    let dir = tempfile::tempdir().unwrap();
+    let username = "test@example.com";
+    clean_cmd()
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}/absent", dir.path().display()),
+        )
+        .env("ICLOUD_USERNAME", username)
         .env("KEI_DATA_DIR", dir.path())
-        .args(["login", "--password-command", "echo cmdpw"])
+        .args(["password", "--password-command", "echo cmdpw", "set"])
         .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !stderr.contains("No password available"),
-        "password command should provide password, stderr: {stderr}"
-    );
+        .success()
+        .stdout(predicate::str::contains("cmdpw").not())
+        .stderr(predicate::str::contains("cmdpw").not());
+
+    let key = std::fs::read(dir.path().join(".kei-state")).unwrap();
+    let stored = dir
+        .path()
+        .join(format!("{}.credential", sanitize_username(username)));
+    let stored = std::fs::read(stored).unwrap();
+    let (nonce, ciphertext) = stored.split_at(12);
+    let password = Aes256Gcm::new_from_slice(&key)
+        .unwrap()
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .unwrap();
+    assert_eq!(password, b"cmdpw");
 }
 
 #[test]

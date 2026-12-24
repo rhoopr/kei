@@ -773,64 +773,76 @@ mod tests {
     use super::*;
     use crate::auth::error::{APPLE_ACCOUNT_LOCKED_CODE, APPLE_INVALID_CREDENTIALS_CODE};
 
-    #[test]
-    fn test_derive_apple_password_s2k() {
-        let key = derive_apple_password("testpass", "s2k", b"salt1234", 1000);
-        assert_eq!(key.len(), 32);
-        // Deterministic: same inputs produce same output
-        let key2 = derive_apple_password("testpass", "s2k", b"salt1234", 1000);
-        assert_eq!(key, key2);
+    // The known values below were computed outside kei, with Python's hashlib
+    // and pow, from the SRP-6a definitions.
+
+    fn hex_value(hex: &str) -> BigUint {
+        BigUint::parse_bytes(hex.as_bytes(), 16).unwrap()
     }
 
     #[test]
-    fn test_derive_apple_password_s2k_fo() {
-        let key = derive_apple_password("testpass", "s2k_fo", b"salt1234", 1000);
-        assert_eq!(key.len(), 32);
-        // s2k_fo uses hex encoding of hash, so result differs from s2k
-        let key_s2k = derive_apple_password("testpass", "s2k", b"salt1234", 1000);
-        assert_ne!(key, key_s2k);
+    fn test_derive_apple_password_matches_known_values() {
+        for (protocol, expected) in [
+            (
+                "s2k",
+                "793aa906de784a8e8e1170a5c5766c44ab54db904c79531ed1d9e1abd494d58f",
+            ),
+            (
+                "s2k_fo",
+                "3dd072b8fdafcb83bd007c1941fa0d488abf09966104701504ddcbd8a53402bf",
+            ),
+        ] {
+            let key = derive_apple_password("testpass", protocol, b"salt1234", 1000);
+            assert_eq!(
+                BigUint::from_bytes_be(&key),
+                hex_value(expected),
+                "{protocol}"
+            );
+        }
     }
 
     #[test]
-    fn test_compute_x_deterministic() {
-        let salt = b"test_salt";
-        let password_key = b"test_password_key";
-        let x1 = compute_x(salt, password_key);
-        let x2 = compute_x(salt, password_key);
-        assert_eq!(x1, x2);
-        assert!(x1 > BigUint::ZERO);
+    fn test_compute_x_matches_known_value() {
+        assert_eq!(
+            compute_x(b"test_salt", b"test_password_key"),
+            hex_value("b7637e6a7f7ffe51650c8cb4bd915d386e1943b643c73770f8a237c24d6d2764")
+        );
     }
 
     #[test]
-    fn test_compute_k_deterministic() {
-        let n = BigUint::parse_bytes(N_HEX.as_bytes(), 16).unwrap();
-        let g = BigUint::from(G_VAL);
-        let k = compute_k(&n, &g);
-        assert!(k > BigUint::ZERO);
-        assert!(k < n);
+    fn test_compute_k_matches_known_value() {
+        // Also pins every digit of the prime.
+        assert_eq!(
+            compute_k(&hex_value(N_HEX), &BigUint::from(G_VAL)),
+            hex_value("05b9e8ef059c6b32ea59fc1d322d37f04aa30bae5aa9003b8321e21ddb04e300")
+        );
     }
 
     #[test]
-    fn test_compute_u_deterministic() {
-        let n = BigUint::parse_bytes(N_HEX.as_bytes(), 16).unwrap();
-        let a = BigUint::from(12345u64);
-        let b = BigUint::from(67890u64);
-        let u1 = compute_u(&a, &b, &n);
-        let u2 = compute_u(&a, &b, &n);
-        assert_eq!(u1, u2);
+    fn test_compute_u_matches_known_value() {
+        let (a, b) = (BigUint::from(12345u64), BigUint::from(67890u64));
+        assert_eq!(
+            compute_u(&a, &b, &hex_value(N_HEX)),
+            hex_value("02826c1af3babd8347e17b819ff576c389b89a6f92dd4960a6e0b7ea87949337")
+        );
     }
 
     #[test]
-    fn test_compute_m1_and_m2_deterministic() {
-        let n = BigUint::parse_bytes(N_HEX.as_bytes(), 16).unwrap();
+    fn test_compute_m1_and_m2_match_known_values() {
+        let n = hex_value(N_HEX);
         let g = BigUint::from(G_VAL);
         let a_pub = BigUint::from(100u64);
         let b_pub = BigUint::from(200u64);
-        let key = vec![0u8; 32];
+        let key = [0u8; 32];
         let m1 = compute_m1(&n, &g, b"user@test.com", b"salt", &a_pub, &b_pub, &key);
-        assert_eq!(m1.len(), 32); // SHA-256 output
-        let m2 = compute_m2(&a_pub, &m1, &key);
-        assert_eq!(m2.len(), 32);
+        assert_eq!(
+            BigUint::from_bytes_be(&m1),
+            hex_value("a85d136f7b3679e80d2a2648cc3d198f4e8bed55a02795411a33196a79e84144")
+        );
+        assert_eq!(
+            BigUint::from_bytes_be(&compute_m2(&a_pub, &m1, &key)),
+            hex_value("48af9d3be3accdd23502f5aca3ecb62d5c20e4bef2e7f252e0367c2c99322256")
+        );
     }
 
     #[test]
@@ -925,7 +937,7 @@ mod tests {
     }
 
     struct StubSrpTransport {
-        responses: std::collections::VecDeque<SrpResponse>,
+        responses: std::collections::VecDeque<Result<SrpResponse, RequestError>>,
         session_data: HashMap<String, String>,
     }
 
@@ -937,10 +949,9 @@ mod tests {
             _body: Option<&str>,
             _headers: Option<HeaderMap>,
         ) -> Result<SrpResponse, RequestError> {
-            Ok(self
-                .responses
+            self.responses
                 .pop_front()
-                .expect("StubSrpTransport: no more responses"))
+                .expect("StubSrpTransport: no more responses")
         }
 
         fn session_data(&self) -> &HashMap<String, String> {
@@ -948,17 +959,96 @@ mod tests {
         }
     }
 
-    fn stub(responses: Vec<SrpResponse>) -> StubSrpTransport {
-        StubSrpTransport {
+    async fn run_srp(responses: Vec<SrpResponse>) -> Result<(), SignInError> {
+        run_srp_replies(responses.into_iter().map(Ok).collect()).await
+    }
+
+    async fn run_srp_replies(
+        responses: Vec<Result<SrpResponse, RequestError>>,
+    ) -> Result<(), SignInError> {
+        let mut t = StubSrpTransport {
             responses: responses.into(),
             session_data: HashMap::new(),
+        };
+        let ep = Endpoints::for_domain("com").unwrap();
+        authenticate_srp(&mut t, &ep, "u@test.com", "p", "c", "com").await
+    }
+
+    const SERVER_PASSWORD: &str = "correct horse";
+    /// The `x` of `SERVER_PASSWORD` with the salt, rounds and protocol
+    /// `SrpServer` sends, computed outside kei like the known values above.
+    const SERVER_X: &str = "54cf43882818d71fa3046690d97b353aed34e079b08eb4a2498a194fd29d6b82";
+
+    /// Apple's side of the handshake. It holds the password's verifier and
+    /// its own secret, and answers a wrong proof with 401.
+    struct SrpServer {
+        secret: BigUint,
+        a_pub: BigUint,
+        session_data: HashMap<String, String>,
+    }
+
+    impl SrpServer {
+        fn reply(&mut self, url: &str, body: &serde_json::Value) -> SrpResponse {
+            let decode = |key: &str| BASE64.decode(body[key].as_str().unwrap()).unwrap();
+            let n = hex_value(N_HEX);
+            let g = BigUint::from(G_VAL);
+            let verifier = g.modpow(&hex_value(SERVER_X), &n);
+            let b_pub = (compute_k(&n, &g) * &verifier + g.modpow(&self.secret, &n)) % &n;
+            assert_eq!(body["accountName"], "u@test.com");
+            if url.ends_with("/signin/init") {
+                self.a_pub = BigUint::from_bytes_be(&decode("a"));
+                let reply = serde_json::json!({
+                    "salt": BASE64.encode(b"salt1234"),
+                    "b": BASE64.encode(b_pub.to_bytes_be()),
+                    "c": "challenge_token",
+                    "iteration": 1000,
+                    "protocol": "s2k_fo"
+                });
+                return response(200, reply.to_string().into_bytes());
+            }
+            assert!(url.contains("/signin/complete"), "{url}");
+            assert_eq!(body["c"], "challenge_token");
+            let u = compute_u(&self.a_pub, &b_pub, &n);
+            let shared = (&self.a_pub * verifier.modpow(&u, &n)).modpow(&self.secret, &n);
+            let key = Sha256::digest(shared.to_bytes_be());
+            let m1 = compute_m1(
+                &n,
+                &g,
+                b"u@test.com",
+                b"salt1234",
+                &self.a_pub,
+                &b_pub,
+                &key,
+            );
+            let proven = decode("m1") == m1 && decode("m2") == compute_m2(&self.a_pub, &m1, &key);
+            response(if proven { 200 } else { 401 }, vec![])
         }
     }
 
-    async fn run_srp(responses: Vec<SrpResponse>) -> Result<(), SignInError> {
-        let mut t = stub(responses);
+    #[async_trait::async_trait]
+    impl SrpTransport for SrpServer {
+        async fn post(
+            &mut self,
+            url: &str,
+            body: Option<&str>,
+            _headers: Option<HeaderMap>,
+        ) -> Result<SrpResponse, RequestError> {
+            Ok(self.reply(url, &serde_json::from_str(body.unwrap()).unwrap()))
+        }
+
+        fn session_data(&self) -> &HashMap<String, String> {
+            &self.session_data
+        }
+    }
+
+    async fn sign_in_to_server(secret: u32, password: &str) -> Result<(), SignInError> {
+        let mut server = SrpServer {
+            secret: BigUint::from(secret),
+            a_pub: BigUint::ZERO,
+            session_data: HashMap::new(),
+        };
         let ep = Endpoints::for_domain("com").unwrap();
-        authenticate_srp(&mut t, &ep, "u@test.com", "p", "c", "com").await
+        authenticate_srp(&mut server, &ep, "u@test.com", password, "c", "com").await
     }
 
     async fn run_srp_complete_error(status: u16, body: &[u8]) -> AuthError {
@@ -982,17 +1072,20 @@ mod tests {
             .expect_err("status should be an error")
     }
 
-    #[tokio::test]
-    async fn classify_srp_post_error_detects_statusless_reqwest_error() {
-        let err = RequestError::Transport(
-            reqwest::Client::new()
-                .get("http://")
-                .send()
-                .await
-                .expect_err("invalid URL should produce a statusless reqwest error"),
-        );
-
-        assert_eq!(classify_srp_post_error(&err), SrpPostErrorClass::Network);
+    #[tokio::test(start_paused = true)]
+    async fn srp_init_network_error_retries_then_succeeds() {
+        let network = reqwest::Client::new()
+            .get("http://")
+            .send()
+            .await
+            .expect_err("invalid URL should produce a statusless reqwest error");
+        run_srp_replies(vec![
+            Err(RequestError::Transport(network)),
+            Ok(valid_init_response()),
+            Ok(response(200, vec![])),
+        ])
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -1087,16 +1180,13 @@ mod tests {
         .unwrap();
     }
 
-    /// `srp_post` must honor a `Retry-After` header on a transient 429
-    /// response. With paused time, a finite header delay proves the parse
-    /// path is wired up (a broken parse would fall through to the much
-    /// larger exponential backoff, but both succeed here — the test still
-    /// documents the contract and would surface as a compile-time regression
-    /// if `parse_retry_after_header` were dropped from srp_post).
+    /// `srp_post` waits as long as a transient 429's `Retry-After` header
+    /// asks, not for its own backoff, which starts at 2 s.
     #[tokio::test(start_paused = true)]
     async fn srp_init_429_with_retry_after_retries_then_succeeds() {
         let mut retry_after = HeaderMap::new();
-        retry_after.insert("Retry-After", HeaderValue::from_static("1"));
+        retry_after.insert("Retry-After", HeaderValue::from_static("7"));
+        let start = tokio::time::Instant::now();
         run_srp(vec![
             response_with_headers(429, b"too many".to_vec(), retry_after),
             valid_init_response(),
@@ -1104,6 +1194,7 @@ mod tests {
         ])
         .await
         .unwrap();
+        assert_eq!(start.elapsed().as_secs(), 7);
     }
 
     /// Apple's `X-Apple-I-Rscd: 401/403` header means "session rejected" even
@@ -1156,6 +1247,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn srp_init_refuses_more_password_rounds_than_the_limit() {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&srp_init_body(&BASE64.encode([2u8]))).unwrap();
+        body["iteration"] = 1_000_001.into();
+        let err = run_srp(vec![response(200, body.to_string().into_bytes())])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("1000001 password rounds, above kei's limit"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
     async fn srp_b_mod_n_zero_returns_error() {
         let err = run_srp(vec![response(200, srp_init_body(&BASE64.encode([0u8])))])
             .await
@@ -1165,21 +1271,29 @@ mod tests {
 
     #[tokio::test]
     async fn srp_happy_path() {
-        run_srp(vec![valid_init_response(), response(200, vec![])])
-            .await
-            .unwrap();
+        // With the second secret, `B` wraps around the prime and is below `k * v`.
+        for secret in [3, 2049] {
+            sign_in_to_server(secret, SERVER_PASSWORD)
+                .await
+                .unwrap_or_else(|err| panic!("secret {secret}: {err:?}"));
+        }
+        let err = sign_in_to_server(3, "wrong").await.unwrap_err();
+        assert!(
+            matches!(err.auth_error(), Some(AuthError::FailedLogin(_))),
+            "{err:?}"
+        );
     }
 
     /// 409 with an `fsaChallenge` field means the account has a FIDO/WebAuthn
-    /// security key registered. kei can't complete that challenge, so the
-    /// caller must see a typed `FidoNotSupported` error rather than
-    /// proceeding to prompt for a 2FA code (which would hang or fail
-    /// silently downstream at the CloudKit handshake).
+    /// security key registered, also when Apple leaves out the key names. kei
+    /// can't complete that challenge, so the caller must see a typed
+    /// `FidoNotSupported` error rather than proceeding to prompt for a 2FA
+    /// code (which would hang or fail silently downstream at the CloudKit
+    /// handshake).
     #[tokio::test]
-    async fn srp_complete_409_with_fsa_challenge_returns_fido_not_supported() {
+    async fn srp_complete_409_with_only_fsa_challenge_returns_fido_not_supported() {
         let body = br#"{
             "fsaChallenge": {"challenge": "abc", "keyHandles": ["h1"], "rpId": "apple.com"},
-            "keyNames": ["YubiKey 5C"],
             "authType": "hsa2"
         }"#;
         let err = run_srp(vec![valid_init_response(), response(409, body.to_vec())])
@@ -1188,7 +1302,7 @@ mod tests {
         let auth_err = err.auth_error().unwrap();
         match auth_err {
             AuthError::FidoNotSupported { key_names } => {
-                assert_eq!(key_names, &["YubiKey 5C".to_string()]);
+                assert!(key_names.is_empty(), "{key_names:?}");
             }
             other => panic!("expected FidoNotSupported, got: {other:?}"),
         }

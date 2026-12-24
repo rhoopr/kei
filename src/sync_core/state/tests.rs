@@ -714,6 +714,36 @@ async fn contract_position_commits_with_observations() {
     state.reset_position("Z").await.unwrap();
     assert_eq!(state.position("Z").await.unwrap(), None);
     assert_eq!(state.dirty_assets("Z", "", 10).await.unwrap().len(), 1);
+
+    // A page whose position or whose record cannot be written saves neither.
+    let state = State::open_in_memory().unwrap();
+    for table in ["zones", "assets"] {
+        let trigger = format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;"
+        );
+        state
+            .with(move |conn| Ok(conn.execute_batch(&trigger)?))
+            .await
+            .unwrap();
+        let error = state
+            .commit_page("Z", vec![asset("A1", "M1")], "t1".into(), false)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("refused by the test"),
+            "{table}: {error:#}"
+        );
+        assert_eq!(state.position("Z").await.unwrap(), None, "{table}");
+        assert!(
+            state.dirty_assets("Z", "", 10).await.unwrap().is_empty(),
+            "{table}"
+        );
+        state
+            .with(|conn| Ok(conn.execute_batch("DROP TRIGGER refuse")?))
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

@@ -349,14 +349,19 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_replacement_publ
     let copy = h.photos().join("2023/IMG_0001.JPG");
     std::fs::write(&copy, jpeg("one v2")).unwrap();
     // The exchange left the displaced old copy at a staging path for this
-    // destination: the `.part` path on Linux and macOS, a `.repair-backup`
-    // beside it on Windows. Another staging file holds other bytes.
+    // destination: the `.swap` name beside the `.part` path on Linux and
+    // macOS, a `.repair-backup` beside it on Windows. An earlier kei left it
+    // at the `.part` path. Another staging file holds other bytes.
     let staging =
         crate::download::core_io::staging_path_for_tests(&copy, &row.checksum, ".kei-part");
     let mut backup = staging.clone().into_os_string();
     backup.push(".repair-backup");
     let backup = PathBuf::from(backup);
     let other = crate::download::core_io::staging_path_for_tests(&copy, "AAAA", ".kei-part");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let swap = crate::download::file::swap_path_for_tests(&staging);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    std::fs::write(&swap, jpeg("one")).unwrap();
     std::fs::write(&staging, jpeg("one")).unwrap();
     std::fs::write(&backup, jpeg("one")).unwrap();
     std::fs::write(&other, jpeg("partial download")).unwrap();
@@ -367,6 +372,8 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_replacement_publ
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
     // The displaced copies held the bytes the row recorded, so they go;
     // the staging file with other bytes stays.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(!swap.exists(), "the swapped-out copy is removed");
     assert!(!staging.exists(), "the displaced copy is removed");
     assert!(!backup.exists(), "the displaced backup is removed");
     assert_eq!(std::fs::read(&other).unwrap(), jpeg("partial download"));

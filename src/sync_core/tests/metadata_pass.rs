@@ -648,6 +648,13 @@ async fn contract_publish_stays_below_download_folder_embedded_metadata_checks_a
         small_jpeg(),
         "the copy behind the link keeps its bytes"
     );
+    let left = entries(&moved);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(left[0], "IMG_0001.JPG");
+    assert!(
+        left[1].starts_with("kei-metadata-") && left[1].ends_with(".kei-part"),
+        "the prepared file is not removed through the link: {left:?}"
+    );
 
     std::fs::remove_file(&year).unwrap();
     std::fs::rename(&moved, &year).unwrap();

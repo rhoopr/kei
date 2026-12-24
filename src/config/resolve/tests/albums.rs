@@ -139,12 +139,34 @@ fn test_build_album_all_mixed_with_names_errors() {
     );
 }
 #[test]
-fn test_build_album_contradiction_bails() {
-    let err = build_from_toml("[filters]\nalbums = [\"Vacation\", \"!Vacation\"]\n").unwrap_err();
-    assert!(
-        err.to_string().contains("includes and excludes"),
-        "unexpected error: {err}"
-    );
+fn config_build_refuses_a_selector_the_parser_refuses() {
+    for (filter, message) in [
+        (
+            r#"albums = ["Vacation", "!Vacation"]"#,
+            "[filters].albums both includes and excludes `Vacation`",
+        ),
+        (
+            r#"albums = ["all", "Vacation"]"#,
+            "`all` in [filters].albums cannot be combined with album names",
+        ),
+        (
+            r#"albums = ["none", "Vacation"]"#,
+            "`none` in [filters].albums cannot be combined",
+        ),
+        (
+            r#"smart_folders = ["all", "all-with-sensitive"]"#,
+            "`all` and `all-with-sensitive` in [filters].smart_folders cannot be used together",
+        ),
+        (
+            r#"libraries = ["none"]"#,
+            "`none` in [filters].libraries is not allowed",
+        ),
+    ] {
+        let error = build_from_toml(&format!("[filters]\n{filter}\n"))
+            .expect_err(filter)
+            .to_string();
+        assert!(error.contains(message), "{filter}: {error}");
+    }
 }
 #[test]
 fn test_build_album_none_mixed_with_names_bails() {

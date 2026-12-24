@@ -808,11 +808,26 @@ mod tests {
 
     #[test]
     fn smart_rules_cover_every_known_folder() {
-        for name in super::super::smart_folders::smart_folder_names() {
-            assert!(smart_rule(name).is_some(), "{name}");
-        }
-        assert_eq!(smart_rule("Favorites"), Some(SmartRule::Favorites));
-        assert_eq!(smart_rule("Screenshots"), Some(SmartRule::Queried));
+        let rules: std::collections::HashMap<_, _> =
+            super::super::smart_folders::smart_folder_names()
+                .map(|name| (name, smart_rule(name)))
+                .collect();
+        let expected = [
+            ("Favorites", SmartRule::Favorites),
+            ("Hidden", SmartRule::Hidden),
+            ("Recently Deleted", SmartRule::RecentlyDeleted),
+            ("Videos", SmartRule::Videos),
+            ("Live", SmartRule::Live),
+            ("Time-lapse", SmartRule::Queried),
+            ("Slo-mo", SmartRule::Queried),
+            ("Bursts", SmartRule::Queried),
+            ("Panoramas", SmartRule::Queried),
+            ("Screenshots", SmartRule::Queried),
+        ];
+        assert_eq!(
+            rules,
+            expected.map(|(name, rule)| (name, Some(rule))).into()
+        );
         assert_eq!(smart_rule("Holiday"), None);
     }
 

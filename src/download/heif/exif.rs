@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn rewrite_exif_capture_time_refuses_missing_or_short_subsecond_storage() {
         use little_exif::{exif_tag::ExifTag, filetype::FileExtension, metadata::Metadata};
-        for fraction in [None, Some("")] {
+        for (fraction, why) in [(None, "paired subseconds"), (Some(""), "does not fit")] {
             let mut metadata = Metadata::new();
             metadata.set_tag(ExifTag::DateTimeOriginal("2023:09:03 09:28:14".into()));
             metadata.set_tag(ExifTag::OffsetTimeOriginal("+03:00".into()));
@@ -677,12 +677,12 @@ mod tests {
             }
             let exif = metadata.as_u8_vec(FileExtension::HEIF).unwrap();
             let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
-            let before = input.clone();
+            let result =
+                rewrite_exif_capture_time(&input, "2024:06:15 10:00:00", "+11:00", Some("629"));
             assert!(
-                rewrite_exif_capture_time(&input, "2024:06:15 10:00:00", "+11:00", Some("629"))
-                    .is_err()
+                matches!(result, Err(HeifError::InvalidLayout { reason }) if reason.contains(why)),
+                "{why}: {result:?}"
             );
-            assert_eq!(input, before);
         }
     }
 

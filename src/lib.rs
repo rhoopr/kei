@@ -724,52 +724,6 @@ mod tests {
         assert_eq!(output.personality_mode, personality::Mode::Off);
         assert_eq!(output.default_filter, "kei=info");
     }
-
-    // ── Watch-mode control flow tests ──────────────────────────────────
-
-    use tokio_util::sync::CancellationToken;
-
-    /// Run the watch-loop pattern and return how many cycles completed.
-    async fn run_watch_loop(
-        shutdown_token: &CancellationToken,
-        watch_with_interval: Option<u64>,
-    ) -> u32 {
-        let mut cycles = 0u32;
-        loop {
-            if shutdown_token.is_cancelled() {
-                break;
-            }
-            cycles += 1;
-            if let Some(interval) = watch_with_interval {
-                tokio::select! {
-                    () = tokio::time::sleep(std::time::Duration::from_secs(interval)) => {}
-                    () = shutdown_token.cancelled() => { break; }
-                }
-            } else {
-                break;
-            }
-        }
-        cycles
-    }
-
-    /// The watch loop uses `tokio::select!` to make the inter-cycle sleep
-    /// interruptible by a shutdown signal. Cancellation breaks out promptly
-    /// despite a long interval.
-    #[tokio::test]
-    async fn watch_sleep_exits_promptly_on_shutdown() {
-        let shutdown_token = CancellationToken::new();
-        let token_clone = shutdown_token.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            token_clone.cancel();
-        });
-
-        let start = std::time::Instant::now();
-        let cycles = run_watch_loop(&shutdown_token, Some(3600)).await;
-
-        assert_eq!(cycles, 1);
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
-    }
 }
 
 /// Wrappers around `pub(crate)` parser entry points so cargo-fuzz harnesses
@@ -778,8 +732,8 @@ mod tests {
 /// production builds.
 ///
 /// Every entry point takes/returns only externally-nameable types
-/// (`&[u8]`, `&str`, `serde_json::Value`) and discards typed results
-/// internally so the lib's internal types stay `pub(crate)`. Don't add
+/// (`&[u8]`, `&str`, `serde_json::Value`) and checks or discards typed
+/// results internally so the lib's internal types stay `pub(crate)`. Don't add
 /// anything here that isn't strictly needed by a fuzz target.
 #[cfg(feature = "__fuzz_internals")]
 #[doc(hidden)]

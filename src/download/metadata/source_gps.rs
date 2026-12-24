@@ -634,6 +634,7 @@ mod tests {
     use super::super::xmp_fields::build_xmp_packet;
     use super::{TiffGpsError, read_source_gps, read_tiff_source_gps};
     use crate::download::heif;
+    use crate::test_helpers::allocation::measure_heap_high_water;
     use crate::test_helpers::{
         SOURCE_GPS_DATETIME, SOURCE_GPS_H_POSITIONING_ERROR, SOURCE_GPS_SPEED,
         SOURCE_GPS_SPEED_REF, exif_with_source_gps, heif_ftyp_without_meta_bytes,
@@ -845,10 +846,12 @@ mod tests {
         let len = bytes.len() as u64;
         let mut source = std::io::Cursor::new(bytes);
 
-        assert!(matches!(
-            read_tiff_source_gps(&mut source, 0, len, Path::new("stream.tiff")),
-            Err(TiffGpsError::Malformed)
-        ));
+        let (result, heap) = measure_heap_high_water(|| {
+            read_tiff_source_gps(&mut source, 0, len, Path::new("stream.tiff"))
+        });
+        assert!(matches!(result, Err(TiffGpsError::Malformed)));
+        // The claimed directory would take 786 KB.
+        assert!(heap.peak_growth < 4096, "{heap:?}");
     }
 
     #[test]

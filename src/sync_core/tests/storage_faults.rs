@@ -203,16 +203,13 @@ async fn storage_lazy_unmount_between_cycles_writes_nothing_to_the_bare_mountpoi
 
     for (h, folder) in [(&in_folder, "missing"), (&at_mountpoint, "empty")] {
         photo(h, "2", "IMG_0002.JPG").await;
-        let second = h.try_run(&CancellationToken::new()).await;
-        if let Ok(report) = &second {
-            assert!(
-                report
-                    .zones
-                    .iter()
-                    .all(|zone| !zone.caught_up && zone.drain.downloaded == 0),
-                "a {folder} download folder: {report:?}"
-            );
-        }
+        let second = h.run().await;
+        let stopped = second.stopped.clone().unwrap_or_default();
+        assert!(
+            stopped.contains(&format!("is {folder}")),
+            "a {folder} download folder: {second:?}"
+        );
+        assert_cycle_failed(&second, &stopped);
         assert_eq!(
             std::fs::read_dir(&mountpoint)
                 .unwrap()

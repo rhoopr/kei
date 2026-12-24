@@ -12,8 +12,15 @@ pub mod live_selection;
 static RATE_LIMITED: AtomicBool = AtomicBool::new(false);
 
 const RATE_LIMIT_MARKER: &str = "503 Service Temporarily Unavailable";
-const AUTH_FAILURE_MARKER: &str = "Invalid email/password combination";
-const CLOUDKIT_STALE_SESSION_MARKER: &str = "HTTP 401 for https://";
+/// What kei says when iCloud refuses the saved session, which signing in
+/// again can fix.
+const STALE_SESSION_MARKERS: [&str; 5] = [
+    "HTTP 401 for https://",
+    "iCloud Photos rejected the saved session (HTTP",
+    "iCloud no longer accepts the saved session",
+    "iCloud did not accept the saved session",
+    "Apple rejected the saved session",
+];
 
 /// Cached auth credentials for reactive session refresh mid-run.
 static AUTH_CREDS: OnceLock<(String, String, PathBuf)> = OnceLock::new();
@@ -510,8 +517,8 @@ fn refresh_auth() {
 
 /// Run a test body with automatic auth retry on stale-session errors.
 ///
-/// If the test panics with an "Invalid email/password combination" error,
-/// refreshes the session via `kei login` and retries once. If the retry
+/// If the test panics because iCloud refused the saved session, refreshes
+/// the session via `kei login` and retries once. If the retry
 /// also hits the same auth error, aborts the entire test suite.
 ///
 /// Does **not** retry on 503 rate limits or other errors.
@@ -563,7 +570,9 @@ pub fn with_auth_retry(f: impl Fn()) {
 /// whole-command retry is expected to recover.
 #[allow(dead_code)]
 pub(crate) fn is_retryable_auth_failure(msg: &str) -> bool {
-    msg.contains(AUTH_FAILURE_MARKER) || msg.contains(CLOUDKIT_STALE_SESSION_MARKER)
+    STALE_SESSION_MARKERS
+        .iter()
+        .any(|marker| msg.contains(marker))
 }
 
 /// Require a pre-authenticated session. Returns `(username, password, cookie_dir)`.

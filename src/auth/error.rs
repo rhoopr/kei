@@ -451,13 +451,19 @@ mod tests {
 
     #[test]
     fn service_error_display() {
-        let err = AuthError::ServiceError {
-            code: "AUTH-401".into(),
-            message: "Authentication required".into(),
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("AUTH-401"));
-        assert!(msg.contains("Authentication required"));
+        for (code, shown) in [
+            ("AUTH-401", "(AUTH-401)"),
+            ("rscd_401", "(response code 401)"),
+            ("http_503", "(HTTP 503)"),
+        ] {
+            let msg = AuthError::ServiceError {
+                code: code.into(),
+                message: "Authentication required".into(),
+            }
+            .to_string();
+            assert!(msg.contains(shown), "{msg}");
+            assert!(msg.contains("Authentication required"), "{msg}");
+        }
     }
 
     #[test]

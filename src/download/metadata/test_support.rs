@@ -27,11 +27,48 @@ pub(super) fn current_fingerprint(path: &Path) -> crate::download::file::Existin
     super::prepared::fingerprint_open_file(&mut file, path).expect("fingerprint media")
 }
 
-#[cfg(all(test, feature = "xmp"))]
-pub(super) fn temp_path_for(path: &Path, temp_suffix: &str) -> PathBuf {
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(temp_suffix);
-    path.with_file_name(tmp_name)
+/// The native EXIF latitude and longitude in signed degrees.
+pub(super) fn native_location(path: &Path) -> (f64, f64) {
+    use little_exif::exif_tag::ExifTag;
+    let metadata = little_exif::metadata::Metadata::new_from_path(path).unwrap();
+    let degrees = |values: &[little_exif::rational::uR64]| {
+        let [degrees, minutes, seconds] = values else {
+            panic!("expected degrees, minutes and seconds, got {values:?}");
+        };
+        let value = |part: &little_exif::rational::uR64| {
+            f64::from(part.nominator) / f64::from(part.denominator)
+        };
+        value(degrees) + value(minutes) / 60.0 + value(seconds) / 3600.0
+    };
+    let (mut latitude, mut longitude) = (0.0, 0.0);
+    let (mut north, mut east) = (0.0, 0.0);
+    let sign = |value: &str, positive: &str, negative: &str| {
+        if value == positive {
+            1.0
+        } else if value == negative {
+            -1.0
+        } else {
+            panic!("expected {positive} or {negative}, got {value:?}")
+        }
+    };
+    for tag in &metadata {
+        match tag {
+            ExifTag::GPSLatitude(values) => latitude = degrees(values),
+            ExifTag::GPSLongitude(values) => longitude = degrees(values),
+            ExifTag::GPSLatitudeRef(value) => north = sign(value, "N", "S"),
+            ExifTag::GPSLongitudeRef(value) => east = sign(value, "E", "W"),
+            _ => {}
+        }
+    }
+    (latitude * north, longitude * east)
+}
+
+/// Both coordinates within a millionth of a degree, about 10 cm.
+pub(super) fn assert_location(actual: (f64, f64), expected: (f64, f64)) {
+    assert!(
+        (actual.0 - expected.0).abs() < 1e-6 && (actual.1 - expected.1).abs() < 1e-6,
+        "{actual:?} is not {expected:?}"
+    );
 }
 
 #[cfg(feature = "xmp")]

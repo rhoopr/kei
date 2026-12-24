@@ -191,10 +191,11 @@ BACKEND=$(docker run --rm \
     -e ICLOUD_USERNAME="$ICLOUD_USERNAME" \
     -e KEI_DATA_DIR=/config \
     -v "$DOCKER_CONFIG:/config" \
-    "$IMAGE" password backend 2>&1)
+    "$IMAGE" password backend)
+BACKEND_EC=$?
 echo "  Backend: $BACKEND"
-[ -n "$BACKEND" ]
-kei_check "credential backend reports a value"
+case "$BACKEND_EC:$BACKEND" in 0:keyring | 0:encrypted-file | 0:none) true ;; *) false ;; esac
+kei_check "password backend names a credential backend (exit $BACKEND_EC)"
 
 echo ""
 echo "--- 9. List albums in container ---"
@@ -220,7 +221,9 @@ docker run -d --name "$WATCH_NAME" \
     --no-progress-bar \
     --log-level info >/dev/null
 
+# The image's health check runs every 60 seconds, so this covers two probes.
 sleep 130
+WATCH_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' "$WATCH_NAME" 2>/dev/null)
 docker stop --time 30 "$WATCH_NAME" >/dev/null 2>&1
 LOGS=$(docker logs "$WATCH_NAME" 2>&1)
 EXIT_CODE=$(docker inspect --format '{{.State.ExitCode}}' "$WATCH_NAME" 2>/dev/null)
@@ -242,25 +245,9 @@ kei_check "watch cycles succeeded (consecutive_failures $WATCH_CF)"
 
 echo ""
 echo "--- 11. HEALTHCHECK probe ---"
-# Reads consecutive_failures out of health.json with grep/awk so we don't
-# depend on jq being installed in the production image (slim debian, no
-# jq). The field is a top-level integer; the regex scopes the match to
-# its key so adjacent fields can't bleed in.
-HEALTHCHECK_OUT=$(docker run --rm --entrypoint sh \
-    -v "$DOCKER_CONFIG:/config" \
-    "$IMAGE" -c '
-      test -f /config/health.json || exit 1
-      cf=$(grep -oE "\"consecutive_failures\"[[:space:]]*:[[:space:]]*[0-9]+" /config/health.json \
-           | grep -oE "[0-9]+$")
-      test -n "$cf" && test "$cf" -lt 5 && echo HEALTHY
-    ' 2>&1)
-HEALTHCHECK_EC=$?
-echo "$HEALTHCHECK_OUT"
-[ "$HEALTHCHECK_EC" -eq 0 ] && case "$HEALTHCHECK_OUT" in
-    *HEALTHY*) true ;;
-    *) false ;;
-esac
-kei_check "healthcheck probe reports HEALTHY"
+# What Docker recorded from the image's own HEALTHCHECK while test 10 ran.
+[ "$WATCH_HEALTH" = "healthy" ]
+kei_check "watch container is healthy (status $WATCH_HEALTH)"
 
 echo ""
 echo "--- 12. Password-file (Docker secrets style) ---"
@@ -283,6 +270,25 @@ PWFILE_EC=$?
 echo "$PWFILE_OUT" | tail -10
 [ "$PWFILE_EC" -eq 0 ] && grep -q "Dry run: no files or state were changed" <<<"$PWFILE_OUT"
 kei_check "password-file auth works in container (exit $PWFILE_EC)"
+# That run may reuse the saved session and never open the file. A config
+# folder without a session needs it, so a wrong path must stop kei.
+mkdir "$SECRETS_DIR/config"
+cp "$DOCKER_CONFIG/config.toml" "$SECRETS_DIR/config/"
+NOFILE_OUT=$(docker run --rm \
+    -e ICLOUD_USERNAME="$ICLOUD_USERNAME" \
+    -e KEI_DATA_DIR=/config \
+    -v "$SECRETS_DIR/config:/config" \
+    -v "$DOCKER_PHOTOS:/photos" \
+    "$IMAGE" sync \
+    --config /config/config.toml \
+    --password-file /run/secrets/missing_password \
+    --no-progress-bar \
+    --dry-run \
+    2>&1)
+NOFILE_EC=$?
+echo "$NOFILE_OUT" | tail -10
+[ "$NOFILE_EC" -ne 0 ] && grep -q "Could not read password file" <<<"$NOFILE_OUT"
+kei_check "a missing password file stops a run without a session (exit $NOFILE_EC)"
 rm -rf "$SECRETS_DIR"
 
 echo ""

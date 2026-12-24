@@ -689,19 +689,29 @@ mod tests {
     #[test]
     fn exif_datetime_to_iso_leaves_invalid_unchanged() {
         assert_eq!(exif_datetime_to_iso("not a date"), "not a date");
+        // As long as an EXIF datetime, but not one: already ISO, one wrong
+        // separator each, and a character that spans a separator's place.
+        for value in [
+            "2024-06-15T10:00:00",
+            "2024/06:15 10:00:00",
+            "2024:06/15 10:00:00",
+            "2024:06:15_10:00:00",
+            "202\u{e9}06:15 10:00:00",
+            "2024:0\u{e9}15 10:00:00",
+            "2024:06:1\u{e9}10:00:00",
+        ] {
+            assert_eq!(value.len(), 19, "{value}");
+            assert_eq!(exif_datetime_to_iso(value), value);
+        }
     }
 
     #[test]
     fn encode_gps_positive_is_north() {
-        let s = encode_gps(37.7749, 'N', 'S');
-        assert!(s.ends_with('N'));
-        assert!(s.starts_with("37,"));
+        assert_eq!(encode_gps(37.7749, 'N', 'S'), "37,46.4940N");
     }
 
     #[test]
     fn encode_gps_negative_is_west() {
-        let s = encode_gps(-122.4194, 'E', 'W');
-        assert!(s.ends_with('W'));
-        assert!(s.starts_with("122,"));
+        assert_eq!(encode_gps(-122.4194, 'E', 'W'), "122,25.1640W");
     }
 }

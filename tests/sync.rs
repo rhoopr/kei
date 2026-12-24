@@ -8,7 +8,8 @@
 //! or particular media format is required. Exact content lives in fixture tests.
 //!
 //! Live tests are `#[ignore]` and require iCloud credentials. Shared helper
-//! tests run offline without `--ignored`. Run the live tests with:
+//! tests and tests against `common/fake_icloud.rs` run offline without
+//! `--ignored`. Run the live tests with:
 //!
 //! ```sh
 //! cargo test --all-features --test sync -- --ignored --test-threads=1
@@ -28,10 +29,18 @@
 )]
 
 mod common;
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the fake iCloud indexes JSON and bytes it built itself"
+)]
+#[path = "common/fake_icloud.rs"]
+mod fake_icloud;
 
 use predicates::prelude::*;
 use std::time::Duration;
 use tempfile::tempdir;
+
+use fake_icloud::{Fixture, photo};
 
 /// A first sync lists the whole library, whatever the date bounds; that
 /// takes about six minutes on a 40k-record account.
@@ -46,7 +55,6 @@ struct SyncToml<'a> {
     metadata: &'a str,
     watch: &'a str,
     server: &'a str,
-    notifications: &'a str,
     report: &'a str,
 }
 
@@ -104,7 +112,6 @@ fn library_config(
         ("metadata", toml.metadata),
         ("watch", toml.watch),
         ("server", toml.server),
-        ("notifications", toml.notifications),
         ("report", toml.report),
     ] {
         if !content.is_empty() {
@@ -157,7 +164,8 @@ fn list_libraries_prints_output() {
             .timeout(Duration::from_secs(TIMEOUT_META))
             .assert()
             .success()
-            .stdout(predicate::str::contains("Libraries:"));
+            .stdout(predicate::str::contains("Libraries:"))
+            .stdout(predicate::str::contains("  PrimarySync"));
     });
 }
 
@@ -257,129 +265,83 @@ fn sync_only_print_filenames_emits_names_without_downloading() {
     });
 }
 
-/// [notifications].script should be called with KEI_EVENT set.
-#[test]
-#[ignore]
-fn sync_notification_script_fires_event() {
-    let (username, password, cookie_dir) = common::require_preauth();
+/// Append `toml` to the config of an offline `fixture`.
+fn add_config(fixture: &Fixture, toml: &str) {
+    let mut config = std::fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(toml);
+    std::fs::write(&fixture.config, config).unwrap();
+}
 
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let script_dir = tempdir().expect("tempdir");
-        let marker = script_dir.path().join("notified.txt");
-
-        let script_path = script_dir.path().join("notify.sh");
+/// A successful sync runs `[notifications].script` with `KEI_EVENT` set to
+/// `sync_complete`, and waits for it before exiting. kei runs no script on
+/// Windows.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_notification_script_fires_event() {
+    // An empty library, because only builds with `__test_kill_points` can
+    // download from the local server.
+    let fixture = Fixture::new(vec![], false).await;
+    tokio::task::spawn_blocking(move || {
+        let folder = fixture.config.parent().unwrap();
+        let (script, marker) = (folder.join("notify.sh"), folder.join("notified.txt"));
         std::fs::write(
-            &script_path,
-            format!("#!/bin/sh\necho \"$KEI_EVENT\" > {}\n", marker.display()),
+            &script,
+            format!("echo \"$KEI_EVENT\" >> '{}'\n", marker.display()),
         )
-        .expect("write script");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        .unwrap();
+        add_config(
+            &fixture,
+            &format!(
+                "[notifications]\nscript = {}\n",
+                common::toml_string(script.to_str().unwrap())
+            ),
+        );
+        fixture.sync();
+
+        let mut events: Vec<String> = std::fs::read_to_string(&marker)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        // Scripts run side by side, so either can write first.
+        events.sort();
+        assert_eq!(events, ["sync_complete", "sync_started"]);
+    })
+    .await
+    .unwrap();
+}
+
+// ── Error paths ─────────────────────────────────────────────────────────
+
+/// `[filters].albums` and `[filters].libraries` reach a real sync: a name
+/// that matches nothing stops it with exit code 1, and nothing is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_nonexistent_album_or_library_fails() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], false).await;
+    tokio::task::spawn_blocking(move || {
+        for (filters, problem) in [
+            (
+                "albums = [\"Nope\"]\nunfiled = false\n",
+                "Album \"Nope\" not found",
+            ),
+            (
+                "libraries = [\"SharedSync-MISSING\"]\n",
+                "`SharedSync-MISSING` in [filters].libraries did not match any iCloud Photos library",
+            ),
+        ] {
+            fixture.write_config();
+            add_config(&fixture, &format!("[filters]\n{filters}"));
+            fixture.refresh_validation();
+            let output = fixture.command_for(&["sync"]).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{filters}{stderr}");
+            assert!(stderr.contains(problem), "{filters}{stderr}");
+            assert!(fixture.files().is_empty(), "{filters}{:?}", fixture.files());
+            assert_eq!(fixture.media_requests(), 0, "{filters}");
         }
-
-        library_cmd_with_toml(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml {
-                notifications: &format!(
-                    "script = {}\n",
-                    common::toml_string(&script_path.to_string_lossy())
-                ),
-                ..SyncToml::default()
-            },
-        )
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .assert()
-        .success();
-
-        assert!(
-            marker.exists(),
-            "notification script should create marker file"
-        );
-        let content = std::fs::read_to_string(&marker).expect("read marker");
-        assert!(
-            content.trim() == "sync_complete" || content.trim() == "sync_failed",
-            "marker file should contain a known event name, got: {:?}",
-            content.trim()
-        );
-    });
-}
-
-// ── Error paths (auth required) ─────────────────────────────────────────
-
-#[test]
-#[ignore]
-fn sync_nonexistent_album_fails() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let config_path = library_config(
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml {
-                filters: "albums = [\"ThisAlbumDefinitelyDoesNotExist999\"]\nunfiled = false\n",
-                ..SyncToml::default()
-            },
-        );
-
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args([
-                "sync",
-                "--password-file",
-                &common::password_file(&password),
-                "--config",
-                config_path.to_str().unwrap(),
-                "--no-progress-bar",
-            ])
-            .timeout(Duration::from_secs(TIMEOUT_META))
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("not found"));
-    });
-}
-
-#[test]
-#[ignore]
-fn sync_nonexistent_library_fails() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let body = format!(
-            "[download]\ndirectory = {}\n[filters]\nlibraries = [\"NonExistentLibrary-ZZZZZ\"]\n",
-            common::toml_string(&download_dir.path().to_string_lossy())
-        );
-        let config_path =
-            common::live_selection::write_live_config(&cookie_dir, "sync-live", &body);
-
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args([
-                "sync",
-                "--password-file",
-                &common::password_file(&password),
-                "--config",
-                config_path.to_str().unwrap(),
-                "--no-progress-bar",
-            ])
-            .timeout(Duration::from_secs(TIMEOUT_META))
-            .assert()
-            .failure()
-            .stderr(
-                predicate::str::contains("error")
-                    .or(predicate::str::contains("Error"))
-                    .or(predicate::str::contains("ERROR")),
-            );
-    });
+    })
+    .await
+    .unwrap();
 }
 
 // ── New subcommand tests ───────────────────────────────────────────────
@@ -710,7 +672,7 @@ fn zz_bad_credentials_fails() {
     let download_dir = tempdir().expect("tempdir");
     let config_path = config_for_download_dir(cookie_dir.path(), download_dir.path());
 
-    common::cmd()
+    let output = common::cmd()
         .env_remove("ICLOUD_USERNAME")
         .env_remove("ICLOUD_PASSWORD")
         .env("ICLOUD_USERNAME", "nonexistent-xyz@icloud.com")
@@ -724,13 +686,17 @@ fn zz_bad_credentials_fails() {
             "--no-progress-bar",
         ])
         .timeout(Duration::from_secs(60))
-        .assert()
-        .failure()
-        .stderr(
-            predicate::str::contains("error")
-                .or(predicate::str::contains("Error"))
-                .or(predicate::str::contains("ERROR")),
-        );
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Apple names a rejected Apple ID or password with its code -20101, or
+    // refuses it with a bare HTTP 401.
+    let rejected = match output.status.code() {
+        Some(4) => stderr.contains("needs your attention (-20101)"),
+        Some(3) => stderr.contains("Apple rejected the Apple ID or password."),
+        _ => false,
+    };
+    assert!(rejected, "{:?}\n{stderr}", output.status);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────

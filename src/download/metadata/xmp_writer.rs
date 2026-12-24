@@ -536,9 +536,9 @@ mod tests {
     use super::super::prepared::publish_prepared_embed;
     use super::super::probe::probe_exif;
     use super::super::test_support::{
-        OTHER_APP_NS, apply_metadata_with_default_suffix, embed_temp_entries, fresh_jpeg,
-        has_retired_kei_fields, minimal_jpeg, packet_with_retired_kei_fields, read_meta,
-        test_tmp_dir,
+        OTHER_APP_NS, apply_metadata_with_default_suffix, assert_location, embed_temp_entries,
+        fresh_jpeg, has_retired_kei_fields, minimal_jpeg, native_location,
+        packet_with_retired_kei_fields, read_meta, test_tmp_dir,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::prepare_metadata_xmp_toolkit;
@@ -716,7 +716,10 @@ mod tests {
         )
         .unwrap();
         let probe = probe_exif(&path).unwrap();
-        assert!(probe.datetime_original.is_some());
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2024-06-15T10:00:00")
+        );
         fs::remove_file(&path).ok();
     }
 
@@ -862,7 +865,8 @@ mod tests {
     fn png_title_accepts_a_rating_without_reordering_failure() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("title.png");
-        fs::write(&path, include_bytes!("../../../assets/logo3.png")).unwrap();
+        let original = include_bytes!("../../../assets/logo3.png");
+        fs::write(&path, original).unwrap();
         prepare_metadata_xmp_toolkit(
             &path,
             &MetadataWrite {
@@ -896,6 +900,78 @@ mod tests {
                 .value,
             "Existing title"
         );
+        let source = png_media_chunks(original);
+        assert!(source.iter().any(|chunk| chunk[4..8] == *b"IDAT"));
+        assert!(
+            png_media_chunks(&fs::read(&path).unwrap()) == source,
+            "every chunk but the XMP must keep its bytes and its order"
+        );
+    }
+
+    /// Every chunk but kei's XMP, whole, in file order.
+    fn png_media_chunks(bytes: &[u8]) -> Vec<&[u8]> {
+        let mut rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n").unwrap();
+        let mut chunks = Vec::new();
+        while !rest.is_empty() {
+            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            let (chunk, after) = rest.split_at(length + 12);
+            if !chunk[4..].starts_with(b"iTXtXML:com.adobe.xmp\0") {
+                chunks.push(chunk);
+            }
+            rest = after;
+        }
+        chunks
+    }
+
+    /// Prepare a rewrite of `path` whose temporary copy `damage` changes, and
+    /// check that it is refused for good with the photo left as it was.
+    fn assert_damaged_rewrite_is_refused(
+        path: &std::path::Path,
+        damage: fn(&mut Vec<u8>),
+        why: &str,
+    ) {
+        let original = fs::read(path).unwrap();
+        super::after_toolkit_write(
+            path,
+            Box::new(move |_destination, temp| {
+                let mut bytes = fs::read(temp).unwrap();
+                damage(&mut bytes);
+                fs::write(temp, bytes).unwrap();
+            }),
+        );
+        let error = prepare_metadata_xmp_toolkit(
+            path,
+            &MetadataWrite {
+                description: Some("Another caption".into()),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            current_fingerprint(path),
+        )
+        .err()
+        .expect("a damaged rewrite must be refused");
+        assert!(format!("{error:#}").contains(why), "{error:#}");
+        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
+        assert_eq!(fs::read(path).unwrap(), original);
+        assert!(embed_temp_entries(path.parent().unwrap(), ".meta-tmp").is_empty());
+    }
+
+    #[test]
+    fn png_rewrite_with_damaged_image_data_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.png");
+        fs::write(&path, include_bytes!("../../../assets/logo3.png")).unwrap();
+        assert_damaged_rewrite_is_refused(
+            &path,
+            |bytes| {
+                let idat = bytes
+                    .windows(4)
+                    .position(|window| window == b"IDAT")
+                    .unwrap();
+                bytes[idat + 4 + 100] ^= 1;
+            },
+            "PNG rewrite changed non-XMP chunk bytes",
+        );
     }
 
     #[test]
@@ -914,6 +990,24 @@ mod tests {
         let rating = meta.property_i32(xmp_ns::XMP, "Rating").unwrap();
         assert_eq!(rating.value, 5);
         fs::remove_file(&path).ok();
+    }
+
+    /// The XMP latitude and longitude in signed degrees, from `D,M.mH`.
+    fn xmp_location(meta: &xmp_toolkit::XmpMeta) -> (f64, f64) {
+        let degrees = |name, positive, negative| {
+            let value = meta.property(xmp_ns::EXIF, name).unwrap().value;
+            let (number, sign) = if let Some(number) = value.strip_suffix(positive) {
+                (number, 1.0)
+            } else {
+                (value.strip_suffix(negative).unwrap(), -1.0)
+            };
+            let (degrees, minutes) = number.split_once(',').unwrap();
+            sign * (degrees.parse::<f64>().unwrap() + minutes.parse::<f64>().unwrap() / 60.0)
+        };
+        (
+            degrees("GPSLatitude", 'N', 'S'),
+            degrees("GPSLongitude", 'E', 'W'),
+        )
     }
 
     #[test]
@@ -938,10 +1032,8 @@ mod tests {
         let probe = probe_exif(&path).unwrap();
         assert!(probe.has_gps);
         let meta = read_meta(&path);
-        let lat = meta.property(xmp_ns::EXIF, "GPSLatitude").unwrap().value;
-        assert!(lat.contains('N'), "lat should end with N: {lat}");
-        let lng = meta.property(xmp_ns::EXIF, "GPSLongitude").unwrap().value;
-        assert!(lng.contains('W'), "lng should end with W: {lng}");
+        assert_location(xmp_location(&meta), (37.7749, -122.4194));
+        assert_location(native_location(&path), (37.7749, -122.4194));
         assert_eq!(
             meta.property(xmp_ns::EXIF, "GPSAltitude").unwrap().value,
             ALTITUDE_RATIONAL
@@ -1054,16 +1146,36 @@ mod tests {
         )
         .unwrap();
         let probe = probe_exif(&path).unwrap();
-        assert!(probe.datetime_original.is_some());
-        assert!(probe.has_gps);
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2024-06-15T10:00:00")
+        );
+        let meta = read_meta(&path);
+        assert_location(xmp_location(&meta), (1.0, 2.0));
+        assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 5);
+        for (name, expected) in [("title", "T"), ("description", "D")] {
+            let (value, _language) = meta
+                .localized_text(xmp_ns::DC, name, None, "x-default")
+                .unwrap();
+            assert_eq!(value.value, expected, "{name}");
+        }
+        for (namespace, name, expected) in [
+            (xmp_ns::DC, "subject", "k"),
+            (xmp_ns::IPTC_EXT, "PersonInImage", "Alice"),
+        ] {
+            let values: Vec<_> = meta
+                .property_array(namespace, name)
+                .map(|value| value.value)
+                .collect();
+            assert_eq!(values, [expected], "{name}");
+        }
         fs::remove_file(&path).ok();
     }
 
     #[test]
     fn apply_metadata_cleans_up_tmp_on_failure() {
-        let dir = test_tmp_dir("meta_tests");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("corrupt.jpg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.jpg");
         fs::write(&path, b"not a jpeg").unwrap();
         let result = apply_metadata_with_default_suffix(
             &path,
@@ -1073,14 +1185,11 @@ mod tests {
             },
         );
         assert!(result.is_err(), "corrupt file should fail metadata write");
-        let mut tmp_name = path.file_name().unwrap().to_os_string();
-        tmp_name.push(".meta-tmp");
-        let tmp_path = path.with_file_name(&tmp_name);
+        assert_eq!(fs::read(&path).unwrap(), b"not a jpeg");
         assert!(
-            !tmp_path.exists(),
-            ".meta-tmp must be cleaned up after a failed write"
+            embed_temp_entries(dir.path(), ".meta-tmp").is_empty(),
+            "the temporary copy must be cleaned up after a failed write"
         );
-        fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -1714,5 +1823,32 @@ mod tests {
         };
         apply_metadata(&path, &write, ".meta-tmp").unwrap();
         assert!(read_meta(&path).contains_property(xmp_ns::DC, "description"));
+        let rewritten = fs::read(&path).unwrap();
+        assert_eq!(&rewritten[tiff_strip(&rewritten)], b"px");
+
+        assert_damaged_rewrite_is_refused(
+            &path,
+            |bytes| {
+                let strip = tiff_strip(bytes);
+                bytes[strip.start] ^= 1;
+            },
+            "would change its image data",
+        );
+    }
+
+    /// Where a little-endian TIFF's first directory says its one strip is.
+    fn tiff_strip(bytes: &[u8]) -> std::ops::Range<usize> {
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let directory = u32_at(4);
+        let count = usize::from(u16::from_le_bytes([bytes[directory], bytes[directory + 1]]));
+        let value = |tag: u16| {
+            (0..count)
+                .map(|index| directory + 2 + index * 12)
+                .find(|&entry| bytes[entry..entry + 2] == tag.to_le_bytes())
+                .map(|entry| u32_at(entry + 8))
+                .unwrap()
+        };
+        let start = value(273);
+        start..start + value(279)
     }
 }

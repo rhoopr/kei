@@ -1,8 +1,10 @@
 //! A local fake iCloud and a fixture that runs the real `kei` binary
-//! against it, for the process-kill tests and the benchmark.
+//! against it, for the process-kill tests, the benchmark and offline tests of
+//! whole commands.
 //!
-//! Needs the `__test_kill_points` feature, which lets download URLs point at
-//! the local server. Authentication is a saved session and a fresh
+//! Downloads need the `__test_kill_points` feature, which lets download URLs
+//! point at the local server; commands that download nothing run without it.
+//! Authentication is a saved session and a fresh
 //! validation cache naming the local server as the CloudKit endpoint, so no
 //! sign-in is attempted. Include it with
 //! `#[path = "common/fake_icloud.rs"] mod fake_icloud;` beside `mod common;`.

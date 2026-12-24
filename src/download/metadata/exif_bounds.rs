@@ -449,7 +449,12 @@ mod tests {
             exif_block(&jpeg, FileExtension::JPEG).map(<[u8]>::len),
             Some(block.len() + 6)
         );
-        assert!(decode_native(&jpeg, FileExtension::JPEG).is_err());
+        let error = decode_native(&jpeg, FileExtension::JPEG).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            error.to_string().contains("more bytes than the file holds"),
+            "{error}"
+        );
     }
 
     #[test]
