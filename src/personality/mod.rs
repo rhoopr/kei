@@ -58,8 +58,6 @@ pub struct Context {
     pub service_run: bool,
     /// Running inside a container (`/.dockerenv` exists or cgroup hint).
     pub in_container: bool,
-    /// Running under systemd (`INVOCATION_ID` env var is set).
-    pub under_systemd: bool,
 }
 
 impl Context {
@@ -84,7 +82,6 @@ impl Context {
             rust_log_set: env::var_os("RUST_LOG").is_some(),
             service_run,
             in_container: std::path::Path::new("/.dockerenv").exists(),
-            under_systemd: env::var_os("INVOCATION_ID").is_some(),
         }
     }
 
@@ -102,7 +99,6 @@ impl Context {
             rust_log_set: false,
             service_run: false,
             in_container: false,
-            under_systemd: false,
         }
     }
 }
@@ -134,7 +130,7 @@ pub fn resolve_mode(want_friendly: bool, ctx: &Context) -> Mode {
         return Mode::Off;
     }
     // Hard-off contexts: no override possible.
-    if ctx.service_run || ctx.in_container || ctx.under_systemd {
+    if ctx.service_run || ctx.in_container {
         return Mode::Off;
     }
     if ctx.term_dumb {
@@ -170,13 +166,6 @@ mod tests {
     fn off_in_container() {
         let mut ctx = Context::permissive();
         ctx.in_container = true;
-        assert_eq!(resolve_mode(true, &ctx), Mode::Off);
-    }
-
-    #[test]
-    fn off_under_systemd() {
-        let mut ctx = Context::permissive();
-        ctx.under_systemd = true;
         assert_eq!(resolve_mode(true, &ctx), Mode::Off);
     }
 

@@ -70,7 +70,7 @@ kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07
 | `--only-print-filenames` | Like `--dry-run`, but prints the path of each file a sync would download. |
 | `--skip-created-before <DATE>`, `--skip-created-after <DATE>` | Limit this run to photos taken in a date range, such as `2025-01-02`. Both dates are inclusive. Replaces `[filters].skip_created_before` and `[filters].skip_created_after` for this run. Add a time, such as `2025-01-02T14:30:00`, to compare in this computer's time zone. |
 | `--no-progress-bar` | Hide the progress bar. |
-| `--friendly`, `--no-friendly` | Turn the friendly progress display on or off. It is on by default in a terminal, and off when output is not a terminal, in a container, under `kei service run` or systemd, or with `--log-level`, `-v`, `--no-progress-bar`, `--only-print-filenames` or `[report].json`. |
+| `--friendly`, `--no-friendly` | Turn the friendly progress display on or off. It is on by default in a terminal, and off when output is not a terminal, in a container, under `kei service run`, or with `--log-level`, `-v`, `--no-progress-bar`, `--only-print-filenames` or `[report].json`. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for this run. See [Sign in](sign-in.md). |
 | `--save-password` | After signing in, save the `--password` value in the system keyring or an encrypted file. `kei password set` is the usual way. |
 | `--refresh-metadata` | Rewrite the metadata of every saved photo without downloading again. Runs once. Needs the whole library selected. |
