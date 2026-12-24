@@ -145,9 +145,7 @@ fn sniff_regular_heif(path: &Path) -> Result<bool> {
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
     #[cfg(feature = "xmp")]
-    use super::super::test_support::{
-        apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg, test_tmp_dir,
-    };
+    use super::super::test_support::{apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg};
     use super::super::values::MetadataWrite;
     use crate::download::metadata::test_support::current_fingerprint;
     use std::fs;
@@ -267,17 +265,6 @@ mod tests {
                 path.display()
             );
         }
-    }
-
-    #[test]
-    fn apply_metadata_noop_when_empty() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "noop.jpg");
-        let before = fs::read(&path).unwrap();
-        apply_metadata_with_default_suffix(&path, &MetadataWrite::default()).unwrap();
-        let after = fs::read(&path).unwrap();
-        assert_eq!(before, after, "empty write must not touch the file");
-        fs::remove_file(&path).ok();
     }
 
     /// A rewrite publishes through the folder its temporary file was

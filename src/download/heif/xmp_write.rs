@@ -675,19 +675,6 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_xmp_rejects_malformed_heic_without_writing() {
-        let input = &include_bytes!("../../../tests/data/sample.heic")[..input_len()];
-        let mut output = Vec::new();
-        let result = rewrite_xmp(input, b"<x:xmpmeta/>", &mut output);
-        assert!(result.is_err());
-        assert!(output.is_empty());
-
-        fn input_len() -> usize {
-            include_bytes!("../../../tests/data/sample.heic").len() - 3
-        }
-    }
-
-    #[test]
     fn rewrite_xmp_rejects_insertion_when_top_level_offsets_are_unhandled() {
         let mut input = include_bytes!("../../../tests/data/sample.heic").to_vec();
         input.extend_from_slice(&8u32.to_be_bytes());

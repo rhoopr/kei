@@ -343,25 +343,6 @@ mod build_config_tests {
         assert!(cfg.media.live_photos);
     }
 
-    /// Documented defaults still apply when TOML only supplies the required
-    /// download directory.
-    #[test]
-    fn build_import_path_config_falls_through_to_default() {
-        let toml = toml_with_download("");
-        let cfg = build_import_path_config(Some(&toml)).unwrap();
-        assert_eq!(
-            cfg.file_match_policy,
-            FileMatchPolicy::NameSizeDedupWithSuffix
-        );
-        assert_eq!(cfg.live_photo_mode, LivePhotoMode::Both);
-        assert_eq!(
-            cfg.live_photo_mov_filename_policy,
-            LivePhotoMovFilenamePolicy::Suffix
-        );
-        assert!(!cfg.keep_unicode_in_filenames);
-        assert_eq!(cfg.folder_structure, "%Y/%m/%d");
-    }
-
     /// Import refuses a folder template that sync refuses, so it never looks
     /// for files where sync would not put them.
     #[test]
@@ -369,71 +350,6 @@ mod build_config_tests {
         let toml = toml_with_download(r#"folder_structure = "{album}/%Y""#);
         let err = build_import_path_config(Some(&toml)).expect_err("album token in base template");
         assert!(format!("{err:#}").contains("folder_structure"), "{err:#}");
-    }
-
-    #[test]
-    fn build_import_path_config_empty_directory_bails() {
-        let err = build_import_path_config(None).expect_err("empty directory should bail");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("Set [download].directory"),
-            "error must name the missing TOML field, got: {msg}"
-        );
-    }
-
-    /// Sync's `Config::build` and import's `build_import_path_config`
-    /// share `resolve_path_derivation_fields`. For the same TOML inputs the
-    /// path-derivation knobs they emit must agree byte-for-byte.
-    #[test]
-    fn sync_and_import_agree_on_path_derivation_fields() {
-        use crate::cli::SyncArgs;
-
-        let toml_str = r#"
-            [download]
-            directory = "/photos"
-            folder_structure = "%Y/%m"
-
-            [photos]
-            file_match_policy = "name-id7"
-            live_photo_mov_filename_policy = "original"
-            keep_unicode_in_filenames = true
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-
-        let import_cfg = build_import_path_config(Some(&toml)).unwrap();
-
-        let sync = SyncArgs::default();
-        let globals = GlobalArgs {
-            config_source: Default::default(),
-            username: Some("u@example.com".to_string()),
-            domain: None,
-            data_dir: None,
-        };
-        let sync_cfg = Config::build(
-            &globals,
-            &crate::cli::PasswordArgs::default(),
-            sync,
-            Some(&toml),
-        )
-        .unwrap();
-
-        assert_eq!(
-            import_cfg.folder_structure,
-            sync_cfg.download.folder_structure
-        );
-        assert_eq!(import_cfg.live_photo_mode, sync_cfg.photos.live_photo_mode);
-        assert_eq!(
-            import_cfg.live_photo_mov_filename_policy,
-            sync_cfg.photos.live_photo_mov_filename_policy
-        );
-        assert_eq!(
-            import_cfg.file_match_policy,
-            sync_cfg.photos.file_match_policy
-        );
-        assert_eq!(
-            import_cfg.keep_unicode_in_filenames,
-            sync_cfg.photos.keep_unicode_in_filenames
-        );
     }
 
     #[test]

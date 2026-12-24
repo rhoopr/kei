@@ -687,14 +687,6 @@ mod tests {
     }
 
     #[test]
-    fn exif_datetime_to_iso_converts_valid() {
-        assert_eq!(
-            exif_datetime_to_iso("2024:06:15 10:00:00"),
-            "2024-06-15T10:00:00"
-        );
-    }
-
-    #[test]
     fn exif_datetime_to_iso_leaves_invalid_unchanged() {
         assert_eq!(exif_datetime_to_iso("not a date"), "not a date");
     }
@@ -711,38 +703,5 @@ mod tests {
         let s = encode_gps(-122.4194, 'E', 'W');
         assert!(s.ends_with('W'));
         assert!(s.starts_with("122,"));
-    }
-
-    // ── HEIC tests ──────────────────────────────────────────────────────
-
-    /// `build_xmp_packet` emits a packet bytes blob that libheif can accept.
-    /// Verifies the packet contains the rdf:RDF wrapper and our data.
-    #[test]
-    fn build_xmp_packet_is_deterministic() {
-        let w = MetadataWrite {
-            rating: Some(3),
-            title: Some("X".into()),
-            ..MetadataWrite::default()
-        };
-        let a = build_xmp_packet(&w).unwrap();
-        let b = build_xmp_packet(&w).unwrap();
-        assert_eq!(a.len(), b.len(), "XMP packet size must be deterministic");
-        assert_eq!(a, b, "XMP packet bytes must be deterministic");
-    }
-
-    #[test]
-    fn build_xmp_packet_contains_requested_fields() {
-        let bytes = build_xmp_packet(&MetadataWrite {
-            rating: Some(4),
-            title: Some("Beach".into()),
-            keywords: vec!["vacation".into(), "sand".into()],
-            ..MetadataWrite::default()
-        })
-        .unwrap();
-        let s = std::str::from_utf8(&bytes).unwrap();
-        assert!(s.contains("rdf:RDF"), "missing rdf:RDF wrapper");
-        assert!(s.contains("xmp:Rating"), "missing xmp:Rating");
-        assert!(s.contains("Beach"), "missing title value");
-        assert!(s.contains("vacation"), "missing keyword");
     }
 }

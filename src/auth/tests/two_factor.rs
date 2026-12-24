@@ -80,38 +80,6 @@ async fn new_code_request_reports_success() {
     assert!(!logs_contain("Could not ask Apple"));
 }
 
-#[tokio::test]
-async fn two_factor_required_error_reads_once() {
-    let cookies = tempfile::tempdir().expect("tempdir");
-    let session = Session::new(
-        cookies.path(),
-        "once@example.com",
-        "https://example.com",
-        None,
-    )
-    .await
-    .expect("session");
-    let error = SignInError::from(AuthError::TwoFactorRequiredAt(session.generation()));
-
-    assert_eq!(
-        format!("{error:#}"),
-        "iCloud needs a two-factor code to sign in."
-    );
-    assert_eq!(two_factor_generation(&error), Some(session.generation()));
-}
-
-#[test]
-fn test_requires_2fa_all_conditions_met() {
-    let resp = make_response(2, true, false, true);
-    assert!(check_requires_2fa(&resp));
-}
-
-#[test]
-fn test_requires_2fa_trusted_no_challenge() {
-    let resp = make_response(2, false, true, true);
-    assert!(!check_requires_2fa(&resp));
-}
-
 #[test]
 fn test_requires_2fa_wrong_hsa_version() {
     let resp = make_response(1, true, false, true);

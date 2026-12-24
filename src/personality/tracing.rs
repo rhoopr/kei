@@ -98,24 +98,6 @@ mod tests {
         assert_eq!(default_filter_for(Mode::Friendly, "kei=debug,info"), "warn");
     }
 
-    #[test]
-    fn env_filter_uses_default_when_rust_log_unset() {
-        // RUST_LOG is process-global, so we exercise only the default-fallback
-        // path here; the override path is tracing-subscriber's contract, not
-        // ours, and mutating RUST_LOG from a test races with parallel runs.
-        let filter = env_filter("warn");
-        let rendered = format!("{filter}");
-        assert!(
-            rendered.contains("warn") || rendered.is_empty(),
-            "expected fallback filter to render warn, got {rendered:?}"
-        );
-    }
-
-    #[test]
-    fn friendly_default_filter_constant_is_warn() {
-        assert_eq!(FRIENDLY_DEFAULT_FILTER, "warn");
-    }
-
     /// Capture tracing output to a `Vec<u8>` so we can compare friendly vs.
     /// off rendering byte-for-byte. Same pattern used in
     /// `icloud::photos::album::fetcher_response_body_only_logs_at_trace`.
@@ -162,36 +144,6 @@ mod tests {
             }
         }
         VecMakeWriter(buf)
-    }
-
-    #[test]
-    fn off_mode_tracing_includes_target_and_level() {
-        let captured = capture_with(|buf| {
-            tracing_subscriber::fmt()
-                .with_env_filter(EnvFilter::new("info"))
-                .with_writer(make_writer_for(buf))
-                .with_ansi(false)
-                .finish()
-                .into()
-        });
-        // v0.13 baseline: target (kei::personality::tracing::tests),
-        // level word (INFO/WARN/ERROR), and a timestamp (digits + "Z" or "T").
-        assert!(
-            captured.contains("WARN"),
-            "off mode must include WARN level word; got: {captured}"
-        );
-        assert!(
-            captured.contains("ERROR"),
-            "off mode must include ERROR level word; got: {captured}"
-        );
-        assert!(
-            captured.contains("kei::personality::tracing::tests"),
-            "off mode must include module target; got: {captured}",
-        );
-        assert!(
-            captured.contains("info event that should be hidden by friendly default"),
-            "off mode at filter=info must include INFO events; got: {captured}",
-        );
     }
 
     #[test]

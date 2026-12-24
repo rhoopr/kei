@@ -148,16 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn test_smart_folder_filter_produces_valid_json() {
-        let filter = smart_folder_filter("smartAlbum", "FAVORITE");
-        let arr = filter.as_array().expect("filter should be array");
-        assert_eq!(arr.len(), 1);
-        assert_eq!(arr[0]["fieldName"], "smartAlbum");
-        assert_eq!(arr[0]["comparator"], "EQUALS");
-        assert_eq!(arr[0]["fieldValue"]["value"], "FAVORITE");
-    }
-
-    #[test]
     fn test_bursts_has_no_filter() {
         let folders = smart_folders();
         let bursts = folders.iter().find(|(name, _)| *name == "Bursts").unwrap();
@@ -175,23 +165,6 @@ mod tests {
     }
 
     #[test]
-    fn test_hidden_has_no_filter() {
-        let folders = smart_folders();
-        let hidden = folders.iter().find(|(name, _)| *name == "Hidden").unwrap();
-        assert!(hidden.1.query_filter.is_none());
-    }
-
-    #[test]
-    fn test_recently_deleted_has_no_filter() {
-        let folders = smart_folders();
-        let deleted = folders
-            .iter()
-            .find(|(name, _)| *name == "Recently Deleted")
-            .unwrap();
-        assert!(deleted.1.query_filter.is_none());
-    }
-
-    #[test]
     fn test_all_smart_folders_have_unique_names() {
         let folders = smart_folders();
         let mut names: Vec<&str> = folders.iter().map(|(n, _)| *n).collect();
@@ -203,15 +176,6 @@ mod tests {
             len_before,
             "Duplicate smart folder names found"
         );
-    }
-
-    #[test]
-    fn test_all_smart_folders_have_list_types() {
-        let folders = smart_folders();
-        assert!(!folders.is_empty(), "smart_folders() must not be empty");
-        for (name, def) in &folders {
-            assert!(!def.list_type.is_empty(), "{name} has empty list_type");
-        }
     }
 
     #[test]

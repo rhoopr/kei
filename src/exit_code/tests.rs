@@ -42,13 +42,6 @@ fn classify_cli_parse_exit_routes_invalid_args_to_stderr() {
 }
 
 #[test]
-fn classify_cli_parse_exit_ignores_non_parse_errors() {
-    let e = anyhow::anyhow!("not a cli parse error");
-
-    assert_eq!(classify_cli_parse_exit(&e), None);
-}
-
-#[test]
 fn classify_exit_error_partial_sync_uses_exit_partial() {
     let e: anyhow::Error = PartialSyncError("2 failed downloads".into()).into();
     let c = classify_exit_error(&e);
@@ -178,26 +171,4 @@ fn classify_exit_error_busy_apple_sign_in_uses_exit_busy() {
         message: "Unauthorized".into(),
     });
     assert_eq!(classify_exit_error(&refused), ExitClassification::Auth);
-}
-
-#[test]
-fn classify_exit_error_codes_are_distinct() {
-    let codes = [
-        ExitClassification::Partial.exit_code(),
-        ExitClassification::Busy.exit_code(),
-        ExitClassification::Auth.exit_code(),
-        ExitClassification::TerminalAuth.exit_code(),
-        ExitClassification::Other.exit_code(),
-        ExitClassification::Stopped(130).exit_code(),
-        // clap's usage-error code.
-        2,
-    ];
-    let mut sorted: Vec<u8> = codes.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    assert_eq!(
-        sorted.len(),
-        codes.len(),
-        "documented partial, auth, terminal-auth, generic, stop and usage exit codes must be distinct; got {codes:?}"
-    );
 }

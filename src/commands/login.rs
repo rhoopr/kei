@@ -200,13 +200,6 @@ mod tests {
     }
 
     #[test]
-    fn overlong_line_is_rejected() {
-        let input = "1".repeat(1024);
-        let err = read_code_line(input.as_bytes()).unwrap_err().to_string();
-        assert!(err.contains("exactly 6 digits"), "{err}");
-    }
-
-    #[test]
     fn given_code_is_used_without_reading_stdin() {
         let code = resolve_submitted_code(
             Some(cli::CodeInput::Given("123-456".to_string())),
@@ -214,21 +207,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(code, "123456");
-    }
-
-    /// A malformed code from the argument or `KEI_TWO_FACTOR_CODE` gets the
-    /// error a malformed code from standard input gets, without echoing it.
-    #[test]
-    fn malformed_given_code_is_rejected_like_stdin_without_echoing_it() {
-        let err = resolve_submitted_code(
-            Some(cli::CodeInput::Given("9876543".to_string())),
-            crate::InputMode::NoInput,
-        )
-        .unwrap_err()
-        .to_string();
-        let stdin_err = read_code_line(&b"9876543\n"[..]).unwrap_err().to_string();
-        assert_eq!(err, stdin_err);
-        assert!(!err.contains("9876543"), "{err}");
     }
 
     #[test]

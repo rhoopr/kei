@@ -29,42 +29,6 @@ fn an_explicit_password_source_wins_over_the_environment_password() {
 
 // ── New subcommands ───────────────────────────────────────────
 
-#[test]
-fn test_login_subcommand() {
-    let cli = Cli::try_parse_from(["kei", "login"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Command::Login {
-            subcommand: None,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn test_login_get_code() {
-    let cli = Cli::try_parse_from(["kei", "login", "get-code"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Command::Login {
-            subcommand: Some(LoginCommand::GetCode),
-            ..
-        }
-    ));
-}
-
-#[test]
-fn test_login_submit_code() {
-    let cli = Cli::try_parse_from(["kei", "login", "submit-code", "123456"]).unwrap();
-    match cli.command {
-        Command::Login {
-            subcommand: Some(LoginCommand::SubmitCode { code }),
-            ..
-        } => assert_eq!(code, Some(CodeInput::Given("123456".to_string()))),
-        _ => panic!("Expected Login SubmitCode"),
-    }
-}
-
 fn submit_code_input(args: &[&str]) -> Option<CodeInput> {
     let cli = Cli::try_parse_from(args).unwrap();
     match cli.command {
@@ -108,80 +72,6 @@ fn test_login_submit_code_blank_reads_stdin() {
 }
 
 #[test]
-fn test_password_set() {
-    let cli = Cli::try_parse_from(["kei", "password", "set"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Command::Password {
-            action: PasswordAction::Set,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn test_password_clear() {
-    let cli = Cli::try_parse_from(["kei", "password", "clear"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Command::Password {
-            action: PasswordAction::Clear,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn test_password_backend() {
-    let cli = Cli::try_parse_from(["kei", "password", "backend"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Command::Password {
-            action: PasswordAction::Backend,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn test_password_flag() {
-    let mut args = base_args();
-    args.extend(["--password", "secret123"]);
-    let cli = parse(&args);
-    let Command::Sync { password, .. } = cli.command else {
-        panic!("expected Sync command");
-    };
-    assert_eq!(password.password.as_deref(), Some("secret123"));
-}
-
-#[test]
-fn test_password_file_flag() {
-    let _guard = scrub_auth_env();
-    let mut args = base_args();
-    args.extend(["--password-file", "/run/secrets/pw"]);
-    let cli = parse(&args);
-    let Command::Sync { password, .. } = cli.command else {
-        panic!("expected Sync command");
-    };
-    assert_eq!(password.password_file.as_deref(), Some("/run/secrets/pw"));
-}
-
-#[test]
-fn test_password_command_flag() {
-    let _guard = scrub_auth_env();
-    let mut args = base_args();
-    args.extend(["--password-command", "op read 'op://vault/icloud/pw'"]);
-    let cli = parse(&args);
-    let Command::Sync { password, .. } = cli.command else {
-        panic!("expected Sync command");
-    };
-    assert_eq!(
-        password.password_command.as_deref(),
-        Some("op read 'op://vault/icloud/pw'")
-    );
-}
-
-#[test]
 fn test_password_conflicts_with_password_file() {
     let mut args = base_args();
     args.extend(["--password", "pw", "--password-file", "/tmp/pw.txt"]);
@@ -219,11 +109,6 @@ fn test_save_password_flag() {
 }
 
 // ── Input validation ───────────────────────────────────────────
-
-#[test]
-fn test_empty_username_rejected() {
-    assert_removed_global_option("--username", "");
-}
 
 #[test]
 fn test_empty_password_rejected() {

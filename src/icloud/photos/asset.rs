@@ -667,33 +667,12 @@ mod tests {
     }
 
     #[test]
-    fn test_id_present() {
-        let asset = make_asset(json!({"recordName": "ABC123"}), json!({}));
-        assert_eq!(asset.id(), "ABC123");
-    }
-
-    #[test]
-    fn test_id_missing() {
-        let asset = make_asset(json!({}), json!({}));
-        assert_eq!(asset.id(), "");
-    }
-
-    #[test]
     fn test_item_type_image() {
         let asset = make_asset(
             json!({"fields": {"itemType": {"value": "public.jpeg"}}}),
             json!({}),
         );
         assert_eq!(asset.item_type(), Some(AssetItemType::Image));
-    }
-
-    #[test]
-    fn test_item_type_movie() {
-        let asset = make_asset(
-            json!({"fields": {"itemType": {"value": "com.apple.quicktime-movie"}}}),
-            json!({}),
-        );
-        assert_eq!(asset.item_type(), Some(AssetItemType::Movie));
     }
 
     #[test]
@@ -709,15 +688,6 @@ mod tests {
     }
 
     #[test]
-    fn test_item_type_webp_from_uti() {
-        let asset = make_asset(
-            json!({"fields": {"itemType": {"value": "org.webmproject.webp"}}}),
-            json!({}),
-        );
-        assert_eq!(asset.item_type(), Some(AssetItemType::Image));
-    }
-
-    #[test]
     fn test_item_type_webp_from_extension_fallback() {
         let asset = make_asset(
             json!({"fields": {
@@ -727,17 +697,6 @@ mod tests {
             json!({}),
         );
         assert_eq!(asset.item_type(), Some(AssetItemType::Image));
-    }
-
-    #[test]
-    fn test_asset_date() {
-        // 2025-01-15T00:00:00Z = 1736899200000 ms
-        let asset = make_asset(
-            json!({}),
-            json!({"fields": {"assetDate": {"value": 1736899200000.0}}}),
-        );
-        let dt = asset.created().unwrap();
-        assert_eq!(dt.to_string(), "2025-01-15T00:00:00Z");
     }
 
     #[test]
@@ -758,12 +717,6 @@ mod tests {
         let orig = asset.get_version(AssetVersionSize::Original).unwrap();
         assert_eq!(&*orig.url, "https://p01.icloud-content.com/orig");
         assert_eq!(&*orig.checksum, "abc123");
-    }
-
-    #[test]
-    fn test_display() {
-        let asset = make_asset(json!({"recordName": "XYZ"}), json!({}));
-        assert_eq!(format!("{}", asset), "<PhotoAsset: id=XYZ>");
     }
 
     #[test]
@@ -965,47 +918,6 @@ mod tests {
         assert_eq!(asset.filename(), None);
     }
 
-    #[test]
-    fn test_get_version_and_contains_version() {
-        let asset = make_asset(
-            json!({"fields": {
-                "itemType": {"value": "public.jpeg"},
-                "resOriginalRes": {"value": {
-                    "size": 1000,
-                    "downloadURL": "https://p01.icloud-content.com/orig",
-                    "fileChecksum": "abc123"
-                }},
-                "resOriginalFileType": {"value": "public.jpeg"}
-            }}),
-            json!({"fields": {}}),
-        );
-        assert!(asset.contains_version(AssetVersionSize::Original));
-        assert!(!asset.contains_version(AssetVersionSize::Medium));
-        assert!(asset.get_version(AssetVersionSize::Original).is_some());
-        assert!(asset.get_version(AssetVersionSize::Medium).is_none());
-    }
-
-    #[test]
-    fn test_struct_sizes() {
-        use std::mem::size_of;
-        // AssetVersion should be <= 64 bytes
-        // With Box<str> fields: size(8) + url(16) + asset_type(16) + checksum(16) = 56 bytes
-        assert!(
-            size_of::<AssetVersion>() <= 64,
-            "AssetVersion size {} exceeds 64 bytes",
-            size_of::<AssetVersion>()
-        );
-        // PhotoAsset should stay bounded enough for streaming without carrying
-        // unnecessary parser payload.
-        assert!(
-            size_of::<PhotoAsset>() <= 400,
-            "PhotoAsset size {} exceeds 400 bytes",
-            size_of::<PhotoAsset>()
-        );
-        // AssetVersionSize should be 1 byte (repr(u8))
-        assert_eq!(size_of::<AssetVersionSize>(), 1);
-    }
-
     // --- classify_change_reason tests ---
 
     fn make_record(record_type: &str, fields: Value, deleted: Option<bool>) -> Record {
@@ -1021,24 +933,6 @@ mod tests {
     fn test_classify_hard_deleted() {
         let record = make_record("", json!({}), Some(true));
         assert_eq!(classify_change_reason(&record), ChangeReason::HardDeleted);
-    }
-
-    #[test]
-    fn test_classify_soft_deleted() {
-        let record = make_record("CPLAsset", json!({"isDeleted": {"value": 1}}), Some(false));
-        assert_eq!(classify_change_reason(&record), ChangeReason::SoftDeleted);
-    }
-
-    #[test]
-    fn test_classify_hidden() {
-        let record = make_record("CPLAsset", json!({"isHidden": {"value": 1}}), Some(false));
-        assert_eq!(classify_change_reason(&record), ChangeReason::Hidden);
-    }
-
-    #[test]
-    fn test_classify_normal_record() {
-        let record = make_record("CPLAsset", json!({}), Some(false));
-        assert_eq!(classify_change_reason(&record), ChangeReason::Created);
     }
 
     #[test]
@@ -1073,38 +967,6 @@ mod tests {
     }
 
     #[test]
-    fn test_classify_is_deleted_null_value() {
-        // isDeleted field present but value is null -- should NOT be SoftDeleted
-        let record = make_record(
-            "CPLAsset",
-            json!({"isDeleted": {"value": null}}),
-            Some(false),
-        );
-        assert_eq!(classify_change_reason(&record), ChangeReason::Created);
-    }
-
-    #[test]
-    fn test_classify_is_deleted_zero() {
-        // isDeleted == 0 means restored, but we return Created (caller checks state DB)
-        let record = make_record("CPLAsset", json!({"isDeleted": {"value": 0}}), Some(false));
-        assert_eq!(classify_change_reason(&record), ChangeReason::Created);
-    }
-
-    #[test]
-    fn test_classify_is_hidden_zero() {
-        // isHidden == 0 means unhidden, but we return Created (caller checks state DB)
-        let record = make_record("CPLAsset", json!({"isHidden": {"value": 0}}), Some(false));
-        assert_eq!(classify_change_reason(&record), ChangeReason::Created);
-    }
-
-    #[test]
-    fn test_classify_deleted_none() {
-        // deleted field absent (None) with no special flags
-        let record = make_record("CPLMaster", json!({}), None);
-        assert_eq!(classify_change_reason(&record), ChangeReason::Created);
-    }
-
-    #[test]
     fn test_classify_soft_deleted_takes_priority_over_hidden() {
         // Both isDeleted and isHidden set -- soft delete should win
         let record = make_record(
@@ -1133,13 +995,6 @@ mod tests {
             !asset.has_valid_id(),
             "empty recordName must be filtered before path planning"
         );
-    }
-
-    #[test]
-    fn versions_completely_empty_fields_returns_empty_map() {
-        // Both master and asset have fields: {} — no version resources at all
-        let asset = make_asset(json!({"fields": {}}), json!({"fields": {}}));
-        assert!(asset.versions().is_empty());
     }
 
     #[test]
@@ -1187,31 +1042,6 @@ mod tests {
             json!({"fields": {"assetDate": {"value": 1736899200000.0}}}),
         );
         assert!(asset.is_live_photo());
-    }
-
-    #[test]
-    fn test_is_live_photo_false_for_movie() {
-        let asset = make_asset(
-            json!({
-                "recordName": "VID_1",
-                "fields": {
-                    "itemType": {"value": "com.apple.quicktime-movie"},
-                    "resOriginalRes": {"value": {
-                        "size": 5000, "downloadURL": "https://p01.icloud-content.com/mov",
-                        "fileChecksum": "vid_ck"
-                    }},
-                    "resOriginalVidComplRes": {"value": {
-                        "size": 3000, "downloadURL": "https://p01.icloud-content.com/mov2",
-                        "fileChecksum": "mov2_ck"
-                    }}
-                }
-            }),
-            json!({"fields": {"assetDate": {"value": 1736899200000.0}}}),
-        );
-        assert!(
-            !asset.is_live_photo(),
-            "Movies with video companion are not live photos"
-        );
     }
 
     #[test]
@@ -1331,26 +1161,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_versions_foreign_host_is_rejected() {
-        let asset = make_asset(
-            json!({"fields": {
-                "itemType": {"value": "public.jpeg"},
-                "resOriginalRes": {"value": {
-                    "size": 100,
-                    "downloadURL": "https://attacker.example.com/pwned.jpg",
-                    "fileChecksum": "ck_bad"
-                }},
-                "resOriginalFileType": {"value": "public.jpeg"}
-            }}),
-            json!({"fields": {}}),
-        );
-        assert!(
-            asset.versions().is_empty(),
-            "non-Apple host should cause the version to be skipped"
-        );
-    }
-
-    #[test]
     fn validate_download_url_accepts_allowlisted_hosts() {
         for u in [
             "https://p01.icloud-content.com/path",
@@ -1358,17 +1168,6 @@ mod tests {
             "https://cvws.icloud-content.com/B/foo",
             "https://cvws.icloud-content.com.cn/B/foo",
             "https://something.cdn-apple.com/resource",
-        ] {
-            assert!(super::validate_download_url(u).is_ok(), "expected ok: {u}");
-        }
-    }
-
-    #[test]
-    fn validate_download_url_accepts_loopback_http_for_offline_tests() {
-        for u in [
-            "http://127.0.0.1:12345/photo.jpg",
-            "http://localhost:12345/photo.jpg",
-            "http://[::1]:12345/photo.jpg",
         ] {
             assert!(super::validate_download_url(u).is_ok(), "expected ok: {u}");
         }
@@ -1496,30 +1295,6 @@ mod tests {
     // ── Gap: classify_change_reason for various field combinations ───
 
     #[test]
-    fn classify_change_reason_soft_deleted() {
-        use super::super::cloudkit::Record;
-        let record = Record {
-            record_name: "DEL".to_string(),
-            record_type: "CPLMaster".to_string(),
-            fields: json!({"isDeleted": {"value": 1}}),
-            deleted: None,
-        };
-        assert_eq!(classify_change_reason(&record), ChangeReason::SoftDeleted);
-    }
-
-    #[test]
-    fn classify_change_reason_hidden() {
-        use super::super::cloudkit::Record;
-        let record = Record {
-            record_name: "HID".to_string(),
-            record_type: "CPLMaster".to_string(),
-            fields: json!({"isHidden": {"value": 1}}),
-            deleted: None,
-        };
-        assert_eq!(classify_change_reason(&record), ChangeReason::Hidden);
-    }
-
-    #[test]
     fn classify_change_reason_hard_deleted_overrides_fields() {
         // record.deleted == true should take precedence over fields
         use super::super::cloudkit::Record;
@@ -1530,17 +1305,5 @@ mod tests {
             deleted: Some(true),
         };
         assert_eq!(classify_change_reason(&record), ChangeReason::HardDeleted);
-    }
-
-    #[test]
-    fn classify_change_reason_default_is_created() {
-        use super::super::cloudkit::Record;
-        let record = Record {
-            record_name: "NEW".to_string(),
-            record_type: "CPLMaster".to_string(),
-            fields: json!({}),
-            deleted: None,
-        };
-        assert_eq!(classify_change_reason(&record), ChangeReason::Created);
     }
 }

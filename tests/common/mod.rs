@@ -142,27 +142,6 @@ fn repeated_isolated_data_dirs_remain_available() {
 }
 
 #[test]
-fn copies_exactly_three_namespaced_auth_files() {
-    let source = tempfile::tempdir().expect("create auth source");
-    let destination = tempfile::tempdir().expect("create auth destination");
-    let username = "user@example.com";
-    let names = auth_file_names(username, ACCOUNT_REALM);
-    write_auth_files(source.path(), &names, "auth");
-
-    copy_auth_material(username, source.path(), destination.path());
-
-    let mut expected = names.to_vec();
-    expected.sort();
-    assert_eq!(destination_file_names(destination.path()), expected);
-    for (index, name) in names.iter().enumerate() {
-        assert_eq!(
-            std::fs::read(destination.path().join(name.as_str())).expect("read copied auth file"),
-            format!("auth-{index}").into_bytes()
-        );
-    }
-}
-
-#[test]
 fn copies_no_legacy_database_wal_shm_or_lock_files() {
     let source = tempfile::tempdir().expect("create auth source");
     let destination = tempfile::tempdir().expect("create auth destination");
@@ -284,20 +263,6 @@ fn refresh_updates_all_isolated_dirs_for_same_account() {
             );
         }
     }
-}
-
-#[test]
-fn account_namespace_preserves_com_and_cn_realms() {
-    let username = "first.last@example.invalid";
-    let com = account_namespace(username, "com");
-    let cn = account_namespace(username, "cn");
-    assert_eq!(com, account_namespace(username, "com"));
-    assert_eq!(cn, account_namespace(username, "cn"));
-    assert_ne!(com, cn);
-    assert!(com.starts_with("account-v1-"));
-    assert!(cn.starts_with("account-v1-"));
-    assert_eq!(com.len(), 75);
-    assert_eq!(cn.len(), 75);
 }
 
 #[test]

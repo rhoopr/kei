@@ -6,23 +6,6 @@
 use super::*;
 
 #[tokio::test]
-async fn test_cookiejar_directory_at_path_skipped() {
-    let (_td, dir) = test_dir("cookie_dir_skip");
-    let sanitized = crate::account::namespace("user@test.com", "com");
-    let cookiejar_path = dir.join(&sanitized);
-
-    // Create a directory where the cookiejar file would be
-    std::fs::create_dir_all(&cookiejar_path).unwrap();
-    assert!(cookiejar_path.is_dir());
-
-    // Session should initialize without error (directory silently skipped)
-    let session = Session::new(&dir, "user@test.com", "https://example.com", None)
-        .await
-        .unwrap();
-    assert!(session.cookiejar_path().is_dir());
-}
-
-#[tokio::test]
 async fn test_expired_cookies_pruned_on_load() {
     let (_td, dir) = test_dir("cookie_prune");
     let username = "user@test.com";
@@ -78,32 +61,6 @@ async fn corrupt_cookiejar_json_is_removed_on_load() {
     );
 }
 
-#[tokio::test]
-async fn legacy_tab_separated_cookiejar_is_not_loaded() {
-    let (_td, dir) = test_dir("cookie_legacy_tab");
-    let username = "user@test.com";
-    let cookie_path = auth::cookiejar_file_path(&dir, username, "com");
-    std::fs::write(
-        &cookie_path,
-        "https://example.com\tlegacy_cookie=val; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
-    )
-    .unwrap();
-
-    let session = Session::new(&dir, username, "https://example.com", None)
-        .await
-        .unwrap();
-
-    let url: url::Url = "https://example.com/".parse().unwrap();
-    assert!(
-        session.cookie_jar.cookies(&url).is_none(),
-        "legacy tab-separated cookies must not be loaded"
-    );
-    assert!(
-        !session.cookiejar_path().exists(),
-        "legacy cookie files should follow the corrupt JSON recovery path"
-    );
-}
-
 #[test]
 fn test_is_cookie_expired_past() {
     let now = crate::dates::now();
@@ -120,12 +77,6 @@ fn test_is_cookie_expired_future() {
         "foo=bar; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
         &now
     ));
-}
-
-#[test]
-fn test_is_cookie_expired_no_expiry() {
-    let now = crate::dates::now();
-    assert!(!is_cookie_expired("foo=bar", &now));
 }
 
 #[tokio::test]

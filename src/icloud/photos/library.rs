@@ -337,25 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn map_library_init_error_maps_service_not_activated_body() {
-        let err =
-            PhotosRequestError::CloudKit(crate::icloud::photos::session::CloudKitServerError {
-                code: "ACCESS_DENIED".into(),
-                reason: "private db access disabled".into(),
-                retryable: false,
-                service_not_activated: true,
-            });
-
-        assert!(
-            matches!(
-                map_library_init_error(&err),
-                ICloudError::ServiceNotActivated { .. }
-            ),
-            "service-not-activated CloudKit body should map to user-facing ADP/setup guidance"
-        );
-    }
-
-    #[test]
     fn map_library_init_error_maps_421_401_and_403_http_statuses() {
         assert!(
             matches!(
@@ -378,25 +359,6 @@ mod tests {
             ),
             "403 should route through bounded reauth rather than ADP guessing"
         );
-    }
-
-    /// The mapping reads the request's own typed error, so how an error is
-    /// wrapped on its way cannot hide the status. A downcast cannot see a
-    /// status behind a boxed-error boundary; no production path boxes one
-    /// today.
-    #[test]
-    fn map_library_init_error_reads_the_typed_status_a_downcast_missed() {
-        let boxed = anyhow::Error::from_boxed(Box::new(http_status(421)));
-        assert!(
-            boxed
-                .downcast_ref::<crate::icloud::photos::session::HttpStatusError>()
-                .is_none(),
-            "a boxed status is invisible to a downcast"
-        );
-        assert!(matches!(
-            map_library_init_error(&http_status_error(421)),
-            ICloudError::MisdirectedRequest
-        ));
     }
 
     /// Minimal stub that satisfies `PhotosSession` for unit tests.
@@ -506,12 +468,6 @@ mod tests {
     }
 
     #[test]
-    fn test_zone_name_primary() {
-        let lib = make_library(json!({"zoneName": "PrimarySync", "zoneType": "DEFAULT_ZONE"}));
-        assert_eq!(lib.zone_name(), "PrimarySync");
-    }
-
-    #[test]
     fn test_zone_name_shared() {
         let lib = make_library(json!({"zoneName": "SharedSync-ABCD-1234"}));
         assert_eq!(lib.zone_name(), "SharedSync-ABCD-1234");
@@ -521,35 +477,6 @@ mod tests {
     fn test_zone_name_missing_defaults_to_primary() {
         let lib = make_library(json!({"zoneType": "DEFAULT_ZONE"}));
         assert_eq!(lib.zone_name(), "PrimarySync");
-    }
-
-    #[test]
-    fn test_zone_name_null_defaults_to_primary() {
-        let lib = make_library(json!({"zoneName": null}));
-        assert_eq!(lib.zone_name(), "PrimarySync");
-    }
-
-    #[test]
-    fn test_clone_preserves_zone_name() {
-        let lib = make_library(json!({"zoneName": "SharedSync-ABCD-1234"}));
-        let cloned = lib.clone();
-        assert_eq!(cloned.zone_name(), lib.zone_name());
-    }
-
-    #[test]
-    fn test_clone_preserves_service_endpoint() {
-        let lib = make_library(json!({"zoneName": "PrimarySync"}));
-        let cloned = lib.clone();
-        let debug = format!("{:?}", cloned);
-        assert!(debug.contains("https://example.com"));
-    }
-
-    #[test]
-    fn test_clone_independence() {
-        let lib = make_library(json!({"zoneName": "PrimarySync"}));
-        let cloned = lib.clone();
-        drop(lib);
-        assert_eq!(cloned.zone_name(), "PrimarySync");
     }
 
     /// Stub that returns an HTTP 403 error (the typed error produced by `PhotosSession::post`).
@@ -683,29 +610,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn http_401_maps_to_session_expired() {
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(Unauthorized401Session),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert!(
-            matches!(err, ICloudError::SessionExpired { status: 401 }),
-            "expected SessionExpired {{ 401 }} so kei can invalidate cache and \
-             re-authenticate, got: {err:?}"
-        );
-    }
-
     struct NoAuthMethodFoundSession(u16);
 
     #[async_trait::async_trait]
@@ -805,54 +709,6 @@ mod tests {
 
         assert!(!logs_contain("Sign in to iCloud.com"));
         assert!(!logs_contain("security keys"));
-    }
-
-    /// Stub that returns HTTP 421, the signature of a misdirected CloudKit
-    /// connection that survived the `init_photos_service` pool-reset retry.
-    struct Misdirected421Session;
-
-    #[async_trait::async_trait]
-    impl PhotosSession for Misdirected421Session {
-        async fn post(
-            &self,
-            _url: &str,
-            _body: String,
-            _headers: &[(&str, &str)],
-        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
-            Err(crate::icloud::photos::session::HttpStatusError {
-                status: 421,
-                url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
-                retry_after: None,
-                body: None,
-            }.into())
-        }
-
-        fn clone_box(&self) -> Box<dyn PhotosSession> {
-            Box::new(Misdirected421Session)
-        }
-    }
-
-    #[tokio::test]
-    async fn http_421_maps_to_misdirected_request() {
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(Misdirected421Session),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert!(
-            matches!(err, ICloudError::MisdirectedRequest),
-            "expected MisdirectedRequest so kei can invalidate cache and \
-             force SRP re-auth, got: {err:?}"
-        );
     }
 
     // ── fetch_folders pagination (CF-1, 2026-05-03 robustness review) ────

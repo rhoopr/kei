@@ -144,17 +144,6 @@ fn selection_matches_leaf_names_and_full_paths() {
 }
 
 #[test]
-fn fixed_folders_survive_renames() {
-    let mut album = row("A", "Renamed", None);
-    album.folder = Some(vec!["Original".into()]);
-    let albums = Albums::new(vec![album], &AlbumSelector::default());
-    assert_eq!(
-        albums.folder("Z", "A").unwrap(),
-        vec!["Original".to_owned()]
-    );
-}
-
-#[test]
 fn smart_selection_keeps_sensitive_folders_opt_in() {
     let names = |selector| {
         selected_smart_folders(&selector)

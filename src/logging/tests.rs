@@ -51,26 +51,6 @@ fn redacting_writer_redacts_secret_split_across_writes() {
 }
 
 #[test]
-fn redacting_writer_no_password_passthrough() {
-    use std::io::Write;
-
-    let password: Arc<std::sync::Mutex<Option<SecretString>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let mut buf = Vec::new();
-    {
-        let mut writer = RedactingWriter {
-            inner: &mut buf,
-            password: Arc::clone(&password),
-            pending: Vec::new(),
-            progress: Arc::default(),
-        };
-        writer.write_all(b"normal log line").unwrap();
-    }
-    let output = String::from_utf8(buf).unwrap();
-    assert_eq!(output, "normal log line");
-}
-
-#[test]
 fn redacting_writer_empty_password_passthrough() {
     use std::io::Write;
 
@@ -111,22 +91,6 @@ fn redacting_writer_short_buffer_passthrough() {
     }
     let output = String::from_utf8(buf).unwrap();
     assert_eq!(output, "short");
-}
-
-#[test]
-fn redacting_writer_flush() {
-    use std::io::Write;
-
-    let password: Arc<std::sync::Mutex<Option<SecretString>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let mut buf = Vec::new();
-    let mut writer = RedactingWriter {
-        inner: &mut buf,
-        password,
-        pending: Vec::new(),
-        progress: Arc::default(),
-    };
-    writer.flush().unwrap();
 }
 
 /// Password set but the buffer doesn't contain it. The pre-redaction

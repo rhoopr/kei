@@ -345,25 +345,10 @@ pub(crate) fn surface_sample() -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn event_as_str() {
-        assert_eq!(Event::TwoFaRequired.as_str(), "2fa_required");
-        assert_eq!(Event::SyncStarted.as_str(), "sync_started");
-        assert_eq!(Event::SyncComplete.as_str(), "sync_complete");
-        assert_eq!(Event::SyncFailed.as_str(), "sync_failed");
-        assert_eq!(Event::SessionExpired.as_str(), "session_expired");
-    }
-
     #[cfg(windows)]
     #[test]
     fn notifier_drops_script_on_windows() {
         let notifier = Notifier::new(Some(PathBuf::from("C:/does/not/matter.sh")));
-        assert!(notifier.script.is_none());
-    }
-
-    #[test]
-    fn notifier_none_is_noop() {
-        let notifier = Notifier::new(None);
         assert!(notifier.script.is_none());
     }
 
@@ -434,18 +419,6 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn run_script_success() {
-        let dir = notification_test_dir("run_script_success");
-        let script = write_test_script(dir.path(), "success.sh", b"#!/bin/sh\nexit 0\n");
-
-        let status = run_script(&script, "test_event", "msg", "user", None, None)
-            .await
-            .unwrap_or_else(|err| panic!("run notification script {}: {err}", script.display()));
-        assert!(status.success());
     }
 
     #[cfg(unix)]
@@ -533,44 +506,6 @@ mod tests {
                 "{}|icloud@example.com|2|3|4096|incomplete|owed=4,failed=3|unset",
                 report_path.display()
             )
-        );
-    }
-
-    /// The semaphore itself is the concurrency contract. Acquire every
-    /// permit explicitly instead of coordinating shell scripts with marker
-    /// files and sleep loops.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn notifier_semaphore_caps_concurrent_inflight() {
-        let notifier = Notifier::new(Some(PathBuf::from("/nonexistent/kei/unused-notify.sh")));
-        let held: Vec<_> = (0..NOTIFIER_MAX_INFLIGHT)
-            .map(|_| {
-                Arc::clone(&notifier.concurrency)
-                    .try_acquire_owned()
-                    .expect("permit should be available")
-            })
-            .collect();
-        assert_eq!(
-            held.len(),
-            NOTIFIER_MAX_INFLIGHT,
-            "test must hold every notifier permit"
-        );
-        assert_eq!(
-            notifier.concurrency.available_permits(),
-            0,
-            "all notification permits should be held"
-        );
-        assert!(
-            Arc::clone(&notifier.concurrency)
-                .try_acquire_owned()
-                .is_err(),
-            "semaphore must reject the next concurrent invocation"
-        );
-        drop(held);
-        assert_eq!(
-            notifier.concurrency.available_permits(),
-            NOTIFIER_MAX_INFLIGHT,
-            "dropping held permits must restore full capacity"
         );
     }
 

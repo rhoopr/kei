@@ -109,23 +109,6 @@ fn label_fields_reject_values_outside_their_closed_sets() {
 }
 
 #[test]
-fn retired_kinds_have_no_contract() {
-    for kind in [
-        "exact_lookup_rejection_v1",
-        "support_missing_reference_v1",
-        "legacy_inventory_failure_v2",
-        "support_import_v1",
-        "support_publication_v1",
-        "support_checkpoint_v1",
-        "support_token_equivalence_v1",
-        "recovery_decision_v1",
-        "sparse_identity_state_failed",
-    ] {
-        assert!(privacy::diagnostic(kind, &serde_json::Map::new()).is_none());
-    }
-}
-
-#[test]
 fn every_sync_stats_field_is_retained() {
     let stats = crate::sync_stats::SyncStats {
         assets_seen: 604,

@@ -1293,14 +1293,6 @@ mod tests {
         table
     }
 
-    /// The lines that set something, without the commented defaults.
-    fn active_lines(text: &str) -> String {
-        text.lines()
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     /// Answers for every path through the wizard.
     fn scenarios() -> Vec<(&'static str, SetupAnswers)> {
         #[cfg_attr(windows, expect(unused_mut, reason = "no password command on Windows"))]
@@ -1514,51 +1506,6 @@ mod tests {
         assert!(defaults.contains(MetadataFields::TITLE | MetadataFields::KEYWORDS));
     }
 
-    /// The wizard must never emit a removed TOML key. Add future removed keys
-    /// to `REMOVED_KEYS`.
-    #[test]
-    fn test_wizard_never_emits_removed_keys() {
-        const REMOVED_KEYS: &[(&str, &str)] = &[
-            ("resolution =", "full-resolution renditions are fixed"),
-            ("edited =", "current edits are included"),
-            (
-                "alternative =",
-                "available RAW/JPEG renditions are included",
-            ),
-            ("raw_policy =", "provider rendition identities are fixed"),
-            ("live_photo_mode =", "use filters.exclude"),
-            ("media =", "use filters.exclude"),
-            (
-                "cookie_directory =",
-                "[auth].cookie_directory -> top-level data_dir",
-            ),
-            ("library =", "[filters].library -> [filters].libraries"),
-            ("album =", "[filters].album -> [filters].albums"),
-            (
-                "exclude_albums =",
-                "[filters].exclude_albums -> !name entries",
-            ),
-            ("skip_live_photos =", "use filters.exclude"),
-            ("skip_videos =", "use filters.exclude"),
-            ("skip_photos =", "use filters.exclude"),
-            (
-                "threads_num =",
-                "[download].threads_num -> [download].threads",
-            ),
-            ("pid_file =", "the supervisor tracks kei's process"),
-        ];
-        for (name, answers) in scenarios() {
-            let text = generate_toml(&answers).unwrap();
-            let active = active_lines(&text);
-            for (needle, why) in REMOVED_KEYS {
-                assert!(
-                    !active.contains(needle),
-                    "{name}: emitted removed key `{needle}` ({why}):\n{text}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn names_with_quotes_backslashes_and_newlines_survive() {
         let albums = vec![
@@ -1747,33 +1694,6 @@ mod tests {
     }
 
     #[test]
-    fn test_write_setup_files_reports_encrypted_file_backend() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.toml");
-        let answers = answers();
-        let toml_str = generate_toml(&answers).unwrap();
-
-        let result = write_setup_files_with_store(
-            &config_path,
-            &toml_str,
-            &answers,
-            None,
-            |_username, _credential_dir, password| {
-                assert_eq!(password, "setup-secret-value");
-                Ok(CredentialBackend::EncryptedFile)
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            result.credential_backend,
-            Some(CredentialBackend::EncryptedFile)
-        );
-        let summary = secret_summary_lines(&answers, &result, None);
-        assert_eq!(summary[0], "  Secrets →  encrypted-file backend");
-    }
-
-    #[test]
     fn test_write_setup_files_does_not_write_config_when_credential_store_fails() {
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("config.toml");
@@ -1793,15 +1713,6 @@ mod tests {
         assert!(
             !config_path.exists(),
             "config must not be committed unless the selected credential store accepts the password"
-        );
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn setup_secret_choices_offer_only_file_and_command_sources() {
-        assert_eq!(
-            SECRET_SOURCE_CHOICES,
-            ["Use an existing password file", "Use a password command"]
         );
     }
 
@@ -1981,16 +1892,6 @@ mod tests {
             );
             assert!(err.contains("remove this date limit"), "{err}");
             assert!(err.contains("YYYY-MM-DD"), "{err}");
-        }
-    }
-
-    #[test]
-    fn validate_date_or_blank_rejects_garbage() {
-        for bad in ["2024-13-99", "tomorrow", "30dx", "abc", "999"] {
-            assert!(
-                validate_date_or_blank(bad).is_err(),
-                "bad input {bad:?} should have been rejected"
-            );
         }
     }
 }

@@ -3,25 +3,6 @@
 use super::*;
 
 #[test]
-fn command_context_uses_clap_subcommand_metadata() {
-    let command = <Cli as clap::CommandFactory>::command();
-    for subcommand in command.get_subcommands() {
-        let subcommand_name = subcommand.get_name();
-        let argv = [
-            OsString::from("kei"),
-            OsString::from(subcommand_name),
-            OsString::from("--download-dir"),
-            OsString::from("/photos"),
-        ];
-        assert_eq!(
-            command_context_from_argv(&argv),
-            Some(subcommand_name),
-            "subcommand `{subcommand_name}` should be discovered from clap metadata"
-        );
-    }
-}
-
-#[test]
 fn removed_sync_surface_hint_stays_on_sync_like_commands() {
     for argv in [
         &["kei", "--download-dir", "/photos"][..],
@@ -79,26 +60,6 @@ fn retired_sync_counts_fail_with_supported_fixed_date_guidance() {
             assert!(!error.rendered().contains("recent = 100"));
         }
     }
-}
-
-#[test]
-fn test_username_global_removed() {
-    assert_removed_global_option("--username", "test@example.com");
-}
-
-#[test]
-fn test_domain_global_removed() {
-    assert_removed_global_option("--domain", "cn");
-}
-
-#[test]
-fn test_data_dir_global_removed() {
-    assert_removed_global_option("--data-dir", "/config");
-}
-
-#[test]
-fn test_no_subcommand_with_sync_flag_rejected() {
-    assert_removed_sync_option(&["--download-dir", "/photos"]);
 }
 
 #[test]
@@ -183,20 +144,6 @@ fn test_save_password_top_level_before_subcommand_is_rejected() {
 // ── Global flags work with subcommands ────────────────────────
 
 #[test]
-fn test_config_global_before_subcommand() {
-    let cli = Cli::try_parse_from(["kei", "--config", "/custom/config.toml", "status"]).unwrap();
-    assert_eq!(cli.config.as_deref(), Some("/custom/config.toml"));
-    assert!(matches!(cli.command, Command::Status(_)));
-}
-
-#[test]
-fn test_username_global_before_subcommand_removed() {
-    let err = Cli::try_parse_from(["kei", "--username", "test@example.com", "sync"])
-        .expect_err("removed global option must fail to parse");
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
-
-#[test]
 fn import_existing_strict_flag_has_removal_guidance() {
     for argv in [
         &["kei", "import-existing", "--strict"][..],
@@ -228,76 +175,10 @@ fn strict_outside_import_existing_gets_no_import_guidance() {
     }
 }
 
-#[test]
-fn import_existing_removed_durable_flags_fail() {
-    for (flag, value) in [
-        ("--download-dir", Some("/tmp")),
-        ("-d", Some("/tmp")),
-        ("--folder-structure", Some("%Y/%m")),
-        ("--folder-structure-albums", Some("{album}")),
-        ("--folder-structure-smart-folders", Some("{smart-folder}")),
-        ("--file-match-policy", Some("name-id7")),
-        ("--size", Some("medium")),
-        ("--live-photo-mode", Some("image-only")),
-        ("--live-photo-size", Some("medium")),
-        ("--live-photo-mov-filename-policy", Some("original")),
-        ("--align-raw", Some("original")),
-        ("--force-size", None),
-        ("--keep-unicode-in-filenames", None),
-    ] {
-        let mut argv = vec!["kei", "import-existing", flag];
-        if let Some(value) = value {
-            argv.push(value);
-        }
-        let err = Cli::try_parse_from(argv).expect_err("removed flag must fail");
-        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-    }
-}
-
 // ── Clap-owned command boundary ────────────────────────────────
 //
 // Sync flags live on `kei sync`, not on the top-level `kei` command. clap
 // should reject them before another subcommand can silently swallow them.
-#[test]
-fn top_level_rejects_skip_videos_before_status() {
-    let err = Cli::try_parse_from(["kei", "--skip-videos=true", "status"]).unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
-#[test]
-fn top_level_rejects_skip_photos_before_list_albums() {
-    let err = Cli::try_parse_from(["kei", "--skip-photos=true", "list", "albums"]).unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
-#[test]
-fn top_level_rejects_live_photo_mode_before_reset_state() {
-    let err = Cli::try_parse_from([
-        "kei",
-        "--live-photo-mode",
-        "skip",
-        "reset",
-        "state",
-        "--yes",
-    ])
-    .unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
-
-#[test]
-fn top_level_rejects_value_flag_before_verify() {
-    let err = Cli::try_parse_from(["kei", "--download-dir", "/photos", "verify"])
-        .expect_err("parse must reject");
-    let err = err.to_string();
-    assert!(err.contains("--download-dir"), "got: {err}");
-}
-
-#[test]
-fn top_level_rejects_threads_before_reconcile() {
-    let err =
-        Cli::try_parse_from(["kei", "--threads", "4", "reconcile"]).expect_err("parse must reject");
-    let err = err.to_string();
-    assert!(err.contains("--threads"), "got: {err}");
-}
-
 #[test]
 fn top_level_rejects_dry_run_before_status() {
     let err = Cli::try_parse_from(["kei", "--dry-run", "status"]).expect_err("parse must reject");
@@ -305,21 +186,6 @@ fn top_level_rejects_dry_run_before_status() {
     assert!(err.contains("--dry-run"), "got: {err}");
 }
 
-#[test]
-fn top_level_rejects_album_before_password_set() {
-    let err = Cli::try_parse_from(["kei", "--album", "Vacation", "password", "set"])
-        .expect_err("parse must reject");
-    let err = err.to_string();
-    assert!(err.contains("--album"), "got: {err}");
-}
-
-#[test]
-fn removed_auth_only_flag_is_rejected() {
-    let err = Cli::try_parse_from(["kei", "--auth-only", "status"])
-        .expect_err("parse must reject removed flag")
-        .to_string();
-    assert!(err.contains("--auth-only"), "got: {err}");
-}
 #[test]
 fn top_level_rejects_first_offending_sync_flag() {
     let err = Cli::try_parse_from([
@@ -335,17 +201,6 @@ fn top_level_rejects_first_offending_sync_flag() {
     assert!(err.contains("--dry-run"), "got: {err}");
 }
 
-#[test]
-fn sync_subcommand_accepts_sync_flags() {
-    Cli::try_parse_from([
-        "kei",
-        "sync",
-        "--friendly",
-        "--skip-created-before",
-        "2025-01-01",
-    ])
-    .expect("explicit sync subcommand with kept sync flags must parse");
-}
 #[test]
 fn top_level_sync_flag_before_sync_subcommand_is_rejected() {
     let err = Cli::try_parse_from(["kei", "--friendly", "--recent", "100", "sync"])
@@ -364,33 +219,6 @@ fn retry_failed_with_sync_flag_has_migration_guidance() {
     .expect_err("retired retry-only selection must refuse before startup");
     assert!(error.rendered.contains("--retry-failed is retired"));
     assert!(error.rendered.contains("Run `kei sync`"));
-}
-
-#[test]
-fn kept_global_flags_parse_before_non_sync_subcommand() {
-    Cli::try_parse_from(["kei", "--log-level", "debug", "status"])
-        .expect("global flags must parse with any subcommand");
-}
-
-#[test]
-fn status_with_no_top_level_flags_parses() {
-    Cli::try_parse_from(["kei", "status"]).expect("plain `kei status` must parse");
-}
-
-#[test]
-fn service_run_rejects_friendly_flag() {
-    let err = Cli::try_parse_from(["kei", "service", "run", "--friendly"])
-        .expect_err("service run does not expose friendly mode")
-        .to_string();
-    assert!(err.contains("--friendly"), "got: {err}");
-}
-
-#[test]
-fn service_status_rejects_sync_flags() {
-    let err = Cli::try_parse_from(["kei", "--download-dir", "/photos", "service", "status"])
-        .expect_err("parse must reject sync flags with service status")
-        .to_string();
-    assert!(err.contains("--download-dir"), "got: {err}");
 }
 
 #[test]

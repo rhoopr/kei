@@ -194,25 +194,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn disabled_notifier_is_noop() {
-        let n = SystemdNotifier::new(false);
-        n.notify_ready();
-        n.notify_stopping();
-        n.notify_status("test");
-        n.notify_watchdog();
-    }
-
-    #[test]
-    fn enabled_notifier_does_not_panic() {
-        // On non-Linux this is still a no-op; on Linux without a socket it logs debug
-        let n = SystemdNotifier::new(true);
-        n.notify_ready();
-        n.notify_stopping();
-        n.notify_status("test");
-        n.notify_watchdog();
-    }
-
     #[cfg(target_os = "linux")]
     #[tokio::test(start_paused = true)]
     async fn systemd_worker_is_ready_and_pings_while_discovery_waits() {

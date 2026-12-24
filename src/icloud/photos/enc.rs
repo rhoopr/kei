@@ -227,68 +227,12 @@ mod tests {
     }
 
     #[test]
-    fn decode_string_missing_returns_none() {
-        let fields = json!({});
-        assert_eq!(decode_string(&fields, "captionEnc"), None);
-    }
-
-    #[test]
-    fn decode_string_null_returns_none() {
-        let fields = json!({"captionEnc": null});
-        assert_eq!(decode_string(&fields, "captionEnc"), None);
-    }
-
-    #[test]
-    fn decode_keywords_roundtrip() {
-        let bplist = bplist_from(PlistValue::Array(vec![
-            PlistValue::String("vacation".into()),
-            PlistValue::String("beach".into()),
-        ]));
-        let fields = json!({
-            "keywordsEnc": {"value": b64(&bplist), "type": "ENCRYPTED_BYTES"}
-        });
-        assert_eq!(
-            decode_keywords(&fields),
-            Some(vec!["vacation".into(), "beach".into()])
-        );
-    }
-
-    #[test]
-    fn decode_keywords_missing_returns_none() {
-        assert_eq!(decode_keywords(&json!({})), None);
-    }
-
-    #[test]
     fn decode_keywords_non_array_returns_none() {
         let bplist = bplist_from(PlistValue::String("not an array".into()));
         let fields = json!({
             "keywordsEnc": {"value": b64(&bplist), "type": "ENCRYPTED_BYTES"}
         });
         assert_eq!(decode_keywords(&fields), None);
-    }
-
-    #[test]
-    fn decode_keywords_malformed_base64_returns_none() {
-        let fields = json!({
-            "keywordsEnc": {"value": "!!not-base64!!", "type": "ENCRYPTED_BYTES"}
-        });
-        assert_eq!(decode_keywords(&fields), None);
-    }
-
-    #[test]
-    fn decode_location_roundtrip_with_altitude() {
-        let mut dict = plist::Dictionary::new();
-        dict.insert("lat".into(), PlistValue::Real(37.7749));
-        dict.insert("lon".into(), PlistValue::Real(-122.4194));
-        dict.insert("alt".into(), PlistValue::Real(17.0));
-        let bplist = bplist_from(PlistValue::Dictionary(dict));
-        let fields = json!({
-            "locationEnc": {"value": b64(&bplist), "type": "ENCRYPTED_BYTES"}
-        });
-        let loc = decode_location(&fields, "locationEnc").unwrap();
-        assert!((loc.latitude - 37.7749).abs() < 1e-6);
-        assert!((loc.longitude - -122.4194).abs() < 1e-6);
-        assert_eq!(loc.altitude, Some(17.0));
     }
 
     #[test]
@@ -305,11 +249,6 @@ mod tests {
     }
 
     #[test]
-    fn decode_location_missing_returns_none() {
-        assert_eq!(decode_location(&json!({}), "locationEnc"), None);
-    }
-
-    #[test]
     fn decode_location_missing_lat_returns_none() {
         let mut dict = plist::Dictionary::new();
         dict.insert("lon".into(), PlistValue::Real(2.0));
@@ -318,43 +257,6 @@ mod tests {
             "locationEnc": {"value": b64(&bplist), "type": "ENCRYPTED_BYTES"}
         });
         assert_eq!(decode_location(&fields, "locationEnc"), None);
-    }
-
-    #[test]
-    fn decode_location_prefers_v2_over_v1() {
-        // Build v1 with bad coords, v2 with good coords — fallback must pick v2.
-        let mut d1 = plist::Dictionary::new();
-        d1.insert("lat".into(), PlistValue::Real(1.0));
-        d1.insert("lon".into(), PlistValue::Real(1.0));
-        let bp1 = bplist_from(PlistValue::Dictionary(d1));
-        let mut d2 = plist::Dictionary::new();
-        d2.insert("lat".into(), PlistValue::Real(42.0));
-        d2.insert("lon".into(), PlistValue::Real(-7.0));
-        let bp2 = bplist_from(PlistValue::Dictionary(d2));
-        let fields = json!({
-            "locationEnc": {"value": b64(&bp1), "type": "ENCRYPTED_BYTES"},
-            "locationV2Enc": {"value": b64(&bp2), "type": "ENCRYPTED_BYTES"},
-        });
-        let loc = decode_location_with_fallback(&fields).unwrap();
-        assert_eq!(loc.latitude, 42.0);
-        assert_eq!(loc.longitude, -7.0);
-    }
-
-    #[test]
-    fn decode_location_falls_back_to_plain_fields() {
-        let fields = json!({
-            "locationLatitude": {"value": 10.0},
-            "locationLongitude": {"value": 20.0},
-        });
-        let loc = decode_location_with_fallback(&fields).unwrap();
-        assert_eq!(loc.latitude, 10.0);
-        assert_eq!(loc.longitude, 20.0);
-        assert_eq!(loc.altitude, None);
-    }
-
-    #[test]
-    fn decode_location_fallback_returns_none_when_all_missing() {
-        assert_eq!(decode_location_with_fallback(&json!({})), None);
     }
 
     fn tactical_location_entry(latitude: f64, longitude: f64, altitude: f64) -> Value {

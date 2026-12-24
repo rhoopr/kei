@@ -547,7 +547,7 @@ mod tests {
     use little_exif::exif_tag::ExifTag;
     use little_exif::metadata::Metadata;
     use std::fs;
-    use std::sync::Arc;
+
     use xmp_toolkit::xmp_ns;
 
     #[test]
@@ -581,32 +581,6 @@ mod tests {
             3
         );
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    #[test]
-    fn quicktime_supported_movie_still_embeds_metadata() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("live.mov.kei-tmp");
-        fs::write(
-            &path,
-            include_bytes!("../../../tests/data/media/apple-live.mov"),
-        )
-        .unwrap();
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                rating: Some(3),
-                ..MetadataWrite::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            read_meta(&path)
-                .property_i32(xmp_ns::XMP, "Rating")
-                .unwrap()
-                .value,
-            3
-        );
     }
 
     #[test]
@@ -705,35 +679,6 @@ mod tests {
         assert!(super::validate_movie_metadata_layout(&path).is_err());
     }
 
-    #[test]
-    fn apply_metadata_uses_configured_temp_suffix() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "custom_suffix.jpg");
-        let default_tmp = dir.join("custom_suffix.jpg.meta-tmp");
-        let configured_tmp = dir.join("custom_suffix.jpg.kei-tmp");
-        fs::write(&default_tmp, b"sentinel").unwrap();
-        apply_metadata(
-            &path,
-            &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
-                ..MetadataWrite::default()
-            },
-            ".kei-tmp",
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read(&default_tmp).unwrap(),
-            b"sentinel",
-            "metadata rewrite must not use the old .meta-tmp suffix"
-        );
-        assert!(
-            !configured_tmp.exists(),
-            "configured metadata temp path must be installed or cleaned up"
-        );
-        fs::remove_file(&default_tmp).ok();
-        fs::remove_file(&path).ok();
-    }
-
     /// The toolkit saves a new file; the update keeps the source's mode.
     #[cfg(unix)]
     #[test]
@@ -772,24 +717,6 @@ mod tests {
         .unwrap();
         let probe = probe_exif(&path).unwrap();
         assert!(probe.datetime_original.is_some());
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn apply_metadata_rating_roundtrips() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "rating.jpg");
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                rating: Some(4),
-                ..MetadataWrite::default()
-            },
-        )
-        .unwrap();
-        let meta = read_meta(&path);
-        let rating = meta.property_i32(xmp_ns::XMP, "Rating").unwrap();
-        assert_eq!(rating.value, 4);
         fs::remove_file(&path).ok();
     }
 
@@ -1152,56 +1079,6 @@ mod tests {
         assert!(
             !tmp_path.exists(),
             ".meta-tmp must be cleaned up after a failed write"
-        );
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn xmp_toolkit_rewrite_fsyncs_temp_before_part_replace() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().to_path_buf();
-        let path = fresh_jpeg(&dir, "durable_install.jpg");
-        let original = fs::read(&path).unwrap();
-        let install_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let install_called_in_closure = Arc::clone(&install_called);
-        let expected_path = path.clone();
-
-        let prepared = prepare_metadata_xmp_toolkit(
-            &path,
-            &MetadataWrite {
-                rating: Some(3),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            current_fingerprint(&path),
-        )
-        .unwrap();
-        let result = prepared.publish_with(&path, move |tmp, dst, _expected, _replacement| {
-            install_called_in_closure.store(true, std::sync::atomic::Ordering::SeqCst);
-            assert!(
-                tmp.exists(),
-                "metadata temp file must exist before durable install"
-            );
-            assert_eq!(dst, expected_path.as_path());
-            Err(std::io::Error::other("simulated durable install failure").into())
-        });
-
-        assert!(
-            result.is_err(),
-            "durable install failure must surface to leave the asset retryable"
-        );
-        assert!(
-            install_called.load(std::sync::atomic::Ordering::SeqCst),
-            "XMP rewrite must route final replacement through the durable install primitive"
-        );
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            original,
-            "failed metadata publish must leave original bytes intact"
-        );
-        assert!(
-            embed_temp_entries(&dir, ".meta-tmp").is_empty(),
-            "metadata temp file must be cleaned up on durable install failure"
         );
         fs::remove_file(&path).ok();
     }

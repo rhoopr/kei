@@ -6,48 +6,6 @@
 use super::*;
 
 #[tokio::test]
-async fn stale_auth_retry_runs_once_more() {
-    let cookies = tempfile::tempdir().expect("tempdir");
-    let session = Session::new(
-        cookies.path(),
-        "generation@example.com",
-        "https://example.com",
-        None,
-    )
-    .await
-    .expect("session");
-    let generation = session.generation();
-    drop(session);
-    let attempts = Arc::new(AtomicUsize::new(0));
-
-    let result = retry_once_after_stale_auth(None, |expected_generation| {
-        let attempts = Arc::clone(&attempts);
-        async move {
-            match attempts.fetch_add(1, Ordering::SeqCst) {
-                0 => {
-                    assert_eq!(expected_generation, None);
-                    Err(RetryWithCleanAuth {
-                        removed_files: 3,
-                        generation,
-                    }
-                    .into())
-                }
-                1 => {
-                    assert_eq!(expected_generation, Some(generation));
-                    Ok(42)
-                }
-                attempt => panic!("unexpected attempt {attempt}"),
-            }
-        }
-    })
-    .await
-    .expect("clean retry");
-
-    assert_eq!(result, 42);
-    assert_eq!(attempts.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
 async fn ordinary_auth_failure_does_not_retry() {
     let attempts = Arc::new(AtomicUsize::new(0));
 

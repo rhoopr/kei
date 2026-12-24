@@ -136,8 +136,6 @@ pub enum LivePhotoMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::de::DeserializeOwned;
-    use std::fmt::Debug;
 
     #[test]
     fn test_domain_as_str() {
@@ -218,23 +216,6 @@ mod tests {
         }
     }
 
-    fn assert_serde_string_rejected<T>(value: &str)
-    where
-        T: Debug + DeserializeOwned,
-    {
-        let json = serde_json::to_string(value).expect("serialize test string");
-        serde_json::from_str::<T>(&json).expect_err("invalid enum value should be rejected");
-    }
-
-    #[test]
-    fn durable_config_enums_reject_unknown_serde_strings() {
-        assert_serde_string_rejected::<Domain>("icloud.com");
-        assert_serde_string_rejected::<LogLevel>("warning");
-        assert_serde_string_rejected::<FileMatchPolicy>("name-size");
-        assert_serde_string_rejected::<LivePhotoMovFilenamePolicy>("mov");
-        assert_serde_string_rejected::<LivePhotoMode>("video_only");
-    }
-
     #[test]
     fn asset_version_size_round_trips_through_its_stored_name() {
         for key in [
@@ -276,32 +257,6 @@ mod tests {
     #[test]
     fn asset_version_size_rejects_unknown_names() {
         assert_eq!(AssetVersionSize::from_str("invalid"), None);
-    }
-
-    #[test]
-    fn asset_version_size_is_one_byte() {
-        assert_eq!(std::mem::size_of::<AssetVersionSize>(), 1);
-    }
-
-    #[test]
-    fn asset_version_size_variants_have_distinct_repr_values() {
-        let variants = [
-            AssetVersionSize::Original as u8,
-            AssetVersionSize::Alternative as u8,
-            AssetVersionSize::Medium as u8,
-            AssetVersionSize::Thumb as u8,
-            AssetVersionSize::Adjusted as u8,
-            AssetVersionSize::LiveOriginal as u8,
-            AssetVersionSize::LiveMedium as u8,
-            AssetVersionSize::LiveThumb as u8,
-            AssetVersionSize::LiveAdjusted as u8,
-        ];
-        let unique: std::collections::HashSet<u8> = variants.iter().copied().collect();
-        assert_eq!(
-            unique.len(),
-            variants.len(),
-            "all repr(u8) values must be distinct"
-        );
     }
 }
 

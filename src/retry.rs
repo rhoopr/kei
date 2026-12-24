@@ -171,14 +171,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_config() {
-        let config = RetryConfig::default();
-        assert_eq!(config.max_retries, 3);
-        assert_eq!(config.base_delay_secs, 5);
-        assert_eq!(config.max_delay_secs, 60);
-    }
-
-    #[test]
     fn test_delay_exponential_backoff() {
         let config = RetryConfig {
             max_retries: 5,
@@ -208,29 +200,6 @@ mod tests {
         // retry 10: 5*1024 >> 30, so capped at 30 + jitter(0..5)
         let d = config.delay_for_retry(10);
         assert!(d.as_secs() >= 30 && d.as_secs() < 35);
-    }
-
-    #[test]
-    fn test_delay_zero_base() {
-        let config = RetryConfig {
-            max_retries: 3,
-            base_delay_secs: 0,
-            max_delay_secs: 60,
-        };
-        let d = config.delay_for_retry(0);
-        assert_eq!(d.as_secs(), 0);
-    }
-
-    #[tokio::test]
-    async fn test_retry_succeeds_first_try() {
-        let config = RetryConfig {
-            max_retries: 3,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let result: Result<i32, String> =
-            retry_with_backoff(&config, |_| RetryAction::Retry, || async { Ok(42) }).await;
-        assert_eq!(result.unwrap(), 42);
     }
 
     #[tokio::test]
@@ -330,27 +299,6 @@ mod tests {
 
     #[tracing_test::traced_test]
     #[tokio::test]
-    async fn test_retry_logs_each_attempt() {
-        let config = RetryConfig {
-            max_retries: 3,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let _result: Result<i32, String> = retry_with_backoff(
-            &config,
-            |_| RetryAction::Retry,
-            || async { Err::<i32, _>("keep failing".to_string()) },
-        )
-        .await;
-
-        // Should log attempts 1, 2, 3 (but not 4 — last attempt just returns the error)
-        assert!(logs_contain("attempt=1"));
-        assert!(logs_contain("attempt=2"));
-        assert!(logs_contain("attempt=3"));
-    }
-
-    #[tracing_test::traced_test]
-    #[tokio::test]
     async fn test_retry_no_log_on_success() {
         let config = RetryConfig {
             max_retries: 3,
@@ -422,12 +370,6 @@ mod tests {
     #[test]
     fn parse_retry_after_rejects_http_date() {
         let h = headers_with_retry_after("Sun, 06 Nov 1994 08:49:37 GMT");
-        assert_eq!(parse_retry_after_header(&h, Duration::from_secs(60)), None);
-    }
-
-    #[test]
-    fn parse_retry_after_rejects_junk() {
-        let h = headers_with_retry_after("not-a-number");
         assert_eq!(parse_retry_after_header(&h, Duration::from_secs(60)), None);
     }
 

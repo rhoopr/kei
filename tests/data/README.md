@@ -11,7 +11,7 @@ bytes. The enforced budget for all 17 files is 8 MiB.
 | --- | --- | --- |
 | `media/pattern.jpg` | Valid JPEG response body | `download::file::transfer` 416 recovery tests (`tactical_complete_part_416_recovers_with_full_download` and two others) |
 | `media/pattern.dng` | Valid TIFF-based RAW | `is_embed_writable_path_keeps_tiff_based_raw_files_sidecar_only` |
-| `media/pattern.mov`, `media/pattern.mp4`, `media/apple-live.mov` | Movie layouts for embedded XMP | `download::metadata::xmp_writer` movie tests (`movie_fixtures`, `dated_mp4`, `quicktime_supported_movie_still_embeds_metadata`) |
+| `media/pattern.mov`, `media/pattern.mp4`, `media/apple-live.mov` | Movie layouts for embedded XMP | `download::metadata::xmp_writer` movie tests (`movie_fixtures`, `dated_mp4`) |
 | `apple-hdr-gainmap.heic`, `white_1x1.avif` | Independent Apple HDR/tiled and AVIF layouts | `download::heif::xmp_write` (`rewrite_xmp_is_readable_by_an_independent_heif_reader`, `rewrite_xmp_targets_the_primary_packet_in_a_real_apple_hdr_capture`), `download::metadata` HEIF writer and memory tests |
 | `media/apple-live.heic`, `media/apple-live.mov` | Authentic Apple Live Photo pair with matching identifiers | `media_fixtures::bundled_live_photo_pair_retains_matching_synthetic_identifier` |
 | `media/metadata.jpg`, `media/pattern.png`, `media/pattern.heic`, `media/pattern.avif`, `media/icloud-still.heic` | Controlled metadata and extra formats | Integrity checks in `tests/media_fixtures.rs`, and the end-to-end sync below |

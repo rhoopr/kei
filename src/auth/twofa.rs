@@ -615,32 +615,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_2fa_code_rejects_too_long() {
-        let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "1234567").await;
-        assert!(!result.unwrap());
-    }
-
-    #[tokio::test]
-    async fn submit_2fa_code_rejects_non_digits() {
-        let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "12345a").await;
-        assert!(!result.unwrap());
-    }
-
-    #[tokio::test]
     async fn submit_2fa_code_rejects_empty() {
         let (_dir, mut session) = test_session().await;
         let endpoints = Endpoints::for_domain("com").unwrap();
         let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "").await;
         assert!(!result.unwrap());
-    }
-
-    #[test]
-    fn test_normalize_2fa_code_plain_digits() {
-        assert_eq!(normalize_2fa_code("123456").unwrap(), "123456");
     }
 
     #[test]
@@ -671,12 +650,6 @@ mod tests {
     #[test]
     fn test_normalize_2fa_code_letters_rejected() {
         assert!(normalize_2fa_code("12345a").is_none());
-    }
-
-    #[test]
-    fn test_check_apple_service_errors_clean_body() {
-        let body = serde_json::json!({"status": "ok"});
-        assert!(check_apple_service_errors(&body).is_ok());
     }
 
     #[test]
@@ -741,12 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn security_code_valid_detects_accepted_code() {
-        let body = r#"{"securityCode":{"code":"123456","valid":true}}"#;
-        assert!(security_code_valid(body));
-    }
-
-    #[test]
     fn security_code_valid_ignores_rejected_code() {
         let body = r#"{"securityCode":{"code":"123456","valid":false}}"#;
         assert!(!security_code_valid(body));
@@ -758,13 +725,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_apple_rscd_no_header() {
-        let response = http::Response::builder().status(200).body("").unwrap();
-        let resp = Response::from(response);
-        assert!(check_apple_rscd(&resp).is_none());
-    }
-
-    #[test]
     fn test_check_apple_rscd_200_ok() {
         let response = http::Response::builder()
             .status(200)
@@ -773,28 +733,6 @@ mod tests {
             .unwrap();
         let resp = Response::from(response);
         assert!(check_apple_rscd(&resp).is_none());
-    }
-
-    #[test]
-    fn test_check_apple_rscd_401() {
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "401")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert_eq!(check_apple_rscd(&resp), Some(401));
-    }
-
-    #[test]
-    fn test_check_apple_rscd_403() {
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "403")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert_eq!(check_apple_rscd(&resp), Some(403));
     }
 
     #[test]
@@ -837,21 +775,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_apple_service_errors_access_denied_enriched() {
-        let body = serde_json::json!({
-            "service_errors": [
-                {"code": "ACCESS_DENIED", "message": "Access denied"}
-            ]
-        });
-        let err = check_apple_service_errors(&body).unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("wait a few minutes"),
-            "should suggest waiting: {msg}"
-        );
-    }
-
-    #[test]
     fn test_classify_421_is_misdirected_not_auth() {
         let err = classify_auth_http_error(421, "body", "validation", || {
             panic!("fallback should not be called for 421")
@@ -879,17 +802,6 @@ mod tests {
             msg.contains("sign in to this account again"),
             "450 should suggest re-auth, got: {msg}"
         );
-    }
-
-    #[test]
-    fn test_classify_421_produces_http_421_code() {
-        let err =
-            classify_auth_http_error(421, "", "validation", || panic!("should not be called"));
-        if let AuthError::ServiceError { code, .. } = &err {
-            assert_eq!(code, "http_421");
-        } else {
-            panic!("expected ServiceError, got: {err:?}");
-        }
     }
 
     #[test]

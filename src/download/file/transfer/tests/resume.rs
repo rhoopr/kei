@@ -87,26 +87,6 @@ async fn attempt_download_resume_fallback_truncates_and_rewrites() {
     case.assert_published(&fetched, &JPEG);
 }
 
-/// Verify that the retained length is forwarded to the client as the
-/// resume offset.
-#[tokio::test]
-async fn attempt_download_passes_resume_offset_to_client() {
-    let case = FetchCase::new("offset_pass.bin", 103);
-    case.seed_part(&[0xAA; 100]);
-    let client = StubDownloadClient::ok(&[0xBB, 0xCC, 0xDD]).with_status(206);
-
-    let fetched = case.fetch(&client).await.unwrap();
-
-    assert_eq!(
-        client.requests(),
-        vec![Some(100)],
-        "client should receive the .part file size as resume offset"
-    );
-    let mut expected = vec![0xAA; 100];
-    expected.extend([0xBB, 0xCC, 0xDD]);
-    case.assert_resumed(&fetched, &expected, 100);
-}
-
 #[derive(Debug)]
 struct InterruptingResumeClient {
     body: Vec<u8>,

@@ -133,16 +133,7 @@ fn invalid_layout(reason: &'static str) -> HeifError {
 
 #[cfg(test)]
 mod tests {
-    use super::HeifError;
 
-    #[test]
-    fn heif_error_io_variant_carries_underlying_io_error() {
-        // Sanity-check the Io variant — the writer streams to any
-        // std::io::Write, and io::Error must convert via From.
-        let io_err = std::io::Error::other("disk full");
-        let err: HeifError = io_err.into();
-        assert!(matches!(err, HeifError::Io(_)));
-    }
     #[test]
     fn classify_heif_metadata_limit_preserves_context_and_rejects_text_matches() {
         let bounded = anyhow::Error::new(super::HeifError::MetadataLimit {

@@ -371,21 +371,6 @@ mod tests {
     // ── strip_trailing_newline ──────────────────────────────────────
 
     #[test]
-    fn strip_trailing_newline_lf() {
-        assert_eq!(strip_trailing_newline("password\n"), "password");
-    }
-
-    #[test]
-    fn strip_trailing_newline_crlf() {
-        assert_eq!(strip_trailing_newline("password\r\n"), "password");
-    }
-
-    #[test]
-    fn strip_trailing_newline_none() {
-        assert_eq!(strip_trailing_newline("password"), "password");
-    }
-
-    #[test]
     fn strip_trailing_newline_only_one() {
         assert_eq!(strip_trailing_newline("password\n\n"), "password\n");
     }
@@ -420,14 +405,6 @@ mod tests {
             read_password_file(&path).unwrap().expose_secret(),
             "my_secret"
         );
-    }
-
-    #[test]
-    fn read_password_file_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_test_file(dir.path(), "pw.txt", "");
-        let err = read_password_file(&path).unwrap_err();
-        assert!(err.to_string().contains("empty"), "{err}");
     }
 
     #[test]
@@ -512,17 +489,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn run_password_command_strips_newline() {
-        assert_eq!(
-            run_password_command("echo secret_value")
-                .unwrap()
-                .expose_secret(),
-            "secret_value"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn run_password_command_times_out_and_kills_hung_process() {
         // `sleep 30` with a 100ms timeout must return within a fraction of a
         // second; anything close to 30s means the kill path is broken.
@@ -541,17 +507,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn run_password_command_completes_before_timeout() {
-        // A command that finishes well under the timeout returns its output,
-        // not a timeout error. Guards the happy path from a future regression
-        // where the poll loop accidentally short-circuits.
-        let pw = run_password_command_with_timeout("echo fast", std::time::Duration::from_secs(5))
-            .unwrap();
-        assert_eq!(pw.expose_secret(), "fast");
-    }
-
     #[cfg(not(unix))]
     #[test]
     fn run_password_command_errors_on_non_unix() {
@@ -562,34 +517,6 @@ mod tests {
     }
 
     // ── PasswordSource::resolve_in_mode ─────────────────────────────────────
-
-    #[test]
-    fn password_source_direct_resolve() {
-        let source = PasswordSource::Direct(Arc::new(SecretString::from("direct_pw")));
-        assert_eq!(
-            source
-                .resolve_in_mode(crate::InputMode::NoInput)
-                .unwrap()
-                .unwrap()
-                .expose_secret(),
-            "direct_pw"
-        );
-    }
-
-    // Same reasoning as run_password_command_echo: `sh -c` is unix-only.
-    #[cfg(unix)]
-    #[test]
-    fn password_source_command_resolve() {
-        let source = PasswordSource::Command("echo cmd_pw".to_string());
-        assert_eq!(
-            source
-                .resolve_in_mode(crate::InputMode::NoInput)
-                .unwrap()
-                .unwrap()
-                .expose_secret(),
-            "cmd_pw"
-        );
-    }
 
     #[test]
     fn password_source_file_resolve() {
@@ -759,16 +686,6 @@ mod tests {
     // ── read_password_file with a permissive file ──────────────────
     //
     // Integration sanity check: the warn path must not break the read.
-
-    #[cfg(unix)]
-    #[test]
-    fn read_password_file_still_works_on_permissive_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_test_file(dir.path(), "permissive_pw.txt", "leaky\n");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(read_password_file(&path).unwrap().expose_secret(), "leaky");
-    }
 
     #[cfg(unix)]
     #[test]

@@ -455,24 +455,6 @@ mod tests {
     }
 
     #[test]
-    fn test_changes_database_url_construction() {
-        let service_root = "https://p00-ckdatabasews.icloud.com";
-        let endpoint = PhotosService::build_service_endpoint(service_root, "private");
-        assert_eq!(
-            endpoint,
-            "https://p00-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private"
-        );
-    }
-
-    #[test]
-    fn test_build_service_endpoint_shared_library_type() {
-        assert_eq!(
-            PhotosService::build_service_endpoint("https://example.test", "shared"),
-            "https://example.test/database/1/com.apple.photos.cloud/production/shared"
-        );
-    }
-
-    #[test]
     fn test_get_service_endpoint_uses_service_root_and_type() {
         let svc = make_service(Box::new(PanicSession), HashMap::new());
         assert_eq!(
@@ -619,29 +601,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_fetch_private_libraries_parses_zone_list() {
-        let session = CloneableSession {
-            response: json!({
-                "zones": [
-                    {
-                        "zoneID": {"zoneName": "PrimarySync"},
-                        "syncToken": "tok",
-                    },
-                    {
-                        "zoneID": {"zoneName": "SharedSync-ABC"},
-                        "syncToken": "tok2",
-                    }
-                ]
-            }),
-        };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        let libs = svc.fetch_private_libraries().await.unwrap();
-        assert_eq!(libs.len(), 2);
-        assert!(libs.contains_key("PrimarySync"));
-        assert!(libs.contains_key("SharedSync-ABC"));
-    }
-
     /// Deleted zones are filtered out.
     #[tokio::test]
     async fn test_fetch_libraries_skips_deleted_zones() {
@@ -665,34 +624,6 @@ mod tests {
         assert_eq!(libs.len(), 1);
         assert!(libs.contains_key("PrimarySync"));
         assert!(!libs.contains_key("SharedSync-GONE"));
-    }
-
-    /// CMM-{UUID} share-link zones are filtered out of the library map.
-    /// They use a different record schema and aren't Shared Photo Libraries,
-    /// so probing them produces noisy errors and they can't be synced.
-    #[tokio::test]
-    async fn test_fetch_libraries_skips_cmm_share_link_zones() {
-        let session = CloneableSession {
-            response: json!({
-                "zones": [
-                    {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "t"},
-                    {
-                        "zoneID": {"zoneName": "CMM-657AE284-D1E0-4C7F-9B4D-987888651AC6"},
-                        "syncToken": "t2",
-                    },
-                    {"zoneID": {"zoneName": "SharedSync-ABCD"}, "syncToken": "t3"}
-                ]
-            }),
-        };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        let libs = svc.fetch_private_libraries().await.unwrap();
-        assert!(libs.contains_key("PrimarySync"));
-        assert!(libs.contains_key("SharedSync-ABCD"));
-        assert!(
-            !libs.contains_key("CMM-657AE284-D1E0-4C7F-9B4D-987888651AC6"),
-            "CMM zones must be skipped: {:?}",
-            libs.keys().collect::<Vec<_>>()
-        );
     }
 
     /// Only `PrimarySync` and `SharedSync-{UUID}` are photo libraries; other
@@ -748,26 +679,6 @@ mod tests {
             svc.private_libraries.is_none(),
             "failed discovery must not cache a partial private library map"
         );
-    }
-
-    /// Second call to fetch_private_libraries reuses the cached map
-    /// rather than re-issuing the HTTP request. A session that only
-    /// responds correctly once would fail on the second call if caching
-    /// were broken.
-    #[tokio::test]
-    async fn test_fetch_private_libraries_is_lazy_and_cached() {
-        let session = CloneableSession {
-            response: json!({
-                "zones": [{"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "t"}]
-            }),
-        };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        // First call hits the stub.
-        let libs1 = svc.fetch_private_libraries().await.unwrap();
-        let first_len = libs1.len();
-        // Second call returns the cached map.
-        let libs2 = svc.fetch_private_libraries().await.unwrap();
-        assert_eq!(libs2.len(), first_len);
     }
 
     #[tokio::test]

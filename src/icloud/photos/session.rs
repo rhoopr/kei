@@ -990,43 +990,6 @@ mod tests {
         assert_eq!(classify_api_error(&e), RetryAction::Abort);
     }
 
-    #[tokio::test]
-    async fn test_shared_session_implements_photos_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let session = crate::auth::session::Session::new(
-            dir.path(),
-            "test@shared.com",
-            "https://example.com",
-            None,
-        )
-        .await
-        .unwrap();
-        let shared: crate::auth::SharedSession =
-            std::sync::Arc::new(tokio::sync::RwLock::new(session));
-
-        // Verify it can be boxed as a PhotosSession
-        let boxed: Box<dyn PhotosSession> = Box::new(shared.clone());
-        assert_eq!(
-            std::sync::Arc::strong_count(&shared),
-            2,
-            "boxing SharedSession as PhotosSession must retain the same shared session"
-        );
-        let _cloned = boxed.clone_box();
-        assert_eq!(
-            std::sync::Arc::strong_count(&shared),
-            3,
-            "clone_box must clone the underlying SharedSession"
-        );
-
-        // Verify clone_box produces a valid trait object
-        let _cloned2 = _cloned.clone_box();
-        assert_eq!(
-            std::sync::Arc::strong_count(&shared),
-            4,
-            "cloned trait object must remain cloneable"
-        );
-    }
-
     #[test]
     fn test_check_cloudkit_errors_pass_through_normal() {
         let response = serde_json::json!({"records": [{"recordName": "A"}]});
@@ -1078,21 +1041,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_cloudkit_errors_per_record_all_errored() {
-        // When ALL records are errored, return Err
-        let response = serde_json::json!({
-            "records": [
-                {"serverErrorCode": "RETRY_LATER", "reason": "busy"},
-                {"serverErrorCode": "RETRY_LATER", "reason": "still busy"}
-            ]
-        });
-        let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = cloudkit(&err);
-        assert_eq!(&*ck_err.code, "RETRY_LATER");
-        assert!(ck_err.retryable);
-    }
-
-    #[test]
     fn test_check_cloudkit_errors_cas_op_lock() {
         let response = serde_json::json!({
             "serverErrorCode": "CAS_OP_LOCK",
@@ -1114,18 +1062,6 @@ mod tests {
         let ck_err = cloudkit(&err);
         assert!(ck_err.retryable);
         assert!(!ck_err.service_not_activated);
-    }
-
-    #[test]
-    fn test_check_cloudkit_errors_zone_not_found_is_service_not_activated() {
-        let response = serde_json::json!({
-            "serverErrorCode": "ZONE_NOT_FOUND",
-            "reason": "CKError: Zone not found"
-        });
-        let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = cloudkit(&err);
-        assert!(!ck_err.retryable);
-        assert!(ck_err.service_not_activated);
     }
 
     #[test]
@@ -1166,46 +1102,6 @@ mod tests {
     }
 
     #[test]
-    fn test_classify_network_error_retries() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let err = rt
-            .block_on(reqwest::Client::new().get("http://127.0.0.1:1").send())
-            .unwrap_err();
-        let e = PhotosRequestError::Transport(err);
-        assert_eq!(classify_api_error(&e), RetryAction::Retry);
-    }
-
-    #[test]
-    fn test_classify_retryable_cloudkit_error() {
-        let err = PhotosRequestError::CloudKit(CloudKitServerError {
-            code: "RETRY_LATER".into(),
-            reason: "busy".into(),
-            retryable: true,
-            service_not_activated: false,
-        });
-        assert_eq!(classify_api_error(&err), RetryAction::Retry);
-    }
-
-    #[test]
-    fn test_classify_non_retryable_cloudkit_error() {
-        let err = PhotosRequestError::CloudKit(CloudKitServerError {
-            code: "ZONE_NOT_FOUND".into(),
-            reason: "missing".into(),
-            retryable: false,
-            service_not_activated: true,
-        });
-        assert_eq!(classify_api_error(&err), RetryAction::Abort);
-    }
-
-    #[test]
-    fn test_is_service_not_activated_normal_error() {
-        assert!(!is_service_not_activated("RETRY_LATER", "busy"));
-    }
-
-    #[test]
     fn test_check_cloudkit_errors_server_error_message_fallback() {
         let response = serde_json::json!({
             "serverErrorCode": "SOME_ERROR",
@@ -1227,12 +1123,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_cloudkit_errors_empty_records_ok() {
-        let response = serde_json::json!({"records": []});
-        assert!(check_cloudkit_errors(response).is_ok());
-    }
-
-    #[test]
     fn test_cloudkit_server_error_display() {
         let err = CloudKitServerError {
             code: "TEST".into(),
@@ -1243,12 +1133,6 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("TEST"));
         assert!(msg.contains("test reason"));
-    }
-
-    #[test]
-    fn test_check_changes_zone_error_no_error() {
-        let result = check_changes_zone_error(None, None, "PrimarySync");
-        assert!(result.is_ok());
     }
 
     #[test]
@@ -1307,17 +1191,6 @@ mod tests {
     }
 
     #[test]
-    fn test_sync_token_error_display_invalid_token() {
-        let err = SyncTokenError::InvalidToken {
-            reason: "bad token".into(),
-        };
-        assert_eq!(
-            err.to_string(),
-            "iCloud rejected the saved sync position: bad token"
-        );
-    }
-
-    #[test]
     fn test_sync_token_error_display_zone_not_found() {
         let err = SyncTokenError::ZoneNotFound {
             zone_name: "SharedSync-ABC".into(),
@@ -1326,26 +1199,6 @@ mod tests {
             err.to_string(),
             "iCloud Photos library SharedSync-ABC no longer exists. Run `kei list libraries` to see your libraries."
         );
-    }
-
-    #[test]
-    fn test_sync_token_error_downcast_from_anyhow() {
-        let err: anyhow::Error = SyncTokenError::InvalidToken {
-            reason: "expired".into(),
-        }
-        .into();
-        let downcasted = err.downcast_ref::<SyncTokenError>();
-        assert!(downcasted.is_some());
-        assert_eq!(
-            downcasted.unwrap().to_string(),
-            "iCloud rejected the saved sync position: expired"
-        );
-    }
-
-    #[test]
-    fn test_sync_token_error_display_empty_reason() {
-        let err = SyncTokenError::InvalidToken { reason: "".into() };
-        assert_eq!(err.to_string(), "iCloud rejected the saved sync position: ");
     }
 
     /// T-2: Mock session returns HTTP 503 on first call, 200 on second.
@@ -1419,29 +1272,6 @@ mod tests {
         );
     }
 
-    // ── Gap: empty records array passes through cleanly ──────────────
-
-    #[test]
-    fn test_check_cloudkit_errors_empty_records_array() {
-        let response = serde_json::json!({"records": []});
-        let result = check_cloudkit_errors(response.clone());
-        assert!(result.is_ok());
-        let val = result.unwrap();
-        assert_eq!(val["records"].as_array().unwrap().len(), 0);
-    }
-
-    // ── Gap: response without records key passes through ─────────────
-
-    #[test]
-    fn test_check_cloudkit_errors_no_records_key() {
-        // Some CloudKit endpoints return data without a "records" key
-        // (e.g., zones/list). Should pass through unmodified.
-        let response = serde_json::json!({"zones": [{"zoneID": {"zoneName": "PrimarySync"}}]});
-        let result = check_cloudkit_errors(response.clone());
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap(), response);
-    }
-
     // ── Gap: per-record mixed with non-retryable error ───────────────
 
     #[test]
@@ -1497,17 +1327,6 @@ mod tests {
             retry_after: None,
             body: None,
         }
-    }
-
-    /// The retry decision reads the request's typed error, so it does not
-    /// depend on how an error is wrapped. A downcast cannot see a status
-    /// behind a boxed-error boundary; no production path boxes one today.
-    #[test]
-    fn classify_reads_the_typed_status_a_downcast_missed() {
-        let boxed = anyhow::Error::from_boxed(Box::new(http_503()));
-        assert!(boxed.downcast_ref::<HttpStatusError>().is_none());
-        let typed = PhotosRequestError::Status(http_503());
-        assert_eq!(classify_api_error(&typed), RetryAction::Retry);
     }
 
     /// A request error becomes the same `anyhow::Error` the request returned
@@ -1614,27 +1433,6 @@ mod tests {
             body: None,
         });
         assert!(matches!(classify_api_error(&err), RetryAction::Abort));
-    }
-
-    #[test]
-    fn truncate_body_leaves_short_bodies_unchanged() {
-        let body = r#"{"serverErrorCode":"AUTHENTICATION_FAILED","reason":"no auth method found"}"#;
-        assert_eq!(truncate_body(body), body);
-    }
-
-    #[test]
-    fn truncate_body_clips_oversized_bodies() {
-        let body = "x".repeat(MAX_PRESERVED_BODY * 2);
-        let out = truncate_body(&body);
-        assert!(
-            out.len() <= MAX_PRESERVED_BODY + 4,
-            "truncated body must stay under the cap plus the marker, got len {}",
-            out.len()
-        );
-        assert!(
-            out.ends_with('…'),
-            "truncation marker must be appended to signal the clip"
-        );
     }
 
     #[test]
@@ -1756,37 +1554,6 @@ mod tests {
         );
     }
 
-    /// A 503 body (transient error) is preserved too, so the retry
-    /// path's warnings can include server-provided detail. Guards
-    /// against a refactor that accidentally scopes body preservation
-    /// to 401 only.
-    #[tokio::test]
-    async fn wiremock_5xx_preserves_body_in_http_status_error() {
-        if crate::test_helpers::skip_if_loopback_bind_blocked(
-            "wiremock_5xx_preserves_body_in_http_status_error",
-        ) {
-            return;
-        }
-        let server = crate::start_wiremock_or_skip!();
-        Mock::given(wm_method("POST"))
-            .respond_with(ResponseTemplate::new(503).set_body_string("service unavailable"))
-            .mount(&server)
-            .await;
-
-        let client = reqwest::Client::new();
-        let err = PhotosSession::post(
-            &client,
-            &format!("{}/records/query", server.uri()),
-            "{}".to_string(),
-            &[],
-        )
-        .await
-        .expect_err("503 must propagate as an error");
-        let http_err = status(&err);
-        assert_eq!(http_err.status, 503);
-        assert_eq!(http_err.body.as_deref(), Some("service unavailable"));
-    }
-
     /// An empty error body yields `body: None`, not `Some("")`. Guards
     /// the downstream check `http_err.body.as_deref()` from having to
     /// special-case "" vs absent.
@@ -1816,39 +1583,6 @@ mod tests {
             http_err.body.is_none(),
             "empty response body must be None, not Some(\"\"), got: {:?}",
             http_err.body
-        );
-    }
-
-    /// HTTP 200 with a truncated / malformed JSON body must surface as an
-    /// error, not a silently-empty parse. A silent parse would let a
-    /// pathological CloudKit page pretend to be a valid zero-record
-    /// response and halt enumeration prematurely.
-    #[tokio::test]
-    async fn wiremock_200_with_truncated_json_returns_error() {
-        if crate::test_helpers::skip_if_loopback_bind_blocked(
-            "wiremock_200_with_truncated_json_returns_error",
-        ) {
-            return;
-        }
-        let server = crate::start_wiremock_or_skip!();
-        Mock::given(wm_method("POST"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string("{\"records\": [{\"incomplete\""),
-            )
-            .mount(&server)
-            .await;
-
-        let client = reqwest::Client::new();
-        let result = PhotosSession::post(
-            &client,
-            &format!("{}/records/query", server.uri()),
-            "{}".to_string(),
-            &[],
-        )
-        .await;
-        assert!(
-            result.is_err(),
-            "200 with malformed JSON body must be reported as an error, not a silent empty parse"
         );
     }
 

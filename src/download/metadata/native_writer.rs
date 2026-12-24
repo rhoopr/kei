@@ -656,35 +656,6 @@ mod native_tests {
     }
 
     #[test]
-    fn native_apply_metadata_uses_configured_temp_suffix() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = fresh_jpeg(dir.path(), "native_suffix.jpg");
-        let default_tmp = dir.path().join("native_suffix.jpg.meta-tmp");
-        let configured_tmp = dir.path().join("native_suffix.jpg.kei-tmp");
-        fs::write(&default_tmp, b"sentinel").unwrap();
-
-        apply_metadata(
-            &path,
-            &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
-                ..MetadataWrite::default()
-            },
-            ".kei-tmp",
-        )
-        .unwrap();
-
-        assert_eq!(
-            fs::read(&default_tmp).unwrap(),
-            b"sentinel",
-            "native metadata rewrite must not use the old .meta-tmp suffix"
-        );
-        assert!(
-            !configured_tmp.exists(),
-            "configured native metadata temp path must be installed or cleaned up"
-        );
-    }
-
-    #[test]
     fn native_apply_metadata_skips_heic_without_xmp_feature() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("image.heic");

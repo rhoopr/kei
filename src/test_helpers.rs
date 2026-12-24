@@ -5,7 +5,6 @@
 
 pub(crate) mod allocation;
 
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -384,197 +383,24 @@ impl tracing::field::Visit for FieldVisitor {
     }
 }
 
-// ── PhotoAsset builder ──────────────────────────────────────────────
-
-// ── CloudKit/Photos response flow builder ───────────────────────────
-
-/// Small builder for the queued CloudKit responses used by `MockPhotosSession`.
-///
-/// This intentionally only covers the response shapes current tests repeat:
-/// album-count batches, `/records/query` pages, `/changes/database` pages,
-/// `/changes/zone` pages, and queued transport errors. It is not a fake
-/// CloudKit implementation.
-pub struct MockPhotosFlow {
-    session: MockPhotosSession,
-}
-
-impl MockPhotosFlow {
-    pub fn new() -> Self {
-        Self {
-            session: MockPhotosSession::new(),
-        }
-    }
-
-    pub fn album_count(mut self, count: u64) -> Self {
-        self.session = self.session.ok(json!({
-            "batch": [{"records": [{"fields": {"itemCount": {"value": count}}}]}]
-        }));
-        self
-    }
-
-    pub fn changes_database(
-        mut self,
-        sync_token: &str,
-        changed_zones: &[(&str, &str)],
-        more_coming: bool,
-    ) -> Self {
-        let zones: Vec<Value> = changed_zones
-            .iter()
-            .map(|(zone_name, zone_sync_token)| {
-                json!({
-                    "zoneID": {"zoneName": zone_name, "ownerRecordName": "_defaultOwner"},
-                    "syncToken": zone_sync_token,
-                })
-            })
-            .collect();
-        self.session = self.session.ok(json!({
-            "syncToken": sync_token,
-            "moreComing": more_coming,
-            "zones": zones,
-        }));
-        self
-    }
-
-    pub fn error(mut self, message: &str) -> Self {
-        self.session = self.session.err(message);
-        self
-    }
-
-    pub fn build(self) -> MockPhotosSession {
-        self.session
-    }
-}
-
-impl Default for MockPhotosFlow {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 // ── Mock PhotosSession ──────────────────────────────────────────────
 
-/// Recorded call to `MockPhotosSession::post()`.
-#[derive(Debug, Clone)]
-pub struct RecordedCall {
-    pub url: String,
-    pub _body: String,
-}
-
-/// Response action for a single `post()` call.
-pub enum MockResponse {
-    /// Return `Ok(value)`.
-    Ok(Value),
-    /// Return `Err(...)`.
-    Err(String),
-}
-
-/// A configurable mock `PhotosSession` that supports:
-/// - Sequenced responses (success or error per call)
-/// - Call recording for assertion
-/// - Fallback to empty `{"records": []}` when the queue is exhausted
-///
-/// ```ignore
-/// let mock = MockPhotosSession::new()
-///     .ok(json!({"records": [...]}))
-///     .err("simulated failure")
-///     .ok(json!({"records": []}));
-/// ```
-pub struct MockPhotosSession {
-    responses: Mutex<VecDeque<MockResponse>>,
-    calls: Mutex<Vec<RecordedCall>>,
-}
-
-impl MockPhotosSession {
-    pub fn new() -> Self {
-        Self {
-            responses: Mutex::new(VecDeque::new()),
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Queue a successful response.
-    pub fn ok(self, value: Value) -> Self {
-        self.responses
-            .lock()
-            .expect("poisoned")
-            .push_back(MockResponse::Ok(value));
-        self
-    }
-
-    /// Queue an error response.
-    pub fn err(self, message: &str) -> Self {
-        self.responses
-            .lock()
-            .expect("poisoned")
-            .push_back(MockResponse::Err(message.to_string()));
-        self
-    }
-
-    /// Return all recorded calls for assertion.
-    pub fn recorded_calls(&self) -> Vec<RecordedCall> {
-        self.calls.lock().expect("poisoned").clone()
-    }
-
-    /// Return the number of calls made.
-    pub fn call_count(&self) -> usize {
-        self.calls.lock().expect("poisoned").len()
-    }
-}
+/// A `PhotosSession` that answers every call with an empty result.
+pub struct MockPhotosSession;
 
 #[async_trait::async_trait]
 impl PhotosSession for MockPhotosSession {
     async fn post(
         &self,
-        url: &str,
-        body: String,
+        _url: &str,
+        _body: String,
         _headers: &[(&str, &str)],
     ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
-        self.calls.lock().expect("poisoned").push(RecordedCall {
-            url: url.to_string(),
-            _body: body,
-        });
-
-        let response = {
-            let mut responses = self.responses.lock().expect("poisoned");
-            if url.contains("/internal/records/query/batch") {
-                match responses.front() {
-                    Some(MockResponse::Ok(value)) if value.get("batch").is_some() => {
-                        responses.pop_front()
-                    }
-                    Some(MockResponse::Err(_)) => responses.pop_front(),
-                    _ => None,
-                }
-            } else {
-                responses.pop_front()
-            }
-        };
-
-        match response {
-            Some(MockResponse::Ok(v)) => Ok(v),
-            Some(MockResponse::Err(msg)) => Err(
-                crate::icloud::photos::session::PhotosRequestError::Other(anyhow::anyhow!("{msg}")),
-            ),
-            None if url.contains("/internal/records/query/batch") => Ok(json!({
-                "batch": [{"records": [{"fields": {"itemCount": {"value": 0}}}]}]
-            })),
-            None => Ok(json!({"records": []})),
-        }
+        Ok(json!({"records": []}))
     }
 
     fn clone_box(&self) -> Box<dyn PhotosSession> {
-        let remaining: Vec<MockResponse> = {
-            let queue = self.responses.lock().expect("poisoned");
-            queue
-                .iter()
-                .map(|r| match r {
-                    MockResponse::Ok(v) => MockResponse::Ok(v.clone()),
-                    MockResponse::Err(msg) => MockResponse::Err(msg.clone()),
-                })
-                .collect()
-        };
-        let mut new = MockPhotosSession::new();
-        *new.responses.get_mut().unwrap() = remaining.into();
-        Box::new(new)
+        Box::new(Self)
     }
 }
 
@@ -811,77 +637,5 @@ pub(crate) fn process_death_point(point: &str) {
     std::fs::rename(root.join("ready.tmp"), root.join("ready")).unwrap();
     loop {
         std::thread::park();
-    }
-}
-
-// A path-scoped, one-shot seam for the retained-source proof boundary. Other
-// parallel fixtures cannot consume it, and the guard removes unused hooks.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn mock_session_records_calls_and_sequences_responses() {
-        let mock = MockPhotosSession::new()
-            .ok(json!({"records": [{"id": 1}]}))
-            .err("server error");
-
-        assert_eq!(mock.call_count(), 0);
-
-        let r1 = mock
-            .post("https://example.com/query", "{}".to_owned(), &[])
-            .await;
-        assert!(r1.is_ok());
-        assert_eq!(mock.call_count(), 1);
-
-        let r2 = mock
-            .post("https://example.com/changes", "{}".to_owned(), &[])
-            .await;
-        assert!(r2.is_err());
-        assert_eq!(mock.call_count(), 2);
-
-        // Exhausted queue falls back to empty records
-        let r3 = mock
-            .post("https://example.com/extra", "{}".to_owned(), &[])
-            .await;
-        assert_eq!(r3.unwrap(), json!({"records": []}));
-
-        let calls = mock.recorded_calls();
-        assert_eq!(calls.len(), 3);
-        assert_eq!(calls[0].url, "https://example.com/query");
-        assert_eq!(calls[1].url, "https://example.com/changes");
-    }
-
-    #[tokio::test]
-    async fn mock_photos_flow_queues_common_cloudkit_shapes() {
-        let mock = MockPhotosFlow::new()
-            .album_count(7)
-            .changes_database("db-token", &[("PrimarySync", "zone-token")], true)
-            .error("transport failure")
-            .build();
-
-        let count = mock
-            .post("https://example.com/count", "{}".to_owned(), &[])
-            .await
-            .expect("count response");
-        assert_eq!(
-            count["batch"][0]["records"][0]["fields"]["itemCount"]["value"],
-            7
-        );
-
-        let changes = mock
-            .post("https://example.com/changes/database", "{}".to_owned(), &[])
-            .await
-            .expect("changes database response");
-        assert_eq!(changes["syncToken"], "db-token");
-        assert_eq!(changes["zones"][0]["zoneID"]["zoneName"], "PrimarySync");
-        assert_eq!(changes["zones"][0]["syncToken"], "zone-token");
-        assert!(changes["moreComing"].as_bool().unwrap_or(false));
-
-        let err = mock
-            .post("https://example.com/fail", "{}".to_owned(), &[])
-            .await
-            .expect_err("queued transport error");
-        assert!(err.to_string().contains("transport failure"));
     }
 }

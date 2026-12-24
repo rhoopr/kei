@@ -298,7 +298,7 @@ mod tests {
     fn libraries(zones: &[&str]) -> Vec<PhotoLibrary> {
         zones
             .iter()
-            .map(|zone| PhotoLibrary::new_stub_with_zone(Box::new(MockPhotosSession::new()), zone))
+            .map(|zone| PhotoLibrary::new_stub_with_zone(Box::new(MockPhotosSession), zone))
             .collect()
     }
 

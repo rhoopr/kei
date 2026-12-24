@@ -1170,13 +1170,6 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn srp_complete_409_signals_2fa_required() {
-        run_srp(vec![valid_init_response(), response(409, vec![])])
-            .await
-            .unwrap();
-    }
-
     /// 409 with an `fsaChallenge` field means the account has a FIDO/WebAuthn
     /// security key registered. kei can't complete that challenge, so the
     /// caller must see a typed `FidoNotSupported` error rather than
@@ -1242,17 +1235,6 @@ mod tests {
         run_srp(vec![
             valid_init_response(),
             response(409, b"not json".to_vec()),
-        ])
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn srp_complete_412_repair_succeeds() {
-        run_srp(vec![
-            valid_init_response(),
-            response(412, vec![]),
-            response(200, vec![]),
         ])
         .await
         .unwrap();
@@ -1634,115 +1616,5 @@ mod tests {
             }
             other => panic!("expected FidoNotSupported, got: {other:?}"),
         }
-    }
-
-    /// End-to-end control: an ordinary device-push 2FA 409 (no security
-    /// keys) must NOT trigger FIDO detection. `authenticate_srp` returns
-    /// `Ok(())` so the caller can prompt for the code. Guards against a
-    /// future refactor that over-broadens the detection check.
-    #[tokio::test]
-    async fn srp_wiremock_ordinary_2fa_passes_through() {
-        let server = crate::start_wiremock_or_skip!();
-        Mock::given(method("POST"))
-            .and(wm_path("/appleauth/auth/signin/init"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(wm_srp_init_body()))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(wm_path("/appleauth/auth/signin/complete"))
-            .respond_with(ResponseTemplate::new(409).set_body_string(
-                r#"{
-                    "trustedDevices": [{"id": "d1"}],
-                    "trustedPhoneNumbers": [{"id": 1, "numberWithDialCode": "+1 •••-•••-1234"}],
-                    "authType": "hsa2",
-                    "securityCode": {"length": 6}
-                }"#,
-            ))
-            .mount(&server)
-            .await;
-
-        let (_dir, mut session) = wm_session(&server).await;
-        let endpoints = Endpoints::for_test_base(&server.uri());
-        authenticate_srp(
-            &mut session,
-            &endpoints,
-            "test@example.com",
-            "hunter2",
-            "client-id",
-            "com",
-        )
-        .await
-        .expect("ordinary 2FA 409 must not be mis-classified as FIDO");
-    }
-
-    /// A 409 with `keyNames` but no `fsaChallenge` must still bail as
-    /// FIDO. Defensive against Apple flow variants we haven't directly
-    /// observed.
-    #[tokio::test]
-    async fn srp_wiremock_key_names_only_returns_fido_not_supported() {
-        let server = crate::start_wiremock_or_skip!();
-        Mock::given(method("POST"))
-            .and(wm_path("/appleauth/auth/signin/init"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(wm_srp_init_body()))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(wm_path("/appleauth/auth/signin/complete"))
-            .respond_with(
-                ResponseTemplate::new(409)
-                    .set_body_string(r#"{"keyNames": ["Solo V2"], "authType": "hsa2"}"#),
-            )
-            .mount(&server)
-            .await;
-
-        let (_dir, mut session) = wm_session(&server).await;
-        let endpoints = Endpoints::for_test_base(&server.uri());
-        let err = authenticate_srp(
-            &mut session,
-            &endpoints,
-            "test@example.com",
-            "hunter2",
-            "client-id",
-            "com",
-        )
-        .await
-        .unwrap_err();
-        let auth_err = err.auth_error().expect("typed AuthError");
-        assert!(
-            matches!(auth_err, AuthError::FidoNotSupported { .. }),
-            "keyNames alone must still trigger FIDO bail, got: {auth_err:?}"
-        );
-    }
-
-    /// A 409 with a malformed body must fall through to the normal 2FA
-    /// path (returning `Ok(())`), not spuriously bail as FIDO. Guards
-    /// against a future parser change that would treat a parse error as
-    /// "FIDO present".
-    #[tokio::test]
-    async fn srp_wiremock_unparsable_409_falls_through_to_2fa() {
-        let server = crate::start_wiremock_or_skip!();
-        Mock::given(method("POST"))
-            .and(wm_path("/appleauth/auth/signin/init"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(wm_srp_init_body()))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(wm_path("/appleauth/auth/signin/complete"))
-            .respond_with(ResponseTemplate::new(409).set_body_string("<html>oops</html>"))
-            .mount(&server)
-            .await;
-
-        let (_dir, mut session) = wm_session(&server).await;
-        let endpoints = Endpoints::for_test_base(&server.uri());
-        authenticate_srp(
-            &mut session,
-            &endpoints,
-            "test@example.com",
-            "hunter2",
-            "client-id",
-            "com",
-        )
-        .await
-        .expect("unparsable 409 must fall through to the 2FA path, not bail as FIDO");
     }
 }

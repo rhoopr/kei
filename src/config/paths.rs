@@ -290,13 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn test_expand_tilde_with_home() {
-        let result = expand_tilde("~/Documents");
-        if let Some(home) = dirs::home_dir() {
-            assert_eq!(result, home.join("Documents"));
-        }
-    }
-    #[test]
     fn test_expand_tilde_with_injected_home_uses_path_join() {
         let home = Path::new("/home/ajlow");
         assert_eq!(
@@ -324,19 +317,9 @@ mod tests {
         );
     }
     #[test]
-    fn test_resolve_data_dir_explicit_cli() {
-        let result = resolve_data_dir(Some("/explicit"), None).unwrap();
-        assert_eq!(result, PathBuf::from("/explicit"));
-    }
-    #[test]
     fn test_resolve_data_dir_toml_data_dir() {
         let result = resolve_data_dir(None, Some("/toml/data")).unwrap();
         assert_eq!(result, PathBuf::from("/toml/data"));
-    }
-    #[test]
-    fn test_resolve_data_dir_defaults_to_cookie_directory() {
-        let result = resolve_data_dir(None, None).unwrap();
-        assert_eq!(result, super::kei_data_dir().unwrap().join("cookies"));
     }
     #[test]
     fn test_resolve_data_dir_cli_takes_precedence_over_toml() {

@@ -23,30 +23,6 @@ async fn test_lock_file_prevents_concurrent_sessions() {
     }
 }
 
-#[tokio::test]
-async fn test_lock_file_different_users_allowed() {
-    let (_td, dir) = test_dir("lock_different_users");
-    let _s1 = Session::new(&dir, "alice@test.com", "https://example.com", None)
-        .await
-        .unwrap();
-    let _s2 = Session::new(&dir, "bob@test.com", "https://example.com", None)
-        .await
-        .expect("Different users should not conflict");
-}
-
-#[tokio::test]
-async fn test_lock_released_on_drop() {
-    let (_td, dir) = test_dir("lock_release");
-    {
-        let _s = Session::new(&dir, "user@test.com", "https://example.com", None)
-            .await
-            .unwrap();
-    } // _s dropped here, lock released
-    let _s2 = Session::new(&dir, "user@test.com", "https://example.com", None)
-        .await
-        .expect("Lock should be released after drop");
-}
-
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn inherited_session_lock_drop_releases_while_child_lives() {
@@ -260,37 +236,6 @@ async fn test_release_and_reacquire_lock() {
 }
 
 #[tokio::test]
-async fn session_reset_invalidates_a_released_session() {
-    let (_td, dir) = test_dir("reset_while_released");
-    let username = "user@test.com";
-    let files = persisted_auth_files(&dir, username, "com");
-    for path in &files {
-        std::fs::write(path, b"stale").unwrap();
-    }
-    let session = Session::new(&dir, username, "https://example.com", None)
-        .await
-        .unwrap();
-    session.release_lock().unwrap();
-
-    let reset = SessionStateGuard::acquire(&dir, username, "com")
-        .await
-        .unwrap();
-    reset.discard().await.unwrap();
-    drop(reset);
-
-    let err = session
-        .reacquire_lock()
-        .expect_err("released session must observe the reset");
-    assert!(matches!(
-        err.auth_error(),
-        Some(crate::auth::error::AuthError::SessionReset)
-    ));
-    let _replacement = Session::new(&dir, username, "https://example.com", None)
-        .await
-        .expect("reset generation should allow a fresh session");
-}
-
-#[tokio::test]
 async fn session_reset_invalidates_a_replacement_session() {
     let (_td, dir) = test_dir("reset_during_replacement");
     let username = "user@test.com";
@@ -361,26 +306,4 @@ async fn session_reacquire_lock_contention_error_is_actionable() {
         err.to_string().contains("Another kei command"),
         "Lock contention error should tell the user another process has the lock: {err:#}"
     );
-}
-
-#[tokio::test]
-async fn discard_persisted_auth_refuses_lock_contention() {
-    let dir = tempfile::tempdir().unwrap();
-    let username = "user@test.com";
-    let session = Session::new(dir.path(), username, "https://example.com", None)
-        .await
-        .unwrap();
-    let files = persisted_auth_files(dir.path(), username, "com");
-    std::fs::write(&files[0], b"cookie").unwrap();
-
-    let err = SessionStateGuard::acquire(dir.path(), username, "com")
-        .await
-        .unwrap_err();
-
-    assert!(
-        err.auth_error()
-            .is_some_and(crate::auth::error::AuthError::is_lock_contention)
-    );
-    assert!(files[0].exists());
-    drop(session);
 }

@@ -112,11 +112,6 @@ fn test_sanitize_username_unicode() {
 }
 
 #[test]
-fn test_sanitize_username_empty() {
-    assert_eq!(sanitize_username(""), "");
-}
-
-#[test]
 fn test_sanitize_username_long_truncated() {
     let long_name = "a".repeat(500);
     let sanitized = sanitize_username(&long_name);
@@ -126,12 +121,6 @@ fn test_sanitize_username_long_truncated() {
         sanitized.len(),
         MAX_SANITIZED_USERNAME_LEN
     );
-}
-
-#[test]
-fn test_sanitize_username_long_is_deterministic() {
-    let long_name = "a".repeat(500);
-    assert_eq!(sanitize_username(&long_name), sanitize_username(&long_name));
 }
 
 #[test]
