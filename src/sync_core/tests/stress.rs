@@ -152,3 +152,60 @@ async fn copies_stress_600_album_copies_with_sidecars_stay_quiet_across_reopens(
         assert_eq!(snapshot(&h.photos()), changed, "{cycle}");
     }
 }
+
+/// Throughput under network latency. Prints the time to list and plan, and
+/// files per second for downloads: 400 photos, each download taking 20 ms
+/// and one in fifty taking 1.5 s like a large video, with 150 ms lookups.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "throughput benchmark; run with --ignored --nocapture"]
+async fn bench_throughput_under_latency() {
+    use std::time::{Duration, Instant};
+    const PHOTOS: usize = 400;
+    let h = Harness::new().await;
+    {
+        let mut world = h.world.0.lock().unwrap();
+        world.page_size = 500;
+        world.lookup_delay = Duration::from_millis(150);
+    }
+    for index in 0..PHOTOS {
+        let delay = if index % 50 == 7 {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_millis(20)
+        };
+        let master = format!("M{index:04}");
+        let record = h
+            .master_delayed(
+                &master,
+                &format!("IMG_{index:04}.JPG"),
+                &jpeg(&master),
+                delay,
+            )
+            .await;
+        h.push(record);
+        h.push(asset(&format!("A{index:04}"), &master));
+    }
+
+    *h.tweak.lock().unwrap() = Some(|config| {
+        config.concurrency = 10;
+        config.transfer = Transfer::None;
+    });
+    let start = Instant::now();
+    h.run().await;
+    let plan = start.elapsed();
+
+    *h.tweak.lock().unwrap() = Some(|config| config.concurrency = 10);
+    let start = Instant::now();
+    let report = h.run().await;
+    let drain = start.elapsed();
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, PHOTOS as u64);
+    #[expect(clippy::cast_precision_loss, reason = "a small count")]
+    let rate = PHOTOS as f64 / drain.as_secs_f64();
+    eprintln!(
+        "BENCH list+plan={:.2}s downloads={:.2}s files_per_sec={rate:.1} files_per_hour={:.0}",
+        plan.as_secs_f64(),
+        drain.as_secs_f64(),
+        rate * 3600.0
+    );
+}
