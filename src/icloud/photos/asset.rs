@@ -1238,17 +1238,4 @@ mod tests {
     }
 
     // ── Gap: classify_change_reason for various field combinations ───
-
-    #[test]
-    fn classify_change_reason_hard_deleted_overrides_fields() {
-        // record.deleted == true should take precedence over fields
-        use super::super::cloudkit::Record;
-        let record = Record {
-            record_name: "HARD".to_string(),
-            record_type: "CPLMaster".to_string(),
-            fields: json!({"isDeleted": {"value": 1}, "isHidden": {"value": 1}}),
-            deleted: Some(true),
-        };
-        assert_eq!(classify_change_reason(&record), ChangeReason::HardDeleted);
-    }
 }

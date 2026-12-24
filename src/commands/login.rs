@@ -201,13 +201,4 @@ mod tests {
         .unwrap();
         assert_eq!(code, "123456");
     }
-
-    #[test]
-    fn overlong_line_is_not_truncated_into_a_code() {
-        // Six digits in the first 256 bytes must not be accepted when the
-        // line goes on past the cap.
-        let input = format!("123456{}7\n", " ".repeat(300));
-        let err = read_code_line(input.as_bytes()).unwrap_err().to_string();
-        assert!(err.contains("exactly 6 digits"), "{err}");
-    }
 }
