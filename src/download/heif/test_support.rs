@@ -142,36 +142,6 @@ pub(super) fn ftyp_prefix(brand: &[u8; 4]) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn malformed_iinf_meta_box() -> Vec<u8> {
-    let mut hdlr: Vec<u8> = Vec::new();
-    hdlr.extend_from_slice(&0x21_u32.to_be_bytes());
-    hdlr.extend_from_slice(b"hdlr");
-    hdlr.extend_from_slice(&[0; 4]);
-    hdlr.extend_from_slice(&[0; 4]);
-    hdlr.extend_from_slice(b"pict");
-    hdlr.extend_from_slice(&[0; 12]);
-    hdlr.push(0);
-
-    let mut iinf: Vec<u8> = Vec::new();
-    // size = 9 (header 8 + body 1); body is 1 byte but Iinf::decode_body
-    // requires at least version+flags+entry_count (6 bytes).
-    iinf.extend_from_slice(&0x09_u32.to_be_bytes());
-    iinf.extend_from_slice(b"iinf");
-    iinf.push(0);
-
-    let mut meta_body: Vec<u8> = Vec::new();
-    meta_body.extend_from_slice(&[0; 4]);
-    meta_body.extend_from_slice(&hdlr);
-    meta_body.extend_from_slice(&iinf);
-
-    let mut meta_box: Vec<u8> = Vec::new();
-    let total = (8 + meta_body.len()) as u32;
-    meta_box.extend_from_slice(&total.to_be_bytes());
-    meta_box.extend_from_slice(b"meta");
-    meta_box.extend_from_slice(&meta_body);
-    meta_box
-}
-
 pub(super) fn xmp_and_primary_item_ids(bytes: &[u8]) -> (u32, u32) {
     let (_, iinf, _, iref, primary_item_id, _) = find_meta_layout(bytes).unwrap();
     let iinf_layout = parse_iinf(bytes, iinf).unwrap();

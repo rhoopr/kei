@@ -285,8 +285,6 @@ mod tests {
     #[cfg(test)]
     use super::super::embedded::apply_metadata_with_expected_fingerprint;
     use super::super::prepared::fingerprint_bytes;
-    #[cfg(test)]
-    use super::super::test_support::temp_path_for;
     use super::super::test_support::{
         OTHER_APP_NS, SAMPLE_AVIF, SAMPLE_HEIC, apply_metadata_with_default_suffix,
         embed_temp_entries, fresh_heic, has_retired_kei_fields, heic_with_xmp_packet, minimal_jpeg,
@@ -396,8 +394,18 @@ mod tests {
         )
         .expect("HEIC GPS metadata write");
         let meta = read_heif_meta(&fs::read(&path).unwrap());
-        assert!(meta.property(xmp_ns::EXIF, "GPSLatitude").is_some());
-        assert!(meta.property(xmp_ns::EXIF, "GPSLongitude").is_some());
+        for (name, expected) in [
+            ("GPSLatitude", "37,46.4940N"),
+            ("GPSLongitude", "122,25.1640W"),
+            ("GPSAltitude", "17/1"),
+            ("GPSAltitudeRef", "0"),
+        ] {
+            assert_eq!(
+                meta.property(xmp_ns::EXIF, name).unwrap().value,
+                expected,
+                "{name}"
+            );
+        }
         fs::remove_file(&path).ok();
     }
 
@@ -415,11 +423,14 @@ mod tests {
         )
         .expect("HEIC rating metadata write");
         let rewritten = fs::read(&path).unwrap();
+        let image = find_mdat_bytes(&source).expect("sample HEIC has image data");
         assert_eq!(
-            find_mdat_bytes(&source),
             find_mdat_bytes(&rewritten),
+            Some(image),
             "HEIC image payload must remain byte-for-byte stable"
         );
+        heif::validate_rewrite_preserves_non_xmp_items(&source, &rewritten)
+            .expect("every HEIC item must still lead to its own bytes");
 
         fs::remove_file(&path).ok();
     }
@@ -628,17 +639,15 @@ mod tests {
         let original = heif_ftyp_without_meta_bytes();
         fs::write(&path, &original).unwrap();
 
-        let result = apply_metadata_with_default_suffix(
+        let error = apply_metadata_with_default_suffix(
             &path,
             &MetadataWrite {
                 rating: Some(3),
                 ..MetadataWrite::default()
             },
-        );
-        assert!(
-            result.is_err(),
-            "HEIC files without a meta box must be rejected"
-        );
+        )
+        .expect_err("HEIC files without a meta box must be rejected");
+        assert_layout_refusal(&error, "HEIC has no top-level meta box");
         assert_eq!(
             fs::read(&path).unwrap(),
             original,
@@ -660,15 +669,19 @@ mod tests {
         );
         fs::write(&path, &original).unwrap();
 
-        let result = apply_metadata_with_default_suffix(
+        let error = apply_metadata_with_default_suffix(
             &path,
             &MetadataWrite {
                 rating: Some(3),
                 ..MetadataWrite::default()
             },
-        );
+        )
+        .expect_err("another XMP packet already describes the tone map");
 
-        assert!(result.is_err());
+        assert_layout_refusal(
+            &error,
+            "HEIC tone-mapped image already has an XMP descriptor",
+        );
         assert_eq!(
             fs::read(&path).unwrap(),
             original,
@@ -861,7 +874,6 @@ mod tests {
 
         assert!(crate::download::file::classify_conditional_publish_error(&error).target_changed);
         assert_eq!(fs::read(&path).unwrap(), changed);
-        assert!(!temp_path_for(&path, ".meta-tmp").exists());
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
     }
 
@@ -1052,12 +1064,11 @@ mod tests {
     // sniffing must route that extension-shadowed part file to the HEIF writer.
 
     #[test]
-    fn apply_metadata_skips_heif_on_extension_less_part_file() {
-        let dir = test_tmp_dir("meta_heic_tests");
-        fs::create_dir_all(&dir).unwrap();
+    fn apply_metadata_writes_heif_by_content_on_part_file() {
+        let dir = tempfile::tempdir().unwrap();
         // Mimic the download part-file: base32-ish stem with `.kei-tmp`
         // suffix shadowing the real `.heic` extension.
-        let path = dir.join("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.kei-tmp");
+        let path = dir.path().join("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.kei-tmp");
         fs::write(&path, SAMPLE_HEIC).unwrap();
         apply_metadata_with_default_suffix(
             &path,
@@ -1071,10 +1082,9 @@ mod tests {
         let meta = read_heif_meta(&fs::read(&path).unwrap());
         assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 4);
         assert!(
-            !temp_path_for(&path, ".meta-tmp").exists(),
+            embed_temp_entries(dir.path(), ".meta-tmp").is_empty(),
             "extension-shadowed HEIC part files must not leave a temp file"
         );
-        fs::remove_file(&path).ok();
     }
 
     // ── Regression: iOS 17+ HEICs with `uri ` infe items (issue #274) ──
@@ -1180,11 +1190,20 @@ mod tests {
         let rewritten = fs::read(&path).unwrap();
         let meta = read_heif_meta(&rewritten);
         assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 3);
+        let uri_items: Vec<_> = heic_item_infos(&rewritten)
+            .into_iter()
+            .filter(|item| item.item_type == Some(FourCC::new(b"uri ")))
+            .map(|item| (item.item_id, item.item_uri_type))
+            .collect();
         assert_eq!(
-            find_mdat_bytes(&bytes),
-            find_mdat_bytes(&rewritten),
-            "HEIC image data must survive a `uri ` item update"
+            uri_items,
+            [(
+                9999,
+                Some("tag:apple.com,2023:photos/UNIT-TEST".to_string())
+            )]
         );
+        heif::validate_rewrite_preserves_non_xmp_items(&bytes, &rewritten)
+            .expect("HEIC image data must survive a `uri ` item update");
         fs::remove_file(&path).ok();
     }
     fn read_heif_meta(bytes: &[u8]) -> XmpMeta {
@@ -1242,23 +1261,35 @@ mod tests {
         Vec::new()
     }
     fn count_xmp_items_in_heic(bytes: &[u8]) -> usize {
-        use mp4_atom::{Any, DecodeMaybe, FourCC, Iinf};
+        heic_item_infos(bytes)
+            .iter()
+            .filter(|e| {
+                e.item_type == Some(mp4_atom::FourCC::new(b"mime"))
+                    && e.content_type.as_deref() == Some("application/rdf+xml")
+            })
+            .count()
+    }
+    /// Every `iinf` entry, decoded independently of kei's own reader.
+    fn heic_item_infos(bytes: &[u8]) -> Vec<mp4_atom::ItemInfoEntry> {
+        use mp4_atom::{Any, DecodeMaybe, Iinf};
         let mut cursor: &[u8] = bytes;
         while let Ok(Some(atom)) = Any::decode_maybe(&mut cursor) {
             if let Any::Meta(meta) = atom
                 && let Some(iinf) = meta.get::<Iinf>()
             {
-                return iinf
-                    .item_infos
-                    .iter()
-                    .filter(|e| {
-                        e.item_type == Some(FourCC::new(b"mime"))
-                            && e.content_type.as_deref() == Some("application/rdf+xml")
-                    })
-                    .count();
+                return iinf.item_infos.clone();
             }
         }
-        0
+        Vec::new()
+    }
+    /// `error` is the layout refusal `expected`, which is not retried.
+    fn assert_layout_refusal(error: &anyhow::Error, expected: &str) {
+        let shown = format!("{error:#}");
+        assert!(
+            shown.ends_with(&format!("into this HEIC file: {expected}")),
+            "{shown}"
+        );
+        assert!(super::super::is_lasting_refusal(error), "{error:#}");
     }
     /// Locate the raw `mdat` box payload bytes in a HEIC file. Used to prove
     /// that the image data didn't change when we modified metadata.

@@ -16,35 +16,17 @@ async fn test_compute_sha256_known_content() {
 }
 
 #[tokio::test]
-async fn compute_sha256_large_file_streams_without_loading_all_into_memory() {
-    // Arrange: write a 2 MiB file (large enough to confirm streaming via io::copy)
+async fn compute_sha256_hashes_files_larger_than_the_read_buffer() {
+    use sha2::{Digest, Sha256};
+
     let dir = TempDir::new().unwrap();
     let file_path = dir.path().join("large.bin");
+    let contents = vec![0xABu8; 2 * 1024 * 1024];
+    std::fs::write(&file_path, &contents).unwrap();
 
-    let chunk = vec![0xABu8; 1024];
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&file_path).unwrap();
-        for _ in 0..2048 {
-            f.write_all(&chunk).unwrap();
-        }
-    }
-
-    // Act
     let hash = compute_sha256(&file_path).await.unwrap();
 
-    // Assert: hash is a valid 64-char hex string (SHA-256)
-    assert_eq!(hash.len(), 64);
-    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
-
-    // Compute expected hash independently for verification
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    for _ in 0..2048 {
-        hasher.update(&chunk);
-    }
-    let expected = format!("{:x}", hasher.finalize());
-    assert_eq!(hash, expected);
+    assert_eq!(hash, format!("{:x}", Sha256::digest(&contents)));
 }
 
 /// A named pipe swapped in where a photo was is refused at once: opening it

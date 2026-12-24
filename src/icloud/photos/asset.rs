@@ -677,26 +677,23 @@ mod tests {
 
     #[test]
     fn test_item_type_fallback_from_extension() {
-        let asset = make_asset(
-            json!({"fields": {
-                "itemType": {"value": "unknown.type"},
-                "filenameEnc": {"value": "photo.heic", "type": "STRING"}
-            }}),
-            json!({}),
-        );
-        assert_eq!(asset.item_type(), Some(AssetItemType::Image));
-    }
-
-    #[test]
-    fn test_item_type_webp_from_extension_fallback() {
-        let asset = make_asset(
-            json!({"fields": {
-                "itemType": {"value": "unknown.type"},
-                "filenameEnc": {"value": "photo.webp", "type": "STRING"}
-            }}),
-            json!({}),
-        );
-        assert_eq!(asset.item_type(), Some(AssetItemType::Image));
+        for name in [
+            "photo.heic",
+            "photo.png",
+            "photo.jpg",
+            "photo.jpeg",
+            "photo.webp",
+            "IMG_0001.JPG",
+        ] {
+            let asset = make_asset(
+                json!({"fields": {
+                    "itemType": {"value": "unknown.type"},
+                    "filenameEnc": {"value": name, "type": "STRING"}
+                }}),
+                json!({}),
+            );
+            assert_eq!(asset.item_type(), Some(AssetItemType::Image), "{name}");
+        }
     }
 
     #[test]
@@ -999,24 +996,23 @@ mod tests {
 
     #[test]
     fn photo_asset_very_large_size_values() {
-        let large_size: u64 = u64::MAX;
-        let asset = make_asset(
-            json!({"fields": {
-                "itemType": {"value": "public.jpeg"},
-                "resOriginalRes": {"value": {
-                    "size": large_size,
-                    "downloadURL": "https://p01.icloud-content.com/huge",
-                    "fileChecksum": "ck_huge"
-                }},
-                "resOriginalFileType": {"value": "public.jpeg"}
-            }}),
-            json!({"fields": {}}),
-        );
-        let orig = asset.get_version(AssetVersionSize::Original).unwrap();
-        // serde_json may not round-trip u64::MAX exactly through f64,
-        // but the version should still be present and have a non-zero size
-        assert!(orig.size > 0);
-        assert_eq!(&*orig.url, "https://p01.icloud-content.com/huge");
+        for size in [u64::from(u32::MAX) + 2, u64::MAX] {
+            let asset = make_asset(
+                json!({"fields": {
+                    "itemType": {"value": "public.jpeg"},
+                    "resOriginalRes": {"value": {
+                        "size": size,
+                        "downloadURL": "https://p01.icloud-content.com/huge",
+                        "fileChecksum": "ck_huge"
+                    }},
+                    "resOriginalFileType": {"value": "public.jpeg"}
+                }}),
+                json!({"fields": {}}),
+            );
+            let orig = asset.get_version(AssetVersionSize::Original).unwrap();
+            assert_eq!(orig.size, size);
+            assert_eq!(&*orig.url, "https://p01.icloud-content.com/huge");
+        }
     }
 
     #[test]
@@ -1046,23 +1042,24 @@ mod tests {
 
     #[test]
     fn test_versions_skips_empty_asset_type() {
-        // When resOriginalFileType is missing, the version should be excluded.
-        let asset = make_asset(
-            json!({"fields": {
+        for file_type in [None, Some(json!({"value": ""}))] {
+            let mut master = json!({"fields": {
                 "itemType": {"value": "public.jpeg"},
                 "resOriginalRes": {"value": {
                     "size": 5000,
                     "downloadURL": "https://p01.icloud-content.com/orig",
                     "fileChecksum": "ck_orig"
                 }}
-                // resOriginalFileType intentionally omitted
-            }}),
-            json!({"fields": {}}),
-        );
-        assert!(
-            asset.versions().is_empty(),
-            "Version with missing asset type should be skipped"
-        );
+            }});
+            if let Some(file_type) = &file_type {
+                master["fields"]["resOriginalFileType"] = file_type.clone();
+            }
+            let asset = make_asset(master, json!({"fields": {}}));
+            assert!(
+                asset.versions().is_empty(),
+                "Version with file type {file_type:?} should be skipped"
+            );
+        }
     }
 
     #[test]
@@ -1181,6 +1178,9 @@ mod tests {
             "blob:https://p01.icloud-content.com/path",
             "http://p01.icloud-content.com/path",
             "https://evil.example.com/x",
+            "https://evilicloud-content.com/x",
+            "https://p01.icloud-content.com.evil.example/x",
+            "https://evil.example/x?h=.icloud-content.com",
             "not-a-url",
             "https://",
         ] {
@@ -1301,7 +1301,7 @@ mod tests {
         let record = Record {
             record_name: "HARD".to_string(),
             record_type: "CPLMaster".to_string(),
-            fields: json!({"isDeleted": {"value": 0}, "isHidden": {"value": 0}}),
+            fields: json!({"isDeleted": {"value": 1}, "isHidden": {"value": 1}}),
             deleted: Some(true),
         };
         assert_eq!(classify_change_reason(&record), ChangeReason::HardDeleted);

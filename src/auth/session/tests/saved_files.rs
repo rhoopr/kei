@@ -206,7 +206,7 @@ async fn test_atomic_write_no_partial_file_on_success() {
 }
 
 #[tokio::test]
-async fn test_atomic_write_preserves_existing_on_overwrite() {
+async fn atomic_write_replaces_existing_file_and_leaves_no_temp_file() {
     let (_td, dir) = test_dir("atomic_overwrite");
     let path = dir.join("data");
 
@@ -278,6 +278,10 @@ async fn strip_session_permission_denied_keeps_file() {
     let data = serde_json::json!({ "session_token": "tok_abc", "trust_token": "trust_xyz" });
     std::fs::write(&path, data.to_string()).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        // Mode bits do not stop root.
+        return;
+    }
 
     strip_session_routing_state_file(&path).await;
 

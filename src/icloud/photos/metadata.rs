@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_hidden_and_deleted_flags() {
+    fn extract_deleted_flag_and_expunge_date() {
         let m = extract(
             &json!({}),
             &json!({
@@ -271,7 +271,10 @@ mod tests {
             }),
         );
         assert!(m.is_deleted);
-        assert!(m.deleted_at.is_some());
+        assert_eq!(
+            m.deleted_at.map(|at| at.to_string()).as_deref(),
+            Some("2023-11-14T22:13:20Z")
+        );
     }
 
     #[test]

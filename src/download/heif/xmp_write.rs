@@ -345,7 +345,7 @@ mod tests {
         apple_tmap_insertion_heic, apple_tmap_insertion_spec,
         apple_tmap_insertion_spec_with_xmp_targets, build_heic, cdsc_references,
         decode_iloc_from_heic, duplicate_meta_child, duplicate_top_level_meta, extract_xmp_raw,
-        find_mdat, meta_child_bytes, ref_box, resolve_item_data, tone_map_item,
+        find_mdat, heif_with_exif, meta_child_bytes, ref_box, resolve_item_data, tone_map_item,
         xmp_and_primary_item_ids, xmp_item,
     };
     use super::super::validate_rewrite_preserves_non_xmp_items;
@@ -721,8 +721,57 @@ mod tests {
 
         let mut output = Vec::new();
         let result = rewrite_xmp(&input, b"<x:xmpmeta/>", &mut output);
-        assert!(result.is_err());
+        assert!(
+            matches!(
+                result,
+                Err(HeifError::InvalidLayout {
+                    reason: "iloc contains an item ID absent from iinf"
+                })
+            ),
+            "{result:?}"
+        );
         assert!(output.is_empty());
+    }
+
+    /// Damaged item lists are refused with a reason, before any output. A
+    /// version 1 `infe` once crashed a fuzzed read.
+    #[test]
+    fn rewrite_xmp_refuses_truncated_iinf_and_infe_version_1() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let valid = heif_with_exif(&tiff, 0, 1, 0);
+        rewrite_xmp(&valid, MATRIX_XMP, &mut Vec::new()).expect("the undamaged file is accepted");
+        let box_start = |kind: &[u8; 4]| {
+            valid
+                .windows(4)
+                .position(|window| window == kind)
+                .expect("fixture box")
+                - 4
+        };
+
+        // One body byte, too short for the entry count. A `free` box fills
+        // the rest, so every other offset still holds.
+        let iinf = box_start(b"iinf");
+        let iinf_size = u32::from_be_bytes(valid[iinf..iinf + 4].try_into().unwrap());
+        let mut truncated_iinf = valid.clone();
+        truncated_iinf[iinf..iinf + 4].copy_from_slice(&9_u32.to_be_bytes());
+        truncated_iinf[iinf + 9..iinf + 13].copy_from_slice(&(iinf_size - 9).to_be_bytes());
+        truncated_iinf[iinf + 13..iinf + 17].copy_from_slice(b"free");
+
+        let mut infe_v1 = valid.clone();
+        infe_v1[box_start(b"infe") + 8] = 1;
+
+        for (input, expected) in [
+            (truncated_iinf, "iinf box is truncated"),
+            (infe_v1, "unsupported infe version 1"),
+        ] {
+            let mut output = Vec::new();
+            let result = rewrite_xmp(&input, MATRIX_XMP, &mut output);
+            assert!(
+                matches!(result, Err(HeifError::InvalidLayout { reason }) if reason == expected),
+                "{expected}: {result:?}"
+            );
+            assert!(output.is_empty(), "{expected}");
+        }
     }
 
     #[test]

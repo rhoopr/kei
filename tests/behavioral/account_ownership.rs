@@ -528,7 +528,11 @@ async fn a_stale_pre_namespace_file_does_not_block_state_after_the_upgrade_finis
     let media_before = media();
 
     // First sync upgrades, lists every zone and removes the previous file.
-    success(&command(root, &account, &["sync", "--no-progress-bar"]));
+    let upgraded = "Upgraded the state database";
+    let out = command(root, &account, &["sync", "--no-progress-bar"]);
+    success(&out);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(upgraded), "{stderr}");
     assert!(!account.path.exists(), "previous engine file removed");
     assert!(current.exists(), "sync core state written");
     stale_unchanged("first sync");
@@ -538,8 +542,7 @@ async fn a_stale_pre_namespace_file_does_not_block_state_after_the_upgrade_finis
     let out = command(root, &account, &["sync", "--no-progress-bar"]);
     success(&out);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!stderr.contains("ownership migration"), "{stderr}");
-    assert!(!stderr.contains("Upgraded sync state"), "{stderr}");
+    assert!(!stderr.contains(upgraded), "{stderr}");
     assert!(
         !stderr.contains("Removed the previous state file"),
         "{stderr}"

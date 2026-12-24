@@ -4,7 +4,7 @@ use super::{
     clean_cmd, create_state_db, insert_asset, write_fake_two_factor_config, write_sync_config,
 };
 use crate::common;
-use predicates::prelude::{PredicateBooleanExt, predicate};
+use predicates::prelude::predicate;
 
 #[cfg(unix)]
 #[test]
@@ -112,6 +112,12 @@ fn config_show_rejects_toml_with_password() {
         !stdout.contains("super_secret_value"),
         "password must not appear in stdout even on rejection, got:\n{stdout}"
     );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("super_secret_value"),
+        "password must not appear in stderr either, got:\n{stderr}"
+    );
+    assert!(stderr.contains("`[auth].password`"), "{stderr}");
 }
 
 #[test]
@@ -321,29 +327,12 @@ fn config_toml_password_field_rejected() {
 }
 
 #[test]
-fn config_valid_folder_structure_ym() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\nfolder_structure = \"%Y-%m\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("%Y-%m"));
-}
-
-#[test]
 fn config_resolution_toml_only() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
     common::write_versioned_config(
         &config_path,
-        "[auth]\nusername = \"tomluser@example.com\"\n\n[download]\ndirectory = \"/toml/dir\"\n",
+        "[auth]\nusername = \"tomluser@example.com\"\n\n[download]\ndirectory = \"/toml/dir\"\nfolder_structure = \"%Y-%m\"\n",
     )
     .unwrap();
 
@@ -356,6 +345,12 @@ fn config_resolution_toml_only() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("tomluser@example.com"), "stdout: {stdout}");
     assert!(stdout.contains("/toml/dir"), "stdout: {stdout}");
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "folder_structure = \"%Y-%m\""),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
@@ -497,18 +492,19 @@ fn log_level_default_info() {
         .failure()
         .get_output()
         .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The level name is colored even in a pipe, so match plain text.
+    let stderr = common::strip_ansi(&String::from_utf8_lossy(&out.stderr));
     // Default level is INFO; "Starting kei" should appear but DEBUG should not.
     assert!(
         stderr.contains("Starting kei"),
         "default log level should show INFO-level messages like 'Starting kei', stderr: {stderr}"
     );
-    let has_debug = stderr.lines().any(|line| {
-        let lower = line.to_lowercase();
-        lower.contains(" debug ") && !line.starts_with("Error:")
-    });
     assert!(
-        !has_debug,
+        stderr.lines().any(|line| line.contains(" INFO ")),
+        "log lines name their level, stderr: {stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|line| line.contains(" DEBUG ")),
         "default log level should suppress DEBUG-level messages, stderr: {stderr}"
     );
 }
@@ -1017,7 +1013,7 @@ fn removed_sync_env_vars_do_not_block_non_sync_command() {
     cmd.args(["reset", "state", "--yes"]);
     cmd.assert()
         .success()
-        .stderr(predicate::str::contains("sync-only flag").not());
+        .stdout(predicate::str::contains("No state database found"));
 }
 
 #[test]

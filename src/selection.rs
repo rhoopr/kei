@@ -1185,28 +1185,15 @@ mod tests {
         );
     }
 
-    // ── Unicode-whitespace boundary on parse_library_selector ─────────
-    //
-    // 3g boundary (adversarial): `entry.trim()` strips ASCII whitespace
-    // but leaves Unicode whitespace like U+00A0 (NBSP) intact, so a
-    // stray-NBSP-only entry would slip through as a literal zone name
-    // and fail at the CloudKit boundary instead of at parse time.
-    // "No silent failures" mandates the parse-time bail; if this test
-    // fails, the production parser needs a `trim_matches(char::is_whitespace)`
-    // (or equivalent) to match the spec.
-
+    /// An entry of only whitespace, including U+00A0 (no-break space), is
+    /// refused at parse time instead of being looked up as a library name.
     #[test]
-    fn parse_library_selector_rejects_unicode_whitespace_only_entry() {
-        // U+00A0 (NBSP) — a single-codepoint non-ASCII whitespace entry.
-        let r = parse_library_selector(&s(&["\u{00A0}"]), SelectorSource::Libraries);
-        assert!(
-            r.is_err(),
-            "single-NBSP entry must bail at parse time, got: {r:?}"
-        );
-        let msg = r.unwrap_err().to_string();
-        assert!(
-            msg.contains("has an empty value"),
-            "error must name the empty-input cause; got: {msg}"
-        );
+    fn parse_library_selector_rejects_whitespace_only_entry() {
+        for entry in [" \t", "\u{00A0}"] {
+            let msg = parse_library_selector(&s(&[entry]), SelectorSource::Libraries)
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("has an empty value"), "{entry:?}: {msg}");
+        }
     }
 }

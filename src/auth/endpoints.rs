@@ -86,10 +86,10 @@ mod tests {
     #[test]
     fn for_domain_cn_returns_cn_urls() {
         let ep = Endpoints::for_domain("cn").unwrap();
-        assert!(ep.auth_root.contains(".cn"), "auth_root should contain .cn");
-        assert!(ep.auth.contains(".cn"), "auth should contain .cn");
-        assert!(ep.home.contains(".cn"), "home should contain .cn");
-        assert!(ep.setup.contains(".cn"), "setup should contain .cn");
+        assert_eq!(ep.auth_root, "https://idmsa.apple.com.cn");
+        assert_eq!(ep.auth, "https://idmsa.apple.com.cn/appleauth/auth");
+        assert_eq!(ep.home, "https://www.icloud.com.cn");
+        assert_eq!(ep.setup, "https://setup.icloud.com.cn/setup/ws/1");
     }
 
     #[test]

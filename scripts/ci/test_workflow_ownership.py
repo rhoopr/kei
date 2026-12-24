@@ -1,7 +1,10 @@
 """Each workflow must own a distinct trigger and route to the right caller."""
 
+import re
 import unittest
+from html import unescape
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -30,10 +33,21 @@ class WorkflowOwnershipTests(unittest.TestCase):
 
     def test_readme_badges_match_trigger_ownership(self):
         text = (ROOT / "README.md").read_text()
-        self.assertIn("label=Main", text)
-        self.assertIn("label=Nightly", text)
-        self.assertNotIn("label=Weekly", text)
-        self.assertNotIn("qualification.yml?query=", text)
+        badges = re.findall(r'<a href="([^"]*/actions/workflows/[^"]*)"><img src="([^"]*)"', text)
+        self.assertGreaterEqual(len(badges), 2)
+        for link, image in badges:
+            with self.subTest(link=link):
+                page, status = urlsplit(link), urlsplit(unescape(image))
+                name = page.path.rsplit("/", 1)[1]
+                runs = dict(part.split(":") for part in parse_qs(page.query)["query"][0].split())
+                shown = {key: values[0] for key, values in parse_qs(status.query).items()}
+                self.assertEqual(status.path.rsplit("/", 1)[1], name)
+                self.assertEqual((shown["branch"], shown["event"]), (runs["branch"], runs["event"]))
+                self.assertEqual(runs["branch"], "main")
+                trigger = re.search(rf"(?m)^  {runs['event']}:\n((?:    .*\n)*)", triggers(name))
+                self.assertIsNotNone(trigger, f"{name} has no {runs['event']} trigger")
+                if runs["event"] == "push":
+                    self.assertIn("branches: [main]", trigger[1])
 
 
 if __name__ == "__main__":

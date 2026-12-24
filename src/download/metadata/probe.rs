@@ -543,6 +543,7 @@ mod tests {
         apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg, test_tmp_dir, write_seeded_heic,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
+    use super::super::xmp_fields::build_xmp_packet;
     use super::probe_exif;
     use std::fs;
 
@@ -560,26 +561,28 @@ mod tests {
     // sniffing keeps the same behaviour on final paths and `.kei-tmp` files.
     #[test]
     fn probe_exif_heic_reports_seeded_datetime() {
-        let dir = test_tmp_dir("probe_heic_tests");
-        let path = write_seeded_heic(
-            &dir,
-            "probe_dt.heic",
-            &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
-                ..MetadataWrite::default()
-            },
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe_dt.heic");
+        let seed = build_xmp_packet(&MetadataWrite {
+            datetime: Some("2024:06:15 10:00:00".to_string()),
+            ..MetadataWrite::default()
+        })
+        .unwrap();
+        // This fixture has no Exif item, so only the XMP can answer.
+        fs::write(
+            &path,
+            crate::download::heif::apple_multi_xmp_heic(Some(&seed), b"<x:xmpmeta/>"),
+        )
+        .unwrap();
         let probe = probe_exif(&path).expect("probe_exif must succeed on HEIC");
-        assert!(
-            probe.datetime_original.is_some(),
-            "probe must read DateTimeOriginal back from HEIC XMP, got {:?}",
-            probe.datetime_original,
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2024-06-15T10:00:00")
         );
         assert!(
             !probe.has_gps,
             "probe must report no GPS when none was written"
         );
-        fs::remove_file(&path).ok();
     }
 
     #[test]

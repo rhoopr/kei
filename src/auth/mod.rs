@@ -888,5 +888,11 @@ fn check_requires_2fa(data: &AccountLoginResponse) -> bool {
         && has_qualifying_device
 }
 
+/// [`check_requires_2fa`] for the fuzz harness.
+#[cfg(feature = "__fuzz_internals")]
+pub(crate) fn fuzz_requires_2fa(data: &AccountLoginResponse) -> bool {
+    check_requires_2fa(data)
+}
+
 #[cfg(test)]
 mod tests;

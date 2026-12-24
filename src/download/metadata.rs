@@ -117,7 +117,8 @@ fn unescape_debug_str(escaped: &str) -> String {
 
 #[cfg(all(feature = "__fuzz_internals", feature = "xmp"))]
 pub(crate) use fuzz::{
-    fuzz_jpeg_rewrite, fuzz_movie_rewrite, fuzz_png_rewrite, fuzz_sidecar_merge, fuzz_tiff_rewrite,
+    fuzz_heif_probe, fuzz_jpeg_rewrite, fuzz_movie_rewrite, fuzz_png_rewrite, fuzz_sidecar_merge,
+    fuzz_tiff_rewrite,
 };
 pub(in crate::download) use probe::original_orientation_missing;
 pub(crate) use probe::{ExifProbe, probe_exif};

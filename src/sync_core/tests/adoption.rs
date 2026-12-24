@@ -3,16 +3,31 @@
 
 use super::*;
 
+/// A file of another size at a photo's path is not that photo: it is left as
+/// it is, and the photo is saved under a collision name.
 #[tokio::test]
 async fn an_existing_file_with_the_same_size_is_adopted() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     std::fs::create_dir_all(h.photos().join("2023")).unwrap();
     std::fs::write(h.photos().join("2023/IMG_0001.JPG"), jpeg("one")).unwrap();
+    std::fs::create_dir_all(h.photos().join("Trip")).unwrap();
+    std::fs::write(h.photos().join("Trip/IMG_0002.JPG"), jpeg("other")).unwrap();
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].drain.adopted, 1);
     assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("Trip/IMG_0002.JPG").unwrap(), jpeg("other"));
+    // The suffix is the photo's size: four marker bytes and "two".
+    assert_eq!(h.file("Trip/IMG_0002-7.JPG").unwrap(), jpeg("two"));
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/IMG_0001.JPG",
+            "Trip/IMG_0002-7.JPG",
+            "Trip/IMG_0002.JPG"
+        ]
+    );
 }
 
 /// A file found in place that kei had not hashed yet when a new version

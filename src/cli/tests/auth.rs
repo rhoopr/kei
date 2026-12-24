@@ -72,40 +72,35 @@ fn test_login_submit_code_blank_reads_stdin() {
 }
 
 #[test]
-fn test_password_conflicts_with_password_file() {
-    let mut args = base_args();
-    args.extend(["--password", "pw", "--password-file", "/tmp/pw.txt"]);
-    assert!(Cli::try_parse_from(&args).is_err());
+fn password_sources_conflict_with_each_other() {
+    let password = ["--password", "pw"];
+    let file = ["--password-file", "/tmp/pw.txt"];
+    let command = ["--password-command", "echo pw"];
+    for (first, second) in [(password, file), (password, command), (file, command)] {
+        let mut args = base_args();
+        args.extend(first);
+        args.extend(second);
+        let err = Cli::try_parse_from(&args).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{args:?}: {err}"
+        );
+    }
 }
 
 #[test]
-fn test_password_conflicts_with_password_command() {
-    let mut args = base_args();
-    args.extend(["--password", "pw", "--password-command", "echo pw"]);
-    assert!(Cli::try_parse_from(&args).is_err());
-}
-
-#[test]
-fn test_password_file_conflicts_with_password_command() {
-    let mut args = base_args();
-    args.extend([
-        "--password-file",
-        "/tmp/pw",
-        "--password-command",
-        "echo pw",
-    ]);
-    assert!(Cli::try_parse_from(&args).is_err());
-}
-
-#[test]
-fn test_save_password_flag() {
+fn save_password_flag_can_save_the_environment_password() {
+    let _guard = scrub_auth_env();
     let mut args = base_args();
     args.push("--save-password");
-    let cli = parse(&args);
-    let Command::Sync { sync, .. } = cli.command else {
+    let mut cli = parse(&args);
+    cli.command.inject_env_password(Some("from-env".into()));
+    let Command::Sync { sync, password, .. } = cli.command else {
         panic!("expected Sync command");
     };
     assert!(sync.save_password);
+    assert_eq!(password.password.as_deref(), Some("from-env"));
 }
 
 // ── Input validation ───────────────────────────────────────────
@@ -114,5 +109,7 @@ fn test_save_password_flag() {
 fn test_empty_password_rejected() {
     let mut args = base_args();
     args.extend(["--password", ""]);
-    assert!(Cli::try_parse_from(&args).is_err());
+    let err = Cli::try_parse_from(&args).unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(err.to_string().contains("value must not be empty"), "{err}");
 }

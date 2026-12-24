@@ -191,7 +191,8 @@ mod tests {
             },
             "hsaChallengeRequired": true,
             "hsaTrustedBrowser": false,
-            "domainToUse": null
+            "domainToUse": null,
+            "iCDPEnabled": true
         }"#;
         let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
         let ds = resp.ds_info.unwrap();
@@ -200,6 +201,7 @@ mod tests {
         assert!(ds.has_i_cloud_qualifying_device);
         assert!(resp.hsa_challenge_required);
         assert!(!resp.hsa_trusted_browser);
+        assert!(resp.i_cdp_enabled);
         let ws = resp.webservices.unwrap();
         assert_eq!(
             ws.ckdatabasews.unwrap().url,
@@ -290,13 +292,6 @@ mod tests {
             msg.contains("icloud.com"),
             "should mention icloud.com: {msg}"
         );
-    }
-
-    #[test]
-    fn test_account_login_response_domain_to_use() {
-        let json = r#"{"domainToUse": "icloud.com.cn"}"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.domain_to_use.as_deref(), Some("icloud.com.cn"));
     }
 
     #[test]

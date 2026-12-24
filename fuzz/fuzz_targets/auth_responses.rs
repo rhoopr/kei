@@ -1,11 +1,9 @@
 #![no_main]
 
-// Drives every iCloud auth response struct through `serde_json::from_slice`.
-// Apple controls this payload. `TwoFactorChallenge` carries an optional
-// `fsa_challenge` value and `AccountLoginResponse` a `service_errors`
-// array - exactly the shapes that benefit from fuzzing.
-// A bug here would mean kei misclassifies a 2FA challenge as a successful
-// login (or vice versa) on a hostile or malformed response.
+// Parses arbitrary bytes as every iCloud auth response struct and classifies
+// the result as sign-in does. Apple controls this payload. Asserts that a
+// body with an error, or with an open two-factor challenge, never counts as a
+// successful sign-in, and that a security-key challenge is recognized.
 
 use libfuzzer_sys::fuzz_target;
 

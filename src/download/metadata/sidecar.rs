@@ -541,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn write_sidecar_is_atomic_rewrite() {
+    fn write_sidecar_replaces_the_title_and_leaves_no_temp() {
         let dir = tempfile::tempdir().unwrap();
         let media_path = dir.path().join("rewrite.jpg");
         std::fs::write(&media_path, b"placeholder").unwrap();

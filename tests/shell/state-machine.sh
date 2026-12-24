@@ -208,8 +208,8 @@ OUTPUT=$(KEI_SYNC_LOG_LEVEL=debug kei_sync "$DIR")
 kei_check "session-reuse sync exit status" "$?"
 if grep -q "Existing session token is valid" <<<"$OUTPUT"; then
     kei_check "session reuse (validate_token succeeded)" 0
-elif grep -q "accountLogin succeeded" <<<"$OUTPUT"; then
-    kei_check "session reuse (accountLogin succeeded)" 0
+elif grep -q "accountLogin accepted the session token" <<<"$OUTPUT"; then
+    kei_check "session reuse (accountLogin accepted the session token)" 0
 elif grep -q "Session validated recently, skipping /validate call" <<<"$OUTPUT"; then
     kei_check "session reuse (cached validation)" 0
 elif grep -q "Authenticating\|SRP" <<<"$OUTPUT"; then

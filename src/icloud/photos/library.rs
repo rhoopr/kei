@@ -441,6 +441,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(lib.zone_name(), "PrimarySync");
+        assert!(lib.check_indexing_once().await.unwrap());
     }
 
     #[tokio::test]
@@ -686,14 +687,14 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(err, ICloudError::SessionExpired { status: 403 }));
-        assert!(!logs_contain("Sign in to iCloud.com"));
-        assert!(!logs_contain("security keys"));
+        assert!(!logs_contain("Sign in at icloud.com"));
+        assert!(!logs_contain("Security keys on your Apple ID"));
     }
 
     #[tracing_test::traced_test]
     #[tokio::test]
     async fn http_401_without_matching_body_does_not_log_auth_hint() {
-        let _err = PhotoLibrary::new(
+        let err = PhotoLibrary::new(
             "https://example.com".into(),
             Arc::new(HashMap::new()),
             Box::new(Unauthorized401Session),
@@ -707,8 +708,9 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(!logs_contain("Sign in to iCloud.com"));
-        assert!(!logs_contain("security keys"));
+        assert!(matches!(err, ICloudError::SessionExpired { status: 401 }));
+        assert!(!logs_contain("Sign in at icloud.com"));
+        assert!(!logs_contain("Security keys on your Apple ID"));
     }
 
     // ── fetch_folders pagination (CF-1, 2026-05-03 robustness review) ────

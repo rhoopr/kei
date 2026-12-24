@@ -246,15 +246,17 @@ async fn a_reset_refuses_another_accounts_state() {
     assert!(h.run().await.complete());
     let before = h.state().await.list_files(&[]).await.unwrap();
     assert!(!before.is_empty());
+    let error = upgrade::reset(
+        &harness_location(&h),
+        &account("other@example.invalid"),
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap_err();
     assert!(
-        upgrade::reset(
-            &harness_location(&h),
-            &account("other@example.invalid"),
-            None,
-            reset_lock(&harness_location(&h))
-        )
-        .await
-        .is_err()
+        format!("{error:#}").contains("belongs to a different Apple ID"),
+        "{error:#}"
     );
     let state = h.state().await;
     assert_eq!(state.list_files(&[]).await.unwrap(), before);

@@ -794,7 +794,6 @@ pub(super) fn write_fake_two_factor_config(
     let download_dir = dir.join("photos");
     std::fs::create_dir_all(&download_dir).unwrap();
     // An explicit empty file bypasses the global OS credential store.
-    // Release ignores the fake hook and must fail before Apple authentication.
     let password_file = dir.join("empty-password");
     std::fs::write(&password_file, "").unwrap();
     let config_path = dir.join("config.toml");

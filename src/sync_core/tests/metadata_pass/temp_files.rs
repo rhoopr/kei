@@ -238,7 +238,8 @@ async fn contract_temp_file_delete_requires_durable_ownership_the_previous_versi
 
 /// The previous version a swap left stays when the copy no longer holds
 /// the bytes kei wrote, since kei cannot tell the swap finished, and when
-/// the file no longer holds the bytes the row recorded.
+/// the file no longer holds the bytes the row recorded. A copy the user
+/// edited keeps the edit and counts as locally modified.
 #[tokio::test]
 async fn contract_temp_file_delete_requires_durable_ownership_the_previous_version_stays_unless_the_swap_is_proven()
  {
@@ -250,7 +251,10 @@ async fn contract_temp_file_delete_requires_durable_ownership_the_previous_versi
         let mut file = std::fs::OpenOptions::new().append(true).open(temp).unwrap();
         file.write_all(b" and edited").unwrap();
     }
-    for change in [copy_edited as fn(&Harness, &Path), previous_edited] {
+    for (change, user_edited) in [
+        (copy_edited as fn(&Harness, &Path), true),
+        (previous_edited, false),
+    ] {
         let h = Harness::new().await;
         downloaded_photo(&h).await;
         let temp = killed_after_swapping(&h, &prepared()).await;
@@ -266,6 +270,11 @@ async fn contract_temp_file_delete_requires_durable_ownership_the_previous_versi
         );
         let size = u64::try_from(kept.len()).unwrap();
         assert_eq!(listed_temps(&h).await, [(KILLED_TEMP.to_owned(), size)]);
+        if user_edited {
+            assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), b"edited by the user");
+            let (_, state) = recorded(&h, "2023/IMG_0001.JPG").await;
+            assert_eq!(state, FileState::Modified);
+        }
     }
 }
 

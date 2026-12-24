@@ -14,12 +14,48 @@ pub fn cloudkit_try_all(data: &[u8]) {
     let _ = serde_json::from_slice::<ZoneId>(data);
 }
 
-/// Try every iCloud auth response struct on the same byte slice.
+/// Try every iCloud auth response struct on the same byte slice, and assert
+/// what the raw JSON says: a body with an error or an open two-factor
+/// challenge never counts as signed in, and a security-key challenge is seen.
 pub fn auth_responses_try_all(data: &[u8]) {
     use crate::auth::responses::{AccountLoginResponse, SrpInitResponse, TwoFactorChallenge};
     let _ = serde_json::from_slice::<SrpInitResponse>(data);
-    let _ = serde_json::from_slice::<AccountLoginResponse>(data);
-    let _ = serde_json::from_slice::<TwoFactorChallenge>(data);
+    let raw = serde_json::from_slice::<Value>(data).unwrap_or_default();
+    let is_true = |value: &Value, name: &str| value.get(name) == Some(&Value::Bool(true));
+    let lists_any = |name: &str| {
+        raw.get(name)
+            .and_then(Value::as_array)
+            .is_some_and(|entries| !entries.is_empty())
+    };
+
+    if let Ok(login) = serde_json::from_slice::<AccountLoginResponse>(data) {
+        if is_true(&raw, "hasError")
+            || is_true(&raw, "has_error")
+            || lists_any("serviceErrors")
+            || lists_any("service_errors")
+        {
+            assert!(login.check_errors().is_err(), "an error body must fail");
+        }
+        let account = raw.get("dsInfo").unwrap_or(&Value::Null);
+        let two_factor = account.get("hsaVersion").and_then(Value::as_i64) == Some(2)
+            && is_true(account, "hasICloudQualifyingDevice");
+        if two_factor
+            && (is_true(&raw, "hsaChallengeRequired") || !is_true(&raw, "hsaTrustedBrowser"))
+        {
+            assert!(
+                crate::auth::fuzz_requires_2fa(&login),
+                "an open two-factor challenge must not count as signed in"
+            );
+        }
+    }
+    if let Ok(challenge) = serde_json::from_slice::<TwoFactorChallenge>(data)
+        && (raw
+            .get("fsaChallenge")
+            .is_some_and(|value| !value.is_null())
+            || lists_any("keyNames"))
+    {
+        assert!(challenge.requires_fido(), "a security key is asked for");
+    }
 }
 
 /// Parse a TOML config from arbitrary bytes; discards the typed result.
@@ -57,19 +93,32 @@ pub fn photo_asset_from_record_json(master: Value, asset: Value) {
 
 /// Run the path-component sanitizers over an arbitrary `&str`. Splits
 /// the input on the first NUL into (template, album) so the fuzzer can
-/// reach the `{album}` substitution path.
+/// reach the `{album}` substitution path. Asserts that a cleaned name is one
+/// path component that fits a filename, that a folder name holds no `..`, and
+/// that an album name adds no path separator to its template.
 pub fn paths_sanitization(s: &str) {
     use crate::download::paths;
-    let _ = paths::clean_filename(s);
-    let _ = paths::sanitize_path_component(s);
-    let _ = paths::strip_python_wrapper(s);
-    let _ = paths::remove_unicode_chars(s);
+    let assert_component = |name: &str| {
+        assert!(!name.is_empty() && name.len() <= 255, "{s:?}: {name:?}");
+        assert!(
+            !name.contains(|c: char| matches!(c, '/' | '\\') || c.is_control()),
+            "{s:?}: {name:?}"
+        );
+    };
+    assert_component(&paths::clean_filename(s));
+    let folder = paths::sanitize_path_component(s);
+    assert_component(&folder);
+    assert!(folder != "." && !folder.contains(".."), "{s:?}: {folder:?}");
+    assert!(s.contains(paths::strip_python_wrapper(s)), "{s:?}");
+    assert!(paths::remove_unicode_chars(s).is_ascii(), "{s:?}");
 
     let (template, album) = match s.split_once('\0') {
         Some((a, b)) => (a, Some(b)),
         None => (s, None),
     };
-    let _ = paths::expand_named_token(template, paths::TOKEN_ALBUM, album);
+    let expanded = paths::expand_named_token(template, paths::TOKEN_ALBUM, album);
+    let separators = |path: &str| path.matches(['/', '\\']).count();
+    assert_eq!(separators(&expanded), separators(template), "{s:?}");
 }
 
 /// Read a HEIF file's metadata through the production layout reader: the
@@ -81,6 +130,13 @@ pub fn heif_file_layout(bytes: &[u8]) -> Option<Vec<u8>> {
     let _ = layout.tiff(&mut source);
     let _ = layout.capture_time(&mut source);
     layout.xmp(&mut source).ok().flatten()
+}
+
+/// Run kei's metadata probe on `bytes` as a HEIC file and assert that it
+/// reports the capture date, UTC offset and location of a readable XMP packet.
+#[cfg(feature = "xmp")]
+pub fn heif_probe_reports_xmp(bytes: &[u8]) {
+    crate::download::metadata::fuzz_heif_probe(bytes);
 }
 
 /// Parse arbitrary bytes through the fixed-buffer TIFF GPS reader.
@@ -144,4 +200,38 @@ pub fn sidecar_merge_keeps_other_fields(bytes: &[u8]) {
 /// method, not the `FromStr` trait, returning `Option<Self>`.
 pub fn state_enums_from_str(s: &str) {
     let _ = crate::types::AssetVersionSize::from_str(s);
+}
+
+#[cfg(test)]
+mod tests {
+    /// The fuzz checks hold for inputs that reach each of them, so
+    /// `cargo test` exercises the harness logic the nightly fuzz pass runs.
+    #[test]
+    fn fuzz_checks_hold_for_sample_text() {
+        for body in [
+            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}, "hsaTrustedBrowser": true}"#,
+            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}}"#,
+            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}, "hsaChallengeRequired": true, "hsaTrustedBrowser": true}"#,
+            r#"{"hasError": true}"#,
+            r#"{"service_errors": [{}]}"#,
+            r#"{"fsaChallenge": {}}"#,
+            r#"{"keyNames": ["key"]}"#,
+            "[]",
+        ] {
+            super::auth_responses_try_all(body.as_bytes());
+        }
+        for text in [
+            "",
+            "..",
+            "a/../b\\c\u{7}.jpg",
+            "{:%Y/{album}}\0../../etc",
+            "{album}\\%m\0a\\b/c",
+            "{album}/%Y",
+        ] {
+            super::paths_sanitization(text);
+        }
+        super::paths_sanitization(&"\u{e9}/".repeat(200));
+        super::paths_sanitization(&format!("{}.jpg", "x".repeat(400)));
+        super::paths_sanitization(&format!("photo.{}", "x".repeat(400)));
+    }
 }

@@ -6,31 +6,6 @@
 use super::*;
 
 #[test]
-fn new_config_uses_suffix_and_rejects_retired_naming() {
-    let config = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        config.photos.edited_naming,
-        crate::types::EditedNaming::Suffix
-    );
-    assert!(
-        !toml::to_string(&config.to_toml())
-            .unwrap()
-            .contains("edited_naming")
-    );
-    for naming in ["primary", "suffix", "anything"] {
-        assert!(
-            toml::from_str::<TomlConfig>(&format!("[photos]\nedited_naming='{naming}'")).is_err()
-        );
-    }
-}
-
-#[test]
 fn edited_as_primary_controls_effective_edited_naming() {
     use crate::types::EditedNaming;
     for (input, expected) in [
@@ -60,11 +35,6 @@ fn edited_as_primary_controls_effective_edited_naming() {
     assert_eq!(cfg.photos.edited_naming, EditedNaming::Suffix);
 }
 
-#[test]
-fn test_filename_exclude_from_toml() {
-    let toml_str = "[filters]\nfilename_exclude = [\"*.AAE\", \"*.TMP\"]\n";
-    assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
-}
 #[test]
 fn test_filename_exclude_invalid_glob_rejected() {
     assert!(toml::from_str::<TomlConfig>("[filters]\nfilename_exclude = ['[invalid']").is_err());

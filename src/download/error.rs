@@ -170,16 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn is_rate_limited_404_is_not() {
-        let e = DownloadError::HttpStatus {
-            retry_after: None,
-            status: 404,
-            path: "x".into(),
-        };
-        assert!(!e.is_rate_limited());
-    }
-
-    #[test]
     fn refused_url_statuses_are_not_retried_on_the_same_url() {
         for status in [401, 403, 404, 410] {
             let e = DownloadError::HttpStatus {
@@ -189,6 +179,7 @@ mod tests {
             };
             assert!(e.is_refused_url(), "{status}");
             assert!(!e.is_retryable(), "{status}");
+            assert!(!e.is_rate_limited(), "{status}");
         }
         for status in [400, 416, 429, 500, 503] {
             let e = DownloadError::HttpStatus {

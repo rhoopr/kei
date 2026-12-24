@@ -2246,6 +2246,10 @@ mod tests {
 
         assert!(atomic_install(&src, &dst).is_err());
         assert!(!dst.exists(), "dst must not be created on failure");
+
+        std::fs::write(&dst, b"old").unwrap();
+        assert!(atomic_install(&src, &dst).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"old");
     }
 
     /// Forces the rename to fail with a cross-device error, exercising the
@@ -2296,23 +2300,19 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
-    /// Happy-path coverage: a same-device install of a freshly written
-    /// src succeeds end-to-end with the new fsync calls in the chain.
-    /// Regression guard if a future refactor drops the fsync of src or the
-    /// parent fsync and breaks the call (e.g. by accidentally borrowing a
-    /// closed File past sync_all).
+    /// The new name only outlasts a power loss once the folder is synced, so
+    /// a failed folder sync is the install's failure.
     #[test]
-    fn atomic_install_round_trip_fsyncs_without_error() {
+    fn atomic_install_reports_a_failed_folder_sync() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.tmp");
         let dst = dir.path().join("dst.json");
-        let payload = b"durable payload";
-        std::fs::write(&src, payload).unwrap();
+        std::fs::write(&src, b"durable payload").unwrap();
+        let _failing = fail_folder_syncs_for_tests(dir.path());
 
-        atomic_install(&src, &dst).expect("atomic_install with fsync should succeed");
+        let error = atomic_install(&src, &dst).unwrap_err();
 
-        assert!(!src.exists());
-        assert_eq!(std::fs::read(&dst).unwrap(), payload);
+        assert_eq!(error.to_string(), "injected folder sync failure");
     }
 
     /// If the initial rename fails and the cross-device copy also fails

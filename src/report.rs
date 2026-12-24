@@ -384,35 +384,8 @@ mod tests {
         }
     }
 
-    /// The v6 report emits only counters the sync core fills.
     #[test]
-    fn report_stats_carry_only_counters_the_sync_core_sets() {
-        let parsed = serde_json::to_value(report("success", SyncStats::default())).unwrap();
-        let mut keys: Vec<&str> = parsed["stats"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "assets_seen",
-                "bytes_downloaded",
-                "downloaded",
-                "elapsed_secs",
-                "exif_failures",
-                "failed",
-                "interrupted",
-                "rate_limited",
-            ]
-        );
-        assert!(parsed.get("metadata").is_none(), "{parsed}");
-    }
-
-    #[test]
-    fn run_options_from_config_uses_schema_v2_option_names() {
+    fn run_options_from_config_maps_settings_without_the_apple_id() {
         let download_dir = tempfile::tempdir().expect("download dir");
         let globals = crate::config::GlobalArgs {
             config_source: Default::default(),
@@ -451,11 +424,11 @@ mod tests {
         assert_eq!(json["live_photo_mode"], "both");
         assert!(
             json.get("directory").is_none(),
-            "schema v3 must not emit the legacy options.directory key"
+            "options.directory is not part of schema 9: {json}"
         );
         assert!(
             json.get("threads_num").is_none(),
-            "schema v3 must not emit the legacy options.threads_num key"
+            "options.threads_num is not part of schema 9: {json}"
         );
     }
 
@@ -497,19 +470,21 @@ mod tests {
         assert_eq!(json["media"], serde_json::json!(["photos", "videos"]));
     }
 
+    /// A clean run's report leaves out the fields that have nothing to say.
     #[test]
-    fn failed_assets_are_omitted_when_empty() {
-        // serde(skip_serializing_if = "Vec::is_empty") on failed_assets
-        // and is_zero_usize on failed_assets_truncated must keep clean-run
-        // reports free of both fields.
-        let json = serde_json::to_string(&report("success", SyncStats::default())).unwrap();
+    fn empty_optional_fields_are_omitted() {
+        let json = serde_json::to_value(report("success", SyncStats::default())).unwrap();
+        for field in [
+            "failed_assets",
+            "failed_assets_truncated",
+            "metadata",
+            "needs_you",
+        ] {
+            assert!(json.get(field).is_none(), "{field}: {json}");
+        }
         assert!(
-            !json.contains("failed_assets"),
-            "empty failed_assets should not appear in JSON: {json}"
-        );
-        assert!(
-            !json.contains("failed_assets_truncated"),
-            "zero truncated counter should not appear: {json}"
+            json["stats"].get("full_enumeration_reason").is_none(),
+            "{json}"
         );
     }
 

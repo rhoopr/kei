@@ -130,28 +130,45 @@ pub(crate) fn smart_folders() -> Vec<(&'static str, FolderDef)> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_smart_folders_count() {
-        let folders = smart_folders();
-        assert_eq!(folders.len(), 10);
-    }
-
+    /// Every folder with the CloudKit index and `smartAlbum` value kei asks
+    /// for. Folders with an index of their own have no filter.
     #[test]
     fn test_smart_folders_names() {
-        let folders = smart_folders();
-        let names: Vec<&str> = folders.iter().map(|(name, _)| *name).collect();
-        assert!(names.contains(&"Favorites"));
-        assert!(names.contains(&"Videos"));
-        assert!(names.contains(&"Screenshots"));
-        assert!(names.contains(&"Live"));
-        assert!(names.contains(&"Recently Deleted"));
-    }
-
-    #[test]
-    fn test_bursts_has_no_filter() {
-        let folders = smart_folders();
-        let bursts = folders.iter().find(|(name, _)| *name == "Bursts").unwrap();
-        assert!(bursts.1.query_filter.is_none());
+        const SMART_ALBUM: &str = "CPLAssetAndMasterInSmartAlbumByAssetDate";
+        let expected = [
+            ("Time-lapse", SMART_ALBUM, Some("TIMELAPSE"), false),
+            ("Videos", SMART_ALBUM, Some("VIDEO"), false),
+            ("Slo-mo", SMART_ALBUM, Some("SLOMO"), false),
+            (
+                "Bursts",
+                "CPLBurstStackAssetAndMasterByAssetDate",
+                None,
+                false,
+            ),
+            ("Favorites", SMART_ALBUM, Some("FAVORITE"), false),
+            ("Panoramas", SMART_ALBUM, Some("PANORAMA"), false),
+            ("Screenshots", SMART_ALBUM, Some("SCREENSHOT"), false),
+            ("Live", SMART_ALBUM, Some("LIVE"), false),
+            (
+                "Recently Deleted",
+                "CPLAssetAndMasterDeletedByExpungedDate",
+                None,
+                true,
+            ),
+            ("Hidden", "CPLAssetAndMasterHiddenByAssetDate", None, true),
+        ]
+        .map(|(name, list_type, value, is_sensitive)| {
+            let filter = value.map(|value| smart_folder_filter("smartAlbum", value));
+            (name, list_type, filter, is_sensitive)
+        });
+        let folders: Vec<_> = smart_folders()
+            .into_iter()
+            .map(|(name, def)| {
+                let filter = def.query_filter.map(|filter| (*filter).clone());
+                (name, def.list_type, filter, def.is_sensitive)
+            })
+            .collect();
+        assert_eq!(folders, expected);
     }
 
     #[test]

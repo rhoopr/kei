@@ -319,6 +319,7 @@ mod tests {
     #[test]
     fn is_heif_content_rejects_short_or_empty_input() {
         assert!(!is_heif_content(&[]));
-        assert!(!is_heif_content(&[0; 11]));
+        // Cut one byte short of a complete `heic` brand.
+        assert!(!is_heif_content(&ftyp_prefix(b"heic")[..11]));
     }
 }

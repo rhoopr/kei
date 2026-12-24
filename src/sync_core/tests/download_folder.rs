@@ -188,14 +188,6 @@ async fn contract_download_folder_must_hold_saved_copies_an_empty_mount_point_st
     assert_eq!(snapshot(&h.photos()), before);
 }
 
-/// A download folder on a filesystem with neither hard links nor a
-/// no-replace rename, such as exFAT on macOS, stops the cycle before iCloud
-/// is read: every download would fail, and none may replace a file. Nothing
-/// is written to the folder, and the copies are saved once the folder can
-/// take them. The test runs on the first cycle, after a cycle it stopped,
-/// and when the folder's filesystem changes, as when another drive is
-/// mounted there. The macOS platform tests run the real case on an exFAT
-/// disk image.
 /// A linked folder inside the download folder is never followed: not the
 /// album folder a copy goes straight into, and not a year folder whose
 /// month folder kei would create through it. The copies stay owed and
@@ -270,6 +262,14 @@ async fn a_download_folder_that_is_a_link_is_followed() {
     assert_quiet(&h, 0).await;
 }
 
+/// A download folder on a filesystem with neither hard links nor a
+/// no-replace rename, such as exFAT on macOS, stops the cycle before iCloud
+/// is read: every download would fail, and none may replace a file. Nothing
+/// is written to the folder, and the copies are saved once the folder can
+/// take them. The test runs on the first cycle, after a cycle it stopped,
+/// and when the folder's filesystem changes, as when another drive is
+/// mounted there. The macOS platform tests run the real case on an exFAT
+/// disk image.
 #[tokio::test]
 async fn contract_download_folder_must_publish_without_replacing_stops_the_cycle() {
     let h = Harness::new().await;

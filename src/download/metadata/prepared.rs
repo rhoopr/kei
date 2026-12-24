@@ -211,7 +211,7 @@ pub(super) struct TmpGuard {
 }
 
 impl TmpGuard {
-    #[cfg(any(test, feature = "xmp"))]
+    #[cfg(feature = "xmp")]
     pub(super) fn new(path: &Path) -> Self {
         Self {
             path: path.to_path_buf(),
@@ -380,7 +380,7 @@ impl PreparedMetadataFile {
 mod tests {
     #[cfg(feature = "xmp")]
     use super::super::test_support::test_tmp_dir;
-    use super::{TmpGuard, create_unique_embed_temp_with_sequence, embed_temp_path};
+    use super::{EmbedTemp, TmpGuard, create_embed_temp, embed_temp_path, free_embed_temp_path};
     use std::fs;
 
     /// #1403: Samba hides a file created under a dot name, and the flag
@@ -411,71 +411,95 @@ mod tests {
         );
     }
 
+    fn reserve(path: &std::path::Path) -> crate::fs_util::ConfinedPath {
+        crate::fs_util::ConfinedPath::open(
+            path.parent().unwrap(),
+            path,
+            crate::fs_util::ConfinedRoot::Exact,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn create_unique_embed_temp_preserves_regular_file_collision() {
+    fn reserved_embed_temp_preserves_regular_file_collision() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("photo.jpg");
-        let collision = embed_temp_path(&path, ".meta-tmp", 31);
-        let unique = embed_temp_path(&path, ".meta-tmp", 32);
-        fs::write(&collision, b"unrelated bytes").unwrap();
-        let mut sequences = [31, 32].into_iter();
+        let media = dir.path().join("photo.jpg");
+        let first = free_embed_temp_path(&media, ".meta-tmp").unwrap();
+        let sequence: u64 = first
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".meta-tmp"))
+            .and_then(|name| name.rsplit('-').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        // Other tests take numbers from the same sequence, so the next names
+        // are taken well past the one this test gets.
+        let taken: Vec<_> = (1..=200)
+            .map(|step| embed_temp_path(&media, ".meta-tmp", sequence + step))
+            .collect();
+        for path in &taken {
+            fs::write(path, b"unrelated bytes").unwrap();
+        }
 
-        let (file, created) = create_unique_embed_temp_with_sequence(&path, ".meta-tmp", || {
-            sequences.next().unwrap()
-        })
-        .unwrap();
-        drop(file);
+        let reserved = free_embed_temp_path(&media, ".meta-tmp").unwrap();
+        assert!(!taken.contains(&reserved), "{}", reserved.display());
 
-        assert_eq!(created, unique);
-        assert_eq!(fs::read(&collision).unwrap(), b"unrelated bytes");
-        fs::remove_file(created).unwrap();
+        // A file that appears after the name was reserved is refused too.
+        let late = reserve(&reserved);
+        fs::write(&reserved, b"unrelated bytes").unwrap();
+        create_embed_temp(&media, EmbedTemp::Reserved(&late)).unwrap_err();
+        for path in taken.iter().chain([&reserved]) {
+            assert_eq!(fs::read(path).unwrap(), b"unrelated bytes");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn create_unique_embed_temp_preserves_symlink_collision() {
-        use std::os::unix::fs::symlink;
-
+    fn reserved_embed_temp_preserves_symlink_collision() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("photo.heic");
+        let media = dir.path().join("photo.heic");
         let target = dir.path().join("unrelated");
-        let collision = embed_temp_path(&path, ".meta-tmp", 51);
-        let unique = embed_temp_path(&path, ".meta-tmp", 52);
         fs::write(&target, b"unrelated bytes").unwrap();
-        symlink(&target, &collision).unwrap();
-        let mut sequences = [51, 52].into_iter();
+        let reserved = free_embed_temp_path(&media, ".meta-tmp").unwrap();
+        std::os::unix::fs::symlink(&target, &reserved).unwrap();
 
-        let (file, created) = create_unique_embed_temp_with_sequence(&path, ".meta-tmp", || {
-            sequences.next().unwrap()
-        })
-        .unwrap();
-        drop(file);
+        create_embed_temp(&media, EmbedTemp::Reserved(&reserve(&reserved))).unwrap_err();
 
-        assert_eq!(created, unique);
-        assert_eq!(fs::read_link(&collision).unwrap(), target);
+        assert_eq!(fs::read_link(&reserved).unwrap(), target);
         assert_eq!(fs::read(&target).unwrap(), b"unrelated bytes");
-        fs::remove_file(created).unwrap();
     }
 }
 
 #[cfg(all(test, not(feature = "xmp")))]
 mod native_tests {
-    use super::TmpGuard;
+    use super::super::native_writer::prepare_metadata_native;
+    use super::super::test_support::{current_fingerprint, fresh_jpeg};
+    use super::super::values::MetadataWrite;
     use std::fs;
 
     #[test]
-    fn native_tmp_guard_cleans_configured_temp_path() {
+    fn native_unpublished_rewrite_leaves_only_the_unchanged_photo() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("guarded.kei-tmp");
-        fs::write(&path, b"pending").unwrap();
-        {
-            let _guard = TmpGuard::new(&path);
-            assert!(path.exists(), "precondition: tmp file exists");
-        }
-        assert!(
-            !path.exists(),
-            "TmpGuard Drop must remove configured metadata temp files"
-        );
+        let path = fresh_jpeg(dir.path(), "photo.jpg");
+        let original = fs::read(&path).unwrap();
+        let entries = || fs::read_dir(dir.path()).unwrap().count();
+
+        let prepared = prepare_metadata_native(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".kei-tmp",
+            current_fingerprint(&path),
+        )
+        .unwrap();
+        assert_eq!(entries(), 2, "the rewrite is prepared beside the photo");
+        drop(prepared);
+
+        assert_eq!(entries(), 1);
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 }
 

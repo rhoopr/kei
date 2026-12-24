@@ -146,18 +146,13 @@ fn redacting_writer_non_utf8_passthrough_preserves_bytes() {
     assert_eq!(buf, bytes);
 }
 
-/// Password match in a non-UTF-8 buffer: the slow path is taken,
-/// `from_utf8_lossy` runs, and the password substring is redacted.
-/// Trailing invalid bytes get the U+FFFD replacement, but that is
-/// the same behavior as the original implementation when redaction
-/// fires.
+/// A password in a buffer that is not valid UTF-8 is replaced, and every
+/// other byte is written unchanged.
 #[test]
 fn redacting_writer_non_utf8_with_password_redacts() {
     use std::io::Write;
 
     let password = Arc::new(std::sync::Mutex::new(Some(SecretString::from("s3cret"))));
-    let mut bytes: Vec<u8> = b"prefix s3cret suffix ".to_vec();
-    bytes.push(0xff);
     let mut buf = Vec::new();
     {
         let mut writer = RedactingWriter {
@@ -166,11 +161,9 @@ fn redacting_writer_non_utf8_with_password_redacts() {
             pending: Vec::new(),
             progress: Arc::default(),
         };
-        writer.write_all(&bytes).unwrap();
+        writer.write_all(b"prefix s3cret suffix \xff").unwrap();
     }
-    let output = String::from_utf8_lossy(&buf).into_owned();
-    assert!(!output.contains("s3cret"));
-    assert!(output.contains("********"));
+    assert_eq!(buf, b"prefix ******** suffix \xff");
 }
 
 /// 200 events at 50 ms per write would synchronously block the

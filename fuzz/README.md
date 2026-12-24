@@ -60,7 +60,7 @@ run. Both directories are gitignored.
 |------|----------------|--------|
 | `cloudkit_json` | every CloudKit response type (`ZoneListResponse`, `QueryResponse`, `Record`, `ChangesZoneResponse`, `ChangesZoneResult`, `ZoneId`) via `serde_json::from_slice` | `src/icloud/photos/cloudkit.rs` |
 | `enc_decoders` | `decode_string`, `decode_keywords`, `decode_location`, `decode_location_with_fallback` - both the JSON-shape path and the bplist-via-base64 path | `src/icloud/photos/enc.rs` |
-| `paths_sanitization` | `clean_filename`, `sanitize_path_component`, `strip_python_wrapper`, `remove_unicode_chars`, and `{album}` expansion through `expand_named_token` (input split on the first NUL into template and album) | `src/download/paths.rs` |
+| `paths_sanitization` | `clean_filename`, `sanitize_path_component`, `strip_python_wrapper`, `remove_unicode_chars`, and `{album}` expansion through `expand_named_token` (input split on the first NUL into template and album). Asserts that a cleaned name is one path component of at most 255 bytes, that a folder name holds no `..`, and that an album name adds no path separator | `src/download/paths.rs` |
 | `heif_atoms` | The production HEIF layout reader (`FileLayout`: control boxes, primary XMP and Exif items, native capture time), fixed-buffer TIFF GPS parsing, and HEIF content detection over attacker-controlled bytes | `src/download/heif/stream.rs`, `src/download/metadata/source_gps.rs` |
 | `heif_rewrite` | Byte-preserving HEIF XMP insertion and replacement, including non-XMP item payload and opaque `meta` sub-box validation | `src/download/heif.rs` |
 | `movie_rewrite` | The XMP Toolkit rewrite of an MP4 or MOV and its `movie_layout` checks. Asserts `MOVIE_EMBED_REWRITE_PRESERVES_MEDIA` with its own box walk: an accepted rewrite keeps every box outside the XMP packet, padding and the toolkit's `Cr8r` and `cprt` user data, and every top-level box its offset | `src/download/metadata/xmp_writer.rs`, `src/download/metadata/movie_layout.rs` |
@@ -69,9 +69,9 @@ run. Both directories are gitignored.
 | `tiff_rewrite` | The XMP Toolkit rewrite of a TIFF. Asserts that an accepted rewrite stays a TIFF | `src/download/metadata/xmp_writer.rs` |
 | `sidecar_merge` | Merging kei's fields into arbitrary existing XMP sidecar bytes. Asserts that the merge refuses and stages nothing, keeps a sidecar that already holds kei's fields, or stages one that parses as kei reads sidecars, lists kei's fields as its own, and keeps every property kei neither wrote nor listed as its own before | `src/download/metadata/sidecar.rs` |
 | `xmp_packet` | `XmpMeta::from_str` directly - drives Adobe's vendored XMP Toolkit (C++ via FFI) on arbitrary UTF-8. cargo-fuzz only instruments Rust code, so libfuzzer is blind to coverage inside the C++ and this target is effectively dumb-fuzzed (ASan still catches memory bugs). A starter seed lives at `fuzz/seeds/xmp_packet/minimal.xmp`. | `xmp_toolkit` crate |
-| `heif_xmp_probe` | the `probe_exif_heif` XMP path: read the primary XMP packet through `FileLayout`, then parse it through xmp_toolkit | `src/download/heif/stream.rs` + `xmp_toolkit` |
+| `heif_xmp_probe` | kei's metadata probe on the input as a HEIC file. Asserts that it reports the capture date, UTC offset and location of an XMP packet it can read | `src/download/metadata/probe.rs` |
 | `toml_config` | `TomlConfig` deserializer + the custom date deserializers for `[filters].skip_created_before` and `skip_created_after` + `deny_unknown_fields` boundary checks | `src/config/input.rs` |
-| `auth_responses` | `SrpInitResponse`, `AccountLoginResponse` (with its `service_errors` array), `TwoFactorChallenge` (with its optional `fsa_challenge` value) | `src/auth/responses.rs` |
+| `auth_responses` | `SrpInitResponse`, `AccountLoginResponse` (with its `service_errors` array), `TwoFactorChallenge` (with its optional `fsa_challenge` value). Asserts that a body with an error or an open two-factor challenge never counts as signed in, and that a security-key challenge is recognized | `src/auth/responses.rs` |
 | `photo_asset_from_record` | `PhotoAsset` record-pair construction: drives `decode_filename`, `resolve_item_type`, `extract_versions_with`, and `metadata::extract`. Splits input on the first NUL into two CloudKit `Record` JSON values | `src/icloud/photos/asset.rs` |
 | `state_enums_from_str` | inherent `from_str` parser on `AssetVersionSize` - inputs come from a sqlite state DB on disk that could be replayed, hand-edited, or corrupted | `src/types.rs` |
 
@@ -79,12 +79,13 @@ run. Both directories are gitignored.
 XMP Toolkit writer, and also assert what every format shares: the media kei prepares from stays as it is, a refused
 rewrite leaves no prepared file, and an accepted one holds the rating and
 title it wrote, names its bytes in its output fingerprint, and records as
-kei's only values the file holds. These targets and `sidecar_merge` write each
-input to a scratch folder under the system temporary folder,
-`kei-fuzz-<pid>-<target>`, which the next input empties. The
+kei's only values the file holds. These targets, `sidecar_merge` and
+`heif_xmp_probe` write each input to a scratch folder under the system
+temporary folder, `kei-fuzz-<pid>-<target>`, which the next input empties. The
 `fuzz_checks_hold_for_fixture_media` library test runs the same checks on the
-media in `tests/data/media`, so `cargo test --all-features` covers the
-harness logic too.
+media in `tests/data/media`, and `fuzz_checks_hold_for_sample_text` runs those
+of `auth_responses` and `paths_sanitization`, so `cargo test --all-features`
+covers the harness logic too.
 
 `fuzz/Cargo.toml` patches `xmp_toolkit` to the build kei's own manifest uses,
 so these targets fuzz the toolkit kei ships. The four XMP Toolkit writer
@@ -148,7 +149,7 @@ Every harness depends on the kei crate through the
 `__fuzz_internals` Cargo feature, which gates a `kei::__fuzz` module
 of `pub fn` wrappers around the parser entry points. The wrappers take
 and return only externally-nameable types (bytes, strings,
-`serde_json::Value`) and discard typed results internally, so kei's
+`serde_json::Value`) and check or discard typed results internally, so kei's
 internal types stay `pub(crate)`. Production builds without the
 feature don't see the module at all.
 
@@ -162,7 +163,7 @@ fuzzable once the split landed.
 ## Adding a target
 
 1. Pick something whose input crosses a trust boundary - network response, on-disk file, user config. A pure-internal helper isn't worth a fuzz target.
-2. Add a `pub fn` wrapper in `src/__fuzz.rs` (the `pub mod __fuzz` declared in `src/lib.rs`) that takes externally-nameable input (`&[u8]`, `&str`, `serde_json::Value`), calls the parser, and discards the typed result.
+2. Add a `pub fn` wrapper in `src/__fuzz.rs` (the `pub mod __fuzz` declared in `src/lib.rs`) that takes externally-nameable input (`&[u8]`, `&str`, `serde_json::Value`), calls the parser, and asserts what kei relies on in its result.
 3. Write `fuzz/fuzz_targets/<name>.rs` that calls `kei::__fuzz::<your_wrapper>` from inside `fuzz_target!`.
 4. Add a `[[bin]]` entry to `fuzz/Cargo.toml`.
 5. `just fuzz build` to confirm it links.
@@ -180,6 +181,8 @@ run. Use it for:
 `fuzz/seeds/heif_rewrite/replacement-fits` and `replacement-grows` are
 generated through the production writer. They guarantee that fuzzing starts
 with both existing-XMP replacement branches reachable.
+`fuzz/seeds/heif_xmp_probe/wrapped-packet` comes from the same writer and holds
+an XMP packet with a capture date, UTC offset and location.
 
 `corpus/<target>/` and `artifacts/<target>/` stay gitignored because
 they grow into the megabytes and aren't deterministic across runs.

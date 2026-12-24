@@ -109,15 +109,20 @@ friendly = false
 
 #[test]
 fn status_no_db() {
+    // Also before any setup, with no config file and so no download folder.
     let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(super::download_config_args(dir.path()))
-        .args(["status"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No state database found"));
+    for config in [&super::download_config_args(dir.path())[..], &[]] {
+        clean_cmd()
+            .env("ICLOUD_USERNAME", "test@example.com")
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
+            .env("KEI_DATA_DIR", dir.path())
+            .args(config)
+            .args(["status"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("No state database found"));
+    }
 }
 #[test]
 fn status_pending_empty_when_none_pending() {

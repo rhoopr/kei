@@ -1,4 +1,5 @@
-//! Fuzz entry points for the XMP Toolkit writer and the sidecar merge.
+//! Fuzz entry points for the XMP Toolkit writer, the sidecar merge and the
+//! HEIF metadata probe.
 //!
 //! Each one drives the production code over arbitrary bytes in a scratch
 //! folder and asserts what the code promises, not only that nothing crashes.
@@ -11,16 +12,19 @@
     reason = "fuzz harness: a scratch file kei cannot write or read must stop the run"
 )]
 
+use super::formats::is_heif_file;
 use super::movie_layout::{XMP_UUID, is_movie_file};
 use super::png_layout::{PNG_SIGNATURE, XMP_KEYWORD};
 use super::prepared::{EMBED_TEMP_PREFIX, EmbedTemp, fingerprint_bytes};
-use super::probe::read_xmp_packet;
+use super::probe::{probe_exif, read_xmp_packet};
 use super::sidecar::{fuzz_parse_sidecar, fuzz_prepare_sidecar};
 use super::values::MetadataWrite;
 use super::xmp_fields::{
-    KEI_MANAGED_FIELDS, KEI_XMP_NS, embedded_fields, ensure_initialized, owned_sidecar_properties,
+    EXIF_EX_XMP_NS, KEI_MANAGED_FIELDS, KEI_XMP_NS, embedded_fields, ensure_initialized,
+    owned_sidecar_properties,
 };
 use super::xmp_writer::prepare_metadata_xmp_toolkit;
+use crate::download::heif::FileLayout;
 use crate::fs_util::{ConfinedPath, ConfinedRoot};
 use crate::photo_metadata::EmbeddedMetadataFields;
 use std::fs;
@@ -402,8 +406,63 @@ pub(crate) fn fuzz_sidecar_merge(input: &[u8]) -> bool {
     true
 }
 
+/// Probe `input` as a HEIC file, as the metadata pass does before it adds a
+/// capture date or location. Whatever the native EXIF holds, the probe must
+/// report what a readable XMP packet says. Returns whether `input` held one.
+pub(crate) fn fuzz_heif_probe(input: &[u8]) -> bool {
+    let path = scratch("heif-probe").join("photo.heic");
+    fs::write(&path, input).expect("write the scratch photo");
+    if !is_heif_file(&path) {
+        return false;
+    }
+    let Ok(probe) = probe_exif(&path) else {
+        return false;
+    };
+    let mut source = std::io::Cursor::new(input);
+    let Some(packet) = FileLayout::read(&mut source, input.len() as u64)
+        .and_then(|layout| layout.xmp(&mut source))
+        .ok()
+        .flatten()
+        .and_then(|packet| String::from_utf8(packet).ok())
+        .and_then(|packet| packet.parse::<XmpMeta>().ok())
+    else {
+        return false;
+    };
+    let value = |namespace, name| packet.property(namespace, name).map(|found| found.value);
+    for (written, reported) in [
+        (
+            value(xmp_ns::EXIF, "DateTimeOriginal"),
+            &probe.datetime_original,
+        ),
+        (
+            value(EXIF_EX_XMP_NS, "OffsetTimeOriginal"),
+            &probe.offset_time_original,
+        ),
+    ] {
+        assert!(
+            written.is_none() || written == *reported,
+            "the XMP packet says {written:?}, the probe {reported:?}"
+        );
+    }
+    for name in ["OffsetTime", "OffsetTimeDigitized"] {
+        assert!(
+            probe.has_other_datetime_offset || value(EXIF_EX_XMP_NS, name).is_none(),
+            "the probe must report {name}"
+        );
+    }
+    for name in ["GPSLatitude", "GPSLongitude"] {
+        assert!(
+            probe.has_gps || value(xmp_ns::EXIF, name).is_none(),
+            "the probe must report {name}"
+        );
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::heic_with_xmp_packet;
+
     /// Damaged copies of `bytes`: cut in half, and with one byte flipped.
     fn damaged(bytes: &[u8]) -> [Vec<u8>; 2] {
         let mut flipped = bytes.to_vec();
@@ -422,6 +481,15 @@ mod tests {
     #[test]
     fn fuzz_checks_hold_for_fixture_media() {
         let sidecar = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:kei="https://github.com/rhoopr/kei/ns/1.0/" xmp:Rating="5" kei:managedFields="xmp:Rating,dc:subject"><dc:creator><rdf:Seq><rdf:li>User author</rdf:li></rdf:Seq></dc:creator><dc:subject><rdf:Bag><rdf:li>beach</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let dated = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:exifEX="http://cipa.jp/exif/1.0/" exif:DateTimeOriginal="2024-01-01T12:00:00" exifEX:OffsetTimeOriginal="+02:00" exif:GPSLatitude="37,46.5N"/></rdf:RDF></x:xmpmeta>"#;
+        let offset = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exifEX="http://cipa.jp/exif/1.0/" exifEX:OffsetTime="+02:00"/></rdf:RDF></x:xmpmeta>"#;
+        let mut without_exif = Vec::new();
+        crate::download::heif::rewrite_xmp(
+            include_bytes!("../../../tests/data/heif-rewrite/replacement-grows"),
+            offset,
+            &mut without_exif,
+        )
+        .unwrap();
         for (check, input) in [
             (
                 super::fuzz_jpeg_rewrite as fn(&[u8]) -> bool,
@@ -448,6 +516,8 @@ mod tests {
                 include_bytes!("../../../tests/data/media/pattern.mp4"),
             ),
             (super::fuzz_sidecar_merge, sidecar),
+            (super::fuzz_heif_probe, &heic_with_xmp_packet(dated)),
+            (super::fuzz_heif_probe, &without_exif),
         ] {
             assert!(check(input), "a fixture must reach the accepted checks");
             for damaged in damaged(input) {

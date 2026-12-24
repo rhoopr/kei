@@ -834,6 +834,11 @@ async fn an_expired_url_is_refreshed_once_in_the_same_cycle() {
         .expire_next_lookups
         .insert("M1".into(), 5);
     let report = h.run().await;
+    let tried: Vec<usize> = requests_under(&h, "/expired/")
+        .await
+        .into_values()
+        .collect();
+    assert_eq!(tried, [2], "the first URL and one refreshed URL");
     assert_eq!(report.completeness.failed, 1);
     assert_eq!(report.completeness.done, 1);
     h.world.0.lock().unwrap().expire_next_lookups.clear();

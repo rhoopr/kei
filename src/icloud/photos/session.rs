@@ -1080,7 +1080,7 @@ mod tests {
     fn test_check_cloudkit_errors_access_denied_is_service_not_activated() {
         let response = serde_json::json!({
             "serverErrorCode": "ACCESS_DENIED",
-            "reason": "private db access disabled for this account"
+            "reason": "Access denied"
         });
         let err = check_cloudkit_errors(response).unwrap_err();
         let ck_err = cloudkit(&err);
@@ -1153,15 +1153,12 @@ mod tests {
 
     #[test]
     fn test_check_changes_zone_error_bad_request() {
-        let result = check_changes_zone_error(
-            Some("BAD_REQUEST"),
-            Some("Unknown sync continuation type"),
-            "PrimarySync",
-        );
+        let result =
+            check_changes_zone_error(Some("BAD_REQUEST"), Some("Bad sync token"), "PrimarySync");
         assert!(result.is_err());
         match result.unwrap_err() {
             SyncTokenError::InvalidToken { reason } => {
-                assert_eq!(&*reason, "Unknown sync continuation type");
+                assert_eq!(&*reason, "Bad sync token");
             }
             other => panic!("Expected InvalidToken, got {other:?}"),
         }
@@ -1201,10 +1198,10 @@ mod tests {
         );
     }
 
-    /// T-2: Mock session returns HTTP 503 on first call, 200 on second.
-    /// `retry_post` should retry the call and return the successful response.
+    /// iCloud answers the first call with `TRY_AGAIN_LATER` in an HTTP 200
+    /// and the second with records. `retry_post` retries and returns them.
     #[tokio::test]
-    async fn test_retry_post_retries_on_503() {
+    async fn retry_post_retries_a_try_again_later_reply() {
         struct RetrySession {
             call_count: std::sync::atomic::AtomicU32,
         }
@@ -1221,13 +1218,11 @@ mod tests {
                     .call_count
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if n == 0 {
-                    // First call: simulate 503 via CloudKit serverErrorCode
                     Ok(serde_json::json!({
                         "serverErrorCode": "TRY_AGAIN_LATER",
                         "reason": "Service Unavailable"
                     }))
                 } else {
-                    // Second call: success
                     Ok(serde_json::json!({
                         "records": [{"recordName": "A1"}]
                     }))
@@ -1275,7 +1270,7 @@ mod tests {
     // ── Gap: per-record mixed with non-retryable error ───────────────
 
     #[test]
-    fn test_check_cloudkit_errors_per_record_non_retryable_still_filters() {
+    fn per_record_permanent_error_rejects_the_whole_page() {
         let response = serde_json::json!({
             "records": [
                 {"recordName": "VALID_1"},
@@ -1387,52 +1382,31 @@ mod tests {
 
     #[test]
     fn classify_http_status_error_honors_retry_after() {
-        let err = PhotosRequestError::Status(HttpStatusError {
-            status: 429,
-            url: "https://example.com".to_string(),
-            retry_after: Some(Duration::from_secs(7)),
-            body: None,
-        });
-        match classify_api_error(&err) {
-            RetryAction::RetryAfter(d) => assert_eq!(d, Duration::from_secs(7)),
-            other => panic!("expected RetryAfter, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn classify_http_status_error_503_with_retry_after() {
-        let err = PhotosRequestError::Status(HttpStatusError {
-            status: 503,
-            url: "https://example.com".to_string(),
-            retry_after: Some(Duration::from_secs(2)),
-            body: None,
-        });
-        match classify_api_error(&err) {
-            RetryAction::RetryAfter(d) => assert_eq!(d, Duration::from_secs(2)),
-            other => panic!("expected RetryAfter, got {other:?}"),
+        for status in [429, 503] {
+            let err = PhotosRequestError::Status(HttpStatusError {
+                status,
+                url: "https://example.com".to_string(),
+                retry_after: Some(Duration::from_secs(7)),
+                body: None,
+            });
+            match classify_api_error(&err) {
+                RetryAction::RetryAfter(d) => assert_eq!(d, Duration::from_secs(7), "{status}"),
+                other => panic!("expected RetryAfter for {status}, got {other:?}"),
+            }
         }
     }
 
     #[test]
     fn classify_http_status_error_aborts_4xx() {
-        let err = PhotosRequestError::Status(HttpStatusError {
-            status: 401,
-            url: "https://example.com".to_string(),
-            retry_after: None,
-            body: None,
-        });
-        assert!(matches!(classify_api_error(&err), RetryAction::Abort));
-    }
-
-    #[test]
-    fn classify_http_status_error_aborts_403() {
-        let err = PhotosRequestError::Status(HttpStatusError {
-            status: 403,
-            url: "https://example.com".to_string(),
-            retry_after: None,
-            body: None,
-        });
-        assert!(matches!(classify_api_error(&err), RetryAction::Abort));
+        for status in [400, 401, 403, 404, 421] {
+            let err = PhotosRequestError::Status(HttpStatusError {
+                status,
+                url: "https://example.com".to_string(),
+                retry_after: None,
+                body: None,
+            });
+            assert_eq!(classify_api_error(&err), RetryAction::Abort, "{status}");
+        }
     }
 
     #[test]
@@ -1676,15 +1650,17 @@ mod tests {
         impl PhotosSession for Always503 {
             async fn post(
                 &self,
-                _url: &str,
+                url: &str,
                 _body: String,
                 _headers: &[(&str, &str)],
             ) -> Result<Value, PhotosRequestError> {
                 self.call_count
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(serde_json::json!({
-                    "serverErrorCode": "TRY_AGAIN_LATER",
-                    "reason": "Service Unavailable"
+                Err(PhotosRequestError::Status(HttpStatusError {
+                    status: 503,
+                    url: url.to_owned(),
+                    retry_after: None,
+                    body: None,
                 }))
             }
 
@@ -1703,14 +1679,8 @@ mod tests {
         };
 
         let result = retry_post(&session, "https://example.com/api", "{}", &[], &config).await;
-        assert!(result.is_err(), "persistent 503 must eventually fail");
-
-        let err = result.unwrap_err();
-        let ck_err = cloudkit(&err);
-        assert!(
-            ck_err.retryable,
-            "final error must still be tagged retryable"
-        );
+        let err = result.expect_err("persistent 503 must eventually fail");
+        assert_eq!(status(&err).status, 503);
 
         let total_calls = session.call_count.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
