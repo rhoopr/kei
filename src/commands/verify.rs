@@ -1,8 +1,4 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print verification results to stdout"
-)]
-
+use crate::output::println;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

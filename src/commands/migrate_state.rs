@@ -1,5 +1,4 @@
-#![allow(clippy::print_stdout, reason = "CLI migration status")]
-
+use crate::output::println;
 use crate::{auth, cli, config};
 
 /// Adoption is deliberately separate from sync and requires an explicit source

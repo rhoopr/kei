@@ -46,6 +46,7 @@ mod kill_point;
 mod logging;
 mod metrics;
 mod notifications;
+mod output;
 mod password;
 mod password_provider;
 mod personality;
@@ -74,6 +75,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use output::{eprint, eprintln, print};
 use password::SecretString;
 
 pub(crate) use self::disk_space::check_download_folder;
@@ -172,8 +174,6 @@ pub fn main_inner() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if let Some(parse_exit) = classify_cli_parse_exit(&e) {
-                #[allow(clippy::print_stdout, reason = "clap routes help/version to stdout")]
-                #[allow(clippy::print_stderr, reason = "clap routes parse failures to stderr")]
                 match parse_exit.stream {
                     CliParseRenderStream::Stdout => print!("{}", parse_exit.rendered),
                     CliParseRenderStream::Stderr => eprint!("{}", parse_exit.rendered),
@@ -192,26 +192,20 @@ pub fn main_inner() -> ExitCode {
                 // Also echo to stderr unconditionally as a fallback for early
                 // failures before `tracing_subscriber::fmt().init()` runs.
                 tracing::error!(error = format!("{e:#}"), "kei exited with error");
-                #[allow(
-                    clippy::print_stderr,
-                    reason = "fallback for failures that happen before tracing subscriber is installed"
-                )]
-                {
-                    eprintln!("Error: {e:#}");
-                    if classification == ExitClassification::TwoFactor {
-                        eprintln!(
-                            "{}",
-                            cli::two_factor_instructions(recovery_config.as_deref())
-                        );
-                    }
-                    if classification.should_suggest_diagnostics() {
-                        eprintln!();
-                        eprintln!(
-                            "Run `{}` for a redacted diagnostic report.",
-                            cli::command_for_config("doctor --json", recovery_config.as_deref())
-                        );
-                        eprintln!("Report bugs: https://github.com/rhoopr/kei/issues");
-                    }
+                eprintln!("Error: {e:#}");
+                if classification == ExitClassification::TwoFactor {
+                    eprintln!(
+                        "{}",
+                        cli::two_factor_instructions(recovery_config.as_deref())
+                    );
+                }
+                if classification.should_suggest_diagnostics() {
+                    eprintln!();
+                    eprintln!(
+                        "Run `{}` for a redacted diagnostic report.",
+                        cli::command_for_config("doctor --json", recovery_config.as_deref())
+                    );
+                    eprintln!("Report bugs: https://github.com/rhoopr/kei/issues");
                 }
             }
             ExitCode::from(classification.exit_code())

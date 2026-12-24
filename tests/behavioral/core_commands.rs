@@ -886,6 +886,61 @@ fn manifest_stops_with_an_error_when_its_reader_goes_away() {
     }
 }
 
+/// A command whose reader is gone, as in `kei status | head`, finishes with
+/// its usual exit status instead of a panic. The same holds for its messages
+/// on stderr.
+#[test]
+fn commands_finish_when_nobody_reads_their_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    add_file(&state, "a.jpg", "pending", None, None);
+    let run = |args: &[&str], closed: &str| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kei"));
+        command
+            .env_remove("ICLOUD_PASSWORD")
+            .env_remove("KEI_CONFIG")
+            .env_remove("KEI_DOWNLOAD_DIR")
+            .env_remove("KEI_LOG_LEVEL")
+            .env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", dir.path())
+            .args(download_config_args(dir.path()))
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match closed {
+            "stdout" => command.stdout(writer),
+            _ => command.stderr(writer),
+        };
+        let output = command.spawn().unwrap().wait_with_output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        assert!(!text.contains("panicked"), "{args:?}, {closed}: {text}");
+        output.status.code()
+    };
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["status"],
+        &["config", "show"],
+        &["doctor"],
+        &["reset", "leftovers"],
+    ] {
+        let usual = kei(dir.path(), args).output().unwrap().status.code();
+        assert_ne!(usual, Some(101), "{args:?}");
+        assert_eq!(run(args, "stdout"), usual, "{args:?}");
+        assert_eq!(run(args, "stderr"), usual, "{args:?}");
+    }
+    // A failure keeps its own status when its message cannot be printed.
+    assert_eq!(run(&["no-such-command"], "stderr"), Some(2));
+    assert_eq!(
+        run(&["import-existing", "--recent", "5"], "stderr"),
+        Some(1)
+    );
+}
+
 /// Startup does not create the download folder of a backup whose saved
 /// copies are recorded there, so a missing mount stays visible, and a
 /// one-time sync stops before signing in. Once

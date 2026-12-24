@@ -1,12 +1,8 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print reset status to stdout"
-)]
-
 use crate::account::AccountOwner;
 use crate::auth;
 use crate::cli;
 use crate::config;
+use crate::output::{print, println};
 use crate::sync_core::access::{self, Location};
 use crate::sync_core::upgrade;
 

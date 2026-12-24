@@ -1,11 +1,7 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print album/library lists to stdout"
-)]
-
 use crate::auth;
 use crate::cli;
 use crate::config;
+use crate::output::{print, println};
 use crate::retry;
 use std::collections::BTreeSet;
 

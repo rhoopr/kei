@@ -85,6 +85,10 @@ These apply when `[metadata].embed` is set.
 - kei no longer writes metadata into photos through a symlinked folder. They wait until the link is replaced with a real folder; see [linked folders](docs/storage.md#linked-folders).
 - A crash while kei saved metadata could leave the photo's previous version beside it as a hidden file. The next sync now removes it.
 
+#### Commands
+
+- `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally.
+
 ## [0.30.2] - 2026-12-13
 
 kei v0.30.2 fixes metadata for photos with a malformed EXIF field. From v0.30.0 or v0.30.1, update with no other step. From v0.26 or earlier, read the [upgrade checklist](docs/upgrade.md) first.

@@ -1,8 +1,4 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI diagnostics command whose primary purpose is to print a report to stdout"
-)]
-
+use crate::output::println;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
