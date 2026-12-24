@@ -52,10 +52,12 @@ map, and no existing XMP item already describes that tone map, the XMP receives
 the same two targets so Apple keeps the HDR rendition. Missing, conflicting,
 additional, or ambiguous relationship or ownership evidence fails closed.
 External item data references and top-level boxes whose absolute offsets are
-not adjusted are also rejected.
+not adjusted are also rejected. New item data goes at the end of the file, or
+before the `mpvd` and `sefd` boxes that end a motion photo, because phones find
+its video by counting back from the end.
 Before publication, validation confirms that every construction-method-0 item
-other than the resolved XMP packet, and every opaque `meta` sub-box, remains
-byte-identical, and that re-reading the rewritten file resolves the packet just
+other than the resolved XMP packet, every opaque `meta` sub-box, and a motion
+photo's video at the end of the file remain byte-identical, and that re-reading the rewritten file resolves the packet just
 written, allowing for the space padding an in-place replacement leaves in the
 reused extent. Every embedded writer exclusively creates a unique sibling and
 replaces the source only while the displaced bytes and prepared replacement

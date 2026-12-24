@@ -36,6 +36,10 @@ pub(crate) struct FileLayout {
     controls: Vec<(RawBox, RawBox)>, // compact coordinates, original coordinates
     children_start: usize,
     insertion_safe: bool,
+    /// Where new item data goes: before the video of a motion photo
+    /// (`mpvd`) and Samsung's own data (`sefd`) when they end the file.
+    /// Readers find both by counting back from the end. Otherwise the end.
+    pub(super) data_end: usize,
 }
 
 fn resource_limit(kind: &'static str, bytes: usize) -> HeifError {
@@ -137,9 +141,13 @@ impl FileLayout {
         let mut offset = 0;
         let mut meta_box = None;
         let mut insertion_safe = true;
+        let mut trailer = None;
         while offset < len {
             let atom = read_box(source, offset, len)?;
-            insertion_safe &= matches!(&atom.kind, b"ftyp" | b"meta" | b"mdat" | b"free" | b"wide");
+            let in_trailer = matches!(&atom.kind, b"mpvd" | b"sefd");
+            trailer = in_trailer.then(|| trailer.unwrap_or(atom.start));
+            insertion_safe &=
+                in_trailer || matches!(&atom.kind, b"ftyp" | b"meta" | b"mdat" | b"free" | b"wide");
             if atom.kind == *b"meta" && meta_box.replace(atom).is_some() {
                 return Err(invalid_layout("HEIC has multiple top-level meta boxes"));
             }
@@ -214,6 +222,7 @@ impl FileLayout {
             controls,
             children_start,
             insertion_safe,
+            data_end: trailer.unwrap_or(len),
         })
     }
 
@@ -597,6 +606,13 @@ impl FileLayout {
             self.meta_box.body_start()..self.children_start,
             rewritten,
             output.meta_box.body_start()..output.children_start,
+            None,
+        )?;
+        compare_ranges(
+            source,
+            self.data_end..self.len,
+            rewritten,
+            output.data_end..output.len,
             None,
         )?;
         let mut before_cursor = self.children_start;

@@ -85,14 +85,15 @@ pub(super) fn locate_xmp(
 
 /// Rewrite an XMP packet without decoding or re-encoding the surrounding
 /// HEIC item graph. Existing packets are replaced in place when possible;
-/// otherwise only the XMP iloc entry is repointed to an appended mdat. Files
+/// otherwise only the XMP iloc entry is repointed to a new mdat, at the end of
+/// the file or before a motion photo's video. Files
 /// without XMP receive one new item, one new location, and a `cdsc` reference
 /// to the primary image, synthesising an `iref` box when the file has none.
 /// Every unrelated box and payload is copied unchanged.
 ///
 /// Insertion is limited to files whose top-level boxes have no unhandled
-/// absolute offsets. Existing-XMP updates do not grow `meta` and can append
-/// after otherwise unsupported top-level boxes. Unchanged ranges stream to
+/// absolute offsets. Existing-XMP updates do not grow `meta` and can add the
+/// packet after otherwise unsupported top-level boxes. Unchanged ranges stream to
 /// `writer` through a fixed-size buffer.
 #[allow(
     clippy::indexing_slicing,
@@ -123,6 +124,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
     use super::stream::Patch;
     let input = layout.control_bytes.as_slice();
     let file_len = layout.len;
+    let data_end = layout.data_end;
     let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(input)?;
     let iloc_layout = parse_iloc(input, iloc)?;
     let (
@@ -137,8 +139,13 @@ pub(super) fn plan_xmp<R: Read + Seek>(
 
     reject_meta_overlapping_items(&iloc_layout, layout.meta_box)?;
     for item in &iloc_layout.items {
-        if item.construction_method == 0 {
-            let _ = layout.extents(item)?;
+        if item.construction_method == 0
+            && layout
+                .extents(item)?
+                .iter()
+                .any(|range| range.end > data_end)
+        {
+            return Err(invalid_layout("HEIC item data is inside a video trailer"));
         }
     }
 
@@ -179,7 +186,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
                 bytes: packet,
             }]);
         }
-        let new_data_offset = u64::try_from(file_len)
+        let new_data_offset = u64::try_from(data_end)
             .ok()
             .and_then(|len| len.checked_add(8))
             .ok_or_else(|| invalid_layout("new XMP offset overflows"))?;
@@ -194,7 +201,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         let mut patches = vec![
             layout.meta_patch(iloc.start..iloc.end(), new_iloc)?,
             Patch {
-                range: file_len..file_len,
+                range: data_end..data_end,
                 bytes: box_with_body(*b"mdat", xmp)?,
             },
         ];
@@ -253,7 +260,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         iloc,
         &iloc_layout,
         new_item_id,
-        u64::try_from(file_len)
+        u64::try_from(data_end)
             .ok()
             .and_then(|len| len.checked_add(8))
             .ok_or_else(|| invalid_layout("new XMP offset overflows"))?,
@@ -278,7 +285,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
                 .and_then(|old_len| new_len.checked_sub(old_len))
         })
         .ok_or_else(|| invalid_layout("new HEIC meta size is invalid"))?;
-    let data_offset = u64::try_from(file_len)
+    let data_offset = u64::try_from(data_end)
         .ok()
         .and_then(|len| len.checked_add(delta))
         .and_then(|len| len.checked_add(8))
@@ -320,7 +327,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         layout.meta_patch(iinf.start..iinf.end(), iinf_bytes)?,
         layout.meta_patch(iloc.start..iloc.end(), new_iloc)?,
         Patch {
-            range: file_len..file_len,
+            range: data_end..data_end,
             bytes: box_with_body(*b"mdat", xmp)?,
         },
     ];
@@ -343,7 +350,7 @@ mod tests {
     use super::super::test_support::{
         AUX_XMP, HeicSpec, ItemSpec, MATRIX_XMP, PRIMARY_XMP, apple_multi_xmp_spec,
         apple_tmap_insertion_heic, apple_tmap_insertion_spec,
-        apple_tmap_insertion_spec_with_xmp_targets, build_heic, cdsc_references,
+        apple_tmap_insertion_spec_with_xmp_targets, atom, build_heic, cdsc_references,
         decode_iloc_from_heic, duplicate_meta_child, duplicate_top_level_meta, extract_xmp_raw,
         find_mdat, heif_with_exif, meta_child_bytes, ref_box, resolve_item_data, tone_map_item,
         xmp_and_primary_item_ids, xmp_item,
@@ -800,6 +807,29 @@ mod tests {
                 .windows(8)
                 .any(|window| window == [0, 0, 0, 8, b'm', b'o', b'o', b'v'])
         );
+    }
+
+    /// Google and Samsung put a motion photo's video, then Samsung's own
+    /// data, at the end of the HEIC, and find them by counting back from the
+    /// end. Both a first packet and a larger one go in front of them.
+    #[test]
+    fn new_packets_go_before_a_motion_photo_video() {
+        let mut trailer = atom(b"mpvd", b"the whole video as an MP4");
+        trailer.extend(atom(b"sefd", b"Samsung data SEFT"));
+        let mut source = include_bytes!("../../../tests/data/sample.heic").to_vec();
+        source.extend_from_slice(&trailer);
+        const MARKER: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF/></x:xmpmeta>";
+        let larger = [MARKER, &[b' '; 4096][..]].concat();
+
+        for packet in [MARKER, &larger] {
+            let mut output = Vec::new();
+            rewrite_xmp(&source, packet, &mut output).expect("motion photo rewrite");
+            assert!(output.ends_with(&trailer), "the video must stay last");
+            assert_eq!(extract_xmp_bytes(&output).as_deref(), Some(packet));
+            validate_rewrite_preserves_non_xmp_items(&source, &output)
+                .expect("every item keeps its bytes");
+            source = output;
+        }
     }
 
     /// Independent-reader oracle. kei's reader and writer share a code base, so

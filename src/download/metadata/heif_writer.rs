@@ -377,6 +377,41 @@ mod tests {
         fs::remove_file(&path).ok();
     }
 
+    /// A Samsung photo ends with Samsung's own data, a motion photo also with
+    /// its video. The first write adds the metadata, the second needs more
+    /// room than the first, and phones still find both at the end.
+    #[test]
+    fn apply_metadata_keeps_a_motion_photo_video_last() {
+        let dir = test_tmp_dir("meta_heic_tests");
+        let path = fresh_heic(&dir, "motion.heic");
+        let trailer = b"\0\0\0\x0cmpvdMP4.\0\0\0\x0csefdSEFT";
+        let mut source = fs::read(&path).unwrap();
+        source.extend_from_slice(trailer);
+        fs::write(&path, &source).unwrap();
+        for title in ["Vacation".to_owned(), "Beach ".repeat(2000)] {
+            apply_metadata_with_default_suffix(
+                &path,
+                &MetadataWrite {
+                    title: Some(title.clone()),
+                    ..MetadataWrite::default()
+                },
+            )
+            .expect("motion photo metadata write");
+            let rewritten = fs::read(&path).unwrap();
+            assert!(rewritten.ends_with(trailer), "the video must stay last");
+            assert_eq!(
+                read_heif_meta(&rewritten)
+                    .localized_text(xmp_ns::DC, "title", None, "x-default")
+                    .unwrap()
+                    .0
+                    .value,
+                title
+            );
+            assert_eq!(find_mdat_bytes(&source), find_mdat_bytes(&rewritten));
+        }
+        fs::remove_file(&path).ok();
+    }
+
     #[test]
     fn apply_metadata_heic_gps_roundtrips() {
         let dir = test_tmp_dir("meta_heic_tests");
