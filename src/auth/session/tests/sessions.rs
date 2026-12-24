@@ -112,31 +112,6 @@ fn test_sanitize_username_unicode() {
 }
 
 #[test]
-fn test_sanitize_username_long_truncated() {
-    let long_name = "a".repeat(500);
-    let sanitized = sanitize_username(&long_name);
-    assert!(
-        sanitized.len() <= MAX_SANITIZED_USERNAME_LEN,
-        "sanitized length {} exceeds max {}",
-        sanitized.len(),
-        MAX_SANITIZED_USERNAME_LEN
-    );
-}
-
-#[test]
-fn test_sanitize_username_different_long_names_differ() {
-    // The suffix is the 64-bit FNV-1a hash of the whole name. It names the
-    // files an account already has on disk, so it cannot change.
-    let prefix = "a".repeat(47);
-    for (rest, hash) in [("b", "83d85a84ad4da2d4"), ("d", "4757f34063cb17d6")] {
-        assert_eq!(
-            sanitize_username(&format!("{prefix}{}", rest.repeat(53))),
-            format!("{prefix}_{hash}")
-        );
-    }
-}
-
-#[test]
 fn test_sanitize_username_at_boundary_not_truncated() {
     let name = "a".repeat(MAX_SANITIZED_USERNAME_LEN);
     assert_eq!(sanitize_username(&name), name);

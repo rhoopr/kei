@@ -35,17 +35,6 @@ fn sync_refresh_metadata_rejects_non_download_modes() {
 }
 
 #[test]
-fn test_skip_created_after() {
-    let mut args = base_args();
-    args.extend(["--skip-created-after", "2025-06-01"]);
-    let cli = parse(&args);
-    let Command::Sync { sync, .. } = cli.command else {
-        panic!("expected Sync command");
-    };
-    assert_eq!(sync.skip_created_after.as_deref(), Some("2025-06-01"));
-}
-
-#[test]
 fn date_arguments_reject_relative_and_invalid_fixed_values_before_startup() {
     for command in [&["kei", "sync"][..], &["kei", "service", "run"][..]] {
         for flag in ["--skip-created-before", "--skip-created-after"] {

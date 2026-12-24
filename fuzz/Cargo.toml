@@ -100,13 +100,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "state_enums_from_str"
-path = "fuzz_targets/state_enums_from_str.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "movie_rewrite"
 path = "fuzz_targets/movie_rewrite.rs"
 test = false

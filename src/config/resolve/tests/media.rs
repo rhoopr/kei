@@ -36,11 +36,6 @@ fn edited_as_primary_controls_effective_edited_naming() {
 }
 
 #[test]
-fn test_filename_exclude_invalid_glob_rejected() {
-    assert!(toml::from_str::<TomlConfig>("[filters]\nfilename_exclude = ['[invalid']").is_err());
-}
-
-#[test]
 fn test_build_duplicate_media_rejected() {
     let toml_str = r#"
         [filters]

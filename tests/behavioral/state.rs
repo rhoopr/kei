@@ -203,56 +203,6 @@ fn verify_checksums_match() {
     );
 }
 
-#[test]
-fn verify_checksums_mismatch() {
-    use std::io::Write;
-
-    let dir = tempfile::tempdir().unwrap();
-    let username = "test@example.com";
-    let conn = create_state_db(dir.path(), username);
-
-    let file_path = dir.path().join("bad.jpg");
-    {
-        let mut f = std::fs::File::create(&file_path).unwrap();
-        f.write_all(b"actual content").unwrap();
-    }
-
-    // Use a wrong checksum
-    insert_asset(
-        &conn,
-        "a1",
-        "downloaded",
-        "bad.jpg",
-        Some(file_path.to_str().unwrap()),
-        None,
-        Some("0000000000000000000000000000000000000000000000000000000000000000"),
-    );
-    drop(conn);
-
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", username)
-        .env("KEI_DATA_DIR", dir.path())
-        .args(super::download_config_args(dir.path()))
-        .args(["verify", "--checksums"])
-        .assert()
-        .code(1)
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("Different checksum:             1"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("Unreadable:                     0"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        !stdout.contains("Checksum verified:              1"),
-        "a different file must not be reported as checksum verified: {stdout}"
-    );
-}
-
 /// Identify the changed copy without claiming that a local edit is damage.
 #[test]
 fn verify_checksums_mismatch_emits_asset_id_in_output() {

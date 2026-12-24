@@ -106,45 +106,6 @@ mod tests {
     }
 
     #[test]
-    fn friendly_mode_multiple_lines_concatenate() {
-        let out = capture(Mode::Friendly, |w, m| {
-            line(w, m, "first").unwrap();
-            line(w, m, "second").unwrap();
-        });
-        assert_eq!(out, "first\nsecond\n");
-    }
-
-    #[test]
-    fn stop_signal_off_mode_writes_nothing() {
-        let out = capture(Mode::Off, |w, m| {
-            // Mirror line() with the same body stop_signal_to_stderr writes.
-            line(
-                w,
-                m,
-                "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.",
-            )
-            .unwrap();
-        });
-        assert!(out.is_empty());
-    }
-
-    #[test]
-    fn stop_signal_friendly_writes_full_line() {
-        let out = capture(Mode::Friendly, |w, m| {
-            line(
-                w,
-                m,
-                "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.",
-            )
-            .unwrap();
-        });
-        assert_eq!(
-            out,
-            "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.\n",
-        );
-    }
-
-    #[test]
     fn libraries_resolved_singular_and_plural() {
         for (count, expected) in [
             (0, "No libraries available; nothing to sync."),

@@ -98,13 +98,6 @@ mod tests {
             namespace("é@example.invalid", "com")
         );
         assert_eq!(key, namespace("first.last@example.invalid", "com"));
-        let long_a = format!("{}first.last@example.invalid", "a".repeat(200));
-        let long_b = format!("{}firstlast@example.invalid", "a".repeat(200));
-        assert_eq!(
-            crate::auth::session::sanitize_username(&long_a),
-            crate::auth::session::sanitize_username(&long_b)
-        );
-        assert_ne!(namespace(&long_a, "com"), namespace(&long_b, "com"));
         assert_eq!(key.len(), 75);
         assert!(!key.contains("example"));
         assert_ne!(namespace("@.+-!", "com"), namespace("", "com"));

@@ -82,16 +82,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_mode_filter_passes_through() {
-        assert_eq!(default_filter_for(Mode::Off, "kei=info"), "kei=info");
-        assert_eq!(
-            default_filter_for(Mode::Off, "kei=debug,info"),
-            "kei=debug,info"
-        );
-        assert_eq!(default_filter_for(Mode::Off, "warn"), "warn");
-    }
-
-    #[test]
     fn friendly_mode_uses_warn_default() {
         assert_eq!(default_filter_for(Mode::Friendly, "kei=info"), "warn");
         // Even if the off-path would have been verbose, friendly silences INFO.

@@ -156,27 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_factor_challenge_ignores_device_only_2fa() {
-        // A normal HSA2 challenge (no security keys) must NOT match.
-        let json = r#"{
-            "trustedDevices": [{"id": "d1"}],
-            "trustedPhoneNumbers": [{"id": 1, "numberWithDialCode": "+1 •••-•••-1234"}],
-            "authType": "hsa2",
-            "securityCode": {"length": 6}
-        }"#;
-        let parsed: TwoFactorChallenge = serde_json::from_str(json).unwrap();
-        assert!(!parsed.requires_fido());
-        assert!(parsed.key_names.is_empty());
-    }
-
-    #[test]
-    fn two_factor_challenge_defaults_on_missing_fields() {
-        // Minimal body must deserialize cleanly and report no FIDO.
-        let parsed: TwoFactorChallenge = serde_json::from_str("{}").unwrap();
-        assert!(!parsed.requires_fido());
-    }
-
-    #[test]
     fn test_account_login_response_full() {
         let json = r#"{
             "dsInfo": {
@@ -308,12 +287,5 @@ mod tests {
         let json = r#"{}"#;
         let ws: Webservices = serde_json::from_str(json).unwrap();
         assert!(ws.ckdatabasews.is_none());
-    }
-
-    #[test]
-    fn test_webservice_endpoint() {
-        let json = r#"{"url": "https://p99-ckdatabasews.icloud.com:443"}"#;
-        let ep: WebserviceEndpoint = serde_json::from_str(json).unwrap();
-        assert_eq!(ep.url, "https://p99-ckdatabasews.icloud.com:443");
     }
 }

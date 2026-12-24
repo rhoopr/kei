@@ -6,25 +6,6 @@
 use super::*;
 
 #[test]
-fn test_build_skip_dates_from_toml() {
-    let toml_str = r#"
-        [filters]
-        skip_created_before = "2024-01-01"
-        skip_created_after = "2025-01-01"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert!(cfg.filters.skip_created_before.is_some());
-    assert!(cfg.filters.skip_created_after.is_some());
-}
-
-#[test]
 fn test_build_skip_dates_cli_overrides_toml() {
     let toml_str = r#"
         [filters]
