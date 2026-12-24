@@ -78,7 +78,7 @@ Each cycle counts how often iCloud refused kei as busy. When it did, the sync lo
 
 On Ctrl-C or SIGTERM, kei stops the downloads in progress, keeps their partial files, records what it has saved and exits. If that takes longer than 30 seconds, kei exits anyway. A second signal exits at once.
 
-A partial `.kei-tmp` file is kept. If the next sync starts within an hour, kei resumes the download from where it stopped. An older partial file, or one iCloud will not resume, is downloaded again from the start. A copy is recorded as saved only after its file is published and its folder synced, so after a crash or a kill the next sync finishes the owed copies, and the one after that downloads nothing.
+A partial `.kei-tmp` file is kept. If the next sync starts within an hour, kei resumes the download from 16 MiB before the end of that file, because a power cut or an unplugged drive can damage the last part. A smaller partial file is downloaded again from the start. So is an older one, or one iCloud will not resume. A copy is recorded as saved only after its file is published and its folder synced, so after a crash or a kill the next sync finishes the owed copies, and the one after that downloads nothing.
 
 ## When the backup is complete
 

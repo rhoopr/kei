@@ -36,8 +36,8 @@ fn is_temporary(path: &str) -> bool {
 }
 
 /// Killed while the body was being written: nothing is at the final path,
-/// the next run resumes from the partial file with a `Range` request, and no
-/// temporary file is left.
+/// the next run downloads the file again, because its few bytes may not have
+/// reached the disk, and no temporary file is left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partial_copy() {
     let fixture = Fixture::new(
@@ -67,7 +67,6 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
             full[..partial.len()],
             "the partial is a prefix"
         );
-        let resume_from = partial.len();
         let rows = fixture.rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(
@@ -78,8 +77,8 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
         fixture.sync();
         assert_eq!(
             fixture.fake.served.lock().unwrap().ranges,
-            [None, Some(format!("bytes={resume_from}-"))],
-            "the next run resumed from the partial file"
+            [None, None],
+            "the next run did not build on bytes that may not be on disk"
         );
         let settled = fixture.assert_settled();
         assert_eq!(settled.values().collect::<Vec<_>>(), [&full]);

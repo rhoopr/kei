@@ -33,11 +33,7 @@ async fn download_file_resume_wrong_content_range_keeps_existing_part_and_errors
         matches!(err, DownloadError::InvalidContent { .. }),
         "expected InvalidContent for wrong Content-Range, got: {err}"
     );
-    assert_eq!(
-        std::fs::read(case.part()).unwrap(),
-        JPEG[..4],
-        "existing .part bytes must remain unchanged for a future safe retry"
-    );
+    case.assert_part_kept(&JPEG[..4]);
     case.assert_nothing_published();
 }
 
@@ -185,9 +181,9 @@ impl DownloadClient for InterruptingResumeClient {
 
 #[tokio::test]
 async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
+    let first_chunk_len = 4 + usize::try_from(UNSYNCED_TAIL).unwrap();
     let mut body = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    body.extend((4..128u8).map(|n| n.wrapping_mul(3)));
-    let first_chunk_len = 4;
+    body.extend((4..first_chunk_len + 124).map(|n| (n % 251) as u8));
     let client = InterruptingResumeClient::new(body.clone(), first_chunk_len);
     let mut case = FetchCase::new("interrupted.jpg", body.len() as u64);
     let part_path = case.part();
@@ -228,7 +224,7 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
     case.assert_nothing_published();
     assert_eq!(
         std::fs::metadata(&part_path).unwrap().len(),
-        4,
+        first_chunk_len as u64,
         "interrupted download must leave the resumable .part bytes"
     );
 
@@ -242,9 +238,130 @@ async fn download_file_interrupted_mid_body_keeps_part_and_resumes() {
     assert_eq!(
         client.resume_requests(),
         vec![None, Some(4)],
-        "second request must use the partial-file offset"
+        "the next run downloads again only the end that may not be on disk"
     );
     case.assert_resumed(&fetched, &body, 4);
+}
+
+/// A connection lost mid-body: the retry in the same run synced what it had,
+/// so it asks only for the rest, however little there is.
+#[tokio::test]
+async fn retry_in_the_same_run_resumes_from_the_synced_length() {
+    struct DroppedOnce(Mutex<Vec<Option<u64>>>);
+    #[async_trait::async_trait]
+    impl DownloadClient for DroppedOnce {
+        async fn fetch(&self, _: &str, resume: Option<u64>) -> Result<DownloadResponse, BoxError> {
+            self.0.lock().unwrap().push(resume);
+            let Some(offset) = resume else {
+                let chunks: Vec<Result<Bytes, BoxError>> = vec![
+                    Ok(Bytes::copy_from_slice(&JPEG[..4])),
+                    Err("connection reset".into()),
+                ];
+                let mut response = StubDownloadClient::ok(&JPEG).fetch("", None).await?;
+                response.stream = Box::pin(futures_util::stream::iter(chunks));
+                return Ok(response);
+            };
+            StubDownloadClient::ok(&JPEG[usize::try_from(offset)?..])
+                .with_status(206)
+                .fetch("", resume)
+                .await
+        }
+    }
+    let case = FetchCase::new("dropped.jpg", JPEG.len() as u64).with_retries(1);
+    let client = DroppedOnce(Mutex::new(Vec::new()));
+
+    let fetched = case.fetch(&client).await.unwrap();
+
+    assert_eq!(*client.0.lock().unwrap(), vec![None, Some(4)]);
+    case.assert_resumed(&fetched, &JPEG, 4);
+}
+
+/// A long download is synced as it goes, so a power cut can only damage the
+/// end that the next run downloads again.
+#[tokio::test]
+async fn a_long_download_never_leaves_more_unsynced_than_the_next_run_drops() {
+    let chunk = 1024 * 1024;
+    let size = 3 * UNSYNCED_TAIL;
+    let case = FetchCase::new("long.mov", size);
+    let mut client = StubDownloadClient::ok(&[]).with_content_length(Some(size));
+    client.body = vec![0; chunk];
+    let sent = usize::try_from(2 * UNSYNCED_TAIL).unwrap() / chunk + 1;
+    struct Stops(StubDownloadClient, usize, CancellationToken);
+    #[async_trait::async_trait]
+    impl DownloadClient for Stops {
+        async fn fetch(&self, _: &str, resume: Option<u64>) -> Result<DownloadResponse, BoxError> {
+            let mut response = self.0.fetch("", resume).await?;
+            let (body, sent, cancel) = (self.0.body.clone(), self.1, self.2.clone());
+            response.stream = Box::pin(futures_util::stream::iter((0..sent).map(move |n| {
+                if n + 1 == sent {
+                    cancel.cancel();
+                }
+                Ok(Bytes::from(body.clone()))
+            })));
+            Ok(response)
+        }
+    }
+    let cancel = CancellationToken::new();
+    let client = Stops(client, sent, cancel.clone());
+    let mut synced = 0;
+
+    let result = Box::pin(attempt_download(
+        &client,
+        &case.url,
+        &case.path,
+        &case.part(),
+        Some(&case.root),
+        Some(size),
+        DownloadLimits {
+            bandwidth_limiter: None,
+            shutdown_token: Some(&cancel),
+        },
+        &mut synced,
+    ))
+    .await;
+
+    assert!(matches!(result, Err(DownloadError::Interrupted { .. })));
+    let written = std::fs::metadata(case.part()).unwrap().len();
+    assert!(written > UNSYNCED_TAIL, "{written}");
+    assert!(written - synced <= UNSYNCED_TAIL, "{written} {synced}");
+}
+
+/// A second kei with its own data folder writes to the same partial file:
+/// the file is longer than what this one counted, so it is not published.
+#[tokio::test]
+async fn a_partial_file_another_kei_wrote_to_is_not_published() {
+    struct SharedPart(PathBuf);
+    #[async_trait::async_trait]
+    impl DownloadClient for SharedPart {
+        async fn fetch(&self, _: &str, resume: Option<u64>) -> Result<DownloadResponse, BoxError> {
+            let mut response = StubDownloadClient::ok(&JPEG).fetch("", resume).await?;
+            let part = self.0.clone();
+            response.stream = Box::pin(futures_util::stream::iter(
+                [4, JPEG.len()].into_iter().map(move |end: usize| {
+                    if end == JPEG.len() {
+                        // The other process appends what it received.
+                        let mut other = std::fs::OpenOptions::new().append(true).open(&part)?;
+                        std::io::Write::write_all(&mut other, &[0xAA; 16])?;
+                    }
+                    Ok(Bytes::copy_from_slice(&JPEG[end.saturating_sub(4)..end]))
+                }),
+            ));
+            Ok(response)
+        }
+    }
+    let case = FetchCase::new("shared.jpg", JPEG.len() as u64);
+
+    let error = download_error(case.fetch(&SharedPart(case.part())).await);
+
+    assert!(
+        matches!(
+            error,
+            DownloadError::ContentLengthMismatch { expected: 8, .. }
+        ),
+        "{error}"
+    );
+    case.assert_nothing_published();
+    assert!(!case.part().exists(), "the mixed file is not resumed");
 }
 
 // ── Gap: stale .part file (>1h) triggers restart from zero ──────
@@ -419,7 +536,7 @@ async fn tactical_416_fresh_failure_is_bounded_and_retains_part() {
             *client.requests.lock().unwrap(),
             vec![Some(body.len() as u64), None]
         );
-        assert_eq!(std::fs::read(case.part()).unwrap(), body);
+        case.assert_part_kept(&body);
         case.assert_nothing_published();
     }
 }
@@ -447,11 +564,7 @@ async fn tactical_416_rejected_fresh_content_type_preserves_retained_part() {
             *client.requests.lock().unwrap(),
             vec![Some(body.len() as u64), None]
         );
-        assert_eq!(
-            std::fs::read(case.part()).unwrap(),
-            body,
-            "a rejected fresh response must preserve retained bytes"
-        );
+        case.assert_part_kept(&body);
         case.assert_nothing_published();
     }
 }

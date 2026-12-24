@@ -22,7 +22,7 @@ use super::super::replacement::ConditionalPublishTargetChanged;
 use super::super::test_support::ISSUE_507_JPEG_HEADER;
 use super::{
     BoxError, DownloadClient, DownloadLimits, DownloadOpts, DownloadResponse, DownloadedFile,
-    STALE_PART_FILE_SECS, attempt_download, download_file, temp_download_path,
+    STALE_PART_FILE_SECS, UNSYNCED_TAIL, attempt_download, download_file, temp_download_path,
 };
 
 mod cancellation;
@@ -107,8 +107,23 @@ impl FetchCase {
         temp_download_path(&self.path, &self.checksum, SUFFIX).unwrap()
     }
 
+    /// Leave a `.part` file a stopped run wrote `bytes` to. Its end, which
+    /// the run had not synced yet, came back as zeros after a power cut.
     fn seed_part(&self, bytes: &[u8]) {
         std::fs::write(self.part(), bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(self.part())
+            .unwrap()
+            .set_len(bytes.len() as u64 + UNSYNCED_TAIL)
+            .unwrap();
+    }
+
+    /// The `.part` file is still as `seed_part(bytes)` left it.
+    fn assert_part_kept(&self, bytes: &[u8]) {
+        let part = std::fs::read(self.part()).unwrap();
+        assert_eq!(part.len() as u64, bytes.len() as u64 + UNSYNCED_TAIL);
+        assert!(part.starts_with(bytes));
     }
 
     fn replaced_with(&self) -> Vec<String> {
@@ -185,8 +200,11 @@ impl FetchCase {
             &part,
             Some(&self.root),
             Some(self.size),
-            bandwidth,
-            cancel,
+            DownloadLimits {
+                bandwidth_limiter: bandwidth,
+                shutdown_token: cancel,
+            },
+            &mut 0,
         ))
         .await
         .map(|downloaded| downloaded.bytes_fetched)

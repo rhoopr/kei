@@ -114,12 +114,12 @@ fn assert_failed_transfer_waits_for_pending_write(cancel: bool) {
                 ));
             }
             assert_eq!(std::fs::read(case.part()).unwrap(), JPEG[..4]);
-            // The next fetch, with a fresh token, resumes the settled prefix
-            // and publishes it.
-            let resumed = StubDownloadClient::ok(&JPEG[4..]).with_status(206);
-            let fetched = case.fetch(&resumed).await.unwrap();
-            assert_eq!(resumed.requests(), vec![Some(4)]);
-            case.assert_resumed(&fetched, &JPEG, 4);
+            // The next fetch, with a fresh token, cannot know that these few
+            // bytes reached the disk, so it starts over and publishes.
+            let next = StubDownloadClient::ok(&JPEG);
+            let fetched = case.fetch(&next).await.unwrap();
+            assert_eq!(next.requests(), vec![None]);
+            case.assert_published(&fetched, &JPEG);
         };
         tokio::time::timeout(Duration::from_secs(5), observation)
             .await
@@ -179,16 +179,10 @@ async fn tactical_cancel_during_503_backoff_is_prompt_and_preserves_part() {
         "cancelled retry must not fetch again"
     );
     assert!(
-        matches!(
-            result,
-            Err(DownloadError::Interrupted {
-                bytes_written: 4,
-                ..
-            })
-        ),
+        matches!(result, Err(DownloadError::Interrupted { .. })),
         "{result:?}"
     );
-    assert_eq!(std::fs::read(case.part()).unwrap(), JPEG[..4]);
+    case.assert_part_kept(&JPEG[..4]);
     case.assert_nothing_published();
 }
 
@@ -290,7 +284,7 @@ async fn tactical_cancelled_full_response_preserves_resume_before_truncation() {
             ..
         })
     ));
-    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
+    case.assert_part_kept(&initial);
 }
 
 #[tokio::test]
@@ -312,7 +306,7 @@ async fn tactical_precancelled_transfer_does_not_fetch_or_reset_part() {
         })
     ));
     assert_eq!(client.call_count(), 0);
-    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
+    case.assert_part_kept(&initial);
 }
 
 #[tokio::test]
@@ -339,6 +333,8 @@ async fn tactical_bandwidth_cancel_then_resume_reuses_refunded_limiter() {
         })
     ));
     assert_eq!(std::fs::read(case.part()).unwrap(), initial);
+    // The cancelled attempt cut the end it could not trust. Put one back.
+    case.seed_part(&initial);
     assert_eq!(
         limiter.total_bytes_consumed(),
         0,

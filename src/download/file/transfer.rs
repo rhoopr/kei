@@ -176,6 +176,7 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
     // completion must be observed before retaining or publishing the part.
     let total_attempts = retry_config.max_retries.saturating_add(1);
     let mut attempt = 0;
+    let mut synced = 0;
     loop {
         let result = Box::pin(attempt_download(
             client,
@@ -184,8 +185,8 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
             &part_path,
             opts.root,
             opts.expected_size,
-            limits.bandwidth_limiter,
-            limits.shutdown_token,
+            limits,
+            &mut synced,
         ))
         .await;
         let error = match result {
@@ -244,11 +245,23 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
 /// patterns (which complete within minutes) without the long exposure.
 const STALE_PART_FILE_SECS: u64 = 3600;
 
+/// How much a download may write before kei syncs its .part file.
+const SYNC_EVERY: u64 = 8 * 1024 * 1024;
+
+/// How much of the end of a .part file kei downloads again. After a power
+/// cut or an unplugged drive a file can keep its length while the bytes that
+/// had not reached the disk read as zeros, and iCloud gives no checksum to
+/// find them. Everything before this was synced: at most [`SYNC_EVERY`] plus
+/// one chunk was not.
+const UNSYNCED_TAIL: u64 = 2 * SYNC_EVERY;
+
 /// Single download attempt with resume support.
 ///
-/// If a .part file already exists, sends a Range request to resume from where
-/// it left off. Falls back to a fresh download if the server doesn't support
-/// Range or returns an unexpected status.
+/// If a .part file already exists, sends a Range request to resume from the
+/// last byte known to be on disk: [`UNSYNCED_TAIL`] before its end, or
+/// `synced`, the length an earlier attempt of this download synced. Falls
+/// back to a fresh download if the server doesn't support Range or returns
+/// an unexpected status.
 async fn attempt_download<C: DownloadClient>(
     client: &C,
     url: &str,
@@ -256,9 +269,13 @@ async fn attempt_download<C: DownloadClient>(
     part_path: &Path,
     root: Option<&Path>,
     expected_size: Option<u64>,
-    bandwidth_limiter: Option<&BandwidthLimiter>,
-    shutdown_token: Option<&CancellationToken>,
+    limits: DownloadLimits<'_>,
+    synced: &mut u64,
 ) -> Result<DownloadedFile, DownloadError> {
+    let DownloadLimits {
+        bandwidth_limiter,
+        shutdown_token,
+    } = limits;
     let path_str = download_path.display().to_string();
 
     let part_owned = part_path.to_path_buf();
@@ -283,7 +300,7 @@ async fn attempt_download<C: DownloadClient>(
                 ConfinedPath::open(parent, &part_owned, ConfinedRoot::Exact)?
             }
         };
-        let file = confined.open_optional_append()?;
+        let file = confined.open_optional_writable()?;
         let identity = file.as_ref().map(file_identity).transpose()?;
         Ok::<_, std::io::Error>((confined, file.zip(identity)))
     })
@@ -294,7 +311,11 @@ async fn attempt_download<C: DownloadClient>(
     let mut retained_bytes = 0;
     let resume_offset = if let Some(file) = &resume_file {
         let meta = file.metadata().await?;
-        retained_bytes = meta.len();
+        let on_disk = meta
+            .len()
+            .saturating_sub(UNSYNCED_TAIL)
+            .max((*synced).min(meta.len()));
+        retained_bytes = on_disk;
         let stale = match meta.modified() {
             Ok(mtime) => {
                 mtime.elapsed().unwrap_or(std::time::Duration::ZERO)
@@ -313,7 +334,7 @@ async fn attempt_download<C: DownloadClient>(
                 "The partial download is more than an hour old; downloading it again from the start");
             0
         } else {
-            meta.len()
+            on_disk
         }
     } else {
         0
@@ -475,11 +496,17 @@ async fn attempt_download<C: DownloadClient>(
         (confined, file.into_std().await)
     };
     let (confined, file) = tokio::task::spawn_blocking(move || {
+        let mut file = file;
         confined.validate_identity(file_identity(&file)?)?;
+        // Only the server's answer to the resume request makes the tail
+        // unneeded; until then a stop must not shorten the file further.
+        file.set_len(effective_offset)?;
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(effective_offset))?;
         Ok::<_, std::io::Error>((confined, file))
     })
     .await
     .map_err(|e| DownloadError::Other(e.into()))??;
+    *synced = effective_offset;
     let retained = Arc::new(RetainedDownload {
         path: confined,
         file,
@@ -529,6 +556,10 @@ async fn attempt_download<C: DownloadClient>(
             file.write_all(&chunk).await?;
             bytes_written += chunk.len() as u64;
             crate::kill_point::reached("download-body-partly-written");
+            if bytes_written - *synced >= SYNC_EVERY {
+                file.sync_data().await?;
+                *synced = bytes_written;
+            }
         }
         Ok(())
     }
@@ -540,6 +571,14 @@ async fn attempt_download<C: DownloadClient>(
     let stream_result = match file.flush().await {
         Ok(()) => match stream_result {
             Ok(()) => file.sync_data().await.map_err(DownloadError::from),
+            // Synced so the next attempt resumes from here.
+            Err(error) if error.is_retryable() => match file.sync_data().await {
+                Ok(()) => {
+                    *synced = bytes_written;
+                    Err(error)
+                }
+                Err(disk) => Err(disk.into()),
+            },
             Err(error) => Err(error),
         },
         Err(error) => Err(error.into()),
