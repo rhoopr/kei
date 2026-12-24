@@ -105,6 +105,7 @@ kei stops instead of retrying when retrying can't help, because each password si
 |---|---|
 | Apple error `-20101` | Apple rejected the password. Save the right one with `kei password set` (or update your password file or command), then run kei again or restart the service. kei exits with code 4. |
 | Apple error `-20209` | Apple locked the account. Unlock it at [iforgot.apple.com](https://iforgot.apple.com), save the new password, then restart kei. kei exits with code 4. |
+| Apple error `-20283` | Apple did not accept the sign-in, for example because the Apple ID does not exist. Check `[auth].username` and `ICLOUD_USERNAME`, save the right password with `kei password set` (or update your password file or command), then run kei again. kei exits with code 3. |
 | HTTP 429, or an HTTP 5xx code such as `HTTP 503` | Apple's sign-in service is busy. Wait a while, then run kei again. kei exits with code 6. |
 | `Two-factor sign-in did not finish` | Run `kei login` (or `get-code` and `submit-code`) again and use the newest code. |
 | `This Apple ID uses ...` and a `[auth].domain` value | Set that value; see [Accounts in mainland China](#accounts-in-mainland-china). |
