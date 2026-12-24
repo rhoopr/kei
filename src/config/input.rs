@@ -273,7 +273,7 @@ pub(crate) fn load_toml_config_with_source(
 /// messages kei gives for retired settings. `path` names the file in them.
 pub(crate) fn parse_config_text(contents: &str, path: &Path) -> anyhow::Result<TomlConfig> {
     let config: TomlConfig = toml::from_str(contents).map_err(|err| {
-        let parse_error = err.to_string();
+        let parse_error = describe_parse_error(contents, &err);
         let mut message = format!(
             "Failed to parse config file {}: {parse_error}",
             path.display()
@@ -312,6 +312,35 @@ pub(crate) fn parse_config_text(contents: &str, path: &Path) -> anyhow::Result<T
     })?;
     check_config_version(&config, path)?;
     Ok(config)
+}
+
+/// The position and reason of a TOML error, without the line it is on.
+///
+/// The library's own text quotes that line, which can hold a password even
+/// when its key is wrong, such as `pass = "..."`.
+fn describe_parse_error(contents: &str, err: &toml::de::Error) -> String {
+    let message = without_value(err.message());
+    let Some(before) = err.span().and_then(|span| contents.get(..span.start)) else {
+        return message;
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    format!("line {line}, column {column}: {message}")
+}
+
+/// A parse message without the refused value: `invalid type: integer `123`,
+/// expected a string` keeps only the type, since `password = 123` ends here.
+fn without_value(message: &str) -> String {
+    for prefix in ["invalid type: ", "invalid value: "] {
+        if let Some((found, expected)) = message
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.rsplit_once(", expected "))
+        {
+            let kind = found.split(['`', '"']).next().unwrap_or_default().trim();
+            return format!("{prefix}{kind}, expected {expected}");
+        }
+    }
+    message.to_owned()
 }
 
 /// Refuse a file that is not `config_version = 2`, the only version this kei
@@ -634,7 +663,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let error = load_toml_config(&path, false).unwrap_err().to_string();
         assert!(error.contains("line 4"), "{error}");
-        assert!(error.contains("pid_file = \"/run/kei.pid\""), "{error}");
+        assert!(error.contains("unknown field `pid_file`"), "{error}");
         assert!(
             error.contains("The PID file is no longer supported"),
             "{error}"
