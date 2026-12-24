@@ -8,6 +8,7 @@
 | Push to `main` | **Rust CI** | Deterministic platform suites, no-default-feature checks, copies stress, docs, and dependency policy. | Timed advisory or fuzz checks; release artifacts. |
 | Daily | **Nightly qualification** | The current advisory database, fuzz samples, unused dependencies, release-mode canary, source package, released upgrade, storage matrix, and incidents. | Replaying the full suite; building candidates. |
 | Tag or manual | **Heavy qualification** | Self-contained release evidence, archives, containers, and the receipt. | Scheduled regression. |
+| After a PR, main, qualification or release run | **Lost runner retry** | Re-running jobs GitHub never gave a machine. | Any other failure; nightly runs. |
 | Weekly or manual | **Tool version bump** | One pull request moving the tool pins in `mise.toml` to releases at least seven days old. | Action pins, which Dependabot updates; the Rust toolchain. |
 
 Lint and helper tool versions live in `mise.toml`; every workflow installs from it. `scripts/ci/test_tool_pins.py` fails when a workflow pins a tool elsewhere or the Rust toolchain pins disagree. The bump workflow opens its pull request with the `TOOL_BUMP_TOKEN` secret, a fine-grained token for this repository with Contents and Pull requests read/write.
@@ -43,6 +44,12 @@ kei is pre-1.0 and may change any of these on purpose. To do that:
 The file does not cover help text, log lines, the meaning of a setting, or environment variables kei reads outside the command line, such as `ICLOUD_USERNAME` and `KEI_DATA_DIR`.
 
 Two pins cover what the file cannot. `sync_core::tests::the_planning_fingerprint_changes_only_on_purpose` stores the planning fingerprint for two fixed configs: a change to it makes every user's next sync plan the whole library again, so change the stored values only when that is intended. [The v0.30.0 baseline](#the-v0300-baseline) proves a v0.30.0 config and state still work.
+
+### Jobs that never got a machine
+
+When hosted machines are short, mostly macOS on Apple silicon, GitHub cancels a job that has waited 15 minutes for one. The job ran nothing, but `CI` fails. [Lost runner retry](../../.github/workflows/lost-runner-retry.yml) then re-runs it on the same machine type, up to five attempts in all, and waits for each. The rule is in [`scripts/ci/lost_runners.py`](../../scripts/ci/lost_runners.py). It does nothing when any job failed or was cancelled for another reason, or when the PR has a newer push or is closed. After the fifth attempt, re-run the failed jobs by hand.
+
+It covers **PR baseline**, **Rust CI**, **Heavy qualification** and **Release**. A release run whose lost jobs pass on a re-run goes on to publish, as it would after a re-run by hand. GitHub starts the workflow only from `main`, so a change to it takes effect once merged there.
 
 ## Broader checks
 
