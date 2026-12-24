@@ -63,7 +63,7 @@ All changes go through pull requests. Do not commit directly to `main`.
 - Every behavior change needs a focused test.
 - Prefer a test that exercises the real production call graph.
 - Put unit tests near the owning module and cross-module behavior in `tests/`.
-- Assert concrete outcomes and edge cases, not only that a call succeeds.
+- Assert concrete outcomes, not only that a call succeeds. Cover the cases users can reach, as [AGENTS.md](AGENTS.md#only-handle-what-users-can-reach) describes.
 - For CLI changes, run the changed command, check its help and docs, and verify any Docker, systemd, or Homebrew invocation that uses the changed interface.
 - Do not dismiss a failing test as unrelated without investigating it.
 

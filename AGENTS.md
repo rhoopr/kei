@@ -12,6 +12,10 @@ kei syncs iCloud Photos media and metadata to local storage.
 - Keep credentials, Apple IDs, and unredacted provider identifiers out of logs and reports. [CONTRIBUTING.md](CONTRIBUTING.md#logs-and-config-snippets) has the full list.
 - When changing unsafe code, document the `SAFETY` invariant and update [UNSAFE.md](UNSAFE.md).
 
+## Only handle what users can reach
+
+Before filing an issue or adding a guard or test for an unusual case, write one sentence saying how a real user reaches it: a report, a real photo, something iCloud does, or an ordinary crash, full disk or unplugged drive. If you can't, leave it out. If the harm is trivial, leave it out too. Rare is fine when photos could be lost.
+
 ## Changelog and release notes
 
 Each `CHANGELOG.md` section becomes the GitHub release notes. Write for users, in plain language.
