@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These apply when `[metadata].embed` is set.
 
 - When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
+- `--repair-capture-timestamps` did not fix the capture time of HDR photos taken on an iPhone, or of HEIC photos with a malformed EXIF field. It now fixes both.
 - kei now keeps a photo as it was if writing metadata would change anything else in the file, or if it cannot read the result back. The sidecar is still written.
 - A photo with damaged EXIF data could make kei run out of memory or stop responding.
 - A photo made read-only while kei writes its metadata is left as it is, and photos keep their permission bits. Their owner is not kept when kei runs as root, so in Docker set `PUID` and `PGID`.

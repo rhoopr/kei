@@ -792,33 +792,6 @@ pub(crate) fn heic_with_short_scene_type_and(dated: bool, primary_xmp: Option<&[
     heic_with_items(&[(6, &payload)], xmp, cdsc)
 }
 
-pub(super) fn capture_exif_payload_with_thumbnail_alias() -> Vec<u8> {
-    const IFD0_OFFSET: u32 = 8;
-    const EXIF_IFD_OFFSET: u32 = 50;
-    const DATETIME_OFFSET: u32 = 80;
-    const OFFSET_TIME_OFFSET: u32 = 100;
-
-    let mut tiff = Vec::new();
-    tiff.extend_from_slice(b"II");
-    tiff.extend_from_slice(&42_u16.to_le_bytes());
-    tiff.extend_from_slice(&IFD0_OFFSET.to_le_bytes());
-    tiff.extend_from_slice(&3_u16.to_le_bytes());
-    tiff.extend_from_slice(&little_tiff_entry(0x0201, 4, 1, DATETIME_OFFSET));
-    tiff.extend_from_slice(&little_tiff_entry(0x0202, 4, 1, 20));
-    tiff.extend_from_slice(&little_tiff_entry(0x8769, 4, 1, EXIF_IFD_OFFSET));
-    tiff.extend_from_slice(&0_u32.to_le_bytes());
-    tiff.extend_from_slice(&2_u16.to_le_bytes());
-    tiff.extend_from_slice(&little_tiff_entry(0x9003, 2, 20, DATETIME_OFFSET));
-    tiff.extend_from_slice(&little_tiff_entry(0x9011, 2, 7, OFFSET_TIME_OFFSET));
-    tiff.extend_from_slice(&0_u32.to_le_bytes());
-    tiff.extend_from_slice(b"2023:09:03 09:28:14\0");
-    tiff.extend_from_slice(b"+03:00\0");
-
-    let mut payload = vec![0_u8; 4];
-    payload.extend_from_slice(&tiff);
-    payload
-}
-
 pub(crate) fn heic_with_exif_items(
     exif_items: &[(u32, &[u8])],
     iref_children: Vec<Vec<u8>>,

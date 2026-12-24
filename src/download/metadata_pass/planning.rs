@@ -190,14 +190,16 @@ pub(super) fn plan_metadata_write_with_repair(
         && let Some(created_local) = created_local
     {
         let offset_time_original = offset_time_original(payload);
-        // #1352: a repaired HEIC capture time is read back with little_exif,
-        // so EXIF little_exif rejects is never repaired. Its capture time
+        // #1352: EXIF little_exif rejects is repaired only when kei's own
+        // reader finds what the repair replaces. Otherwise its capture time
         // stays and the other fields are still written. EXIF kei's own reader
         // cannot read still plans the repair, which then fails and stays due.
         let repair = matches!(
             capture_timestamp_repair,
             CaptureTimestampRepair::ReplaceWithCaptureLocal
-        ) && probe.heif_exif_rejected_by_little_exif().is_none();
+        ) && probe
+            .heif_exif_rejected
+            .is_none_or(|found| found.repairable);
         write.require_native_heif_capture_time = repair && offset_time_original.is_some();
         let replace_existing = repair
             && offset_time_original

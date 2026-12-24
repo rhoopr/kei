@@ -423,12 +423,13 @@ fn plan_embed_blocking(
     }
     let mut write =
         plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
-    if let Some(found) = probe.heif_exif_rejected_by_little_exif() {
+    if let Some(found) = probe.heif_exif_rejected {
         // #1352: one line for what an unreadable HEIC EXIF block leaves out,
         // and none when the settings or the photo would not have had it
         // written anyway.
         let dated = flags.contains(MetadataFlags::CAPTURE_DATE) && created_local.is_some();
-        let repair_skipped = repair_requested && dated && found.has_capture_date;
+        let repair_skipped =
+            repair_requested && dated && found.has_capture_date && !found.repairable;
         let left_out = [
             ("capture date", dated && !found.has_capture_date),
             (
@@ -1192,13 +1193,12 @@ mod tests {
         );
         assert_eq!(
             plan(&dated, rating, repair),
-            line("--repair-capture-timestamps did not fix the capture time of this photo")
+            Vec::<String>::new(),
+            "the camera's capture time is repaired"
         );
         assert_eq!(
             plan(&dated, location, repair),
-            line(
-                "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its location"
-            )
+            line("Not adding the location to this photo")
         );
         // With no capture time to fix, kei says it adds none.
         assert_eq!(

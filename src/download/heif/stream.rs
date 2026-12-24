@@ -441,7 +441,6 @@ impl FileLayout {
         offset: &str,
         subseconds: Option<&str>,
     ) -> Result<Patch, HeifError> {
-        super::relationships::validate_capture_repair_item_ownership(&self.control_bytes)?;
         let id = self
             .exif_item_id()?
             .ok_or_else(|| invalid_layout("HEIF file has no native Exif item"))?;
