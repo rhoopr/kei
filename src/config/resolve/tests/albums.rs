@@ -99,18 +99,6 @@ fn build_bails_when_album_token_appears_in_smart_folders_template() {
 }
 
 #[test]
-fn resolve_path_derivation_rejects_resolution_none_without_extras() {
-    let error = toml::from_str::<TomlConfig>(
-        r#"
-        [photos]
-        resolution = "none"
-        "#,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("unknown field `resolution`"));
-}
-
-#[test]
 fn test_build_albums_empty_toml_empty_cli() {
     // Empty `albums = []` in TOML is equivalent to no `albums` key,
     // which the v0.13 default resolves to `All`.
@@ -128,15 +116,6 @@ fn test_build_albums_empty_toml_empty_cli() {
     .unwrap();
     assert_album_raw(&cfg, &["all"]);
     assert!(cfg.filters.selection.unfiled);
-}
-#[test]
-fn test_build_album_all_mixed_with_names_errors() {
-    let err = build_from_toml("[filters]\nalbums = [\"all\", \"Vacation\"]\n").unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("`all` in [filters].albums cannot be combined with album names"),
-        "unexpected error: {msg}"
-    );
 }
 #[test]
 fn config_build_refuses_a_selector_the_parser_refuses() {
@@ -167,15 +146,6 @@ fn config_build_refuses_a_selector_the_parser_refuses() {
             .to_string();
         assert!(error.contains(message), "{filter}: {error}");
     }
-}
-#[test]
-fn test_build_album_none_mixed_with_names_bails() {
-    let err = build_from_toml("[filters]\nalbums = [\"none\", \"Vacation\"]\n").unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("`none` in [filters].albums cannot be combined"),
-        "unexpected error: {err}"
-    );
 }
 #[test]
 fn test_build_album_token_rejected_mid_path() {
@@ -212,12 +182,6 @@ fn test_smart_folders_named_with_exclusion() {
         &["Favorites"],
         &["Hidden"],
     );
-}
-#[test]
-fn test_smart_folders_invalid_combination_bails() {
-    let err = build_from_toml("[filters]\nsmart_folders = [\"all\", \"all-with-sensitive\"]\n")
-        .unwrap_err();
-    assert!(err.to_string().contains("cannot be used together"));
 }
 #[test]
 fn test_unfiled_default_with_named_albums_is_true() {

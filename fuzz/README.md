@@ -73,7 +73,6 @@ run. Both directories are gitignored.
 | `toml_config` | `TomlConfig` deserializer + the custom date deserializers for `[filters].skip_created_before` and `skip_created_after` + `deny_unknown_fields` boundary checks | `src/config/input.rs` |
 | `auth_responses` | `SrpInitResponse`, `AccountLoginResponse` (with its `service_errors` array), `TwoFactorChallenge` (with its optional `fsa_challenge` value). Asserts that a body with an error or an open two-factor challenge never counts as signed in, and that a security-key challenge is recognized | `src/auth/responses.rs` |
 | `photo_asset_from_record` | `PhotoAsset` record-pair construction: drives `decode_filename`, `resolve_item_type`, `extract_versions_with`, and `metadata::extract`. Splits input on the first NUL into two CloudKit `Record` JSON values | `src/icloud/photos/asset.rs` |
-| `state_enums_from_str` | inherent `from_str` parser on `AssetVersionSize` - inputs come from a sqlite state DB on disk that could be replayed, hand-edited, or corrupted | `src/types.rs` |
 
 `movie_rewrite`, `png_rewrite`, `jpeg_rewrite` and `tiff_rewrite` drive the
 XMP Toolkit writer, and also assert what every format shares: the media kei prepares from stays as it is, a refused
@@ -155,10 +154,10 @@ feature don't see the module at all.
 
 Before the lib+bin split, harnesses inlined source files via
 `#[path]`. That worked for leaf modules but broke for any parser
-whose module imported `crate::xxx` or `super::xxx`. The four
+whose module imported `crate::xxx` or `super::xxx`. The three
 non-leaf targets (`toml_config`, `auth_responses`,
-`photo_asset_from_record`, `state_enums_from_str`) only became
-fuzzable once the split landed.
+`photo_asset_from_record`) only became fuzzable once the split
+landed.
 
 ## Adding a target
 

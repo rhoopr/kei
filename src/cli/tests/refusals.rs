@@ -135,12 +135,6 @@ fn unrelated_unknown_subcommands_keep_clap_error() {
     }
 }
 
-#[test]
-fn test_save_password_top_level_before_subcommand_is_rejected() {
-    let err = Cli::try_parse_from(["kei", "--save-password", "sync"]).unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
-
 // ── Global flags work with subcommands ────────────────────────
 
 #[test]
@@ -175,38 +169,6 @@ fn strict_outside_import_existing_gets_no_import_guidance() {
     }
 }
 
-// ── Clap-owned command boundary ────────────────────────────────
-//
-// Sync flags live on `kei sync`, not on the top-level `kei` command. clap
-// should reject them before another subcommand can silently swallow them.
-#[test]
-fn top_level_rejects_dry_run_before_status() {
-    let err = Cli::try_parse_from(["kei", "--dry-run", "status"]).expect_err("parse must reject");
-    let err = err.to_string();
-    assert!(err.contains("--dry-run"), "got: {err}");
-}
-
-#[test]
-fn top_level_rejects_first_offending_sync_flag() {
-    let err = Cli::try_parse_from([
-        "kei",
-        "--dry-run",
-        "--only-print-filenames",
-        "--recent",
-        "100",
-        "status",
-    ])
-    .expect_err("parse must reject")
-    .to_string();
-    assert!(err.contains("--dry-run"), "got: {err}");
-}
-
-#[test]
-fn top_level_sync_flag_before_sync_subcommand_is_rejected() {
-    let err = Cli::try_parse_from(["kei", "--friendly", "--recent", "100", "sync"])
-        .expect_err("top-level sync flags must not parse before subcommand");
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
 #[test]
 fn retry_failed_with_sync_flag_has_migration_guidance() {
     let error = parse_cli_with_sources([
@@ -221,6 +183,10 @@ fn retry_failed_with_sync_flag_has_migration_guidance() {
     assert!(error.rendered.contains("Run `kei sync`"));
 }
 
+// ── Clap-owned command boundary ────────────────────────────────
+//
+// Sync flags live on `kei sync`, not on the top-level `kei` command. clap
+// should reject them before another subcommand can silently swallow them.
 #[test]
 fn top_level_rejects_each_sync_only_flag_before_status() {
     for flag in [

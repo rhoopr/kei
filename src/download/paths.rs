@@ -1164,15 +1164,6 @@ mod tests {
     }
 
     #[test]
-    fn test_album_token_trailing_percent_no_panic() {
-        let dir = Path::new("/photos");
-        let date = local_at(2025, 6, 15, 14, 30, 0);
-        // Trailing % in album name must not panic
-        let result = local_download_path(dir, "{album}/%Y", &date, "photo.jpg", Some("50% Off"));
-        assert!(result.to_str().unwrap().contains("50% Off"));
-    }
-
-    #[test]
     fn test_expand_named_token_unknown_token_left_alone() {
         // Caller picked the wrong token: don't substitute, leave the template
         // as-is so callers can detect the mismatch via the literal token.

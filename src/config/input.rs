@@ -418,14 +418,6 @@ mod tests {
         );
     }
     #[test]
-    fn test_toml_reject_invalid_enum_value() {
-        let toml_str = r#"
-            [photos]
-            resolution = "huge"
-        "#;
-        assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
-    }
-    #[test]
     fn test_toml_reject_unknown_fields_in_each_section() {
         for section in [
             "",

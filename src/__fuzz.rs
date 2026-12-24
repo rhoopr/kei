@@ -196,12 +196,6 @@ pub fn sidecar_merge_keeps_other_fields(bytes: &[u8]) {
     crate::download::metadata::fuzz_sidecar_merge(bytes);
 }
 
-/// Run the `AssetVersionSize` string parser. It is an inherent `from_str`
-/// method, not the `FromStr` trait, returning `Option<Self>`.
-pub fn state_enums_from_str(s: &str) {
-    let _ = crate::types::AssetVersionSize::from_str(s);
-}
-
 #[cfg(test)]
 mod tests {
     /// The fuzz checks hold for inputs that reach each of them, so

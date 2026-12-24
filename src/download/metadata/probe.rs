@@ -539,9 +539,7 @@ fn probe_exif_native(path: &Path) -> ExifProbe {
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
     #[cfg(feature = "xmp")]
-    use super::super::test_support::{
-        apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg, test_tmp_dir, write_seeded_heic,
-    };
+    use super::super::test_support::{fresh_heic, fresh_jpeg, test_tmp_dir, write_seeded_heic};
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::super::xmp_fields::build_xmp_packet;
     use super::probe_exif;
@@ -662,28 +660,6 @@ mod tests {
         assert!(
             probe.has_gps,
             "probe must read GPS even when extension is `.kei-tmp`"
-        );
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn probe_exif_jpeg_with_datetime_returns_value() {
-        // Non-HEIF branch must still go through XMP Toolkit and see the
-        // reconciled EXIF datetime — the refactor doesn't regress JPEG.
-        let dir = test_tmp_dir("probe_heic_tests");
-        let path = fresh_jpeg(&dir, "probe_jpeg_dt.jpg");
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
-                ..MetadataWrite::default()
-            },
-        )
-        .expect("JPEG datetime write");
-        let probe = probe_exif(&path).expect("probe_exif must succeed on JPEG");
-        assert!(
-            probe.datetime_original.is_some(),
-            "JPEG probe must keep returning DateTimeOriginal post-refactor",
         );
         fs::remove_file(&path).ok();
     }

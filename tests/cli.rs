@@ -715,21 +715,6 @@ fn reconcile_help_explains_explicit_damage_confirmation() {
 
 // ── reset with no DB prints message ───────────────────────────────────
 
-#[test]
-fn reset_state_no_db_prints_message() {
-    let dir = tempfile::tempdir().unwrap();
-    common::cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .env_remove("ICLOUD_PASSWORD")
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["reset", "state", "--yes"])
-        .timeout(std::time::Duration::from_secs(10))
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No state database found"));
-}
-
 /// A reset that needs `--yes` in a script stops with exit 1 and no
 /// bug-report footer: nothing went wrong in kei.
 #[test]

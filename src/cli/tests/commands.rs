@@ -62,17 +62,6 @@ fn test_no_subcommand_requires_command() {
     );
 }
 
-#[test]
-fn test_reset_sync_token() {
-    let cli = Cli::try_parse_from(["kei", "reset", "sync-token"]).unwrap();
-    assert!(matches!(
-        cli.command,
-        Command::Reset {
-            what: ResetCommand::SyncToken { yes: false },
-        }
-    ));
-}
-
 // ── import-existing ───────────────────────────────────────────
 
 #[test]

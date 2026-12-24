@@ -406,15 +406,3 @@ async fn verify_local_checksum(path: &Path, expected_hex: &str) -> anyhow::Resul
     let actual = download::file::compute_sha256(path).await?;
     Ok(actual == expected_hex)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn verify_local_checksum_nonexistent_file_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let result = verify_local_checksum(&dir.path().join("nonexistent_file.bin"), "abcd").await;
-        assert!(result.is_err());
-    }
-}

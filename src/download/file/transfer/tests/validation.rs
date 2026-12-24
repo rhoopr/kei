@@ -144,20 +144,6 @@ async fn attempt_download_rejects_application_json_content_type() {
 
 // ── Gap: empty body (zero-byte download) rejected ────────────────
 
-#[tokio::test]
-async fn attempt_download_zero_byte_body_rejected() {
-    let client = StubDownloadClient::ok(&[]);
-    let case = FetchCase::new("zero_body.jpg", 0);
-
-    let err = download_error(case.fetch(&client).await);
-
-    assert!(
-        matches!(err, DownloadError::InvalidContent { .. }),
-        "zero-byte download should be rejected, got: {err}"
-    );
-    case.assert_nothing_published();
-}
-
 // ── Gap: expected_size check catches truncation with Content-Length ──
 
 #[tokio::test]

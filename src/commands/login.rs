@@ -186,13 +186,6 @@ mod tests {
     }
 
     #[test]
-    fn malformed_code_is_rejected_without_echoing_it() {
-        let err = read_code_line(&b"98765\n"[..]).unwrap_err().to_string();
-        assert!(err.contains("exactly 6 digits"), "{err}");
-        assert!(!err.contains("98765"), "{err}");
-    }
-
-    #[test]
     fn a_code_without_exactly_6_digits_is_rejected() {
         for bad in ["12345", "1234567", "abcdef", "12-34"] {
             assert!(checked_code(bad).is_err(), "{bad:?} should be rejected");

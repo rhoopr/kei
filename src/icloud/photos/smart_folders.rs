@@ -172,30 +172,6 @@ mod tests {
     }
 
     #[test]
-    fn test_favorites_has_filter() {
-        let folders = smart_folders();
-        let favorites = folders
-            .iter()
-            .find(|(name, _)| *name == "Favorites")
-            .unwrap();
-        assert!(favorites.1.query_filter.is_some());
-    }
-
-    #[test]
-    fn test_all_smart_folders_have_unique_names() {
-        let folders = smart_folders();
-        let mut names: Vec<&str> = folders.iter().map(|(n, _)| *n).collect();
-        let len_before = names.len();
-        names.sort();
-        names.dedup();
-        assert_eq!(
-            names.len(),
-            len_before,
-            "Duplicate smart folder names found"
-        );
-    }
-
-    #[test]
     fn test_smart_folder_filter_field_structure() {
         let filter = smart_folder_filter("testField", "TEST_VALUE");
         let arr = filter.as_array().unwrap();

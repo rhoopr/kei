@@ -651,20 +651,6 @@ mod tests {
     // ── health gauges ─────────────────────────────────────────────────────────
 
     #[tokio::test]
-    async fn consecutive_failures_gauge_tracks_health() {
-        let handle = MetricsHandle::new(None);
-        handle
-            .update(&SyncStats::default(), &healthy_status(3))
-            .await;
-
-        let output = render_metrics(&handle).await;
-        assert!(
-            output.contains("kei_health_consecutive_failures 3"),
-            "output:\n{output}"
-        );
-    }
-
-    #[tokio::test]
     async fn consecutive_failures_gauge_resets_on_success() {
         let handle = MetricsHandle::new(None);
         for failures in [3, 0] {

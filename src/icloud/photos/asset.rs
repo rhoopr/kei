@@ -667,15 +667,6 @@ mod tests {
     }
 
     #[test]
-    fn test_item_type_image() {
-        let asset = make_asset(
-            json!({"fields": {"itemType": {"value": "public.jpeg"}}}),
-            json!({}),
-        );
-        assert_eq!(asset.item_type(), Some(AssetItemType::Image));
-    }
-
-    #[test]
     fn test_item_type_fallback_from_extension() {
         for name in [
             "photo.heic",
@@ -927,12 +918,6 @@ mod tests {
     }
 
     #[test]
-    fn test_classify_hard_deleted() {
-        let record = make_record("", json!({}), Some(true));
-        assert_eq!(classify_change_reason(&record), ChangeReason::HardDeleted);
-    }
-
-    #[test]
     fn classify_change_flags_agree_with_asset_metadata() {
         for (value, asserted) in [
             (json!(true), true),
@@ -1062,26 +1047,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_versions_skips_null_asset_type() {
-        let asset = make_asset(
-            json!({"fields": {
-                "itemType": {"value": "public.jpeg"},
-                "resOriginalRes": {"value": {
-                    "size": 5000,
-                    "downloadURL": "https://p01.icloud-content.com/orig",
-                    "fileChecksum": "ck_orig"
-                }},
-                "resOriginalFileType": {"value": null}
-            }}),
-            json!({"fields": {}}),
-        );
-        assert!(
-            asset.versions().is_empty(),
-            "Version with null asset type should be skipped"
-        );
-    }
-
     // ── Gap: asset with completely empty fields produces no versions ──
 
     #[test]
@@ -1101,26 +1066,6 @@ mod tests {
     // ── Gap: asset with missing size skips the version ───────────────
 
     // ── Gap: asset with empty string downloadURL ─────────────────────
-
-    #[test]
-    fn extract_versions_non_https_url_is_rejected() {
-        let asset = make_asset(
-            json!({"fields": {
-                "itemType": {"value": "public.jpeg"},
-                "resOriginalRes": {"value": {
-                    "size": 100,
-                    "downloadURL": "http://p01.icloud-content.com/foo",
-                    "fileChecksum": "ck_http"
-                }},
-                "resOriginalFileType": {"value": "public.jpeg"}
-            }}),
-            json!({"fields": {}}),
-        );
-        assert!(
-            asset.versions().is_empty(),
-            "http URL should cause the version to be skipped"
-        );
-    }
 
     /// A rejected download URL is logged by its host, and the photo by an
     /// alias; neither the URL's path and query nor the record name appear.

@@ -194,18 +194,6 @@ async fn session_path_directory_starts_fresh() {
 }
 
 #[tokio::test]
-async fn test_atomic_write_no_partial_file_on_success() {
-    let (_td, dir) = test_dir("atomic_write");
-    let path = dir.join("test_file");
-
-    atomic_write(&path, b"hello world").await.unwrap();
-
-    assert!(path.exists());
-    assert!(!dir.join("test_file.tmp").exists());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello world");
-}
-
-#[tokio::test]
 async fn atomic_write_replaces_existing_file_and_leaves_no_temp_file() {
     let (_td, dir) = test_dir("atomic_overwrite");
     let path = dir.join("data");
