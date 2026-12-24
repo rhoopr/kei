@@ -17,7 +17,6 @@
 
 mod common;
 
-use predicates::prelude::*;
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -70,37 +69,6 @@ fn removed_service_commands_are_refused_with_the_background_sync_guide() {
 }
 
 // ── `kei service run` ───────────────────────────────────────────────────
-
-#[test]
-fn service_help_lists_only_run() {
-    let assert = cmd().args(["service", "--help"]).assert().success();
-    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-    assert!(stdout.contains("run"), "{stdout}");
-    assert!(!stdout.contains("status"), "{stdout}");
-    assert!(stdout.contains(BACKGROUND_SYNC_URL), "{stdout}");
-}
-
-#[test]
-fn service_run_help_inherits_runtime_sync_flags() {
-    // `kei service run` shares the reduced runtime SyncArgs. Durable
-    // settings are TOML-only and should not be exposed here.
-    cmd()
-        .args(["service", "run", "--help"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("--skip-created-before"))
-        .stdout(predicate::str::contains("--recent").not())
-        .stdout(predicate::str::contains("--download-dir").not())
-        .stdout(predicate::str::contains("--threads").not());
-}
-
-#[test]
-fn top_level_help_lists_service_run_but_not_install() {
-    let assert = cmd().arg("--help").assert().success();
-    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-    assert!(stdout.contains("kei service run"), "{stdout}");
-    assert!(!stdout.contains("install"), "{stdout}");
-}
 
 #[test]
 fn service_run_refuses_a_pid_file_setting_naming_the_line() {

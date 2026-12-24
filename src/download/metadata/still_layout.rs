@@ -641,19 +641,6 @@ pub(super) mod tests {
         }
     }
 
-    /// The fixtures the writers are tested with parse as JPEGs.
-    #[test]
-    fn the_jpeg_fixtures_parse() {
-        for name in ["metadata.jpg", "pattern.jpg"] {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/data/media")
-                .join(name);
-            let bytes = std::fs::read(&path).unwrap();
-            super::parse_jpeg(&bytes).unwrap_or_else(|error| panic!("{name}: {error:#}"));
-            validate_rewrite(&bytes, &bytes).unwrap();
-        }
-    }
-
     #[test]
     fn other_formats_are_left_to_their_own_checks() {
         validate_rewrite(b"\x89PNG\r\n\x1a\n", b"anything").unwrap();

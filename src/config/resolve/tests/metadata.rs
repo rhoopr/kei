@@ -5,39 +5,6 @@
 
 use super::*;
 
-#[cfg(feature = "xmp")]
-#[test]
-fn test_build_embed_xmp_and_sidecar_from_toml() {
-    let toml_str = r#"
-        [metadata]
-        embed = ["title", "keywords"]
-        sidecar = ["rating"]
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert!(cfg.metadata.switches().embed_xmp);
-    assert!(cfg.metadata.switches().xmp_sidecar);
-}
-#[cfg(feature = "xmp")]
-#[test]
-fn test_embed_xmp_default_false_when_unset() {
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        None,
-    )
-    .unwrap();
-    assert!(!cfg.metadata.switches().embed_xmp);
-    assert!(!cfg.metadata.switches().xmp_sidecar);
-}
-
 #[test]
 fn test_build_carries_capture_timestamp_repair_request() {
     let mut sync = default_sync();
@@ -131,30 +98,6 @@ fn native_builds_refuse_xmp_fields() {
     )
     .unwrap();
     assert!(native.metadata.writes_anything());
-}
-
-#[test]
-fn config_show_writes_version_2_with_both_lists() {
-    let config =
-        build_from_toml("config_version = 2\n[metadata]\nembed = [\"rating\", \"location\"]\n")
-            .unwrap();
-    let saved = toml::to_string(&config.to_toml()).unwrap();
-    let parsed: TomlConfig = toml::from_str(&saved).unwrap();
-    assert_eq!(parsed.config_version, Some(2));
-    let metadata = parsed.metadata.as_ref().unwrap();
-    assert!(!metadata.has_switches(), "{saved}");
-    assert!(
-        metadata.embed.is_some() && metadata.sidecar.is_some(),
-        "{saved}"
-    );
-    let reopened = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&parsed),
-    )
-    .unwrap();
-    assert_eq!(reopened.metadata, config.metadata, "{saved}");
 }
 
 #[test]

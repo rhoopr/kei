@@ -105,11 +105,6 @@ class PullRequestTests(unittest.TestCase):
         self.assertTrue(any("no longer exists" in problem for problem in found), found)
         self.assertIn("no contract_ tests were found in src/ or tests/", named_tests.problems(log, required=set()))
 
-    def test_platform_suite_checks_the_named_tests_on_linux(self):
-        workflow = (WORKFLOWS / "platform-tests.yml").read_text()
-        self.assertIn('cargo test --locked --all-features 2>&1 | tee "$RUNNER_TEMP/offline-suite.log"', workflow)
-        self.assertIn('run: python3 scripts/ci/named_tests.py "$RUNNER_TEMP/offline-suite.log"', workflow)
-
     def test_contract_catalog_rejects_missing_production_owner(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

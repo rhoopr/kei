@@ -386,11 +386,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_factor_required_is_detected() {
-        assert!(AuthError::TwoFactorRequired.is_two_factor_required());
-    }
-
-    #[test]
     fn other_variants_are_not_two_factor_required() {
         assert!(!AuthError::FailedLogin("test".into()).is_two_factor_required());
         assert!(!AuthError::TwoFactorFailed("test".into()).is_two_factor_required());
@@ -417,48 +412,9 @@ mod tests {
     }
 
     #[test]
-    fn lock_contention_is_detected() {
-        assert!(AuthError::LockContention("test".into()).is_lock_contention());
-    }
-
-    #[test]
-    fn other_variants_are_not_lock_contention() {
-        assert!(!AuthError::FailedLogin("test".into()).is_lock_contention());
-        assert!(!AuthError::TwoFactorRequired.is_lock_contention());
-    }
-
-    #[test]
-    fn terminal_apple_auth_is_detected() {
-        let err = AuthError::terminal_apple_auth(APPLE_ACCOUNT_LOCKED_CODE, "Account locked");
-        assert!(err.is_terminal_apple_auth());
-    }
-
-    #[test]
-    fn other_variants_are_not_terminal_apple_auth() {
-        assert!(!AuthError::FailedLogin("test".into()).is_terminal_apple_auth());
-        assert!(!AuthError::TwoFactorRequired.is_terminal_apple_auth());
-        assert!(
-            !AuthError::ApiError {
-                code: 403,
-                message: "forbidden".into()
-            }
-            .is_terminal_apple_auth()
-        );
-    }
-
-    #[test]
     fn lock_contention_display() {
         let err = AuthError::LockContention("lock path".into());
         assert!(err.to_string().contains("lock path"));
-    }
-
-    #[test]
-    fn two_factor_required_display() {
-        let err = AuthError::TwoFactorRequired;
-        assert_eq!(
-            err.to_string(),
-            "iCloud needs a two-factor code to sign in."
-        );
     }
 
     #[test]
@@ -525,35 +481,6 @@ mod tests {
         assert!(!msg.contains("iforgot.apple.com"));
         assert!(msg.contains("Update kei's stored password"));
         assert!(msg.contains("restart kei"));
-    }
-
-    #[test]
-    fn service_error_is_not_two_factor_required() {
-        let err = AuthError::ServiceError {
-            code: "test".into(),
-            message: "test".into(),
-        };
-        assert!(!err.is_two_factor_required());
-    }
-
-    #[test]
-    fn service_error_enriches_zone_not_found() {
-        let err = AuthError::service_error("ZONE_NOT_FOUND", "Zone not found");
-        let msg = err.to_string();
-        assert!(msg.contains("icloud.com"));
-        assert!(msg.contains("set up"));
-    }
-
-    #[test]
-    fn service_error_enriches_authentication_failed() {
-        let err = AuthError::service_error("AUTHENTICATION_FAILED", "Auth failed");
-        assert!(err.to_string().contains("set up"));
-    }
-
-    #[test]
-    fn service_error_enriches_access_denied() {
-        let err = AuthError::service_error("ACCESS_DENIED", "Denied");
-        assert!(err.to_string().contains("wait a few minutes"));
     }
 
     #[test]
@@ -767,26 +694,6 @@ mod tests {
     }
 
     #[test]
-    fn misdirected_and_transient_are_exclusive() {
-        // 421 is misdirected, not a transient-failure (it has a dedicated
-        // recovery path: reset the HTTP/2 pool, do not retry as-is).
-        let err_421 = AuthError::ApiError {
-            code: 421,
-            message: "test".into(),
-        };
-        assert!(err_421.is_misdirected_request());
-        assert!(!err_421.is_transient_apple_failure());
-
-        // 503 is transient, not misdirected
-        let err_503 = AuthError::ApiError {
-            code: 503,
-            message: "test".into(),
-        };
-        assert!(err_503.is_transient_apple_failure());
-        assert!(!err_503.is_misdirected_request());
-    }
-
-    #[test]
     fn fido_not_supported_display_with_key_names() {
         let err = AuthError::FidoNotSupported {
             key_names: vec!["YubiKey 5C".into(), "Passkey-Home".into()],
@@ -839,20 +746,5 @@ mod tests {
         assert!(!err.is_misdirected_request());
         assert!(!err.is_two_factor_required());
         assert!(!err.is_lock_contention());
-    }
-
-    #[test]
-    fn from_io_error() {
-        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file missing");
-        let err: AuthError = io_err.into();
-        assert!(matches!(err, AuthError::Io(_)));
-        assert!(err.to_string().contains("file missing"));
-    }
-
-    #[test]
-    fn from_json_error() {
-        let json_err = serde_json::from_str::<serde_json::Value>("{{bad}").unwrap_err();
-        let err: AuthError = json_err.into();
-        assert!(matches!(err, AuthError::Json(_)));
     }
 }

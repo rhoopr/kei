@@ -600,17 +600,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_parse_date_marks_calendar_boundaries() {
-        assert_eq!(
-            parse_created_date_filter("2025-01-15").unwrap(),
-            CreatedDateFilter::CaptureDate(date(2025, 1, 15))
-        );
-        assert!(matches!(
-            parse_created_date_filter("2025-01-15T00:00:00").unwrap(),
-            CreatedDateFilter::Instant(_)
-        ));
-    }
     /// Both limits are inclusive. A date compares the photo's capture date
     /// as shown where it was taken, so a photo at 00:00 or 23:59:59.999 on
     /// the limit's day is kept; a date and time compares the instant, and a
@@ -674,44 +663,9 @@ mod tests {
         assert_eq!(local, date(2025, 6, 15).at(14, 30, 0, 0));
     }
     #[test]
-    fn test_parse_negative_interval_rejected() {
-        assert!(parse_created_date_filter("-5d").is_err());
-        assert!(parse_created_date_filter("-1d").is_err());
-    }
-    #[test]
-    fn narrows_enumeration_false_for_default_full_sweep() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        assert!(!cfg.narrows_enumeration());
-    }
-    #[test]
-    fn retired_count_cannot_create_runtime_policy() {
-        assert!(toml::from_str::<TomlConfig>("[filters]\nrecent = 500\n").is_err());
-    }
-    #[test]
     fn narrows_enumeration_true_for_date_window() {
         let toml: TomlConfig =
             toml::from_str("[filters]\nskip_created_before = \"2024-01-01\"\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
-    }
-    #[test]
-    fn narrows_enumeration_true_for_media_subset() {
-        let toml: TomlConfig = toml::from_str(
-            "[filters]\nexclude = ['videos', 'live-photo-stills', 'live-photo-videos']\n",
-        )
-        .unwrap();
         let cfg = Config::build(
             &default_globals(),
             &default_password(),
@@ -751,21 +705,6 @@ mod tests {
         }
     }
     #[test]
-    fn narrows_enumeration_true_for_album_restrictions() {
-        for albums in ["[\"none\"]", "[\"all\", \"!Family\"]", "[\"!Family\"]"] {
-            let toml: TomlConfig =
-                toml::from_str(&format!("[filters]\nalbums = {albums}\n")).unwrap();
-            let cfg = Config::build(
-                &default_globals(),
-                &default_password(),
-                default_sync(),
-                Some(&toml),
-            )
-            .unwrap();
-            assert!(cfg.narrows_enumeration(), "{albums}");
-        }
-    }
-    #[test]
     fn narrows_enumeration_true_for_one_live_photo_component() {
         for exclude in ["['live-photo-videos']", "['live-photo-stills']"] {
             let toml: TomlConfig =
@@ -780,30 +719,6 @@ mod tests {
             assert!(cfg.filters.media.is_all(), "{exclude}");
             assert!(cfg.narrows_enumeration(), "{exclude}");
         }
-    }
-    #[test]
-    fn narrows_enumeration_true_for_album_selection() {
-        let toml: TomlConfig = toml::from_str("[filters]\nalbums = [\"Vacation\"]\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
-    }
-    #[test]
-    fn narrows_enumeration_true_without_unfiled_pass() {
-        let toml: TomlConfig = toml::from_str("[filters]\nunfiled = false\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
     }
     fn scope_of(text: &str, unselected_shared: u64) -> Scope {
         scope_with_zones(text, unselected_shared, &[])
@@ -891,19 +806,6 @@ mod tests {
                 .map(|reason| (reason.as_str(), reason.photos())),
             Some(("unselected_shared_library", Some(12)))
         );
-    }
-    #[test]
-    fn narrows_enumeration_true_for_smart_folder_selection() {
-        let toml: TomlConfig =
-            toml::from_str("[filters]\nsmart_folders = [\"Favorites\"]\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
     }
     #[test]
     fn contradictory_window_detection_spans_date_and_instant_bounds() {

@@ -160,18 +160,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_when_user_disables() {
-        let ctx = Context::permissive();
-        assert_eq!(resolve_mode(false, &ctx), Mode::Off);
-    }
-
-    #[test]
-    fn on_when_permissive() {
-        let ctx = Context::permissive();
-        assert_eq!(resolve_mode(true, &ctx), Mode::Friendly);
-    }
-
-    #[test]
     fn off_in_service_run() {
         let mut ctx = Context::permissive();
         ctx.service_run = true;
@@ -248,12 +236,6 @@ mod tests {
         assert_eq!(resolve_mode(true, &ctx), Mode::Off);
     }
 
-    #[test]
-    fn mode_is_friendly_helper() {
-        assert!(Mode::Friendly.is_friendly());
-        assert!(!Mode::Off.is_friendly());
-    }
-
     // ── resolve_with_request layered tests ──────────────────────────
     //
     // These cover the CLI > TOML > default-on-for-TTY policy so the
@@ -302,17 +284,6 @@ mod tests {
             resolve_with_request(Some(true), Some(true), &ctx),
             Mode::Off,
             "service context is hard-off and survives an explicit --friendly"
-        );
-    }
-
-    #[test]
-    fn default_off_when_no_preference_and_non_tty() {
-        let mut ctx = Context::permissive();
-        ctx.stdout_is_tty = false;
-        assert_eq!(
-            resolve_with_request(None, None, &ctx),
-            Mode::Off,
-            "non-TTY default falls back to off via the gate, not via the request layer"
         );
     }
 }

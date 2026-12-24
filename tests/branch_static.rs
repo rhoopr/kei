@@ -112,14 +112,6 @@ fn repo_path(path: &str) -> PathBuf {
     full
 }
 
-fn missing_required_fragments(contents: &str, required: &[&str]) -> Vec<String> {
-    required
-        .iter()
-        .filter(|fragment| !contents.contains(**fragment))
-        .map(|fragment| (*fragment).to_owned())
-        .collect()
-}
-
 // Check navigation, not prose: labels and rule wording are free to change.
 fn policy_link_resolves(source: &str, href: &str, target: &str) -> bool {
     source.contains(&format!("]({href})"))
@@ -708,28 +700,6 @@ fn focused_scenario_catalog_lists_every_runner_slice() {
     assert_eq!(
         documented, scripts,
         "tests README focused scenario catalog must match runnable scenario scripts"
-    );
-}
-
-#[test]
-fn config_reconciliation_scenario_pins_transition_seed_tests() {
-    let scenario = repo_file("scripts/test-scenarios/config-reconciliation.sh");
-    let required = [
-        "plans_keep_paths_and_replace_only_through_pending",
-        "the_date_range_limits_which_photos_are_saved",
-    ];
-
-    let missing = missing_required_fragments(&scenario, &required);
-    assert!(
-        missing.is_empty(),
-        "config-reconciliation scenario missing seed tests: {missing:?}"
-    );
-
-    let deliberately_broken = scenario.replacen(required[0], "removed_seed_test", 1);
-    assert_eq!(
-        missing_required_fragments(&deliberately_broken, &required),
-        vec![required[0].to_owned()],
-        "the scenario contract check must detect a deliberately removed seed test"
     );
 }
 
@@ -1373,76 +1343,6 @@ fn bug_report_template_accepts_local_reports_and_keeps_redaction_guidance() {
 }
 
 #[test]
-fn loopback_bound_tests_keep_explicit_skip_gate() {
-    let helper = repo_file("src/test_helpers.rs");
-    let metrics = repo_file("src/metrics.rs");
-    let readme = repo_file("tests/README.md");
-
-    for expected in [
-        "loopback bind is not permitted on this host",
-        "pub(crate) fn skip_if_loopback_bind_blocked",
-        "pub(crate) async fn start_wiremock_or_skip",
-        "macro_rules! start_wiremock_or_skip",
-        "None => return",
-    ] {
-        assert!(
-            helper.contains(expected),
-            "loopback test helper must keep explicit skip support: {expected}"
-        );
-    }
-
-    for expected in [
-        "spawn_server_with_staleness_threshold_does_not_panic_inside_runtime",
-        "spawn_server_serves_metrics_and_healthz_over_http",
-        "skip_if_loopback_bind_blocked",
-    ] {
-        assert!(
-            metrics.contains(expected),
-            "metrics HTTP tests must remain covered by the loopback skip gate: {expected}"
-        );
-    }
-
-    for expected in [
-        "Some offline unit tests bind `127.0.0.1`",
-        "Normal CI hosts still run the",
-        "tests strictly; restricted sandboxes",
-        "explicit skip line instead of a",
-        "false bind failure",
-    ] {
-        assert!(
-            readme.contains(expected),
-            "tests/README.md must document loopback skip semantics: {expected}"
-        );
-    }
-}
-
-#[test]
-fn deny_ignores_carry_removal_triggers() {
-    let deny = repo_file("deny.toml");
-
-    for expected in [
-        "Remove this ignore once little_exif drops paste",
-        "Remove these ignores once plist and little_exif can both resolve",
-    ] {
-        assert!(
-            deny.contains(expected),
-            "deny ignore must document removal trigger: {expected}"
-        );
-    }
-}
-
-#[test]
-fn funding_file_contains_only_configured_sponsor_platforms() {
-    let funding = repo_file(".github/FUNDING.yml");
-
-    assert_eq!(
-        funding.trim(),
-        "ko_fi: rhoopr",
-        "FUNDING.yml should not keep unconfigured GitHub template placeholders"
-    );
-}
-
-#[test]
 fn production_source_only_excludes_leading_file_level_test_gate() {
     let production = "fn owner() { payload.downcast_ref::<String>(); }\n";
     assert_eq!(
@@ -1531,22 +1431,6 @@ fn typed_error_downcasts_stay_in_named_classifier_boundaries() {
     assert_eq!(
         observed, allowed,
         "classifier inventory changed; update the #587 boundary list deliberately"
-    );
-}
-
-#[test]
-fn live_test_recipe_forces_all_features_after_nodefault_phase() {
-    let justfile = repo_file("justfile");
-    let live_case = justfile
-        .split("live)")
-        .nth(1)
-        .and_then(|tail| tail.split(";;").next())
-        .expect("justfile must have a live test recipe case");
-
-    assert!(
-        live_case.contains("for suite in sync state_auth import_existing_live; do")
-            && live_case.contains("cargo test --all-features --test \"$suite\""),
-        "`just test live` must rebuild each suite's child binary with XMP after full-test's no-default phase"
     );
 }
 

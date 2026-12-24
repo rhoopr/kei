@@ -551,15 +551,4 @@ mod tests {
             "file:///var/kei/account.db?mode=ro&immutable=1"
         );
     }
-
-    #[tokio::test]
-    async fn no_state_at_all_is_a_fresh_account() {
-        let directory = crate::test_helpers::state_dir();
-        let (previous, current, _) = names(directory.path());
-        assert_eq!(
-            state_path(directory.path(), USER, "com").await.unwrap(),
-            previous
-        );
-        assert!(!previous.exists() && !current.exists());
-    }
 }

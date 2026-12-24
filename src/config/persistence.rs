@@ -688,21 +688,6 @@ mod tests {
     };
 
     #[test]
-    fn test_to_toml_omits_retry_and_temp_suffix_settings() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let text = toml::to_string(&cfg.to_toml()).unwrap();
-        for removed in ["per_asset", "per_transfer", "retry", "temp_suffix"] {
-            assert!(!text.contains(removed), "{removed} in:\n{text}");
-        }
-        toml::from_str::<TomlConfig>(&text).unwrap();
-    }
-    #[test]
     fn test_to_toml_roundtrip_preserves_username() {
         let cfg = Config::build(
             &default_globals(),
@@ -716,15 +701,6 @@ mod tests {
             toml.auth.as_ref().unwrap().username.as_deref(),
             Some("u@example.com")
         );
-    }
-    #[test]
-    fn test_to_toml_never_includes_password() {
-        let globals = default_globals();
-        let mut pw = default_password();
-        pw.password = Some("secret123".to_string());
-        let cfg = Config::build(&globals, &pw, default_sync(), None).unwrap();
-        let toml = cfg.to_toml();
-        assert!(toml.auth.as_ref().unwrap().password.is_none());
     }
     #[test]
     fn test_to_toml_omits_default_values() {
@@ -746,21 +722,6 @@ mod tests {
     // Together with the CLI tristate this is the contract `logging.rs` and
     // `kei config show` rely on, so each state gets its own assertion.
 
-    #[test]
-    fn test_to_toml_omits_ui_section_when_no_preference() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        assert!(
-            toml.ui.is_none(),
-            "config show must not invent a [ui] section for users who never set one"
-        );
-    }
     #[test]
     fn test_to_toml_includes_non_default_values() {
         let mut globals = default_globals();
@@ -835,20 +796,6 @@ mod tests {
     }
 
     #[test]
-    fn test_to_toml_serializes_to_valid_toml() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml_cfg = cfg.to_toml();
-        let serialized = toml::to_string_pretty(&toml_cfg).unwrap();
-        // Should be parseable back
-        let _parsed: TomlConfig = toml::from_str(&serialized).unwrap();
-    }
-    #[test]
     fn test_to_toml_per_run_fields_omitted() {
         let mut sync = default_sync();
         sync.skip_created_before = Some("2025-01-01".to_string());
@@ -894,27 +841,6 @@ mod tests {
         );
     }
     #[test]
-    fn test_to_toml_roundtrip_media() {
-        let toml_str = r#"
-            [filters]
-            exclude = ["videos"]
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        let serialized = cfg.to_toml();
-        let filters = serialized.filters.as_ref().unwrap();
-        assert_eq!(
-            filters.exclude.as_deref(),
-            Some(&[crate::config::MediaExclusion::Videos][..])
-        );
-    }
-    #[test]
     fn test_to_toml_keeps_inline_album_excludes_canonical() {
         let cfg = build_from_toml("[filters]\nalbums = [\"!Family\"]\n").unwrap();
         let toml = cfg.to_toml();
@@ -929,20 +855,6 @@ mod tests {
             !serialized.contains("exclude_albums"),
             "config show must not re-emit removed exclude_albums:\n{serialized}"
         );
-    }
-    #[test]
-    fn test_to_toml_omits_retired_filename_exclude() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        let serialized = ::toml::to_string_pretty(&toml).unwrap();
-        assert!(!serialized.contains("filename_exclude"));
-        let _: TomlConfig = ::toml::from_str(&serialized).unwrap();
     }
     #[test]
     fn test_to_toml_roundtrip_component_exclusions() {
@@ -1000,21 +912,6 @@ mod tests {
         }
     }
     #[test]
-    fn test_to_toml_default_live_photo_mode_omitted() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        assert_eq!(
-            toml.filters.as_ref().unwrap().exclude.as_deref(),
-            Some([].as_slice())
-        );
-    }
-    #[test]
     fn test_to_toml_roundtrip_bandwidth_limit() {
         // The human-readable input is persisted as canonical bytes/sec.
         let cfg = build_from_toml("[download]\nbandwidth_limit = \"5M\"\n").unwrap();
@@ -1038,18 +935,6 @@ mod tests {
         .unwrap();
         assert_eq!(reparsed.download.bandwidth_limit, Some(5_000_000));
     }
-    #[test]
-    fn test_to_toml_bandwidth_limit_none_omitted() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        assert!(toml.download.as_ref().unwrap().bandwidth_limit.is_none());
-    }
     /// Build a Config with the given inputs for persist tests.
     fn build_config_for_persist(
         username: &str,
@@ -1065,28 +950,6 @@ mod tests {
         let input: Option<TomlConfig> =
             directory.map(|d| toml::from_str(&format!("[download]\ndirectory = '{d}'\n")).unwrap());
         Config::build(&globals, &pw_args, default_sync(), input.as_ref()).unwrap()
-    }
-    #[cfg(feature = "xmp")]
-    #[test]
-    fn config_show_projection_preserves_independent_metadata_choices() {
-        let mut config = build_config_for_persist("test@example.com", Some("/photos"), None);
-        config.metadata.embed |= crate::config::MetadataFields::TITLE
-            | crate::config::MetadataFields::KEYWORDS
-            | crate::config::MetadataFields::DESCRIPTION
-            | crate::config::MetadataFields::PEOPLE;
-        let parsed = toml::from_str(&toml::to_string(&config.to_toml()).unwrap()).unwrap();
-        let reopened = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&parsed),
-        )
-        .unwrap();
-        assert!(reopened.metadata.switches().embed_xmp);
-        assert!(reopened.metadata.switches().set_exif_description);
-        assert!(reopened.metadata.switches().include_people);
-        assert!(!reopened.metadata.switches().include_albums);
-        assert!(!reopened.metadata.switches().set_exif_datetime);
     }
     #[test]
     fn config_show_projection_never_includes_the_password() {

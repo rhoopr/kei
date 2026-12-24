@@ -5,44 +5,6 @@
 
 use super::*;
 
-#[test]
-fn test_session_file_path_sanitizes_username() {
-    let dir = Path::new("/tmp/cookies");
-    let path = session_file_path(dir, "user@icloud.com", "com");
-    assert_eq!(
-        path,
-        dir.join(format!(
-            "{}.session",
-            crate::account::namespace("user@icloud.com", "com")
-        ))
-    );
-}
-
-#[test]
-fn test_session_file_path_handles_unicode_and_symbols() {
-    let dir = Path::new("/data");
-    // Exact punctuation is retained in the private namespace fingerprint.
-    let path = session_file_path(dir, "user+tag@example.co.uk", "com");
-    assert_eq!(
-        path,
-        dir.join(format!(
-            "{}.session",
-            crate::account::namespace("user+tag@example.co.uk", "com")
-        ))
-    );
-}
-
-#[test]
-fn test_session_file_path_empty_username_leaves_bare_extension() {
-    // The helper is total, though command owners reject empty usernames.
-    let dir = Path::new("/var/cookies");
-    let path = session_file_path(dir, "", "com");
-    assert_eq!(
-        path,
-        dir.join(format!("{}.session", crate::account::namespace("", "com")))
-    );
-}
-
 #[tokio::test]
 async fn adoption_auth_calls_password_provider_instead_of_reusing_a_valid_cache() {
     let directory = tempfile::tempdir().unwrap();

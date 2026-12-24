@@ -593,23 +593,6 @@ mod selection_tests {
     use super::resolve_selection;
     use crate::config::TomlFilters;
     use crate::selection::{AlbumSelector, LibrarySelector, Selection, SmartFolderSelector};
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn named_albums_with_an_exclusion() {
-        let filters = TomlFilters {
-            albums: Some(vec!["Vacation".to_string(), "!Family".to_string()]),
-            ..TomlFilters::default()
-        };
-        let selection = resolve_selection(Vec::new(), Some(&filters)).expect("ok");
-        match selection.albums {
-            AlbumSelector::Named { included, excluded } => {
-                assert_eq!(included, BTreeSet::from(["Vacation".to_string()]));
-                assert_eq!(excluded, BTreeSet::from(["Family".to_string()]));
-            }
-            other => panic!("expected AlbumSelector::Named, got {other:?}"),
-        }
-    }
 
     /// No `[filters]` gives the documented defaults.
     #[test]

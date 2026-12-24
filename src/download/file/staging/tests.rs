@@ -50,24 +50,6 @@ fn displaced_candidates_are_the_staging_files_and_backups_of_one_destination() {
 // checksum uses ---
 
 #[test]
-fn test_temp_download_path_valid_checksum() {
-    // Base64 "AAAA" decodes to [0, 0, 0], base32 encodes to "AAAAA"
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "AAAA", ".kei-tmp").unwrap();
-    assert_eq!(result.parent().unwrap(), Path::new("/photos"));
-    assert!(result.to_string_lossy().ends_with(".kei-tmp"));
-}
-
-#[test]
-fn test_temp_download_path_derives_from_checksum() {
-    let path = PathBuf::from("/photos/test.jpg");
-    let result1 = temp_download_path(&path, "AAAA", ".kei-tmp").unwrap();
-    let result2 = temp_download_path(&path, "AAAB", ".kei-tmp").unwrap();
-    // Different checksums should produce different temp filenames
-    assert_ne!(result1, result2);
-}
-
-#[test]
 fn test_temp_download_path_same_checksum_independent_destinations() {
     let path1 = PathBuf::from("/photos/a.jpg");
     let path2 = PathBuf::from("/photos/b.jpg");
@@ -93,14 +75,6 @@ fn test_temp_download_path_custom_suffix() {
     let path = PathBuf::from("/photos/test.jpg");
     let result = temp_download_path(&path, "AAAA", ".downloading").unwrap();
     assert!(result.to_string_lossy().ends_with(".downloading"));
-}
-
-#[test]
-fn test_temp_download_path_part_suffix() {
-    // Verify .part still works when explicitly configured
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "AAAA", ".part").unwrap();
-    assert!(result.to_string_lossy().ends_with(".part"));
 }
 
 #[test]

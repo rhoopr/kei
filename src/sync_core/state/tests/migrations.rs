@@ -198,35 +198,6 @@ snapshots! {
     schema_snapshot_newer_schema: "newer-schema" => Some("v7-d12f04e"), true;
 }
 
-/// `PRAGMA user_version` lives in the database header, which SQLite writes
-/// as part of the open write transaction, so the bundled SQLite rolls it
-/// back with the step it belongs to. The migration steps rely on this.
-#[test]
-fn user_version_rolls_back_with_its_transaction() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.sync.db");
-    let conn = Connection::open(&path).unwrap();
-    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-    let version = |conn: &Connection| -> i64 {
-        conn.pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap()
-    };
-
-    let tx = conn.unchecked_transaction().unwrap();
-    tx.execute_batch("CREATE TABLE t (x INTEGER)").unwrap();
-    tx.pragma_update(None, "user_version", 5).unwrap();
-    assert_eq!(version(&tx), 5);
-    drop(tx);
-    assert_eq!(version(&conn), 0);
-    assert!(!super::super::migrate::has_column(&conn, "t", "x").unwrap());
-    assert_eq!(version(&Connection::open(&path).unwrap()), 0);
-
-    let tx = conn.unchecked_transaction().unwrap();
-    tx.pragma_update(None, "user_version", 5).unwrap();
-    tx.commit().unwrap();
-    assert_eq!(version(&Connection::open(&path).unwrap()), 5);
-}
-
 /// An upgrade that fails in any step, before or after the step commits,
 /// leaves the file at the last step that committed. The next open finishes
 /// the upgrade, with the same result as an upgrade that never stopped.

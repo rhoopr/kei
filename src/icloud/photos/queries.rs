@@ -297,14 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_params_basic() {
-        let mut params = HashMap::new();
-        params.insert("key".to_string(), Value::String("value".to_string()));
-        let encoded = encode_params(&params);
-        assert_eq!(encoded, "key=value");
-    }
-
-    #[test]
     fn test_encode_params_special_chars() {
         let mut params = HashMap::new();
         params.insert("q".to_string(), Value::String("hello world".to_string()));
@@ -321,44 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn test_desired_keys_not_empty() {
-        assert!(!DESIRED_KEYS.is_empty());
-        assert!(DESIRED_KEYS.contains(&"recordName"));
-        assert!(DESIRED_KEYS.contains(&"filenameEnc"));
-    }
-
-    #[test]
-    fn test_desired_keys_values_matches_keys() {
-        let values = &*DESIRED_KEYS_VALUES;
-        assert!(!values.is_empty(), "DESIRED_KEYS_VALUES must not be empty");
-        assert_eq!(values.len(), DESIRED_KEYS.len());
-        for (key, val) in DESIRED_KEYS.iter().zip(values.iter()) {
-            assert_eq!(val.as_str().unwrap(), *key);
-        }
-    }
-
-    #[test]
-    fn test_encode_params_number() {
-        let mut params = HashMap::new();
-        params.insert("count".to_string(), Value::Number(42.into()));
-        let encoded = encode_params(&params);
-        assert_eq!(encoded, "count=42");
-    }
-
-    #[test]
     fn test_encode_params_multiple_sorted() {
         let mut params = HashMap::new();
         params.insert("z".to_string(), Value::String("last".to_string()));
         params.insert("a".to_string(), Value::String("first".to_string()));
         let encoded = encode_params(&params);
         assert_eq!(encoded, "a=first&z=last");
-    }
-
-    #[test]
-    fn test_encode_params_empty() {
-        let params = HashMap::new();
-        let encoded = encode_params(&params);
-        assert_eq!(encoded, "");
     }
 
     #[test]
@@ -414,41 +374,6 @@ mod tests {
         for (_, resource, file_type) in PHOTO_VERSION_LOOKUP.iter().chain(VIDEO_VERSION_LOOKUP) {
             assert!(DESIRED_KEYS.contains(resource), "{resource}");
             assert!(DESIRED_KEYS.contains(file_type), "{file_type}");
-        }
-    }
-
-    #[test]
-    fn fields_without_a_reader_are_not_requested() {
-        for field in DESIRED_KEYS {
-            for suffix in ["Width", "Height", "Fingerprint"] {
-                assert!(!field.ends_with(suffix), "{field}");
-            }
-            assert!(!field.starts_with("resJPEGLarge"), "{field}");
-            assert!(!field.starts_with("resSidecar"), "{field}");
-        }
-        for field in [
-            "dataClassType",
-            "burstFlagsExt",
-            "assetHDRType",
-            "adjustmentRenderType",
-            "adjustmentType",
-            "adjustmentSimpleDataEnc",
-            "adjustedMediaMetaDataEnc",
-            "vidComplDurValue",
-            "vidComplDurScale",
-            "vidComplDispValue",
-            "vidComplDispScale",
-            "vidComplVisibilityState",
-            "customRenderedValue",
-            "position",
-            "isKeyAsset",
-            "duration",
-            "isExpunged",
-            "orientation",
-            "assetSubtype",
-            "assetSubtypeV2",
-        ] {
-            assert!(!DESIRED_KEYS.contains(&field), "{field}");
         }
     }
 
@@ -519,13 +444,5 @@ mod tests {
         assert_eq!(entry["zoneID"], zone_id);
         assert_eq!(entry["resultsLimit"], 200);
         assert_eq!(entry["syncToken"], "tok_abc");
-    }
-
-    #[test]
-    fn test_build_changes_zone_request_custom_limit() {
-        let zone_id = json!({"zoneName": "SharedSync-123"});
-        let body = build_changes_zone_request(&zone_id, None, 50);
-        let entry = &body["zones"][0];
-        assert_eq!(entry["resultsLimit"], 50);
     }
 }

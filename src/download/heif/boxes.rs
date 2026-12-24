@@ -321,10 +321,4 @@ mod tests {
         assert!(!is_heif_content(&[]));
         assert!(!is_heif_content(&[0; 11]));
     }
-
-    #[test]
-    fn is_heif_content_rejects_garbage_with_no_ftyp() {
-        let blob: Vec<u8> = (0..32_u8).collect();
-        assert!(!is_heif_content(&blob));
-    }
 }

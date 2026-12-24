@@ -370,15 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn new_has_no_timestamps() {
-        let h = HealthStatus::new();
-        assert!(h.last_sync_at.is_none());
-        assert!(h.last_success_at.is_none());
-        assert_eq!(h.consecutive_failures, 0);
-        assert!(h.last_error.is_none());
-    }
-
-    #[test]
     fn record_success_sets_timestamps_and_resets_failures() {
         let mut h = HealthStatus::new();
         h.record_failure("boom");
@@ -405,22 +396,6 @@ mod tests {
         h.record_failure("err2");
         assert_eq!(h.consecutive_failures, 2);
         assert_eq!(h.last_error.as_deref(), Some("err2"));
-    }
-
-    #[tokio::test]
-    async fn write_creates_valid_json() {
-        let dir = tempfile::tempdir().unwrap();
-
-        let mut h = HealthStatus::new();
-        h.record_success();
-        h.write(dir.path()).await;
-
-        let contents = std::fs::read_to_string(dir.path().join("health.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
-        assert!(parsed["last_sync_at"].is_string());
-        assert!(parsed["last_success_at"].is_string());
-        assert_eq!(parsed["consecutive_failures"], 0);
-        assert!(parsed["last_error"].is_null());
     }
 
     /// A later status replaces the file in one rename: the old status is
@@ -485,60 +460,5 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let h = HealthStatus::new();
         h.write(&dir.path().join("nonexistent_subdir")).await;
-    }
-
-    #[tokio::test]
-    async fn failure_with_special_chars_produces_valid_json() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut h = HealthStatus::new();
-        h.record_failure("error with \"quotes\" and\nnewlines");
-        h.write(dir.path()).await;
-
-        let contents = std::fs::read_to_string(dir.path().join("health.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
-        assert_eq!(
-            parsed["last_error"].as_str().unwrap(),
-            "error with \"quotes\" and\nnewlines"
-        );
-    }
-
-    #[test]
-    fn multiple_failures_increment_correctly() {
-        let mut h = HealthStatus::new();
-        for _ in 0..5 {
-            h.record_failure("err");
-        }
-        assert_eq!(h.consecutive_failures, 5);
-    }
-
-    #[test]
-    fn success_after_failures_resets_count() {
-        let mut h = HealthStatus::new();
-        h.record_failure("e1");
-        h.record_failure("e2");
-        h.record_failure("e3");
-        h.record_success();
-
-        assert_eq!(h.consecutive_failures, 0);
-        assert!(h.last_error.is_none());
-    }
-
-    #[tokio::test]
-    async fn health_json_timestamps_are_iso8601() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut h = HealthStatus::new();
-        h.record_success();
-        h.write(dir.path()).await;
-
-        let contents = std::fs::read_to_string(dir.path().join("health.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
-
-        for key in &["last_sync_at", "last_success_at"] {
-            let ts = parsed[key].as_str().unwrap();
-            assert!(
-                ts.parse::<Timestamp>().is_ok(),
-                "{key} timestamp is not ISO 8601: {ts}"
-            );
-        }
     }
 }

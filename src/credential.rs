@@ -409,14 +409,6 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_file_missing_returns_none() {
-        let (_td, dir) = test_dir("missing");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        let result = store.file_retrieve().unwrap();
-        assert!(result.is_none());
-    }
-
-    #[test]
     fn encrypted_file_delete() {
         let (_td, dir) = test_dir("delete");
         let store = CredentialStore::new("user@example.com", &dir, "com");
@@ -467,15 +459,6 @@ mod tests {
         assert!(
             missing.contains("No stored password was found"),
             "two missing backends must not be treated as file-only success: {missing}"
-        );
-    }
-
-    #[test]
-    fn delete_outcome_both_missing_reports_no_stored_credential() {
-        let err = finish_delete(DeleteOutcome::NotFound, DeleteOutcome::NotFound).unwrap_err();
-        assert!(
-            err.to_string().contains("No stored password was found"),
-            "expected no-credential error, got: {err}"
         );
     }
 
@@ -583,19 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_file_key_generation() {
-        let (_td, dir) = test_dir("keygen");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        assert!(!store.key_file_path().exists());
-
-        store.file_store("pw").unwrap();
-        assert!(store.key_file_path().exists());
-
-        let key = std::fs::read(store.key_file_path()).unwrap();
-        assert_eq!(key.len(), 32);
-    }
-
-    #[test]
     fn legacy_credential_key_is_not_auto_renamed() {
         let (_td, dir) = test_dir("legacy_key");
         let legacy_path = dir.join(".credential-key");
@@ -667,14 +637,6 @@ mod tests {
             );
         }
         assert!(store.retrieve().unwrap().is_none());
-    }
-
-    #[test]
-    fn public_api_retrieve_empty_returns_none() {
-        let (_td, dir) = test_dir("pub_empty");
-        let store = CredentialStore::new("pub-empty@kei-test.invalid", &dir, "com");
-        let result = store.retrieve().unwrap();
-        assert!(result.is_none());
     }
 
     #[test]

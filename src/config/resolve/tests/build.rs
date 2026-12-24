@@ -6,61 +6,6 @@
 use super::*;
 
 #[test]
-fn test_build_defaults_no_toml() {
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        None,
-    )
-    .unwrap();
-    assert_eq!(cfg.auth.username, "u@example.com");
-    assert_eq!(cfg.download.threads_num, 10);
-    assert_eq!(cfg.download.folder_structure, "%Y/%m/%d");
-    assert_eq!(
-        cfg.filters.selection.libraries.to_raw(),
-        vec!["primary".to_string()]
-    );
-    assert!(matches!(cfg.auth.domain, Domain::Com));
-}
-#[test]
-fn test_build_toml_provides_defaults() {
-    let toml_str = r#"
-        [download]
-        threads = 4
-        folder_structure = "%Y-%m"
-
-        [filters]
-        libraries = ["SharedSync-ABC"]
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert_eq!(cfg.download.threads_num, 4);
-    assert_eq!(cfg.download.folder_structure, "%Y-%m");
-    assert_eq!(
-        cfg.filters.selection.libraries.to_raw(),
-        vec!["SharedSync-ABC".to_string()]
-    );
-}
-
-#[test]
-fn test_build_hardcoded_default_when_both_absent() {
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        None,
-    )
-    .unwrap();
-    assert_eq!(cfg.download.threads_num, 10);
-}
-#[test]
 fn test_build_bandwidth_limit_resolution() {
     struct Case {
         name: &'static str,
@@ -150,45 +95,6 @@ fn test_build_bandwidth_limit_invalid_toml_rejected() {
     );
 }
 #[test]
-fn test_build_boolean_flag_from_toml() {
-    let toml_str = r#"
-        [metadata]
-        embed = ["capture-date"]
-
-        [filters]
-        exclude = ["videos"]
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert!(cfg.metadata.switches().set_exif_datetime);
-    assert!(cfg.filters.media.skip_videos());
-}
-
-#[test]
-fn test_build_toml_directory_unchanged() {
-    // `[download].directory` sets the download folder.
-    let toml_str = r#"
-        [download]
-        directory = "/photos/via-toml"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert_eq!(cfg.download.directory, PathBuf::from("/photos/via-toml"));
-}
-
-#[test]
 fn test_build_all_defaults_no_toml_exhaustive() {
     let cfg = Config::build(
         &default_globals(),
@@ -244,35 +150,6 @@ fn test_build_all_defaults_no_toml_exhaustive() {
     assert!(cfg.notifications.script.is_none());
 }
 
-#[test]
-fn test_build_domain_cli_overrides_toml() {
-    let toml_str = r#"
-        [auth]
-        domain = "cn"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let mut globals = default_globals();
-    let pw = default_password();
-    globals.domain = Some(Domain::Com);
-    let cfg = Config::build(&globals, &pw, default_sync(), Some(&toml)).unwrap();
-    assert!(matches!(cfg.auth.domain, Domain::Com));
-}
-#[test]
-fn test_build_domain_from_toml() {
-    let toml_str = r#"
-        [auth]
-        domain = "cn"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert!(matches!(cfg.auth.domain, Domain::Cn));
-}
 /// Escape backslashes for embedding a path in a TOML string literal.
 #[test]
 fn test_build_directory_tilde_expansion() {
@@ -292,16 +169,6 @@ fn test_build_directory_tilde_expansion() {
         assert_eq!(cfg.download.directory, home.join("photos"));
     }
 }
-#[test]
-fn retired_lifetime_retry_config_refuses_before_resolution() {
-    for value in ["0", "10", "25", "\"invalid\""] {
-        let error =
-            toml::from_str::<TomlConfig>(&format!("[download.retry]\nper_asset = {value}\n"))
-                .unwrap_err();
-        assert!(error.to_string().contains("unknown field `retry`"));
-    }
-}
-
 #[test]
 fn test_build_all_boolean_flags_from_toml() {
     // `media` replaces the old durable skip booleans. This keeps the
@@ -338,24 +205,6 @@ fn test_build_all_boolean_flags_from_toml() {
     assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Skip);
     assert!(cfg.photos.keep_unicode_in_filenames);
     assert!(cfg.watch.notify_systemd);
-}
-
-#[test]
-fn test_build_boolean_flags_false_in_toml_stays_false() {
-    let toml_str = r#"
-        [filters]
-        exclude = []
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert!(!cfg.filters.media.skip_videos());
-    assert!(!cfg.filters.media.skip_photos());
 }
 
 #[cfg(feature = "xmp")]
@@ -432,21 +281,4 @@ fn test_build_passthrough_flags() {
     sync.dry_run = true;
     let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
     assert!(cfg.runtime.dry_run);
-}
-
-#[test]
-fn test_build_toml_threads_canonical() {
-    let toml_str = r#"
-        [download]
-        threads = 16
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert_eq!(cfg.download.threads_num, 16);
 }

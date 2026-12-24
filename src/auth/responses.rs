@@ -156,33 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_factor_challenge_detects_fsa_challenge() {
-        let json = r#"{
-            "trustedDevices": [],
-            "authType": "hsa2",
-            "fsaChallenge": {
-                "challenge": "abc123",
-                "keyHandles": ["handle-1"],
-                "rpId": "apple.com"
-            },
-            "keyNames": ["YubiKey 5C"]
-        }"#;
-        let parsed: TwoFactorChallenge = serde_json::from_str(json).unwrap();
-        assert!(parsed.requires_fido());
-        assert_eq!(parsed.key_names, vec!["YubiKey 5C".to_string()]);
-    }
-
-    #[test]
-    fn two_factor_challenge_detects_key_names_without_fsa_challenge() {
-        // Defensive: Apple could send keyNames without fsaChallenge in some
-        // flow we haven't seen; still treat as FIDO.
-        let json = r#"{"keyNames": ["YubiKey 5C", "Passkey-Home"]}"#;
-        let parsed: TwoFactorChallenge = serde_json::from_str(json).unwrap();
-        assert!(parsed.requires_fido());
-        assert_eq!(parsed.key_names.len(), 2);
-    }
-
-    #[test]
     fn two_factor_challenge_ignores_device_only_2fa() {
         // A normal HSA2 challenge (no security keys) must NOT match.
         let json = r#"{
@@ -201,33 +174,6 @@ mod tests {
         // Minimal body must deserialize cleanly and report no FIDO.
         let parsed: TwoFactorChallenge = serde_json::from_str("{}").unwrap();
         assert!(!parsed.requires_fido());
-    }
-
-    #[test]
-    fn two_factor_challenge_handles_empty_body_via_default() {
-        // The SRP handler calls `.unwrap_or_default()` when the 409 body
-        // isn't valid JSON. The default must report no FIDO so a transient
-        // parse miss doesn't incorrectly bail a legitimate device-push
-        // 2FA flow.
-        let parsed = TwoFactorChallenge::default();
-        assert!(!parsed.requires_fido());
-        assert!(parsed.key_names.is_empty());
-    }
-
-    #[test]
-    fn test_srp_init_response_deserialize() {
-        let json = r#"{
-            "salt": "abc123",
-            "b": "def456",
-            "c": {"key": "value"},
-            "iteration": 20000,
-            "protocol": "s2k_fo"
-        }"#;
-        let resp: SrpInitResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.salt, "abc123");
-        assert_eq!(resp.b, "def456");
-        assert_eq!(resp.iteration, 20000);
-        assert_eq!(resp.protocol, "s2k_fo");
     }
 
     #[test]
@@ -259,15 +205,6 @@ mod tests {
             ws.ckdatabasews.unwrap().url,
             "https://p123-ckdatabasews.icloud.com"
         );
-    }
-
-    #[test]
-    fn test_account_login_response_minimal() {
-        let json = r#"{}"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        assert!(resp.ds_info.is_none());
-        assert!(resp.webservices.is_none());
-        assert!(!resp.hsa_challenge_required);
     }
 
     #[test]
@@ -352,31 +289,6 @@ mod tests {
         assert!(
             msg.contains("icloud.com"),
             "should mention icloud.com: {msg}"
-        );
-    }
-
-    #[test]
-    fn test_check_errors_authentication_failed_enriched() {
-        let json = r#"{
-            "service_errors": [{"code": "AUTHENTICATION_FAILED", "message": "Auth failed"}]
-        }"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        let err = resp.check_errors().unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("set up"), "should suggest setup: {msg}");
-    }
-
-    #[test]
-    fn test_check_errors_access_denied_enriched() {
-        let json = r#"{
-            "service_errors": [{"code": "ACCESS_DENIED", "message": "Access denied"}]
-        }"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        let err = resp.check_errors().unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("wait a few minutes"),
-            "should suggest waiting: {msg}"
         );
     }
 

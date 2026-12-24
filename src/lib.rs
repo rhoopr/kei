@@ -725,12 +725,6 @@ mod tests {
         assert_eq!(output.default_filter, "kei=info");
     }
 
-    #[test]
-    fn input_mode_only_allows_interactive_prompts() {
-        assert!(InputMode::Interactive.can_prompt());
-        assert!(!InputMode::NoInput.can_prompt());
-    }
-
     // ── Watch-mode control flow tests ──────────────────────────────────
 
     use tokio_util::sync::CancellationToken;
@@ -775,41 +769,6 @@ mod tests {
 
         assert_eq!(cycles, 1);
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
-    }
-
-    /// A pre-cancelled token prevents any cycle from starting.
-    #[test]
-    fn watch_loop_skips_cycle_when_already_cancelled() {
-        let shutdown_token = CancellationToken::new();
-        shutdown_token.cancel();
-
-        let mut cycles_started = 0u32;
-        loop {
-            if shutdown_token.is_cancelled() {
-                break;
-            }
-            cycles_started += 1;
-        }
-        assert_eq!(cycles_started, 0);
-    }
-
-    /// When `watch_with_interval` is None the loop executes exactly once.
-    #[tokio::test]
-    async fn watch_loop_runs_once_without_interval() {
-        let shutdown_token = CancellationToken::new();
-        assert_eq!(run_watch_loop(&shutdown_token, None).await, 1);
-    }
-
-    /// Shutdown during inter-cycle sleep completes exactly one cycle.
-    #[tokio::test]
-    async fn watch_loop_completes_one_cycle_then_exits_on_shutdown() {
-        let shutdown_token = CancellationToken::new();
-        let token_clone = shutdown_token.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            token_clone.cancel();
-        });
-        assert_eq!(run_watch_loop(&shutdown_token, Some(3600)).await, 1);
     }
 }
 

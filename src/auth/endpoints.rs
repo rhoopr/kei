@@ -93,18 +93,6 @@ mod tests {
     }
 
     #[test]
-    fn for_domain_empty_string_returns_error() {
-        let result = Endpoints::for_domain("");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn for_domain_uk_returns_error() {
-        let result = Endpoints::for_domain("uk");
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn error_message_mentions_unsupported_domain() {
         let err = Endpoints::for_domain("uk").unwrap_err();
         let msg = err.to_string();

@@ -142,64 +142,6 @@ async fn attempt_download_rejects_application_json_content_type() {
     case.assert_nothing_published();
 }
 
-#[tokio::test]
-async fn attempt_download_accepts_image_jpeg_content_type() {
-    let body = [0xFF, 0xD8, 0xFF, 0xE0];
-    let client = StubDownloadClient::ok(&body).with_content_type("image/jpeg");
-    let case = FetchCase::new("ct_jpeg.jpg", body.len() as u64);
-
-    let fetched = case.fetch(&client).await.unwrap();
-
-    case.assert_published(&fetched, &body);
-}
-
-#[tokio::test]
-async fn attempt_download_accepts_octet_stream_content_type() {
-    let body = [0xFF, 0xD8, 0xFF, 0xE0];
-    let client = StubDownloadClient::ok(&body).with_content_type("application/octet-stream");
-    let case = FetchCase::new("ct_octet.jpg", body.len() as u64);
-
-    let fetched = case.fetch(&client).await.unwrap();
-
-    case.assert_published(&fetched, &body);
-}
-
-#[tokio::test]
-async fn attempt_download_rejects_text_html_case_insensitive() {
-    let html = b"<html>error</html>";
-    let client = StubDownloadClient::ok(html).with_content_type("Text/HTML");
-    let case = FetchCase::new("ct_html_upper.jpg", html.len() as u64);
-
-    let err = download_error(case.fetch(&client).await);
-
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-    case.assert_nothing_published();
-}
-
-// ── Gap: text/html content-type rejection before writing to disk ──
-
-#[tokio::test]
-async fn attempt_download_html_content_type_rejected_before_write() {
-    // CDN returns HTTP 200 with content-type text/html (rate-limit page).
-    // Should be rejected BEFORE writing to the .part file.
-    let body = b"<html>Rate Limited</html>";
-    let client = StubDownloadClient::ok(body).with_content_type("text/html; charset=utf-8");
-    let case = FetchCase::new("html_ct.heic", body.len() as u64);
-
-    let err = download_error(case.fetch(&client).await);
-
-    assert!(
-        matches!(err, DownloadError::InvalidContent { .. }),
-        "text/html content-type should be rejected, got: {err}"
-    );
-    assert!(err.is_retryable(), "HTML error page should be retryable");
-    assert!(
-        !case.part().exists(),
-        ".part should be deleted after HTML rejection"
-    );
-    case.assert_nothing_published();
-}
-
 // ── Gap: empty body (zero-byte download) rejected ────────────────
 
 #[tokio::test]

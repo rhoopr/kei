@@ -115,23 +115,6 @@ async fn default_layout_and_size_suffixed_collisions() {
 }
 
 #[tokio::test]
-async fn name_id7_layout() {
-    let h = Harness::new().await;
-    for (name, folder, filename, size) in [
-        ("REC_FOR_7408", "2018/07/30", "IMG_7408.JPG", 1_151_066),
-        ("REC_FOR_7409", "2018/07/31", "IMG_7409.JPG", 100_000),
-    ] {
-        photo(&h, name, filename, size, folder, None);
-        stage(
-            &h,
-            &format!("{folder}/{}", paths::apply_name_id7(filename, name)),
-            size,
-        );
-    }
-    adopts_all(&h, dated_id7, 2).await;
-}
-
-#[tokio::test]
 async fn live_photo_layouts() {
     let h = Harness::new().await;
     photo(

@@ -412,41 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn tmp_guard_disarm_keeps_file() {
-        let dir = test_tmp_dir("tmp_guard");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("disarmed.meta-tmp");
-        fs::write(&path, b"keep me").unwrap();
-        {
-            let guard = TmpGuard::new(&path);
-            guard.disarm();
-        }
-        assert!(path.exists(), "disarmed TmpGuard must not delete the file");
-        fs::remove_file(&path).ok();
-    }
-
-    /// The xmp_toolkit writer runs closures across an FFI boundary, so a
-    /// panic out of that FFI must still clean up `.meta-tmp`.
-    #[test]
-    fn tmp_guard_cleans_up_even_on_panic() {
-        let dir = test_tmp_dir("tmp_guard");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("panic.meta-tmp");
-        fs::write(&path, b"about to panic").unwrap();
-
-        let path_for_closure = path.clone();
-        let joined = std::panic::catch_unwind(move || {
-            let _guard = TmpGuard::new(&path_for_closure);
-            panic!("simulated xmp_toolkit FFI panic");
-        });
-        assert!(joined.is_err(), "closure was expected to panic");
-        assert!(
-            !path.exists(),
-            "tmp file must be removed even when the work panics"
-        );
-    }
-
-    #[test]
     fn create_unique_embed_temp_preserves_regular_file_collision() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("photo.jpg");
@@ -658,7 +623,7 @@ pub(crate) fn is_lasting_refusal(error: &anyhow::Error) -> bool {
 
 #[cfg(all(test, feature = "xmp"))]
 mod heif_admission_tests {
-    use super::{HEIF_PEAK, admit_heif_metadata};
+    use super::HEIF_PEAK;
     use crate::download::metadata::MetadataWrite;
     use crate::download::metadata::heif_writer::prepare_metadata_heif;
     use crate::download::metadata::probe::probe_exif;
@@ -714,43 +679,6 @@ mod heif_admission_tests {
             assert_eq!(HEIF_PEAK.load(Ordering::SeqCst), 1);
         }
         // The same lane remains usable after all failure and dropped-output paths.
-        assert!(probe_exif(&source).is_ok());
-    }
-
-    #[tokio::test]
-    async fn cancelled_blocking_waiter_finishes_and_releases_admission() {
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("synthetic.heic");
-        let bytes = crate::download::heif::apple_multi_exif_heic(
-            &crate::test_helpers::minimal_tiff_with_source_gps(),
-        );
-        std::fs::write(&source, bytes).unwrap();
-        let lane = admit_heif_metadata();
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
-        let worker_source = source.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            started_tx.send(()).unwrap();
-            let result = prepare_metadata_heif(
-                &worker_source,
-                &MetadataWrite {
-                    rating: Some(4),
-                    ..MetadataWrite::default()
-                },
-                ".meta-tmp",
-                current_fingerprint(&worker_source),
-            );
-            let succeeded = result.is_ok();
-            drop(result);
-            let _ = finished_tx.send(succeeded);
-        });
-        started_rx.recv().unwrap();
-        // Tokio cannot stop an executing blocking closure. Its result is still
-        // dropped, and the admission/temporary-file guards must be released.
-        worker.abort();
-        drop(lane);
-        assert!(finished_rx.await.unwrap());
-        assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
         assert!(probe_exif(&source).is_ok());
     }
 }

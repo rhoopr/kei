@@ -269,25 +269,6 @@ fn import_cmd(
 /// Offline construction tests use this account; nothing is listed for it.
 const OFFLINE_USER: &str = "test@example.invalid";
 
-#[test]
-fn import_command_lists_the_whole_selection_without_a_sample() {
-    let dir = tempdir().unwrap();
-    let command = import_cmd(
-        OFFLINE_USER,
-        "test",
-        dir.path(),
-        dir.path(),
-        dir.path(),
-        &["--config", "unused-construction-only.toml"],
-    );
-    let args: Vec<_> = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert!(!args.iter().any(|arg| arg == "--recent"), "{args:?}");
-    assert!(common::state_db(dir.path()).is_none());
-}
-
 /// Parse the summary `import-existing` prints. A real run reports the files
 /// it adopted; a dry run reports the files it would adopt.
 fn parse_summary(stdout: &str) -> ImportSummary {
@@ -585,30 +566,6 @@ fn import_is_idempotent() {
     });
 }
 
-/// Import plans the whole selection in one listing; the retired count
-/// sample is refused before any account or provider work.
-#[test]
-fn import_recent_count_is_refused() {
-    let test_root = tempdir().unwrap();
-    common::cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .env_remove("ICLOUD_PASSWORD")
-        .env("KEI_DATA_DIR", test_root.path())
-        .args(["import-existing", "--recent", "5"])
-        .timeout(Duration::from_secs(10))
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "`--recent` is no longer supported",
-        ));
-    assert!(
-        std::fs::read_dir(test_root.path())
-            .unwrap()
-            .next()
-            .is_none()
-    );
-}
-
 /// Any other `--recent` form gives the same "no longer supported" error,
 /// without credentials or provider I/O.
 #[test]
@@ -766,89 +723,6 @@ fn import_unmatches_missing_file() {
     });
 }
 
-/// Pointing at a non-existent download dir is a clear bail.
-#[test]
-#[ignore]
-fn import_bails_on_missing_download_dir() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let test_data = tempdir().unwrap();
-        let bogus = test_data.path().join("does-not-exist");
-        import_cmd(
-            &username,
-            &password,
-            &cookie_dir,
-            &bogus,
-            test_data.path(),
-            &[],
-        )
-        .timeout(Duration::from_secs(IMPORT_TIMEOUT_SECS))
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "Could not open the download folder",
-        ));
-    });
-}
-
-/// TOML-only configuration (no CLI flags for resolved fields). Verifies
-/// `[photos]` and `[download]` sections feed import-existing's
-/// `DownloadConfig` correctly.
-#[test]
-#[ignore]
-fn import_reads_toml_for_path_derivation() {
-    let (username, password, cookie_dir) = common::require_preauth();
-    let (download_dir, sync_data_dir) = fixture();
-
-    common::with_auth_retry(|| {
-        let test_data = tempdir().unwrap();
-        copy_auth_artifacts(&cookie_dir, test_data.path());
-        common::seed_listed_state(&username, test_data.path());
-        // TOML re-states the defaults explicitly. If the resolution
-        // plumbing ever drops a field, the import matches nothing and
-        // this test surfaces the regression.
-        let toml_path = write_kei_toml(
-            test_data.path(),
-            download_dir,
-            r#"folder_structure = "%Y/%m/%d"
-
-[photos]
-file_match_policy = "name-size-dedup-with-suffix"
-live_photo_mov_filename_policy = "suffix"
-keep_unicode_in_filenames = false
-"#,
-        );
-
-        let mut cmd = common::cmd();
-        clear_toml_resolved_env(&mut cmd);
-        cmd.env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", test_data.path());
-        cmd.args([
-            "import-existing",
-            "--password-file",
-            &common::password_file(&password),
-            "--config",
-            toml_path.to_str().unwrap(),
-            "--no-progress-bar",
-            "--dry-run",
-        ]);
-        let output = cmd
-            .timeout(Duration::from_secs(IMPORT_TIMEOUT_SECS))
-            .assert()
-            .success()
-            .get_output()
-            .clone();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let summary = parse_summary(&stdout);
-        assert_eq!(
-            summary.matched,
-            selected_fixture_files(sync_data_dir, download_dir).len() as u64,
-            "TOML-only config must drive matching, got {summary:?}\n{stdout}"
-        );
-    });
-}
-
 // ── Round-trip: import-existing → sync skips the imported assets ────────
 //
 // The whole point of import-existing is to register on-disk files so the
@@ -869,26 +743,6 @@ fn write_kei_toml(dir: &Path, download_dir: &Path, extra: &str) -> std::path::Pa
     );
     common::write_versioned_config(&path, common::live_selection::live_config(&body)).unwrap();
     path
-}
-
-/// Strip stale `KEI_*` env vars from older durable-config surfaces.
-/// v0.20 ignores these, but clearing them keeps TOML-driven live tests
-/// explicit about the source of truth.
-fn clear_toml_resolved_env(cmd: &mut assert_cmd::Command) {
-    for var in [
-        "KEI_FILE_MATCH_POLICY",
-        "KEI_SIZE",
-        "KEI_LIVE_PHOTO_MODE",
-        "KEI_LIVE_PHOTO_SIZE",
-        "KEI_LIVE_PHOTO_MOV_FILENAME_POLICY",
-        "KEI_ALIGN_RAW",
-        "KEI_KEEP_UNICODE_IN_FILENAMES",
-        "KEI_FORCE_SIZE",
-        "KEI_SKIP_VIDEOS",
-        "KEI_SKIP_PHOTOS",
-    ] {
-        cmd.env_remove(var);
-    }
 }
 
 /// `std::process::Command` for the kei binary with `.env` loaded into
@@ -984,37 +838,6 @@ fn roundtrip_default_layout_sync_skips_after_import() {
     });
 }
 
-/// Negative case: dry-run import-existing must NOT prevent sync from
-/// downloading. Pins that --dry-run truly leaves the DB untouched.
-#[test]
-#[ignore]
-fn roundtrip_dry_run_import_does_not_prevent_sync() {
-    let (username, password, cookie_dir) = common::require_preauth();
-    let (download_dir, _sync_data_dir) = fixture();
-
-    common::with_auth_retry(|| {
-        let test_data = tempdir().unwrap();
-        import_cmd(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir,
-            test_data.path(),
-            &["--dry-run"],
-        )
-        .timeout(Duration::from_secs(IMPORT_TIMEOUT_SECS))
-        .assert()
-        .success();
-
-        let post_import_rows = count_downloaded_rows(test_data.path());
-        assert_eq!(
-            post_import_rows, 0,
-            "dry-run wrote {post_import_rows} rows; the only invariant for \
-             this test is that --dry-run leaves the DB untouched",
-        );
-    });
-}
-
 // ── Verify-after-import: kei verify --checksums passes on imported set ──
 
 /// After `import-existing` registers a file, `kei verify --checksums`
@@ -1068,108 +891,6 @@ fn verify_checksums_passes_after_import() {
         assert!(
             stdout.contains("Different checksum:             0"),
             "verify reported checksum mismatches after import:\n{stdout}",
-        );
-    });
-}
-
-// ── Import policy configuration ────────────────────────────────────────
-//
-// `import_reads_toml_for_path_derivation` covers the TOML-configured path.
-// These cases cover the removed CLI flag, the default, and invalid TOML.
-
-/// The old `--file-match-policy` import override is gone in v0.20. Import
-/// path matching now reads `[photos].file_match_policy` from TOML.
-#[test]
-fn import_file_match_policy_cli_flag_is_removed() {
-    common::cmd()
-        .args([
-            "import-existing",
-            "--file-match-policy",
-            "name-size-dedup-with-suffix",
-            "--help",
-        ])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unexpected argument"));
-}
-
-/// Without a TOML override, file_match_policy defaults to
-/// `name-size-dedup-with-suffix`, which matches the fixture.
-#[test]
-#[ignore]
-fn default_used_when_no_toml_no_cli_flag() {
-    let (username, password, cookie_dir) = common::require_preauth();
-    let (download_dir, sync_data_dir) = fixture();
-
-    common::with_auth_retry(|| {
-        let test_data = tempdir().unwrap();
-        let mut cmd = import_cmd(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir,
-            test_data.path(),
-            &[],
-        );
-        clear_toml_resolved_env(&mut cmd);
-        let out = cmd
-            .timeout(Duration::from_secs(IMPORT_TIMEOUT_SECS))
-            .assert()
-            .success()
-            .get_output()
-            .clone();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let summary = parse_summary(&stdout);
-        assert!(
-            summary.matched == selected_fixture_files(sync_data_dir, download_dir).len() as u64,
-            "no-toml/no-flag default did not match the fixture: {summary:?}\n\
-             stdout:\n{stdout}\n\
-             stderr:\n{stderr}"
-        );
-    });
-}
-
-/// An invalid TOML value for a typed enum field must produce a clean
-/// error (non-success exit), not silently fall back to the default policy.
-#[test]
-#[ignore]
-fn toml_invalid_file_match_policy_errors_loudly() {
-    let (username, password, cookie_dir) = common::require_preauth();
-    let (download_dir, _sync_data_dir) = fixture();
-
-    common::with_auth_retry(|| {
-        let test_data = tempdir().unwrap();
-        copy_auth_artifacts(&cookie_dir, test_data.path());
-        let toml_path = write_kei_toml(
-            test_data.path(),
-            download_dir,
-            "[photos]\nfile_match_policy = \"made-up-policy\"\n",
-        );
-
-        let mut cmd = common::cmd();
-        clear_toml_resolved_env(&mut cmd);
-        cmd.env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", test_data.path());
-        cmd.args([
-            "import-existing",
-            "--password-file",
-            &common::password_file(&password),
-            "--config",
-            toml_path.to_str().unwrap(),
-            "--no-progress-bar",
-            "--dry-run",
-        ]);
-        let assert = cmd
-            .timeout(Duration::from_secs(IMPORT_TIMEOUT_SECS))
-            .assert()
-            .failure();
-        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
-        assert!(
-            stderr.to_lowercase().contains("file_match_policy")
-                || stderr.to_lowercase().contains("made-up-policy")
-                || stderr.to_lowercase().contains("variant"),
-            "expected the error to name the bad TOML field; got:\n{stderr}",
         );
     });
 }

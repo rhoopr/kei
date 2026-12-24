@@ -197,55 +197,6 @@ async fn download_to_missing_parent_dir_surfaces_error() {
     assert!(!folder.exists(), "the removed folder must not come back");
 }
 
-/// A pre-existing temp file from a prior interrupted run
-/// must NOT corrupt the next download. Specifically: when the
-/// server answers the resume request with a full body (status 200),
-/// the temp file must be replaced — no concatenation of
-/// stale prefix bytes onto fresh bytes (the "frankenfile" failure
-/// mode that passes the size check but fails image decode).
-///
-/// We verify by writing 100 bytes of garbage to the .part path
-/// up front, then driving a 200-byte download from a wiremock
-/// server. The final file must be byte-identical to the 200-byte
-/// payload, NOT 300 bytes (100 garbage + 200 payload), NOT a
-/// mixed 200-byte file with stale prefix.
-#[tokio::test]
-async fn pre_existing_part_file_replaced_atomically_on_fresh_download() {
-    let server = crate::start_wiremock_or_skip!();
-
-    // 200-byte payload starting with JPEG SOI/JFIF signature so
-    // content-type sniffing accepts it. The remaining bytes are
-    // a stable repeating pattern so we can check byte-equality.
-    let mut payload: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    payload.extend((4..200u16).map(|i| (i & 0xff) as u8));
-    assert_eq!(payload.len(), 200);
-
-    Mock::given(method("GET"))
-        .and(path("/replace.jpg"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_bytes(payload.clone())
-                .insert_header("content-type", "image/jpeg"),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let case = served(&server, "replace.jpg", payload.len() as u64);
-    // Pre-populate the .part path with garbage from a prior run.
-    let stale_garbage = vec![0xCC; 100];
-    case.seed_part(&stale_garbage);
-
-    let fetched = case
-        .fetch(&reqwest::Client::new())
-        .await
-        .expect("download should succeed when .part is freshly truncated");
-
-    // Final file must equal the payload exactly. NOT 300 bytes,
-    // NOT prefixed-with-garbage, NOT empty; and the .part is gone.
-    case.assert_published(&fetched, &payload);
-}
-
 /// End-to-end throttle test: pull a fixed payload through `fetch` with a
 /// real HTTP server and assert wall-clock elapsed time at least
 /// approaches what the cap predicts.

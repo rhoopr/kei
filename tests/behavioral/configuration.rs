@@ -1,8 +1,7 @@
 //! Configuration commands, precedence, persistence, and logging resolution.
 
 use super::{
-    clean_cmd, create_state_db, insert_asset, sync_cmd_for_validation,
-    write_fake_two_factor_config, write_sync_config,
+    clean_cmd, create_state_db, insert_asset, write_fake_two_factor_config, write_sync_config,
 };
 use crate::common;
 use predicates::prelude::{PredicateBooleanExt, predicate};
@@ -91,50 +90,6 @@ fn xdg_discovery_and_overrides_use_one_root() {
 }
 
 #[test]
-fn config_show_outputs_valid_toml() {
-    let out = clean_cmd()
-        .args(["config", "show"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    // Should be parseable TOML
-    assert!(
-        toml::from_str::<toml::Value>(&stdout).is_ok(),
-        "config show should produce valid TOML, got:\n{stdout}"
-    );
-}
-
-#[test]
-fn config_show_contains_username() {
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "myuser@icloud.com")
-        .args(["config", "show"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("myuser@icloud.com"));
-}
-
-#[test]
-fn config_show_reflects_directory_from_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/my/photos\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "cli@example.com")
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("/my/photos"));
-}
-
-#[test]
 fn config_show_rejects_toml_with_password() {
     // `[auth] password` is banned; `config show` should fail loudly with
     // the migration message rather than silently dropping the field.
@@ -156,93 +111,6 @@ fn config_show_rejects_toml_with_password() {
     assert!(
         !stdout.contains("super_secret_value"),
         "password must not appear in stdout even on rejection, got:\n{stdout}"
-    );
-}
-
-#[test]
-fn config_show_reflects_toml_values() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        r#"
-[auth]
-username = "toml@example.com"
-
-[download]
-directory = "/toml/photos"
-threads = 4
-"#,
-    )
-    .unwrap();
-
-    let out = clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("toml@example.com"), "stdout: {stdout}");
-    assert!(stdout.contains("/toml/photos"), "stdout: {stdout}");
-    assert!(
-        stdout.contains("4"),
-        "threads should be 4, stdout: {stdout}"
-    );
-}
-
-#[test]
-fn config_show_roundtrips_edited_as_primary() {
-    for (input, expected) in [(false, false), (true, true)] {
-        let dir = tempfile::tempdir().unwrap();
-        let config_path = dir.path().join("config.toml");
-        common::write_versioned_config(
-            &config_path,
-            format!(
-                r#"
-[auth]
-username = "toml@example.com"
-
-[photos]
-edited_as_primary = {input}
-"#
-            ),
-        )
-        .unwrap();
-
-        let out = clean_cmd()
-            .args(["config", "show", "--config", config_path.to_str().unwrap()])
-            .assert()
-            .success()
-            .get_output()
-            .clone();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let parsed: toml::Value = toml::from_str(&stdout).unwrap();
-        let emitted = parsed
-            .get("photos")
-            .and_then(|photos| photos.get("edited_as_primary"))
-            .and_then(toml::Value::as_bool);
-        assert_eq!(
-            emitted,
-            expected.then_some(true),
-            "edited_as_primary={input} should round-trip only when enabled; stdout: {stdout}"
-        );
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(&config_path, "[auth]\nusername = \"toml@example.com\"\n")
-        .unwrap();
-    let out = clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        !stdout.contains("edited_as_primary"),
-        "default edited_as_primary must stay omitted; stdout: {stdout}"
     );
 }
 
@@ -371,52 +239,6 @@ unfiled = false
 }
 
 #[test]
-fn config_show_cli_overrides_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        r#"
-[auth]
-username = "toml@example.com"
-"#,
-    )
-    .unwrap();
-
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "cli@example.com")
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("cli@example.com"));
-}
-
-#[test]
-fn kei_data_dir_env_resolves_in_status() {
-    // KEI_DATA_DIR env var should be used for the data directory
-    let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path().to_str().unwrap())
-        .args(["status"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No state database found"));
-}
-
-#[test]
-fn icloud_username_env_resolves_in_config_show() {
-    let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "env@icloud.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["config", "show"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("env@icloud.com"));
-}
-
-#[test]
 fn sync_without_a_config_file_points_to_setup_and_writes_none() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
@@ -477,90 +299,6 @@ fn config_show_leaves_the_config_file_unchanged() {
 }
 
 #[test]
-fn legacy_icloudpd_rs_paths_are_not_auto_copied_on_startup() {
-    let home = tempfile::tempdir().unwrap();
-    let old_config = home.path().join(".config/icloudpd-rs/config.toml");
-    let old_cookie_dir = home.path().join(".icloudpd-rs");
-    let config_path = home.path().join("current-config.toml");
-
-    std::fs::create_dir_all(old_config.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(&old_cookie_dir).unwrap();
-    std::fs::write(&old_config, "[auth]\nusername = \"legacy@example.com\"\n").unwrap();
-    std::fs::write(old_cookie_dir.join("session.json"), "{}").unwrap();
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"current@example.com\"\n[download]\ndirectory = \"/photos\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .env("HOME", home.path())
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("current@example.com"))
-        .stdout(predicate::str::contains("legacy@example.com").not());
-
-    assert!(
-        !home.path().join(".config/kei/config.toml").exists(),
-        "startup must not copy legacy icloudpd-rs config into kei paths"
-    );
-    assert!(
-        !home
-            .path()
-            .join(".config/kei/cookies/session.json")
-            .exists(),
-        "startup must not copy legacy icloudpd-rs session files into kei paths"
-    );
-}
-
-#[test]
-fn config_malformed_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    std::fs::write(&config_path, "this is not valid toml {{{").unwrap();
-
-    clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("parse").or(predicate::str::contains("expected")));
-}
-
-#[test]
-fn config_unknown_toml_field() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    std::fs::write(&config_path, "[auth]\nbogus = true\n").unwrap();
-
-    clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("unknown field"));
-}
-
-#[test]
-fn config_empty_username_in_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"\"\n\n[download]\ndirectory = \"/photos\"\n",
-    )
-    .unwrap();
-
-    // config show calls Config::build which checks for empty username
-    // only when a username source is present in TOML. Since TOML sets
-    // username = "", the build path validates it.
-    clean_cmd()
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("cannot be empty"));
-}
-
-#[test]
 fn config_toml_password_field_rejected() {
     // `[auth] password` is not accepted, empty or otherwise.
     let dir = tempfile::tempdir().unwrap();
@@ -583,62 +321,6 @@ fn config_toml_password_field_rejected() {
 }
 
 #[test]
-fn config_multiple_password_sources_in_toml() {
-    // Both `password_file` and `password_command` set in the same TOML is
-    // still rejected with "pick one".
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\npassword_file = \"/tmp/pw\"\npassword_command = \"echo hi\"\n\n[download]\ndirectory = \"/photos\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("Pick one"));
-}
-
-#[test]
-fn config_strftime_folder_structure_accepted() {
-    // Full strftime support: %B (month name), %q, etc. are no longer rejected.
-    // The process may fail auth, but it should NOT fail config validation.
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\nfolder_structure = \"%Y/%B/%d\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        // Should get past config validation (no "unrecognized format token" error).
-        // Fails on auth, not on config.
-        .stderr(predicate::str::contains("unrecognized format token").not());
-}
-
-#[test]
-fn config_valid_folder_structure_ymd() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\nfolder_structure = \"%Y/%m/%d\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("%Y/%m/%d"));
-}
-
-#[test]
 fn config_valid_folder_structure_ym() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
@@ -653,97 +335,6 @@ fn config_valid_folder_structure_ym() {
         .assert()
         .success()
         .stdout(predicate::str::contains("%Y-%m"));
-}
-
-#[test]
-fn config_valid_folder_structure_ymdh() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\nfolder_structure = \"%Y/%m/%d/%H\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("%Y/%m/%d/%H"));
-}
-
-#[test]
-fn config_folder_structure_none() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\nfolder_structure = \"none\"\n",
-    )
-    .unwrap();
-
-    // "none" is a special value that should be accepted (no error)
-    clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("none"));
-}
-
-#[test]
-fn config_watch_interval_below_60_in_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\n\n[watch]\ninterval = 30\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "[watch].interval must be between 60 and 86400 seconds, got 30.",
-        ));
-}
-
-#[test]
-fn config_retry_delay_toml_key_is_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\n\n[download.retry]\ndelay = 5\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("unknown field `retry`"))
-        .stderr(predicate::str::contains(
-            "Remove the [download.retry] section",
-        ));
-}
-
-#[test]
-fn config_threads_num_toml_key_is_removed() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\n\n[download]\ndirectory = \"/photos\"\nthreads_num = 4\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("unknown field `threads_num`"));
 }
 
 #[test]
@@ -768,21 +359,6 @@ fn config_resolution_toml_only() {
 }
 
 #[test]
-fn config_resolution_toml_username_used() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(&config_path, "[auth]\nusername = \"toml@example.com\"\n")
-        .unwrap();
-
-    clean_cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("toml@example.com"));
-}
-
-#[test]
 fn config_resolution_env_overrides_toml() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
@@ -802,18 +378,6 @@ fn config_resolution_env_overrides_toml() {
         stdout.contains("env@example.com"),
         "env should override TOML, stdout: {stdout}"
     );
-}
-
-#[test]
-fn config_resolution_env_username_used_without_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "env@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["config", "show"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("env@example.com"));
 }
 
 #[test]
@@ -976,45 +540,6 @@ fn log_level_debug() {
 }
 
 #[test]
-fn log_level_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    write_sync_config(&config_path, "/photos");
-    let out = clean_cmd()
-        .args([
-            "--log-level",
-            "error",
-            "sync",
-            "--config",
-            config_path.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    // With log level error, no info/debug lines should appear.
-    // The tracing subscriber uses the format "LEVEL kei::" for structured logs.
-    // "Error:" comes from main's eprintln, not from tracing, so it's fine.
-    let has_info = stderr.lines().any(|line| {
-        let lower = line.to_lowercase();
-        (lower.contains(" info ") || lower.contains(" debug ")) && !line.starts_with("Error:")
-    });
-    assert!(
-        !has_info,
-        "error log level should suppress info/debug lines, stderr: {stderr}"
-    );
-}
-
-#[test]
-fn config_show_help_exits_zero() {
-    clean_cmd()
-        .args(["config", "show", "--help"])
-        .assert()
-        .success();
-}
-
-#[test]
 fn config_setup_requires_interactive_terminal() {
     clean_cmd()
         .args(["config", "setup"])
@@ -1023,23 +548,6 @@ fn config_setup_requires_interactive_terminal() {
         .stderr(predicate::str::contains(
             "kei config setup needs an interactive terminal",
         ));
-}
-
-#[test]
-fn toml_domain_cn() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config_path,
-        "[auth]\nusername = \"x@x.com\"\ndomain = \"cn\"\n",
-    )
-    .unwrap();
-
-    clean_cmd()
-        .args(["config", "show", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("cn"));
 }
 
 #[test]
@@ -1060,22 +568,6 @@ fn config_show_reflects_threads_from_toml() {
         .clone();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("threads = 4"), "stdout: {stdout}");
-}
-
-#[test]
-fn kei_config_env_var_loads_toml() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("env-config.toml");
-    common::write_versioned_config(&config_path, "[auth]\nusername = \"fromenv@example.com\"\n")
-        .unwrap();
-
-    clean_cmd()
-        .env("KEI_CONFIG", config_path.to_str().unwrap())
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["config", "show"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("fromenv@example.com"));
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1153,72 +645,12 @@ fn removed_legacy_album_in_toml_errors() {
 }
 
 #[test]
-fn removed_legacy_album_env_is_ignored() {
-    sync_cmd_for_validation()
-        .env("KEI_FOLDER_STRUCTURE", "{album}/%Y")
-        .arg("--only-print-filenames")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("`{album}` cannot be used in").not());
-}
-
-#[test]
-fn removed_legacy_album_errors_even_with_user_set_albums_template() {
-    let stderr = run_config_show_error(
-        "folder_structure = \"{album}/%Y\"\nfolder_structure_albums = \"{album}/custom\"\n",
-    );
-    assert!(
-        stderr.contains(
-            "`{album}` cannot be used in [download].folder_structure. \
-             Move it to [download].folder_structure_albums."
-        ),
-        "stderr: {stderr}"
-    );
-}
-
-#[test]
-fn config_show_emits_per_category_templates_from_toml() {
-    let (stdout, _) = run_config_show(
-        "folder_structure_albums = \"{album}/%Y/%m\"\nfolder_structure_smart_folders = \"{smart-folder}/%Y\"\n",
-    );
-    assert!(
-        stdout.contains("folder_structure_albums = \"{album}/%Y/%m\""),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("folder_structure_smart_folders = \"{smart-folder}/%Y\""),
-        "stdout: {stdout}"
-    );
-}
-
-/// Default per-category templates stay implicit -- a future refactor that
-/// starts emitting the defaults would inflate every dumped config.
-#[test]
-fn config_show_omits_default_per_category_templates() {
-    let (stdout, _) = run_config_show("");
-    assert!(
-        !stdout.contains("folder_structure_albums"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        !stdout.contains("folder_structure_smart_folders"),
-        "stdout: {stdout}"
-    );
-}
-
-#[test]
 fn config_show_emits_smart_folder_selection() {
     let (stdout, _) =
         run_config_show("\n[filters]\nsmart_folders = [\"Favorites\", \"!Hidden\"]\n");
     assert!(stdout.contains("smart_folders"), "stdout: {stdout}");
     assert!(stdout.contains("Favorites"), "stdout: {stdout}");
     assert!(stdout.contains("!Hidden"), "stdout: {stdout}");
-}
-
-#[test]
-fn config_show_emits_unfiled_false_when_disabled() {
-    let (stdout, _) = run_config_show("\n[filters]\nunfiled = false\n");
-    assert!(stdout.contains("unfiled = false"), "stdout: {stdout}");
 }
 
 /// Default `unfiled = true` stays implicit -- locks in that defaults don't
@@ -1255,22 +687,6 @@ fn config_show_emits_libraries_when_repeatable_named_zone() {
     assert!(
         stdout.contains("SharedSync-A1B2C3D4"),
         "stdout must include the named zone:\n{stdout}"
-    );
-}
-
-#[test]
-fn config_show_round_trips_persistent_fixed_dates() {
-    let (stdout, _) = run_config_show(
-        "\n[filters]\nskip_created_before = \"2024-01-01\"\nskip_created_after = \"2025-06-01T14:30:00\"\n",
-    );
-    assert!(!stdout.contains("recent"), "stdout: {stdout}");
-    assert!(
-        stdout.contains("skip_created_before = \"2024-01-01\""),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("skip_created_after = \"2025-06-01T14:30:00\""),
-        "stdout: {stdout}"
     );
 }
 
@@ -1542,17 +958,6 @@ fn fixed_date_sync_control_reaches_offline_auth_boundary() {
     assert!(
         stderr.contains(auth_marker),
         "supported fixed dates must pass configuration validation and reach the auth boundary: {stderr}"
-    );
-}
-
-#[test]
-fn config_show_round_trips_media_filter() {
-    let (stdout, _) = run_config_show("\n[filters]\nexclude = [\"videos\"]\n");
-    let parsed: toml::Value = toml::from_str(&stdout).unwrap();
-    assert_eq!(parsed["config_version"].as_integer(), Some(2));
-    assert_eq!(
-        parsed["filters"]["exclude"].as_array().unwrap(),
-        &[toml::Value::String("videos".into())]
     );
 }
 

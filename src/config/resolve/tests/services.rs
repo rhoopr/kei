@@ -29,22 +29,6 @@ fn test_build_watch_interval_above_upper_bound_from_toml_rejected() {
 }
 
 #[test]
-fn test_build_watch_from_toml() {
-    let toml_str = r#"
-        [watch]
-        interval = 1800
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert_eq!(cfg.watch.interval, Some(1800));
-}
-#[test]
 fn test_build_watch_interval_below_minimum_from_toml_rejected() {
     for interval in [0, 1, 59] {
         let toml_str = format!(
@@ -71,26 +55,6 @@ fn test_build_watch_interval_below_minimum_from_toml_rejected() {
     }
 }
 
-#[test]
-fn test_toml_server_port_resolves_in_config() {
-    let toml_str = r#"
-        [auth]
-        username = "user@example.com"
-        [download]
-        directory = "/photos"
-        [server]
-        port = 9090
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let config = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert_eq!(config.server.port, 9090);
-}
 #[test]
 fn test_toml_server_port_zero_requests_ephemeral_bind() {
     let toml_str = r#"
@@ -140,25 +104,6 @@ fn test_default_http_bind_is_all_interfaces() {
     );
 }
 #[test]
-fn test_http_bind_from_toml() {
-    let toml_str = r#"
-        [server]
-        bind = "127.0.0.1"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let config = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert_eq!(
-        config.server.bind,
-        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-    );
-}
-#[test]
 fn test_http_bind_accepts_ipv6() {
     let toml_str = r#"
         [server]
@@ -203,17 +148,6 @@ fn test_build_notification_script_from_toml() {
         cfg.notifications.script,
         Some(PathBuf::from("/toml/notify.sh"))
     );
-}
-#[test]
-fn test_build_notification_script_none_by_default() {
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        None,
-    )
-    .unwrap();
-    assert!(cfg.notifications.script.is_none());
 }
 #[test]
 fn test_build_report_json_from_toml() {

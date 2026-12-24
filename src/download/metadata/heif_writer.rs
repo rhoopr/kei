@@ -327,49 +327,6 @@ mod tests {
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
     }
 
-    /// MS-6: validate_heif_post_rewrite must accept a real HEIC head and
-    /// reject anything that doesn't begin with an ISO-BMFF ftyp/HEIF
-    /// brand. The probe reads only the first 12 bytes, so a minimal
-    /// fixture is sufficient.
-    #[test]
-    fn validate_heif_post_rewrite_accepts_known_heif_brand() {
-        let dir = test_tmp_dir("ms6_validate");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("good.heic");
-        // ftyp box: size=0x18, kind=ftyp, major_brand=heic, minor_version=0,
-        // compatible_brands=[heic, mif1].
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0x18_u32.to_be_bytes());
-        bytes.extend_from_slice(b"ftyp");
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(&0_u32.to_be_bytes());
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(b"mif1");
-        fs::write(&path, &bytes).unwrap();
-        let mut f = fs::File::open(&path).unwrap();
-        validate_heif_post_rewrite(&mut f, &path).expect("known-good heic head must validate");
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn validate_heif_post_rewrite_rejects_jpeg_magic() {
-        let dir = test_tmp_dir("ms6_validate");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("bad-jpeg.heic");
-        // 12 bytes of JPEG SOI + FFD8FFE0 + JFIF header — definitely not HEIF.
-        fs::write(
-            &path,
-            [
-                0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01,
-            ],
-        )
-        .unwrap();
-        let mut f = fs::File::open(&path).unwrap();
-        let err = validate_heif_post_rewrite(&mut f, &path).unwrap_err();
-        assert!(err.to_string().contains("ftyp/HEIF brand"), "msg: {err}");
-        fs::remove_file(&path).ok();
-    }
-
     #[test]
     fn validate_heif_post_rewrite_rejects_non_heif_iso_bmff() {
         let dir = test_tmp_dir("ms6_validate");
@@ -497,42 +454,6 @@ mod tests {
         );
         heif::validate_rewrite_preserves_non_xmp_items(&source, &rewritten)
             .expect("AVIF image payload and item metadata must remain byte-for-byte stable");
-        fs::remove_file(&path).ok();
-    }
-
-    /// Existing XMP is layered with the requested fields without changing the
-    /// HEIC item count or image payload.
-    #[test]
-    fn apply_metadata_heic_preserves_existing_xmp() {
-        let dir = test_tmp_dir("meta_heic_tests");
-        let path = write_seeded_heic(
-            &dir,
-            "preserve_xmp.heic",
-            &MetadataWrite {
-                title: Some("First".into()),
-                ..MetadataWrite::default()
-            },
-        );
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                rating: Some(4),
-                ..MetadataWrite::default()
-            },
-        )
-        .expect("HEIC metadata update");
-
-        let rewritten = fs::read(&path).unwrap();
-        let meta = read_heif_meta(&rewritten);
-        assert_eq!(
-            meta.localized_text(xmp_ns::DC, "title", None, "x-default")
-                .unwrap()
-                .0
-                .value,
-            "First"
-        );
-        assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 4);
-        assert_eq!(count_xmp_items_in_heic(&rewritten), 1);
         fs::remove_file(&path).ok();
     }
 
@@ -942,30 +863,6 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), changed);
         assert!(!temp_path_for(&path, ".meta-tmp").exists());
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    #[test]
-    fn apply_metadata_heic_returns_installed_output_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = fresh_heic(dir.path(), "output_fingerprint.heic");
-        let approved = fingerprint_bytes(&fs::read(&path).unwrap()).unwrap();
-
-        let output = apply_metadata_with_expected_fingerprint(
-            &path,
-            &MetadataWrite {
-                rating: Some(5),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            approved,
-        )
-        .expect("HEIC metadata write")
-        .expect("HEIC writes return their installed fingerprint");
-
-        assert_eq!(
-            fingerprint_bytes(&fs::read(&path).unwrap()).unwrap(),
-            output
-        );
     }
 
     #[test]

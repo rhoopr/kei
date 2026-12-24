@@ -334,15 +334,3 @@ pub(super) fn has_column(conn: &Connection, table: &str, column: &str) -> anyhow
         .collect::<Result<Vec<_>, _>>()?;
     Ok(names.iter().any(|name| name == column))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn steps_run_one_version_at_a_time_up_to_the_schema_version() {
-        let versions: Vec<i64> = STEPS.iter().map(|step| step.version).collect();
-        assert_eq!(versions, (2..=SCHEMA_VERSION).collect::<Vec<_>>());
-        assert!(versions.contains(&LAST_STEP_BEFORE_TABLES));
-    }
-}

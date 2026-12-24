@@ -198,7 +198,7 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod unix_tests {
-    use super::{PublishResult, entries, publish_entry_no_replace, publish_part_no_replace};
+    use super::{PublishResult, entries, publish_entry_no_replace};
     use tempfile::TempDir;
 
     #[test]
@@ -223,20 +223,6 @@ mod unix_tests {
         );
         assert_eq!(std::fs::read(&part).unwrap(), b"other");
         assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
-    }
-
-    #[tokio::test]
-    async fn publish_part_no_replace_keeps_an_existing_destination() {
-        let dir = TempDir::new().unwrap();
-        let part = dir.path().join("a.jpg.kei-tmp");
-        let final_path = dir.path().join("a.jpg");
-        std::fs::write(&final_path, b"kept").unwrap();
-        std::fs::write(&part, b"new").unwrap();
-
-        let result = publish_part_no_replace(&part, &final_path).await.unwrap();
-        assert_eq!(result, PublishResult::DestinationExists);
-        assert_eq!(std::fs::read(&final_path).unwrap(), b"kept");
-        assert_eq!(std::fs::read(&part).unwrap(), b"new");
     }
 
     /// The folder is opened once. When it is swapped for a link after

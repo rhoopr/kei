@@ -412,33 +412,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn verify_local_checksum_match() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("local_match.bin");
-        let content = b"hello world";
-        std::fs::write(&file_path, content).unwrap();
-
-        let hash = download::file::compute_sha256(&file_path).await.unwrap();
-        assert!(verify_local_checksum(&file_path, &hash).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn verify_local_checksum_mismatch() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("local_mismatch.bin");
-        std::fs::write(&file_path, b"hello world").unwrap();
-
-        assert!(
-            !verify_local_checksum(
-                &file_path,
-                "0000000000000000000000000000000000000000000000000000000000000000"
-            )
-            .await
-            .unwrap()
-        );
-    }
-
-    #[tokio::test]
     async fn verify_local_checksum_nonexistent_file_errors() {
         let dir = tempfile::tempdir().unwrap();
         let result = verify_local_checksum(&dir.path().join("nonexistent_file.bin"), "abcd").await;

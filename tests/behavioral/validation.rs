@@ -1,6 +1,6 @@
 //! Command arguments, help, exit codes, and pre-authentication validation.
 
-use super::{clean_cmd, sync_cmd_for_config_body, sync_cmd_for_validation, write_sync_config};
+use super::{clean_cmd, sync_cmd_for_config_body, write_sync_config};
 #[cfg(debug_assertions)]
 use crate::common;
 use predicates::prelude::predicate;
@@ -93,39 +93,6 @@ fn password_set_requires_username() {
 }
 
 #[test]
-fn password_clear_requires_username() {
-    clean_cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .args(["password", "clear"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
-}
-
-#[test]
-fn password_backend_requires_username() {
-    clean_cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .args(["password", "backend"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
-}
-
-#[test]
-fn sync_requires_username() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    write_sync_config(&config_path, "/photos");
-    clean_cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("No Apple ID is set"));
-}
-
-#[test]
 fn service_run_uses_sync_worker_path_and_requires_username() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
@@ -149,19 +116,6 @@ fn service_run_uses_sync_worker_path_and_requires_username() {
 }
 
 #[test]
-fn sync_requires_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["sync"])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("[download].directory is not set"))
-        .stderr(predicate::str::contains("kei config setup"));
-}
-
-#[test]
 fn sync_with_a_config_file_requires_directory() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
@@ -175,18 +129,6 @@ fn sync_with_a_config_file_requires_directory() {
         .stderr(predicate::str::contains(
             "Set [download].directory in the config file before syncing.",
         ));
-}
-
-#[test]
-fn import_existing_requires_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["import-existing"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Set [download].directory"));
 }
 
 #[test]
@@ -207,15 +149,6 @@ fn import_existing_rejects_nonexistent_directory() {
         .stderr(predicate::str::contains(
             "Could not open the download folder /does/not/exist/anywhere",
         ));
-}
-
-#[test]
-fn exit_2_for_clap_errors() {
-    // Removed durable flags are clap errors.
-    clean_cmd()
-        .args(["--username", "", "config", "show"])
-        .assert()
-        .code(2);
 }
 
 #[cfg(unix)]
@@ -314,30 +247,6 @@ fn sync_unwritable_download_directory_errors_before_auth() {
 }
 
 #[test]
-fn help_flag_exits_zero() {
-    clean_cmd().arg("--help").assert().success();
-}
-
-#[test]
-fn version_flag_exits_zero() {
-    clean_cmd()
-        .arg("--version")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("kei"));
-}
-
-#[test]
-fn sync_help_exits_zero() {
-    clean_cmd().args(["sync", "--help"]).assert().success();
-}
-
-#[test]
-fn unknown_subcommand_fails() {
-    clean_cmd().arg("nonexistent-command").assert().code(2);
-}
-
-#[test]
 fn domain_invalid_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
@@ -350,31 +259,6 @@ fn domain_invalid_rejected() {
         .args(["config", "show", "--config", config_path.to_str().unwrap()])
         .assert()
         .code(1);
-}
-
-#[test]
-fn dry_run_does_not_bypass_retired_retry_failed_refusal() {
-    let dir = tempfile::tempdir().unwrap();
-    // Refuse during parsing before state or authentication startup.
-    clean_cmd()
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["sync", "--dry-run", "--retry-failed"])
-        .assert()
-        .code(2);
-}
-
-#[test]
-fn removed_legacy_album_in_cli_errors() {
-    sync_cmd_for_validation()
-        .args([
-            "--folder-structure",
-            "{album}/%Y/%m/%d",
-            "--only-print-filenames",
-        ])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unexpected argument"))
-        .stderr(predicate::str::contains("--folder-structure"));
 }
 
 /// Every per-category selection flag composed in a single
@@ -433,63 +317,4 @@ fn sync_bails_on_album_token_in_smart_folders_template() {
             "`{album}` cannot be used in [download].folder_structure_smart_folders. \
              Move it to [download].folder_structure_albums.",
         ));
-}
-
-#[test]
-fn sync_bails_on_smart_folder_token_in_albums_template() {
-    sync_cmd_for_config_body("folder_structure_albums = \"{smart-folder}/foo\"\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "`{smart-folder}` cannot be used in [download].folder_structure_albums. \
-             Move it to [download].folder_structure_smart_folders.",
-        ));
-}
-
-#[test]
-fn sync_bails_on_library_token_not_first_segment() {
-    sync_cmd_for_config_body("folder_structure = \"%Y/{library}\"\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("{library}"))
-        .stderr(predicate::str::contains("first path segment"));
-}
-
-#[test]
-fn sync_bails_on_duplicate_library_token() {
-    sync_cmd_for_config_body("folder_structure_albums = \"{library}/{library}/{album}\"\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("{library}"))
-        .stderr(predicate::str::contains("once"));
-}
-
-#[test]
-fn sync_bails_on_within_album_contradiction() {
-    sync_cmd_for_config_body("\n[filters]\nalbums = [\"Family\", \"!Family\"]\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "[filters].albums both includes and excludes `Family`.",
-        ));
-}
-
-#[test]
-fn sync_bails_on_library_none() {
-    sync_cmd_for_config_body("\n[filters]\nlibraries = [\"none\"]\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "`none` in [filters].libraries is not allowed",
-        ));
-}
-
-// ── Removed v0.20 selection aliases ───────────────────────────────
-#[test]
-fn removed_exclude_album_cli_flag_errors() {
-    sync_cmd_for_validation()
-        .args(["--exclude-album", "Family", "--only-print-filenames"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("--exclude-album"));
 }

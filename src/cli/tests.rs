@@ -11,23 +11,6 @@ fn parse(args: &[&str]) -> Cli {
     Cli::try_parse_from(args).unwrap()
 }
 
-fn assert_removed_sync_flag(args: &[&str]) {
-    let err = Cli::try_parse_from(args).expect_err("removed sync flag must fail to parse");
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
-
-fn assert_removed_global_option(option: &str, value: &str) {
-    let err = Cli::try_parse_from(["kei", option, value])
-        .expect_err("removed global option must fail to parse");
-    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
-}
-
-fn assert_removed_sync_option(tail: &[&str]) {
-    let mut args = vec!["kei"];
-    args.extend_from_slice(tail);
-    assert_removed_sync_flag(&args);
-}
-
 fn base_args() -> Vec<&'static str> {
     vec!["kei", "sync"]
 }

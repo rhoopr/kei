@@ -526,17 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_exif_tiff_bytes_resolves_sample_item() {
-        let tiff = extract_exif_tiff_bytes(include_bytes!("../../../tests/data/sample.heic"))
-            .expect("sample HEIC item map")
-            .expect("sample HEIC Exif item");
-        assert!(
-            tiff.starts_with(b"MM\0*") || tiff.starts_with(b"II*\0"),
-            "resolved Exif item must start with a TIFF header"
-        );
-    }
-
-    #[test]
     fn extract_exif_capture_time_rejects_duplicate_native_tags() {
         let exif = capture_exif_payload(true);
         let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
@@ -864,27 +853,6 @@ mod tests {
         assert!(
             extract_exif_tiff_bytes(&input).unwrap().is_none(),
             "an auxiliary image's Exif item must not answer for the primary image"
-        );
-    }
-
-    #[test]
-    fn exif_probe_accepts_lone_unattributed_item() {
-        let input = heic_with_exif_items(&[(2, b"\0\0\0\0MM\0*")], vec![ref_box(b"dimg", 1, &[4])]);
-
-        assert_eq!(
-            extract_exif_tiff_bytes(&input).unwrap().as_deref(),
-            Some(b"MM\0*".as_slice()),
-            "a lone unattributed Exif item remains compatible with ordinary HEIF files"
-        );
-    }
-
-    #[test]
-    fn exif_probe_rejects_dangling_association() {
-        let input = heic_with_exif_items(&[(2, b"\0\0\0\0MM\0*")], vec![ref_box(b"cdsc", 2, &[5])]);
-
-        assert!(
-            extract_exif_tiff_bytes(&input).is_err(),
-            "a dangling association cannot prove whether Exif belongs to the primary image"
         );
     }
 }

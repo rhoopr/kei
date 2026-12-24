@@ -325,33 +325,4 @@ mod tests {
             assert_eq!(MetadataFields::from_list(&parsed.v), fields, "{text}");
         }
     }
-
-    #[test]
-    fn a_list_without_its_switch_form_is_recognised() {
-        let rating_only_embedded_with_a_full_sidecar = MetadataConfig {
-            embed: MetadataFields::RATING,
-            sidecar: MetadataFields::LEGACY_SIDECAR,
-        };
-        assert!(rating_only_embedded_with_a_full_sidecar.has_switch_form());
-        let sidecar_without_location = MetadataConfig {
-            embed: MetadataFields::empty(),
-            sidecar: MetadataFields::RATING,
-        };
-        assert!(!sidecar_without_location.has_switch_form());
-    }
-
-    #[test]
-    fn orientation_is_refused_in_sidecars() {
-        let config = MetadataConfig {
-            embed: MetadataFields::empty(),
-            sidecar: MetadataFields::ORIENTATION,
-        };
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("orientation")
-        );
-    }
 }

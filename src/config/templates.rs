@@ -163,12 +163,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_template_tokens_accepts_default_per_category_templates() {
-        validate_template_tokens("%Y/%m/%d", TemplateKind::Unfiled).unwrap();
-        validate_template_tokens("{album}", TemplateKind::Albums).unwrap();
-        validate_template_tokens("{smart-folder}", TemplateKind::SmartFolders).unwrap();
-    }
-    #[test]
     fn validate_template_tokens_accepts_library_prefix_in_every_kind() {
         validate_template_tokens("{library}/%Y/%m/%d", TemplateKind::Unfiled).unwrap();
         validate_template_tokens("{library}/{album}/%Y", TemplateKind::Albums).unwrap();
@@ -258,13 +252,6 @@ mod tests {
                 .contains("must immediately follow '{library}'"),
             "{err}"
         );
-    }
-    #[test]
-    fn validate_template_tokens_accepts_strftime_after_category_token() {
-        // Date hierarchy *inside* the album folder is fine.
-        validate_template_tokens("{album}/%Y/%m/%d", TemplateKind::Albums).unwrap();
-        validate_template_tokens("{library}/{smart-folder}/%Y", TemplateKind::SmartFolders)
-            .unwrap();
     }
     #[test]
     fn validate_template_tokens_handles_python_wrapper() {

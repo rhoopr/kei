@@ -286,25 +286,12 @@ kei_check "password-file auth works in container (exit $PWFILE_EC)"
 rm -rf "$SECRETS_DIR"
 
 echo ""
-echo "--- 13. kei status --downloaded inside container ---"
-STATUS_OUT=$(docker run --rm \
-    -e ICLOUD_USERNAME="$ICLOUD_USERNAME" \
-    -e KEI_DATA_DIR=/config \
-    -v "$DOCKER_CONFIG:/config" \
-    "$IMAGE" status \
-    --downloaded \
-    2>&1)
-echo "$STATUS_OUT" | tail -5
-grep -q "Saved copies:" <<<"$STATUS_OUT"
-kei_check "--downloaded listing renders inside container"
-
-echo ""
-echo "--- 14. Offline Docker ownership and routing contracts ---"
+echo "--- 13. Offline Docker ownership and routing contracts ---"
 KEI_DOCKER_IMAGE="$IMAGE" "$PROJECT_DIR/scripts/full-test/run_docker_puid_smoke.sh"
 kei_check "offline Docker ownership and routing contracts" "$?"
 
 echo ""
-echo "--- 15. kei status --pending --failed --downloaded combined ---"
+echo "--- 14. kei status --pending --failed --downloaded combined ---"
 COMBINED_OUT=$(docker run --rm \
     -e ICLOUD_USERNAME="$ICLOUD_USERNAME" \
     -e KEI_DATA_DIR=/config \

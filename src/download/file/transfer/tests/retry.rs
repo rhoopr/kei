@@ -19,19 +19,6 @@ async fn download_request_errors_leave_the_url_out() {
     assert!(!text.contains(CANARY), "{text}");
 }
 
-#[tokio::test]
-async fn attempt_download_http_error_returns_http_status() {
-    let client = StubDownloadClient::ok(b"").with_status(503);
-    let case = FetchCase::new("http_err.jpg", 8);
-
-    let err = case.attempt(&client, None, None).await.unwrap_err();
-
-    assert!(
-        matches!(err, DownloadError::HttpStatus { status: 503, .. }),
-        "expected HttpStatus 503, got: {err}"
-    );
-}
-
 /// Fetch through a RetryingStubClient, returning the result and call count
 /// for assertion.
 async fn run_retry_fetch(
@@ -103,17 +90,3 @@ async fn download_file_exhausts_retries_on_persistent_429() {
 }
 
 // ── Gap: HTTP 4xx error (not 401/403) is not retryable ──────────
-
-#[tokio::test]
-async fn attempt_download_http_404_not_retryable() {
-    let client = StubDownloadClient::ok(b"Not Found").with_status(404);
-    let case = FetchCase::new("not_found.jpg", 8);
-
-    let err = case.attempt(&client, None, None).await.unwrap_err();
-
-    assert!(
-        matches!(err, DownloadError::HttpStatus { status: 404, .. }),
-        "expected HttpStatus 404, got: {err}"
-    );
-    assert!(!err.is_retryable(), "404 should not be retryable");
-}

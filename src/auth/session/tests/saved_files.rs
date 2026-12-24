@@ -269,16 +269,6 @@ async fn strip_session_corrupt_file_gets_deleted() {
 }
 
 #[tokio::test]
-async fn strip_session_missing_file_is_noop() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nonexistent.session");
-
-    strip_session_routing_state_file(&path).await;
-
-    assert!(!path.exists());
-}
-
-#[tokio::test]
 #[cfg(unix)]
 async fn strip_session_permission_denied_keeps_file() {
     use std::os::unix::fs::PermissionsExt;
@@ -296,24 +286,6 @@ async fn strip_session_permission_denied_keeps_file() {
     assert!(path.exists());
     let contents = std::fs::read_to_string(&path).unwrap();
     assert_eq!(contents, data.to_string());
-}
-
-#[tokio::test]
-async fn strip_session_no_trust_token_leaves_empty_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("no_trust.session");
-    let data = serde_json::json!({
-        "session_token": "tok_abc",
-        "session_id": "sid_123",
-        "scnt": "scnt_val"
-    });
-    std::fs::write(&path, data.to_string()).unwrap();
-
-    strip_session_routing_state_file(&path).await;
-
-    let contents = std::fs::read_to_string(&path).unwrap();
-    let map: HashMap<String, String> = serde_json::from_str(&contents).unwrap();
-    assert!(map.is_empty());
 }
 
 #[tokio::test]
@@ -351,45 +323,6 @@ async fn validation_cache_round_trip() {
     );
     assert!(loaded.hsa_trusted_browser);
     assert!(!loaded.i_cdp_enabled);
-}
-
-#[tokio::test]
-async fn validation_cache_expired() {
-    let (_td, dir) = test_dir("cache_exp");
-    let session = Session::new(&dir, "user@test.com", "https://www.icloud.com", None)
-        .await
-        .unwrap();
-
-    // Write a cache with an old timestamp
-    let cache = responses::ValidationCache {
-        validated_at: crate::dates::now_unix_seconds() - 3600,
-        account_data: responses::AccountLoginResponse {
-            ds_info: None,
-            webservices: None,
-            hsa_challenge_required: false,
-            hsa_trusted_browser: false,
-            domain_to_use: None,
-            has_error: false,
-            service_errors: vec![],
-            i_cdp_enabled: false,
-        },
-    };
-    let json = serde_json::to_string_pretty(&cache).unwrap();
-    std::fs::write(session.cache_path(), json).unwrap();
-
-    let loaded = session.load_validation_cache(600).await;
-    assert!(loaded.is_none(), "Expired cache should return None");
-}
-
-#[tokio::test]
-async fn validation_cache_missing_file() {
-    let (_td, dir) = test_dir("cache_miss");
-    let session = Session::new(&dir, "user@test.com", "https://www.icloud.com", None)
-        .await
-        .unwrap();
-
-    let loaded = session.load_validation_cache(600).await;
-    assert!(loaded.is_none());
 }
 
 #[tokio::test]

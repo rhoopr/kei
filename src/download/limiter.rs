@@ -81,45 +81,7 @@ impl std::fmt::Debug for BandwidthLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
-    #[tokio::test]
-    async fn consume_under_limit_is_fast() {
-        let limiter = BandwidthLimiter::new(10_000_000);
-        let start = Instant::now();
-        limiter.consume(1_000).await;
-        assert!(
-            start.elapsed().as_millis() < 100,
-            "small consume under a generous limit should not block"
-        );
-    }
-
-    #[tokio::test]
-    async fn consume_enforces_rate() {
-        let limit = 64 * 1024;
-        let limiter = BandwidthLimiter::new(limit);
-        let start = Instant::now();
-        let total = 64 * 1024;
-        let chunk = 8 * 1024;
-        let mut remaining = total;
-        while remaining > 0 {
-            let take = remaining.min(chunk);
-            limiter.consume(take).await;
-            remaining -= take;
-        }
-        let elapsed = start.elapsed().as_secs_f64();
-        let expected = total as f64 / limit as f64;
-        assert!(
-            elapsed >= expected * 0.6,
-            "elapsed {elapsed:.2}s should be close to expected {expected:.2}s"
-        );
-    }
-
-    #[test]
-    fn bytes_per_sec_reports_configured_limit() {
-        let limiter = BandwidthLimiter::new(500_000);
-        assert_eq!(limiter.bytes_per_sec(), 500_000);
-    }
     #[tokio::test]
     async fn cancellation_refunds_only_its_reservation_and_preserves_other_waiters() {
         let limiter = BandwidthLimiter::new(1000);

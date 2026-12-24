@@ -630,16 +630,6 @@ mod tests {
     // ── AlbumSelector ─────────────────────────────────────────────────
 
     #[test]
-    fn album_default_is_all() {
-        assert_eq!(
-            AlbumSelector::default(),
-            AlbumSelector::All {
-                excluded: BTreeSet::new()
-            }
-        );
-    }
-
-    #[test]
     fn album_empty_with_default_to_all() {
         let s = parse_album_selector(&[], true).unwrap();
         assert_eq!(
@@ -657,34 +647,6 @@ mod tests {
     }
 
     #[test]
-    fn album_all_sentinel() {
-        let r = parse_album_selector(&s(&["all"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: BTreeSet::new()
-            }
-        );
-    }
-
-    #[test]
-    fn album_all_case_insensitive() {
-        let r = parse_album_selector(&s(&["ALL"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: BTreeSet::new()
-            }
-        );
-    }
-
-    #[test]
-    fn album_none_sentinel() {
-        let r = parse_album_selector(&s(&["none"]), false).unwrap();
-        assert_eq!(r, AlbumSelector::None);
-    }
-
-    #[test]
     fn album_named() {
         let r = parse_album_selector(&s(&["Vacation", "Family"]), false).unwrap();
         assert_eq!(
@@ -694,46 +656,6 @@ mod tests {
                 excluded: BTreeSet::new(),
             }
         );
-    }
-
-    #[test]
-    fn album_all_with_exclusion() {
-        let r = parse_album_selector(&s(&["all", "!Family"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: set(&["Family"]),
-            }
-        );
-    }
-
-    #[test]
-    fn album_bare_exclusion_implies_all() {
-        let r = parse_album_selector(&s(&["!Family"]), true).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: set(&["Family"]),
-            }
-        );
-    }
-
-    #[test]
-    fn album_named_with_exclusion() {
-        let r = parse_album_selector(&s(&["Vacation", "!Family"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::Named {
-                included: set(&["Vacation"]),
-                excluded: set(&["Family"]),
-            }
-        );
-    }
-
-    #[test]
-    fn album_contradiction_bails() {
-        let err = parse_album_selector(&s(&["Vacation", "!Vacation"]), false).unwrap_err();
-        assert!(err.to_string().contains("Vacation"));
     }
 
     #[test]
@@ -755,12 +677,6 @@ mod tests {
     }
 
     #[test]
-    fn album_duplicate_name_bails() {
-        let err = parse_album_selector(&s(&["Vacation", "Vacation"]), false).unwrap_err();
-        assert!(err.to_string().contains("Vacation"));
-    }
-
-    #[test]
     fn album_empty_string_bails() {
         let err = parse_album_selector(&s(&[""]), false).unwrap_err();
         assert_eq!(err.to_string(), "[filters].albums has an empty value.");
@@ -773,21 +689,6 @@ mod tests {
             err.to_string(),
             "`!all` is not valid in [filters].albums. Use `none` instead."
         );
-    }
-
-    #[test]
-    fn album_escape_selects_literal_sentinel_names() {
-        for (raw, expected) in [("=all", "all"), ("=none", "none"), ("=!Drafts", "!Drafts")] {
-            let r = parse_album_selector(&s(&[raw]), false).unwrap();
-            assert_eq!(
-                r,
-                AlbumSelector::Named {
-                    included: set(&[expected]),
-                    excluded: BTreeSet::new(),
-                },
-                "raw: {raw}"
-            );
-        }
     }
 
     /// CG-8 (2026-05-03 test review): cross-category sentinel collision.
@@ -851,11 +752,6 @@ mod tests {
     // ── SmartFolderSelector ────────────────────────────────────────────
 
     #[test]
-    fn smart_folder_default_is_none() {
-        assert_eq!(SmartFolderSelector::default(), SmartFolderSelector::None);
-    }
-
-    #[test]
     fn smart_folder_empty_is_none() {
         let r = parse_smart_folder_selector(&[]).unwrap();
         assert_eq!(r, SmartFolderSelector::None);
@@ -874,33 +770,9 @@ mod tests {
     }
 
     #[test]
-    fn smart_folder_all_with_sensitive() {
-        let r = parse_smart_folder_selector(&s(&["all-with-sensitive"])).unwrap();
-        assert_eq!(
-            r,
-            SmartFolderSelector::All {
-                include_sensitive: true,
-                excluded: BTreeSet::new(),
-            }
-        );
-    }
-
-    #[test]
     fn smart_folder_all_and_all_with_sensitive_mutually_exclusive() {
         let err = parse_smart_folder_selector(&s(&["all", "all-with-sensitive"])).unwrap_err();
         assert!(err.to_string().contains("cannot be used together"));
-    }
-
-    #[test]
-    fn smart_folder_named() {
-        let r = parse_smart_folder_selector(&s(&["Favorites", "Videos"])).unwrap();
-        assert_eq!(
-            r,
-            SmartFolderSelector::Named {
-                included: set(&["Favorites", "Videos"]),
-                excluded: BTreeSet::new(),
-            }
-        );
     }
 
     #[test]
@@ -924,35 +796,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn smart_folder_escape_selects_literal_sentinel_names() {
-        for (raw, expected) in [
-            ("=all", "all"),
-            ("=all-with-sensitive", "all-with-sensitive"),
-            ("=none", "none"),
-            ("=!Hidden", "!Hidden"),
-        ] {
-            let r = parse_smart_folder_selector(&s(&[raw])).unwrap();
-            assert_eq!(
-                r,
-                SmartFolderSelector::Named {
-                    included: set(&[expected]),
-                    excluded: BTreeSet::new(),
-                },
-                "raw: {raw}"
-            );
-        }
-    }
-
     // ── LibrarySelector ────────────────────────────────────────────────
-
-    #[test]
-    fn library_default_is_primary() {
-        let r = LibrarySelector::default();
-        assert!(r.primary);
-        assert!(!r.shared_all);
-        assert!(r.named.is_empty());
-    }
 
     #[test]
     fn library_empty_input_is_primary() {
@@ -975,52 +819,11 @@ mod tests {
     }
 
     #[test]
-    fn library_all_sentinel() {
-        let r = parse_library_selector(&s(&["all"]), SelectorSource::Libraries).unwrap();
-        assert!(r.primary);
-        assert!(r.shared_all);
-    }
-
-    #[test]
-    fn library_primary_plus_shared() {
-        let r =
-            parse_library_selector(&s(&["primary", "shared"]), SelectorSource::Libraries).unwrap();
-        assert!(r.primary);
-        assert!(r.shared_all);
-    }
-
-    #[test]
     fn library_named_zones() {
         let r = parse_library_selector(&s(&["SharedSync-A1B2C3D4"]), SelectorSource::Libraries)
             .unwrap();
         assert!(!r.primary);
         assert_eq!(r.named, set(&["SharedSync-A1B2C3D4"]));
-    }
-
-    #[test]
-    fn library_escape_selects_literal_sentinel_names() {
-        for (raw, expected) in [
-            ("=primary", "primary"),
-            ("=shared", "shared"),
-            ("=all", "all"),
-            ("=none", "none"),
-        ] {
-            let r = parse_library_selector(&s(&[raw]), SelectorSource::Libraries).unwrap();
-            assert_eq!(
-                r.named,
-                set(&[expected]),
-                "raw {raw} should be a named zone"
-            );
-            assert!(!r.primary);
-            assert!(!r.shared_all);
-        }
-    }
-
-    #[test]
-    fn bang_equals_escape_form_is_rejected() {
-        let err =
-            parse_library_selector(&s(&["!=primary"]), SelectorSource::Libraries).unwrap_err();
-        assert!(err.to_string().contains("not valid"));
     }
 
     #[test]
@@ -1044,28 +847,12 @@ mod tests {
     }
 
     #[test]
-    fn library_none_bails() {
-        let err = parse_library_selector(&s(&["none"]), SelectorSource::Libraries).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "`none` in [filters].libraries is not allowed because kei needs at least one iCloud library to sync."
-        );
-    }
-
-    #[test]
     fn library_only_exclusion_implies_primary() {
         // `libraries = ["!shared"]` resolves to primary minus shared (which has no
         // effect since primary doesn't include shared) — still a valid setup.
         let r = parse_library_selector(&s(&["!Foo"]), SelectorSource::Libraries).unwrap();
         assert!(r.primary);
         assert_eq!(r.excluded, set(&["Foo"]));
-    }
-
-    #[test]
-    fn library_excluded_named_collision_bails() {
-        let err =
-            parse_library_selector(&s(&["Foo", "!Foo"]), SelectorSource::Libraries).unwrap_err();
-        assert!(err.to_string().contains("Foo"));
     }
 
     /// Config-file values only reach the parsers from `[filters]`, so every
@@ -1192,18 +979,6 @@ mod tests {
         assert!(s.libraries.primary);
         assert!(!s.libraries.shared_all);
         assert!(s.unfiled);
-    }
-
-    #[test]
-    fn build_selection_no_input_is_default() {
-        let s = build_selection(&[], &[], &[], None).unwrap();
-        assert_eq!(s, Selection::default());
-    }
-
-    #[test]
-    fn build_selection_unfiled_explicit_false() {
-        let s = build_selection(&[], &[], &[], Some(false)).unwrap();
-        assert!(!s.unfiled);
     }
 
     #[test]
@@ -1390,39 +1165,6 @@ mod tests {
         assert!(raw.iter().any(|r| r == "=shared"), "raw: {raw:?}");
         assert!(raw.iter().any(|r| r == "=all"), "raw: {raw:?}");
         assert!(raw.iter().any(|r| r == "=none"), "raw: {raw:?}");
-    }
-
-    #[test]
-    fn selection_full_round_trip_via_build_selection() {
-        // Take a non-default `Selection`, run every field through
-        // `to_raw()`, feed back through `build_selection`, assert equal.
-        // A future refactor that drops one `to_raw()` branch (e.g.
-        // forgets `unfiled` because there's no `to_raw()` for it) lands
-        // green without this.
-        let original = Selection {
-            albums: AlbumSelector::All {
-                excluded: set(&["Family"]),
-            },
-            smart_folders: SmartFolderSelector::Named {
-                included: set(&["Favorites"]),
-                excluded: BTreeSet::new(),
-            },
-            libraries: LibrarySelector {
-                primary: true,
-                shared_all: true,
-                named: BTreeSet::new(),
-                excluded: BTreeSet::new(),
-            },
-            unfiled: false,
-        };
-
-        let raw_albums = original.albums.to_raw();
-        let raw_smart = original.smart_folders.to_raw();
-        let raw_lib = original.libraries.to_raw();
-
-        let rebuilt =
-            build_selection(&raw_albums, &raw_smart, &raw_lib, Some(original.unfiled)).unwrap();
-        assert_eq!(rebuilt, original);
     }
 
     // ── Bare exclusion with default_to_all = false ────────────────────

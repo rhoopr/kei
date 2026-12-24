@@ -48,7 +48,6 @@ mod support_export;
 mod validation;
 
 use support::{
-    HELPER_SCHEMA_VERSION, clean_cmd, create_state_db, download_config_args, insert_asset,
-    sanitize_username, sync_cmd_for_config_body, sync_cmd_for_validation,
-    write_fake_two_factor_config, write_sync_config,
+    clean_cmd, create_state_db, download_config_args, insert_asset, sanitize_username,
+    sync_cmd_for_config_body, write_fake_two_factor_config, write_sync_config,
 };

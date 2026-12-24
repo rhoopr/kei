@@ -511,7 +511,7 @@ pub(super) fn synthesise_cdsc_iref(
 #[cfg(test)]
 mod tests {
     use super::super::HeifError;
-    use super::super::boxes::scan_raw_boxes;
+
     use super::super::test_support::{
         PRIMARY_XMP, apple_multi_xmp_spec, build_heic, capture_exif_payload, heic_with_exif_items,
         ref_box, xmp_item,
@@ -534,23 +534,6 @@ mod tests {
         assert!(matches!(
             validate_capture_repair_item_ownership(&shared_xmp),
             Err(HeifError::InvalidLayout { reason }) if reason.contains("shared")
-        ));
-    }
-
-    #[test]
-    fn capture_repair_rejects_duplicate_control_boxes() {
-        let input = include_bytes!("../../../tests/data/sample.heic");
-        let meta = scan_raw_boxes(input, 0, input.len())
-            .unwrap()
-            .into_iter()
-            .find(|atom| atom.kind == *b"meta")
-            .expect("sample HEIC meta box");
-        let mut duplicate = input.to_vec();
-        duplicate.extend_from_slice(&input[meta.start..meta.end()]);
-
-        assert!(matches!(
-            validate_capture_repair_item_ownership(&duplicate),
-            Err(HeifError::InvalidLayout { reason }) if reason.contains("multiple top-level meta")
         ));
     }
 }

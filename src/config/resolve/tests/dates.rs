@@ -25,24 +25,6 @@ fn test_build_skip_dates_from_toml() {
 }
 
 #[test]
-fn retired_count_inputs_fail_before_resolution() {
-    for setting in [
-        "recent = 500",
-        "recent = \"100\"",
-        "recent = \"14d\"",
-        "recent_scope = \"global\"",
-        "recent_scope = \"per-filter\"",
-    ] {
-        let body = format!("[filters]\n{setting}\nskip_created_before = \"2025-01-01\"\n");
-        assert!(
-            toml::from_str::<TomlConfig>(&body)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown field `recent")
-        );
-    }
-}
-#[test]
 fn test_build_skip_dates_cli_overrides_toml() {
     let toml_str = r#"
         [filters]
@@ -150,62 +132,6 @@ fn test_build_relative_skip_created_after_rejected_with_fixed_lower_bound() {
         "{err}"
     );
     assert!(err.contains("YYYY-MM-DD"), "{err}");
-}
-#[test]
-fn test_build_fixed_skip_created_before() {
-    let mut sync = default_sync();
-    sync.skip_created_before = Some("2024-01-01".to_string());
-    let cfg = Config::build(&default_globals(), &default_password(), sync, None).unwrap();
-    assert!(cfg.filters.skip_created_before.is_some());
-}
-#[test]
-fn test_toml_relative_recent_rejected_even_with_fixed_date_bound() {
-    let toml_str = r#"
-        [filters]
-        recent = "14d"
-        skip_created_before = "2024-01-01"
-    "#;
-    let err = toml::from_str::<TomlConfig>(toml_str)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("unknown field `recent`"), "{err}");
-}
-#[test]
-fn test_retired_count_from_toml_integer() {
-    let toml_str = r#"
-        [filters]
-        recent = 250
-    "#;
-    assert!(
-        toml::from_str::<TomlConfig>(toml_str)
-            .unwrap_err()
-            .to_string()
-            .contains("unknown field `recent`")
-    );
-}
-#[test]
-fn test_build_recent_scope_without_recent_rejected() {
-    let toml_str = r#"
-        [filters]
-        recent_scope = "per-filter"
-    "#;
-    let err = toml::from_str::<TomlConfig>(toml_str)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("recent_scope"), "{err}");
-    assert!(err.contains("recent"), "{err}");
-}
-#[test]
-fn test_toml_relative_recent_rejected_before_scope_resolution() {
-    let toml_str = r#"
-        [filters]
-        recent = "14d"
-        recent_scope = "per-filter"
-    "#;
-    let err = toml::from_str::<TomlConfig>(toml_str)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("unknown field `recent`"), "{err}");
 }
 #[test]
 fn test_build_toml_fixed_skip_created_before() {

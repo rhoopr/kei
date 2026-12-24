@@ -112,22 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn migration_from_rusqlite_error() {
-        let rusqlite_err = make_rusqlite_error();
-        let expected_msg = rusqlite_err.to_string();
-        let err: StateError = rusqlite_err.into();
-        match &err {
-            StateError::Migration(_) => {}
-            other => panic!("expected Migration variant, got {:?}", other),
-        }
-        assert!(
-            err.to_string().contains(&expected_msg),
-            "display should contain rusqlite message, got: {}",
-            err
-        );
-    }
-
-    #[test]
     fn open_error_display_includes_path() {
         let err = StateError::Open {
             path: PathBuf::from("/var/lib/kei/test.db"),

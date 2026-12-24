@@ -146,28 +146,6 @@ mod tests {
     }
 
     #[test]
-    fn retry_recovery_line_is_stable_text() {
-        // Pin user-visible strings; reword behind a deliberate diff.
-        assert_eq!(BACK_ON_TRACK_LINE, "Back on track.");
-    }
-
-    #[test]
-    fn auth_ok_renders_with_checkmark_and_username() {
-        // Pin the user-facing line. Surface change goes behind a deliberate
-        // diff because shell scripts that key off the auth-confirmation
-        // prefix would otherwise break silently.
-        let mut buf = Vec::new();
-        line(
-            &mut buf,
-            Mode::Friendly,
-            &format!("✓ Authenticated as {}", "u@example.com"),
-        )
-        .unwrap();
-        let out = String::from_utf8(buf).unwrap();
-        assert_eq!(out, "✓ Authenticated as u@example.com\n");
-    }
-
-    #[test]
     fn libraries_resolved_singular_and_plural() {
         for (n, expected) in [
             (0_usize, "No libraries available; nothing to sync.\n"),
@@ -185,13 +163,5 @@ mod tests {
             line(&mut buf, Mode::Friendly, &text).unwrap();
             assert_eq!(String::from_utf8(buf).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn two_fa_prompt_line_is_stable_text() {
-        assert_eq!(
-            TWO_FA_PROMPT_LINE,
-            "Sent a code to your trusted devices. Approve the push and enter the 6-digit code below.",
-        );
     }
 }

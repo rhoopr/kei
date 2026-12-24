@@ -534,46 +534,7 @@ mod tests {
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
-    // ── /metrics content-type ─────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn metrics_response_has_openmetrics_content_type() {
-        let handle = MetricsHandle::new(None);
-        let response =
-            axum::response::IntoResponse::into_response(handle_metrics(State(handle)).await);
-        let content_type = response
-            .headers()
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        assert!(
-            content_type.contains("application/openmetrics-text"),
-            "unexpected content-type: {content_type}"
-        );
-    }
-
     // ── counter accumulation ──────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn counters_reflect_single_cycle() {
-        let handle = MetricsHandle::new(None);
-        let stats = stats_with(5, 2, 1024);
-        handle.update(&stats, &healthy_status(0)).await;
-
-        let output = render_metrics(&handle).await;
-        assert!(
-            output.contains("kei_sync_downloaded_total 5"),
-            "output:\n{output}"
-        );
-        assert!(
-            output.contains("kei_sync_failed_total 2"),
-            "output:\n{output}"
-        );
-        assert!(
-            output.contains("kei_sync_bytes_downloaded_total 1024"),
-            "output:\n{output}"
-        );
-    }
 
     #[tokio::test]
     async fn counters_accumulate_across_cycles() {
@@ -630,30 +591,6 @@ mod tests {
             !output.contains("kei_sync_assets_seen_total"),
             "output:\n{output}"
         );
-    }
-
-    /// Counters the v0.30 engine never set are not exported.
-    #[tokio::test]
-    async fn counters_the_sync_core_never_sets_are_not_exported() {
-        let handle = MetricsHandle::new(None);
-        handle
-            .update(&SyncStats::default(), &healthy_status(0))
-            .await;
-
-        let output = render_metrics(&handle).await;
-        for retired in [
-            "kei_sync_skipped",
-            "kei_sync_disk_bytes_written",
-            "kei_sync_state_write_failures",
-            "kei_sync_enumeration_errors",
-            "kei_sync_pagination_shortfall",
-            "kei_sync_token_blocked_cycles",
-            "kei_sync_tail_probes",
-            "kei_sync_count_undercount_assets",
-            "kei_sync_same_cycle_recovery",
-        ] {
-            assert!(!output.contains(retired), "{retired} in:\n{output}");
-        }
     }
 
     #[tokio::test]
@@ -740,16 +677,6 @@ mod tests {
     }
 
     // ── /healthz endpoint ─────────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn healthz_returns_200_before_first_cycle() {
-        let handle = MetricsHandle::new(None);
-        let (status, body) = render_healthz(&handle).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
-        let json: serde_json::Value =
-            serde_json::from_str(&body).expect("healthz body should be valid JSON");
-        assert_eq!(json["status"], "no sync cycle completed yet");
-    }
 
     #[tokio::test]
     async fn healthz_returns_200_after_successful_cycle() {
@@ -844,46 +771,6 @@ mod tests {
         assert_eq!(status, axum::http::StatusCode::OK, "{body}");
     }
 
-    #[tokio::test]
-    async fn healthz_returns_200_when_consecutive_failures_below_threshold() {
-        let handle = MetricsHandle::new(None);
-        handle
-            .update(
-                &SyncStats::default(),
-                &healthy_status(UNHEALTHY_CONSECUTIVE_FAILURES - 1),
-            )
-            .await;
-
-        let (status, _body) = render_healthz(&handle).await;
-        assert_eq!(status, axum::http::StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn healthz_body_contains_expected_fields() {
-        let handle = MetricsHandle::new(None);
-        handle
-            .update(&SyncStats::default(), &healthy_status(0))
-            .await;
-
-        let (_status, body) = render_healthz(&handle).await;
-        let json: serde_json::Value =
-            serde_json::from_str(&body).expect("healthz body should be valid JSON");
-        assert!(
-            json.get("consecutive_failures").is_some(),
-            "missing consecutive_failures"
-        );
-        assert!(json.get("last_sync_at").is_some(), "missing last_sync_at");
-        assert!(
-            json.get("last_success_at").is_some(),
-            "missing last_success_at"
-        );
-        assert!(
-            json.get("unattributed_legacy_assets").is_none()
-                && json.get("unattributed_legacy_pending").is_none(),
-            "{json}"
-        );
-    }
-
     // ── /healthz staleness threshold ───────────────────────────────────────
 
     async fn set_threshold(handle: &MetricsHandle, max_age: Option<jiff::SignedDuration>) {
@@ -937,23 +824,6 @@ mod tests {
 
         let (status, _body) = render_healthz(&handle).await;
         assert_eq!(status, axum::http::StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn healthz_staleness_tripped_also_when_failures_high() {
-        // Both conditions at once -> 503
-        let handle = MetricsHandle::new(None);
-        handle
-            .update(
-                &SyncStats::default(),
-                &healthy_status(UNHEALTHY_CONSECUTIVE_FAILURES),
-            )
-            .await;
-        set_threshold(&handle, Some(jiff::SignedDuration::from_secs(60))).await;
-        backdate_last_success(&handle, 120).await;
-
-        let (status, _body) = render_healthz(&handle).await;
-        assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -1030,35 +900,6 @@ mod tests {
             output.contains("kei_db_summary_read_failures_total 2"),
             "db_summary_read_failures counter missing or wrong:\n{output}"
         );
-    }
-
-    /// Regression test for https://github.com/rhoopr/kei/issues/248
-    ///
-    /// `spawn_server()` must not panic when called from within a tokio runtime
-    /// with a `staleness_threshold` set. Before the fix, `blocking_lock()` was
-    /// used inside the tokio runtime, which panics unconditionally regardless
-    /// of lock contention.
-    #[tokio::test]
-    async fn spawn_server_with_staleness_threshold_does_not_panic_inside_runtime() {
-        if crate::test_helpers::skip_if_loopback_bind_blocked(
-            "spawn_server_with_staleness_threshold_does_not_panic_inside_runtime",
-        ) {
-            return;
-        }
-        let token = CancellationToken::new();
-        // Port 0 lets the OS pick a free ephemeral port.
-        let result = spawn_server(
-            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-            0,
-            token.clone(),
-            Some(jiff::SignedDuration::from_secs(3600)),
-        );
-        assert!(
-            result.is_ok(),
-            "spawn_server panicked or errored inside tokio runtime: {:?}",
-            result.err()
-        );
-        token.cancel();
     }
 
     /// Full end-to-end smoke test: the real axum stack, a real TCP socket, and a

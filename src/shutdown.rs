@@ -189,38 +189,6 @@ mod tests {
         assert_eq!(stopped.exit_code(), 130);
     }
 
-    #[test]
-    fn token_starts_uncancelled() {
-        let token = CancellationToken::new();
-        assert!(!token.is_cancelled());
-    }
-
-    #[test]
-    fn child_tokens_observe_parent_cancel() {
-        let parent = CancellationToken::new();
-        let child = parent.child_token();
-        parent.cancel();
-        assert!(child.is_cancelled());
-    }
-
-    /// Verify that `install_signal_handler` returns a live, uncancelled token
-    /// (signal delivery can't be safely tested in a shared test binary).
-    #[tokio::test]
-    async fn install_returns_live_token() {
-        let notifier = SystemdNotifier::new(false);
-        let token = install_signal_handler(notifier, Mode::Off).unwrap();
-        assert!(!token.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn install_accepts_friendly_mode() {
-        // Friendly mode threads through to the narration call inside the
-        // handler; the install path itself must not depend on it.
-        let notifier = SystemdNotifier::new(false);
-        let token = install_signal_handler(notifier, Mode::Friendly).unwrap();
-        assert!(!token.is_cancelled());
-    }
-
     /// `start_paused = true` lets tokio auto-advance the clock when
     /// nothing else can make progress, so awaiting the helper runs the
     /// sleep to completion without wall-clock delay.

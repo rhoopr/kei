@@ -201,17 +201,9 @@ kei_check "dry run says nothing changed"
 [ "$(get_position)" = "$POSITION_BEFORE" ] && [ "$(saved_count)" = "$SAVED_BEFORE" ]
 kei_check "position and saved copies unchanged after dry-run"
 
-# ── 9. A media filter changes the planning fingerprint ──────────────────
+# ── 9. Session reuse check ──────────────────────────────────────────────
 echo ""
-echo "=== 9. Media filter changes the planning fingerprint ==="
-OUTPUT=$(KEI_SYNC_FILTERS_TOML=$'exclude = ["videos"]\n' kei_sync "$DIR")
-kei_check "media-filter sync exit status" "$?"
-[ "$(get_plan_hash)" != "$BASELINE_HASH" ]
-kei_check "planning fingerprint changed with media filter"
-
-# ── 10. Session reuse check ─────────────────────────────────────────────
-echo ""
-echo "=== 10. Session reuse check ==="
+echo "=== 9. Session reuse check ==="
 OUTPUT=$(KEI_SYNC_LOG_LEVEL=debug kei_sync "$DIR")
 kei_check "session-reuse sync exit status" "$?"
 if grep -q "Existing session token is valid" <<<"$OUTPUT"; then

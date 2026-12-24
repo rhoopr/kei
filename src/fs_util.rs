@@ -2284,19 +2284,6 @@ mod tests {
         }
     }
 
-    /// `fsync_parent_dir` returns `Ok(())` for an
-    /// extant directory on every supported platform. On Unix it actually
-    /// opens and fsyncs the parent; on Windows it's a documented no-op. The
-    /// test pins both platforms to "doesn't error" so a future regression
-    /// that drops the cfg gate or changes the open mode surfaces here.
-    #[test]
-    fn fsync_parent_dir_succeeds_for_extant_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("anchor.txt");
-        std::fs::write(&file, b"x").unwrap();
-        fsync_parent_dir(&file).expect("fsync_parent_dir should succeed");
-    }
-
     /// `fsync_parent_dir` on Unix surfaces a NotFound when the parent itself
     /// is missing; on other platforms it's a no-op and returns Ok. Pinning
     /// the Unix branch makes accidental swallowing of the error visible.

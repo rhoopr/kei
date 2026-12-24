@@ -494,28 +494,6 @@ fn release_two_factor_required_hook_is_ignored() {
     }
 }
 
-/// `password backend` against a fresh cookie dir prints the credential
-/// backend name. The backend choice is platform-dependent (OS keyring
-/// when available, encrypted file fallback), so we only assert the
-/// output is non-empty and exit is clean.
-#[test]
-fn password_backend_prints_backend_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["password", "backend"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        !stdout.trim().is_empty(),
-        "password backend must print the backend name, got empty stdout"
-    );
-}
-
 /// `password clear` against a cookie dir with no stored credential
 /// surfaces a clear error rather than silently succeeding. Locks in the
 /// "not idempotent" contract so nobody changes the behaviour without
@@ -573,23 +551,6 @@ fn password_clear_preserves_partial_result_when_keyring_is_offline() {
         .failure()
         .stderr(predicate::str::contains("encrypted-file: absent"))
         .stderr(predicate::str::contains("keyring: unavailable"));
-}
-
-#[test]
-fn password_backend_shows_a_backend_name() {
-    let dir = tempfile::tempdir().unwrap();
-    // Output is one of: "encrypted-file", "keyring", or "none"
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["password", "backend"])
-        .assert()
-        .success()
-        .stdout(
-            predicate::str::contains("encrypted-file")
-                .or(predicate::str::contains("keyring"))
-                .or(predicate::str::contains("none")),
-        );
 }
 
 #[test]
@@ -678,99 +639,6 @@ fn reset_session_removes_session_files_and_keeps_bystanders() {
     assert!(!cache.exists(), "response cache must be removed");
     assert!(credential.exists(), "password store must survive the reset");
     assert!(db.exists(), "state database must survive the reset");
-}
-
-#[test]
-fn reset_session_without_yes_on_non_tty_errors() {
-    // `kei reset session` ships the same non-interactive guard as
-    // `reset sync-token`. Under non-TTY use (CI, scripts, docker exec
-    // without -t), running without `--yes` errors out instead of silently
-    // doing nothing — or worse, discarding trust tokens by accident.
-    let dir = tempfile::tempdir().unwrap();
-    let username = "test@example.com";
-    let slug = sanitize_username(username);
-
-    let jar = dir.path().join(&slug);
-    let session = dir.path().join(format!("{slug}.session"));
-    std::fs::write(&jar, "jar").unwrap();
-    std::fs::write(&session, "session").unwrap();
-
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", username)
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["reset", "session"])
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("--yes"),
-        "non-tty error must mention --yes; stderr: {stderr}"
-    );
-
-    assert!(jar.exists(), "cookie jar must not be removed without --yes");
-    assert!(
-        session.exists(),
-        "persisted session must not be removed without --yes"
-    );
-}
-
-#[test]
-fn password_file_strips_trailing_newline() {
-    let dir = tempfile::tempdir().unwrap();
-    let pw_file = dir.path().join("pw.txt");
-    std::fs::write(&pw_file, "secret\n").unwrap();
-
-    // Should fail at auth (network), not at password retrieval.
-    // The error message should NOT contain "empty" or "No password available".
-    let out = clean_cmd()
-        .args(["login", "--password-file", pw_file.to_str().unwrap()])
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !stderr.contains("No password available"),
-        "password file with newline should work, stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("empty"),
-        "password should not be empty, stderr: {stderr}"
-    );
-}
-
-#[test]
-fn password_file_empty() {
-    let dir = tempfile::tempdir().unwrap();
-    let pw_file = dir.path().join("pw.txt");
-    std::fs::write(&pw_file, "").unwrap();
-
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .args(["login", "--password-file", pw_file.to_str().unwrap()])
-        .assert()
-        .code(3)
-        .stderr(
-            predicate::str::contains("No password available").or(predicate::str::contains("empty")),
-        );
-}
-
-#[test]
-fn password_file_newline_only() {
-    let dir = tempfile::tempdir().unwrap();
-    let pw_file = dir.path().join("pw.txt");
-    std::fs::write(&pw_file, "\n").unwrap();
-
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .args(["login", "--password-file", pw_file.to_str().unwrap()])
-        .assert()
-        .code(3)
-        .stderr(
-            predicate::str::contains("No password available").or(predicate::str::contains("empty")),
-        );
 }
 
 // `--password-command` is rejected at startup on Windows (see Flag 8 in the

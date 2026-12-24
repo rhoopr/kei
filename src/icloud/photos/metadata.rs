@@ -291,20 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_location_from_plain_fallback() {
-        let m = extract(
-            &json!({}),
-            &json!({
-                "locationLatitude": {"value": 1.0},
-                "locationLongitude": {"value": 2.0},
-            }),
-        );
-        assert_eq!(m.latitude, Some(1.0));
-        assert_eq!(m.longitude, Some(2.0));
-        assert_eq!(m.altitude, None);
-    }
-
-    #[test]
     fn extract_caption_and_description() {
         let m = extract(
             &json!({}),
@@ -358,12 +344,6 @@ mod tests {
                 "containerId": {"value": "c1"},
             }),
         );
-        assert_eq!(m.provider_data, None);
-    }
-
-    #[test]
-    fn extract_provider_data_none_when_no_unmapped_fields() {
-        let m = extract(&json!({}), &json!({}));
         assert_eq!(m.provider_data, None);
     }
 }

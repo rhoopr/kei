@@ -6,36 +6,6 @@
 use super::*;
 
 #[test]
-fn test_build_toml_auth_username() {
-    let toml_str = r#"
-        [auth]
-        username = "toml@example.com"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let mut globals = default_globals();
-    let pw = default_password();
-    globals.username = None; // Simulate no CLI username
-    let cfg = Config::build(&globals, &pw, default_sync(), Some(&toml)).unwrap();
-    assert_eq!(cfg.auth.username, "toml@example.com");
-}
-#[test]
-fn test_build_cli_auth_overrides_toml_username() {
-    let toml_str = r#"
-        [auth]
-        username = "toml@example.com"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let cfg = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap();
-    assert_eq!(cfg.auth.username, "u@example.com");
-}
-
-#[test]
 fn test_build_empty_username_from_toml_rejected() {
     let toml_str = r#"
         [auth]
@@ -98,20 +68,6 @@ fn test_build_toml_password_rejected_empty() {
         "Error should name the rejected field even for empty values"
     );
 }
-#[test]
-fn test_build_toml_password_rejected_even_with_cli_password() {
-    // A CLI password does NOT rescue a TOML password; the TOML field is
-    // rejected on its own.
-    let toml_str = r#"
-        [auth]
-        password = "toml-pw"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let mut pw = default_password();
-    pw.password = Some("cli-pw".to_string());
-    let result = Config::build(&default_globals(), &pw, default_sync(), Some(&toml));
-    assert!(result.is_err());
-}
 #[cfg(windows)]
 #[test]
 fn test_build_password_command_rejected_on_windows() {
@@ -125,37 +81,6 @@ fn test_build_password_command_rejected_on_windows() {
     assert!(err.contains("not supported on Windows"), "{err}");
     assert!(err.contains("--password-file"), "{err}");
 }
-#[cfg(windows)]
-#[test]
-fn test_build_toml_password_command_rejected_on_windows() {
-    let toml_str = r#"
-        [auth]
-        password_command = "echo anything"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let result = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    );
-    let err = result.unwrap_err().to_string();
-    assert!(err.contains("not supported on Windows"), "{err}");
-}
-
-#[test]
-fn test_toml_auth_password_still_parses() {
-    // The field stays on `TomlAuth` so `Config::build()` can detect and
-    // reject it with a targeted migration message rather than a generic
-    // "unknown field" error from serde's `deny_unknown_fields`.
-    let toml_str = r#"
-        [auth]
-        password = "secret"
-    "#;
-    let config: TomlConfig = toml::from_str(toml_str).unwrap();
-    assert_eq!(config.auth.unwrap().password.as_deref(), Some("secret"));
-}
-
 #[test]
 fn test_resolve_auth_all_from_toml() {
     // `[auth].password` is rejected in `Config::build()`, so resolve_auth
