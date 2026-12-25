@@ -84,8 +84,9 @@ tests = [
 volumes = ["exfat", "smb"]
 kind = "storage"
 message = "did not keep mode 600"
-why = "Neither volume stores Unix permission bits, so there is no mode for an embedded write to keep."
+why = "Neither volume stores Unix permission bits, so a private file or an embedded write has no mode to keep."
 tests = [
+    "fs_util::tests::a_private_file_is_private_before_anything_is_written",
     "sync_core::tests::metadata_pass::kept_copies::an_embedded_write_keeps_the_copy_permissions",
 ]
 
