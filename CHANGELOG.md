@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - kei checks the date codes in folder templates before it starts, and refuses codes that would name folders differently from earlier versions, such as `%x`. See [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - Times in `health.json`, the sync report, `kei manifest` and support bundles end in `Z` without trailing zeros, such as `2024-01-02T09:31:12.5Z`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
-- `--skip-created-before` and `--skip-created-after` refuse the first second of an hour that daylight saving skips, and accept the first second after an hour it repeats ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+- `--skip-created-before` and `--skip-created-after` accept a time in the hour daylight saving skips or repeats. The limit can then be an hour off ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 
 #### Start of a sync
 
@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A two-digit year in `--skip-created-before` or `--skip-created-after`, such as `25-01-02`, was read as the year 0025. kei now asks for the full year.
 - The backup is no longer reported as complete while photos wait for details from iCloud, or after kei skipped items it could not read. `backup_reasons` in the report can now be `waiting` or `skipped_records`.
 - One item iCloud sends in a form kei cannot read no longer stops every sync of its library. kei skips it and saves the rest.
+- Listing the same album, smart folder, library or kind of media twice in `[filters]` is no longer an error.
 - A problem with a Shared Library you did not select no longer stops the sync.
 - Photos that Apple serves from a new download address are saved. Before, kei skipped them until it knew the address.
 

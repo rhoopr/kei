@@ -165,53 +165,6 @@ fn local_times_compare_by_instant() {
     assert_ne!(utc.civil(), tokyo.civil());
 }
 
-/// A date and time limit names one wall clock. Around a clock change, a time
-/// the clock skips or shows twice names no single instant, so kei refuses it
-/// instead of guessing. The zone here is New York's rule, so the result does
-/// not depend on the computer running the test.
-#[test]
-fn wall_clocks_at_a_clock_change_name_one_instant_or_none() {
-    let new_york = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
-    let at_clock = |month, day, hour, minute, second| {
-        instant_in(
-            &new_york,
-            jiff::civil::date(2025, month, day).at(hour, minute, second, 0),
-        )
-        .map(|instant| instant.to_string())
-    };
-    // 2025-03-09: clocks jump from 02:00 to 03:00.
-    assert_eq!(
-        at_clock(3, 9, 1, 59, 59).as_deref(),
-        Some("2025-03-09T06:59:59Z")
-    );
-    assert_eq!(at_clock(3, 9, 2, 0, 0), None);
-    assert_eq!(at_clock(3, 9, 2, 59, 59), None);
-    assert_eq!(
-        at_clock(3, 9, 3, 0, 0).as_deref(),
-        Some("2025-03-09T07:00:00Z")
-    );
-    // 2025-11-02: clocks go back from 02:00 to 01:00, so 01:00-01:59 repeat.
-    assert_eq!(
-        at_clock(11, 2, 0, 59, 59).as_deref(),
-        Some("2025-11-02T04:59:59Z")
-    );
-    assert_eq!(at_clock(11, 2, 1, 0, 0), None);
-    assert_eq!(at_clock(11, 2, 1, 59, 59), None);
-    assert_eq!(
-        at_clock(11, 2, 2, 0, 0).as_deref(),
-        Some("2025-11-02T07:00:00Z")
-    );
-    // Midnight on either day is ordinary.
-    assert_eq!(
-        at_clock(3, 9, 0, 0, 0).as_deref(),
-        Some("2025-03-09T05:00:00Z")
-    );
-    assert_eq!(
-        at_clock(11, 2, 0, 0, 0).as_deref(),
-        Some("2025-11-02T04:00:00Z")
-    );
-}
-
 /// File times keep whole seconds, rounded down, and capture times keep the
 /// milliseconds iCloud sends, so files saved before the move to jiff keep
 /// the times they have.

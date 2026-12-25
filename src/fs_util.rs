@@ -994,65 +994,6 @@ pub(crate) fn unique_temp_name(dir: &Path, prefix: &str, suffix: &str) -> PathBu
     ))
 }
 
-/// Whether `name` is one [`unique_temp_name`] gives for `prefix` and
-/// `suffix`: `<prefix><pid>-<nanos>-<n><suffix>`, each part decimal digits.
-pub(crate) fn is_unique_temp_name(name: &str, prefix: &str, suffix: &str) -> bool {
-    let Some(id) = name
-        .strip_prefix(prefix)
-        .and_then(|rest| rest.strip_suffix(suffix))
-    else {
-        return false;
-    };
-    let mut parts = 0;
-    for part in id.split('-') {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        parts += 1;
-    }
-    parts == 3
-}
-
-/// Remove temporary files in `dir` that a process killed before removing
-/// them left behind: regular files named by [`unique_temp_name`] for
-/// `prefix` and `suffix`, last changed more than `older_than` ago. A recent
-/// one may be another process's file in use, so it stays. A link, a folder
-/// or any other name is never touched. A file that cannot be removed is
-/// logged at DEBUG and tried again on the next call.
-pub(crate) fn remove_stale_temps(
-    dir: &Path,
-    prefix: &str,
-    suffix: &str,
-    older_than: std::time::Duration,
-) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if !name
-            .to_str()
-            .is_some_and(|name| is_unique_temp_name(name, prefix, suffix))
-        {
-            continue;
-        }
-        let path = entry.path();
-        // symlink_metadata: a link is judged as itself, so it is kept.
-        let stale = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
-            meta.is_file()
-                && meta
-                    .modified()
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age > older_than)
-        });
-        if stale && let Err(error) = std::fs::remove_file(&path) {
-            // Tried again on every call, so a warning would repeat.
-            tracing::debug!(path = %path.display(), %error, "Could not remove a stale temporary file");
-        }
-    }
-}
-
 /// Whether `error` says the volume, or the user's quota on it, has no space
 /// left (ENOSPC or EDQUOT).
 pub(crate) fn is_storage_full(error: &std::io::Error) -> bool {
@@ -1746,26 +1687,6 @@ mod tests {
         |path, _parent| {
             synced.push(path.to_path_buf());
             fsync_parent_dir(path)
-        }
-    }
-
-    /// The cleanup recognizes exactly the names `unique_temp_name` gives.
-    #[test]
-    fn unique_temp_names_are_recognized_exactly() {
-        let name = unique_temp_name(Path::new("dir"), ".kei-x-", ".kei-tmp");
-        let name = name.file_name().unwrap().to_str().unwrap();
-        assert!(is_unique_temp_name(name, ".kei-x-", ".kei-tmp"), "{name}");
-        assert!(!is_unique_temp_name(name, ".kei-y-", ".kei-tmp"));
-        for name in [
-            ".kei-x-.kei-tmp",
-            ".kei-x-1-2.kei-tmp",
-            ".kei-x-1-2-3-4.kei-tmp",
-            ".kei-x-1--3.kei-tmp",
-            ".kei-x-1-2-c.kei-tmp",
-            ".kei-x-1-2-3.kei-tmp.old",
-            "IMG_0001.JPG.kei-tmp",
-        ] {
-            assert!(!is_unique_temp_name(name, ".kei-x-", ".kei-tmp"), "{name}");
         }
     }
 

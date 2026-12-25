@@ -89,10 +89,8 @@ impl HealthStatus {
         let written = tokio::task::spawn_blocking({
             let (dir, path) = (dir.to_path_buf(), path.clone());
             move || {
-                // Only files older than STALE_TEMP go, so another
-                // process's write in progress is not touched.
-                crate::fs_util::remove_stale_temps(&dir, TEMP_PREFIX, TEMP_SUFFIX, STALE_TEMP);
-                install(&temp_name(&dir), &path, json.as_bytes())
+                let temp = crate::fs_util::unique_temp_name(&dir, ".kei-health-", ".tmp");
+                install(&temp, &path, json.as_bytes())
             }
         })
         .await
@@ -235,16 +233,6 @@ impl Health {
         record.status.end_code_wait(earlier);
         record.publish(&shared.dir).await;
     }
-}
-
-const TEMP_PREFIX: &str = ".kei-health-";
-const TEMP_SUFFIX: &str = ".tmp";
-/// A temporary file this old was left by a writer that stopped before
-/// renaming it; no writer takes this long.
-const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(3600);
-
-fn temp_name(dir: &Path) -> std::path::PathBuf {
-    crate::fs_util::unique_temp_name(dir, TEMP_PREFIX, TEMP_SUFFIX)
 }
 
 /// Write `bytes` to the new file `temp` and install it at `path` in one
@@ -429,30 +417,6 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, ["health.json"], "{names:?}");
-    }
-
-    /// A temporary file a killed writer left is removed once it is old; a
-    /// recent one, maybe another process's write in progress, stays.
-    #[tokio::test]
-    async fn write_removes_only_stale_temporary_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join(".kei-health-1-0-0.tmp");
-        let recent = dir.path().join(".kei-health-2-0-0.tmp");
-        std::fs::write(&stale, b"{").unwrap();
-        std::fs::write(&recent, b"{").unwrap();
-        let old = std::time::SystemTime::now() - 2 * STALE_TEMP;
-        std::fs::File::options()
-            .write(true)
-            .open(&stale)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-
-        HealthStatus::new().write(dir.path()).await;
-
-        assert!(!stale.exists());
-        assert!(recent.exists());
-        assert!(dir.path().join("health.json").is_file());
     }
 
     #[tokio::test]

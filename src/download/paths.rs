@@ -638,7 +638,7 @@ mod tests {
     ) -> crate::dates::LocalTime {
         let civil = jiff::civil::date(year, month, day).at(hour, minute, second, 0);
         crate::dates::LocalTime::in_host_zone(
-            crate::dates::instant_in(&jiff::tz::TimeZone::system(), civil).unwrap(),
+            jiff::tz::TimeZone::system().to_timestamp(civil).unwrap(),
         )
     }
 

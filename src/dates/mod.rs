@@ -20,7 +20,7 @@ pub(crate) use jiff::civil::Date;
 pub(crate) use jiff::tz::Offset;
 
 /// Widest capture offset kei uses, in seconds: one second short of a day.
-pub(crate) const WIDEST_OFFSET_SECONDS: i32 = 86_399;
+const WIDEST_OFFSET_SECONDS: i32 = 86_399;
 
 /// The current time.
 pub(crate) fn now() -> Timestamp {
@@ -83,15 +83,6 @@ pub(crate) fn capture_offset(seconds: i32) -> Option<Offset> {
 /// system zone, and uses UTC when neither names a zone kei can load.
 pub(crate) fn host_offset(instant: Timestamp) -> Offset {
     jiff::tz::TimeZone::system().to_offset(instant)
-}
-
-/// A wall clock in `zone` as an instant. `None` when a clock change skips
-/// it or repeats it.
-pub(crate) fn instant_in(
-    zone: &jiff::tz::TimeZone,
-    civil: jiff::civil::DateTime,
-) -> Option<Timestamp> {
-    zone.to_ambiguous_timestamp(civil).unambiguous().ok()
 }
 
 /// An instant together with the fixed offset its wall clock is read at.

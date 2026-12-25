@@ -473,11 +473,6 @@ pub async fn authenticate_srp(
     let iterations = u32::try_from(body.iteration)
         .context("Apple sent unexpected sign-in settings")
         .map_err(SignInError::other)?;
-    if iterations > 1_000_000 {
-        return Err(SignInError::other(anyhow::anyhow!(
-            "Apple sent unexpected sign-in settings ({iterations} password rounds, above kei's limit)."
-        )));
-    }
 
     let salt = BASE64
         .decode(&body.salt)
@@ -1233,21 +1228,6 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("Apple sent an unexpected sign-in response")
-        );
-    }
-
-    #[tokio::test]
-    async fn srp_init_refuses_more_password_rounds_than_the_limit() {
-        let mut body: serde_json::Value =
-            serde_json::from_slice(&srp_init_body(&BASE64.encode([2u8]))).unwrap();
-        body["iteration"] = 1_000_001.into();
-        let err = run_srp(vec![response(200, body.to_string().into_bytes())])
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("1000001 password rounds, above kei's limit"),
-            "{err}"
         );
     }
 

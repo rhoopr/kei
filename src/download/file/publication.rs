@@ -170,7 +170,7 @@ pub(crate) async fn folder_publication(directory: &Path) -> Option<FolderPublica
 /// Publish an empty test file through the same no-replace route downloads
 /// use, in `directory` or, when it does not exist yet, in its nearest
 /// existing parent, then remove it. Neither the folder nor anything that
-/// stays is created. Test files left by an earlier crash are removed first.
+/// stays is created.
 async fn probe_publication(directory: &Path) -> FolderPublication {
     let parent = directory
         .ancestors()
@@ -180,7 +180,6 @@ async fn probe_publication(directory: &Path) -> FolderPublication {
         Ok(parent) => parent,
         Err(error) => return untested(directory, &error),
     };
-    remove_stale_probes(&parent).await;
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = format!(
         "{}-{}-{}",
@@ -243,8 +242,8 @@ enum Probe {
 /// at `part` refuses to replace it, and, where kei swaps files to replace a
 /// copy, that a swap really swaps them. A filesystem that ignores either
 /// request, as some FUSE and SMB servers can, would let kei lose a file.
-/// Both files stay empty, so a crash leaves only empty test files. They are
-/// told apart by file identity, which needs only read access.
+/// Both files stay empty and are told apart by file identity, which needs
+/// only read access.
 async fn probe_refusals(part: &Path, target: &Path) -> Result<(), Probe> {
     let untested = |error: std::io::Error| Probe::Untested(error.to_string());
     let first = identity(target).await.map_err(untested)?;
@@ -358,33 +357,6 @@ fn operation_unsupported(error: &std::io::Error) -> bool {
             .is_some_and(|code| [1, 50, 87, 120].contains(&code));
     #[cfg(not(any(unix, windows)))]
     return error.kind() == std::io::ErrorKind::Unsupported;
-}
-
-/// Remove empty test files an earlier run left behind, by exact name.
-async fn remove_stale_probes(parent: &Path) {
-    let Ok(mut entries) = fs::read_dir(parent).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let name = entry.file_name();
-        if !name.to_str().is_some_and(is_probe_name) {
-            continue;
-        }
-        let path = entry.path();
-        if fs::symlink_metadata(&path)
-            .await
-            .is_ok_and(|meta| meta.is_file() && meta.len() == 0)
-        {
-            remove_probe(&path).await;
-        }
-    }
-}
-
-fn is_probe_name(name: &str) -> bool {
-    use crate::fs_util::is_unique_temp_name;
-    let suffix = crate::download::PARTIAL_SUFFIX;
-    is_unique_temp_name(name, PROBE_PREFIX, suffix)
-        || is_unique_temp_name(name, PROBE_PREFIX, &format!("{PROBE_SOURCE}{suffix}"))
 }
 
 async fn probe_publish(part: &Path, target: &Path) -> std::io::Result<PublishResult> {
@@ -582,34 +554,6 @@ mod tests {
             );
         }
         assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
-    }
-
-    #[tokio::test]
-    async fn test_files_left_by_a_crash_are_removed_only_when_empty_and_named_exactly() {
-        let dir = TempDir::new().unwrap();
-        for (name, bytes) in [
-            (".kei-publish-probe-1-22-3.kei-tmp", &b""[..]),
-            (".kei-publish-probe-1-22-3.source.kei-tmp", b""),
-            (".kei-publish-probe-4-55-6.kei-tmp", b"not empty"),
-            (".kei-publish-probe-1.kei-tmp", b""),
-            (".kei-publish-probe-a-b-c.kei-tmp", b""),
-            ("IMG_0001.JPG.kei-tmp", b""),
-        ] {
-            std::fs::write(dir.path().join(name), bytes).unwrap();
-        }
-        assert_eq!(
-            super::probe_publication(dir.path()).await,
-            FolderPublication::Publishable
-        );
-        assert_eq!(
-            names(dir.path()),
-            [
-                ".kei-publish-probe-1.kei-tmp",
-                ".kei-publish-probe-4-55-6.kei-tmp",
-                ".kei-publish-probe-a-b-c.kei-tmp",
-                "IMG_0001.JPG.kei-tmp",
-            ]
-        );
     }
 
     #[tokio::test]

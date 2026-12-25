@@ -204,8 +204,6 @@ impl SessionStateGuard {
                 ))
                 .into());
             }
-            // Own the acquired lock before fallible generation validation so
-            // rejected construction also explicitly unlocks inherited descriptors.
             let guard = Self {
                 cookie_dir,
                 sanitized_username,
@@ -248,11 +246,7 @@ impl SessionStateGuard {
             self.locked.load(Ordering::Acquire),
             "Cannot discard iCloud authentication state without the account lock"
         );
-        let generation = self
-            .generation
-            .load(Ordering::Acquire)
-            .checked_add(1)
-            .context("Session lock generation overflow")?;
+        let generation = self.generation.load(Ordering::Acquire) + 1;
         // A canceled caller must not unlock while this noncancelable writer
         // still modifies the generation. Retain the owner, not just its file.
         let guard = Arc::clone(self);
@@ -319,19 +313,6 @@ impl SessionStateGuard {
         }
         self.locked.store(true, Ordering::Release);
         Ok(())
-    }
-}
-
-impl Drop for SessionStateGuard {
-    fn drop(&mut self) {
-        // Closing our descriptor alone can leave a forked child's copy holding
-        // the shared open-file-description lock until exec or exit.
-        if let Err(error) = self.release() {
-            tracing::warn!(
-                %error,
-                "Could not release the session lock; it is released when kei exits"
-            );
-        }
     }
 }
 
@@ -890,10 +871,6 @@ impl Session {
         &self.download_client
     }
 }
-
-// Linux fork fixture: only async-signal-safe syscalls run in the child.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) mod lock_inheritance;
 
 #[cfg(test)]
 mod tests;

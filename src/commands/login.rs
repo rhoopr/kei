@@ -91,11 +91,6 @@ pub(crate) async fn run_login(
     Ok(())
 }
 
-/// Longest line read from standard input for a two-factor code. A code with
-/// separators is well under this; the cap keeps a stray pipe from being
-/// buffered whole.
-const MAX_CODE_LINE_BYTES: u64 = 256;
-
 /// Get the code for `login submit-code` from the argument, `KEI_TWO_FACTOR_CODE`, or
 /// standard input. Reading happens before any sign-in work, so a password
 /// command cannot consume the piped code first.
@@ -130,14 +125,9 @@ fn checked_code(text: &str) -> anyhow::Result<String> {
 
 /// Read and validate one line holding a two-factor code. Errors never echo
 /// what was read.
-fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
-    use std::io::BufRead;
-
+fn read_code_line(mut reader: impl std::io::BufRead) -> anyhow::Result<String> {
     let mut line = String::new();
-    // Read one byte past the cap so an overlong line is rejected instead of
-    // truncated into something that happens to hold 6 digits.
-    let read = reader
-        .take(MAX_CODE_LINE_BYTES + 1)
+    reader
         .read_line(&mut line)
         .map_err(|e| {
             anyhow::anyhow!(
@@ -145,15 +135,12 @@ fn read_code_line(reader: impl std::io::BufRead) -> anyhow::Result<String> {
                  Send only the 6-digit code, for example `echo 123456 | kei login submit-code`, and run the command again."
             )
         })?;
-    if read == 0 || line.trim().is_empty() {
+    if line.trim().is_empty() {
         anyhow::bail!(crate::NeedsUserError(
             "No two-factor code was given. Add it after `submit-code`, set KEI_TWO_FACTOR_CODE, \
              or send it on standard input, for example `echo 123456 | kei login submit-code`."
                 .to_owned(),
         ));
-    }
-    if u64::try_from(read).unwrap_or(u64::MAX) > MAX_CODE_LINE_BYTES {
-        anyhow::bail!(crate::NeedsUserError(MALFORMED_CODE.to_owned()));
     }
     checked_code(&line)
 }
