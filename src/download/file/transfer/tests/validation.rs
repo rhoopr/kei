@@ -52,19 +52,56 @@ async fn attempt_download_promotes_valid_jpeg_with_png_extension_issue_507() {
 }
 
 #[tokio::test]
-async fn attempt_download_rejects_same_size_unknown_media_body_under_known_extension() {
-    let body = b"not media bytes";
-    let client = StubDownloadClient::ok(body);
+async fn a_complete_download_of_an_unknown_file_type_is_saved() {
+    let body = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77];
+    let client = StubDownloadClient::ok(&body);
     let case = FetchCase::new("unknown_header.jpg", body.len() as u64);
+
+    let fetched = case.fetch(&client).await.unwrap();
+
+    case.assert_published(&fetched, &body);
+}
+
+/// The size still decides: contents kei does not know are not saved when
+/// bytes are missing.
+#[tokio::test]
+async fn an_unknown_file_type_of_the_wrong_size_is_refused() {
+    let client = StubDownloadClient::ok(&[0x00, 0x11, 0x22, 0x33]);
+    let case = FetchCase::new("unknown_header.jpg", 8);
 
     let err = download_error(case.fetch(&client).await);
 
     assert!(
-        matches!(err, DownloadError::InvalidContent { .. }),
-        "expected InvalidContent, got: {err}"
+        matches!(
+            err,
+            DownloadError::ContentLengthMismatch {
+                expected: 8,
+                received: 4,
+                ..
+            }
+        ),
+        "{err}"
     );
-    assert!(!case.part().exists(), ".part should be removed");
+    assert!(!case.part().exists());
     case.assert_nothing_published();
+}
+
+/// XML in place of a photo is refused by its content or by its type.
+#[tokio::test]
+async fn xml_in_place_of_a_photo_is_refused() {
+    for (body, content_type) in [
+        (&b"<Error>Denied</Error>"[..], "application/octet-stream"),
+        (b"Access denied", "application/xml"),
+    ] {
+        let client = StubDownloadClient::ok(body).with_content_type(content_type);
+        let case = FetchCase::new("photo.jpg", body.len() as u64);
+
+        let err = download_error(case.fetch(&client).await);
+
+        assert!(matches!(err, DownloadError::InvalidContent { .. }), "{err}");
+        assert!(!case.part().exists());
+        case.assert_nothing_published();
+    }
 }
 
 #[tokio::test]

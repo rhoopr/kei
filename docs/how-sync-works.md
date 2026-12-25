@@ -44,8 +44,8 @@ kei downloads each file to a temporary `.kei-tmp` file beside its final path. Be
 
 - the number of bytes matches what iCloud said, both for this response and for the file's size in iCloud;
 - the file is not empty;
-- the file is not an error page: a response that says it is HTML or JSON, or a file that starts like a web page or a JSON error, is rejected;
-- the first bytes match the file type for JPEG, PNG, GIF, TIFF, DNG, WebP, HEIC, HEIF, MP4, M4V and MOV. If they match another of these types instead, kei logs a warning and saves the file anyway. If they match none, the download is rejected. Other file types are not checked this way.
+- the file is not an error page: a response that says it is HTML or JSON, or a file that starts like a web page or a JSON error, is rejected, and so is XML or any other JSON in place of a photo or video;
+- the first bytes match the file type for JPEG, PNG, GIF, TIFF, DNG, WebP, HEIC, HEIF, MP4, M4V and MOV. If they match another of these types instead, kei logs a warning and saves the file anyway. If they match none, kei saves the complete file too, with a warning that asks you to check it. Other file types are not checked this way.
 
 A rejected download is not published and counts as a failed attempt. A download that passes is flushed to disk and published under its final name without replacing any file already there. kei then syncs the folder (on Linux and macOS) and records the file's SHA-256. See [Storage support](storage.md#publishing-a-download-without-replacing-anything) for what happens when a file is already there.
 

@@ -82,7 +82,7 @@ kei writes names as iCloud sends them, after removing characters that are not al
 
 ### Hard links and read-only files
 
-kei never replaces or rewrites a read-only copy: one without the owner write bit on Unix, or with the read-only attribute on Windows. This holds for a new iCloud version and for metadata written into the file. For a new version, kei checks before it downloads and again just before it would put the new version in place. For metadata, kei checks before it writes. A copy that becomes read-only after the last check is put back as it was. A read-only copy is kept as it is, and `kei status` counts it under "Read-only; needs you". Once you make it writable, the next sync updates it. Sidecars beside a read-only copy are still written.
+kei never replaces or rewrites a read-only copy: one without the owner write bit on Unix, or with the read-only attribute on Windows. This holds for a new iCloud version and for metadata written into the file. For a new version, kei checks before it downloads and again just before it would put the new version in place. For metadata, kei checks before it writes. A copy that becomes read-only after the last check is still updated. A read-only copy is kept as it is, and `kei status` counts it under "Read-only; needs you". Once you make it writable, the next sync updates it. Sidecars beside a read-only copy are still written.
 
 kei does not check link counts. A copy that is hard-linked elsewhere gets a new file at its path when it is replaced; the other links keep the old bytes.
 

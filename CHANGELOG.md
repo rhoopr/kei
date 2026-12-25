@@ -98,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - kei no longer says the disk is full on a network share that does not report its size.
 - If kei stops right after saving a new version of a photo, a power cut during the next sync can no longer undo it.
 - After a power cut or an unplugged drive, a resumed download could save a video or photo with a damaged part. kei now downloads the last part of the unfinished file again.
+- A photo or video of a kind kei does not know, such as a camera's own format under a `.JPG` name, is saved with a warning. Before, kei refused it on every sync.
 - Two copies of kei saving to the same folder could mix their downloads of one photo into a damaged file. They no longer do.
 
 #### Metadata written into photos
@@ -111,7 +112,7 @@ These apply when `[metadata].embed` is set.
 - HEIC photos from Samsung phones can now get metadata. Before, kei refused many of them.
 - When kei cannot add metadata to a HEIC photo, the log now says so in one plain sentence. Use `--log-level debug` to see the exact reason.
 - A photo with damaged EXIF data could make kei run out of memory or stop responding.
-- A photo made read-only while kei writes its metadata is left as it is, and photos keep their permission bits. Their owner is not kept when kei runs as root, so in Docker set `PUID` and `PGID`.
+- Photos keep their permission bits when kei writes metadata into them. Their owner is not kept when kei runs as root, so in Docker set `PUID` and `PGID`.
 - kei no longer writes metadata into photos through a symlinked folder. They wait until the link is replaced with a real folder; see [linked folders](docs/storage.md#linked-folders).
 - A crash while kei saved metadata could leave the photo's previous version beside it as a hidden file. The next sync now removes it.
 

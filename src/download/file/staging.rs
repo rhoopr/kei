@@ -40,10 +40,15 @@ pub(super) fn staging_path(path: &Path, checksum: &[u8], suffix: &str) -> anyhow
         .join(format!("{prefix}{generation}{suffix}")))
 }
 
+/// What Windows adds to a staging file's name for the copy a replacement
+/// displaces. The second name is used while a backup a stopped run left has
+/// the first.
+pub(super) const REPAIR_BACKUPS: [&str; 2] = [".repair-backup", ".repair-backup-1"];
+
 /// Entries beside `path` where a replacement of it can leave the copy it
 /// displaced: the staging file of any iCloud version of `path`, and the
-/// Windows backup beside one (`.repair-backup`, or `.repair-backup-N` when
-/// that name was taken). Nothing is opened; a missing folder lists none.
+/// Windows backups beside one ([`REPAIR_BACKUPS`]). Nothing is opened; a
+/// missing folder lists none.
 pub(super) fn displaced_candidates(path: &Path, suffix: &str) -> anyhow::Result<Vec<PathBuf>> {
     let prefix = staging_prefix(path)?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -52,7 +57,6 @@ pub(super) fn displaced_candidates(path: &Path, suffix: &str) -> anyhow::Result<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let backup = format!("{suffix}.repair-backup");
     let mut found = Vec::new();
     for entry in entries {
         let entry = entry?;
@@ -62,11 +66,9 @@ pub(super) fn displaced_candidates(path: &Path, suffix: &str) -> anyhow::Result<
             continue;
         };
         let staged = rest.ends_with(suffix)
-            || rest.ends_with(&backup)
-            || rest.rsplit_once('-').is_some_and(|(head, number)| {
-                head.ends_with(&backup)
-                    && !number.is_empty()
-                    && number.bytes().all(|b| b.is_ascii_digit())
+            || REPAIR_BACKUPS.iter().any(|backup| {
+                rest.strip_suffix(backup)
+                    .is_some_and(|staged| staged.ends_with(suffix))
             });
         if staged {
             found.push(parent.join(name));
