@@ -137,25 +137,27 @@ pub(crate) fn f64_to_millis_datetime(ms: f64) -> Option<Timestamp> {
 /// Determine asset type from the `itemType` `CloudKit` field, falling back to
 /// file extension heuristics. Defaults to Movie for unknown types because
 /// videos are more likely to have non-standard UTI strings.
-fn resolve_item_type(fields: &Value, filename: Option<&str>) -> AssetItemType {
-    if let Some(s) = fields
+/// Whether the original is a photo or a video, by iCloud's type or else by
+/// the filename's extension. `None` when kei knows neither, so nothing that
+/// leaves out photos or videos may leave it out (#1406).
+fn resolve_item_type(fields: &Value, filename: Option<&str>) -> Option<AssetItemType> {
+    if let Some(known) = fields
         .get("itemType")
         .and_then(|f| f.get("value"))
         .and_then(Value::as_str)
-        && let Some(t) = item_type_from_str(s)
+        .and_then(item_type_from_str)
     {
-        return t;
+        return Some(known);
     }
-    if let Some(ext) = filename.and_then(|n| std::path::Path::new(n).extension())
-        && (ext.eq_ignore_ascii_case("heic")
-            || ext.eq_ignore_ascii_case("png")
-            || ext.eq_ignore_ascii_case("jpg")
-            || ext.eq_ignore_ascii_case("jpeg")
-            || ext.eq_ignore_ascii_case("webp"))
-    {
-        return AssetItemType::Image;
+    let extension = std::path::Path::new(filename?).extension()?.to_str()?;
+    match extension.to_ascii_lowercase().as_str() {
+        "heic" | "heif" | "avif" | "jpg" | "jpeg" | "png" | "webp" | "gif" | "tif" | "tiff"
+        | "bmp" | "dng" => Some(AssetItemType::Image),
+        "mov" | "mp4" | "m4v" | "mpg" | "mpeg" | "avi" | "3gp" | "3g2" => {
+            Some(AssetItemType::Movie)
+        }
+        _ => None,
     }
-    AssetItemType::Movie
 }
 
 /// Pre-parse version URLs at construction so `PhotoAsset` carries no raw
@@ -329,7 +331,7 @@ impl PhotoAsset {
         let master_fields = master_record.get("fields").cloned().unwrap_or(Value::Null);
         let asset_fields = asset_record.get("fields").cloned().unwrap_or(Value::Null);
         let filename = decode_filename(&master_fields).map(String::into_boxed_str);
-        let item_type_val = Some(resolve_item_type(&master_fields, filename.as_deref()));
+        let item_type_val = resolve_item_type(&master_fields, filename.as_deref());
         let asset_date_ms = asset_fields["assetDate"]["value"].as_f64();
         let versions = extract_versions_with(
             item_type_val,
@@ -374,7 +376,7 @@ impl PhotoAsset {
         require_url: bool,
     ) -> Self {
         let filename = decode_filename(&master.fields).map(String::into_boxed_str);
-        let item_type_val = Some(resolve_item_type(&master.fields, filename.as_deref()));
+        let item_type_val = resolve_item_type(&master.fields, filename.as_deref());
         let asset_date_ms = asset
             .fields
             .get("assetDate")
@@ -434,6 +436,7 @@ impl PhotoAsset {
             .map(|created| self.metadata().capture_local(created))
     }
 
+    /// `None` when kei cannot tell whether this is a photo or a video.
     pub fn item_type(&self) -> Option<AssetItemType> {
         self.item_type_val
     }
@@ -541,13 +544,20 @@ mod tests {
 
     #[test]
     fn test_item_type_fallback_from_extension() {
-        for name in [
-            "photo.heic",
-            "photo.png",
-            "photo.jpg",
-            "photo.jpeg",
-            "photo.webp",
-            "IMG_0001.JPG",
+        let (image, movie) = (Some(AssetItemType::Image), Some(AssetItemType::Movie));
+        for (name, expected) in [
+            ("photo.heic", image),
+            ("photo.png", image),
+            ("photo.jpg", image),
+            ("photo.jpeg", image),
+            ("photo.webp", image),
+            ("IMG_0001.JPG", image),
+            ("photo.GIF", image),
+            ("scan.tif", image),
+            ("clip.MOV", movie),
+            ("clip.mp4", movie),
+            ("photo.xyz", None),
+            ("photo", None),
         ] {
             let asset = make_asset(
                 json!({"fields": {
@@ -556,7 +566,7 @@ mod tests {
                 }}),
                 json!({}),
             );
-            assert_eq!(asset.item_type(), Some(AssetItemType::Image), "{name}");
+            assert_eq!(asset.item_type(), expected, "{name}");
         }
     }
 

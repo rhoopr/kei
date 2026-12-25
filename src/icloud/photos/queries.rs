@@ -108,26 +108,29 @@ pub(crate) static FEED_KEYS_VALUES: LazyLock<Vec<Value>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Whether iCloud's `itemType` names a photo or a video. `None` means kei
+/// does not know the type.
 pub(crate) fn item_type_from_str(s: &str) -> Option<AssetItemType> {
     match s {
         "public.heic"
         | "public.heif"
         | "public.jpeg"
         | "public.png"
-        | "com.adobe.raw-image"
-        | "com.canon.cr2-raw-image"
-        | "com.canon.crw-raw-image"
-        | "com.sony.arw-raw-image"
-        | "com.fuji.raw-image"
-        | "com.panasonic.rw2-raw-image"
-        | "com.nikon.nrw-raw-image"
-        | "com.pentax.raw-image"
-        | "com.nikon.raw-image"
-        | "com.olympus.raw-image"
-        | "com.canon.cr3-raw-image"
-        | "com.olympus.or-raw-image"
+        | "public.tiff"
+        | "public.avif"
+        | "com.compuserve.gif"
+        | "com.microsoft.bmp"
         | "org.webmproject.webp" => Some(AssetItemType::Image),
-        "com.apple.quicktime-movie" => Some(AssetItemType::Movie),
+        // Every camera maker's RAW type, such as `com.canon.cr3-raw-image`
+        // and `com.adobe.raw-image`.
+        _ if s.ends_with("raw-image") => Some(AssetItemType::Image),
+        "com.apple.quicktime-movie"
+        | "com.apple.m4v-video"
+        | "public.mpeg-4"
+        | "public.mpeg"
+        | "public.avi"
+        | "public.3gpp"
+        | "public.3gpp2" => Some(AssetItemType::Movie),
         _ => None,
     }
 }
@@ -264,6 +267,10 @@ mod tests {
             "public.heif",
             "public.jpeg",
             "public.png",
+            "public.tiff",
+            "public.avif",
+            "com.compuserve.gif",
+            "com.microsoft.bmp",
             "org.webmproject.webp",
             "com.adobe.raw-image",
             "com.canon.cr2-raw-image",
@@ -277,6 +284,7 @@ mod tests {
             "com.panasonic.rw2-raw-image",
             "com.pentax.raw-image",
             "com.sony.arw-raw-image",
+            "com.leica.rwl-raw-image",
         ] {
             assert_eq!(
                 item_type_from_str(item_type),
@@ -288,10 +296,21 @@ mod tests {
 
     #[test]
     fn test_item_type_from_str_movie() {
-        assert_eq!(
-            item_type_from_str("com.apple.quicktime-movie"),
-            Some(AssetItemType::Movie)
-        );
+        for item_type in [
+            "com.apple.quicktime-movie",
+            "com.apple.m4v-video",
+            "public.mpeg-4",
+            "public.mpeg",
+            "public.avi",
+            "public.3gpp",
+            "public.3gpp2",
+        ] {
+            assert_eq!(
+                item_type_from_str(item_type),
+                Some(AssetItemType::Movie),
+                "{item_type}"
+            );
+        }
     }
 
     #[test]

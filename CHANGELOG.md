@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Which photos are saved
 
+- `[filters].exclude = ["videos"]` also left out GIF, TIFF and some other photos, and edits of such photos were never saved. Both are now saved; the next sync plans every photo again to find them, which can take minutes in a large library ([#1406](https://github.com/rhoopr/kei/issues/1406)).
 - Burst frames nobody picked and merged duplicates were saved whenever iCloud reported it was indexing. They now wait, and `kei verify` lists the ones saved earlier as files you can remove ([#1372](https://github.com/rhoopr/kei/issues/1372)).
 - A two-digit year in `--skip-created-before` or `--skip-created-after`, such as `25-01-02`, was read as the year 0025. kei now asks for the full year.
 - The backup is no longer reported as complete while photos wait for details from iCloud, or after kei skipped items it could not read. `backup_reasons` in the report can now be `waiting` or `skipped_records`.

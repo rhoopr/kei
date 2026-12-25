@@ -271,6 +271,8 @@ exclude = ["videos"]
 | `live-photo-stills` | The still image of each Live Photo. |
 | `live-photo-videos` | The video of each Live Photo. |
 
+An item kei cannot tell is a photo or a video is always saved.
+
 An empty list saves everything. Leave at least one out of the list; kei refuses a list that excludes all four.
 
 ### Date limits

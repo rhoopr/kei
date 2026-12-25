@@ -638,6 +638,14 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
                  folders and no capture date was written to them"
             );
         }
+        if zone.plan.unknown_type > 0 {
+            tracing::warn!(
+                zone = %zone.zone,
+                items = zone.plan.unknown_type,
+                "kei cannot tell whether some items are photos or videos; it saves them, although \
+                 [filters].exclude leaves out photos or videos"
+            );
+        }
         if zone.skipped_records > 0 {
             tracing::warn!(
                 zone = %zone.zone,
