@@ -260,18 +260,17 @@ fn check_without_binding(conn: &rusqlite::Connection, owner: &AccountOwner) -> a
     Ok(())
 }
 
-/// Copy the account's state to `target` for a dry run, leaving the state
-/// file byte-identical: it is read without upgrading or binding it, and
+/// Copy the account's state to `target` for a dry run, leaving what the
+/// state records as it was: it is read without upgrading or binding it, and
 /// closed without changing its journal mode (#1334). Refuses state bound to
 /// another account. Returns `false`, copying nothing, when the account has
 /// no state in the current format.
 ///
 /// The connection keeps SQLite's locks, because `kei status` and other
 /// offline commands write the state without the account lock. It writes
-/// nothing itself, with two exceptions that keep the copy readable: a log
-/// SQLite creates for the read is removed when it closes, and a rollback a
-/// stopped write left pending is completed. A log a stopped sync left is
-/// read and left as found.
+/// nothing itself, but SQLite may tidy its own files: it completes a
+/// rollback a stopped write left pending, and when the connection closes it
+/// folds a log a stopped sync left into the state file.
 pub(crate) async fn copy_unchanged(
     location: &Location,
     owner: &AccountOwner,
@@ -290,38 +289,16 @@ pub(crate) async fn copy_unchanged(
     .await?
 }
 
-/// Open the state file at `path` so that reading it leaves it
-/// byte-identical, as [`copy_unchanged`] describes.
+/// Open the state file at `path` so that reading it leaves what it records
+/// as it was, as [`copy_unchanged`] describes.
 fn open_unchanged(path: &Path) -> anyhow::Result<rusqlite::Connection> {
-    let found_log = has_log(path);
     // Opened read-write without `State::open`'s setup: a read-only
     // connection could neither remove a log it creates nor complete a
     // pending rollback.
     let conn = rusqlite::Connection::open(path)
         .with_context(|| format!("Could not open the state database {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
-    if found_log {
-        conn.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )?;
-    }
     Ok(conn)
-}
-
-/// Whether SQLite's write-ahead log is beside the database at `path`.
-/// SQLite keeps it beside a symlink's target. An entry that cannot be
-/// checked counts as present.
-fn has_log(path: &Path) -> bool {
-    let Ok(path) = std::fs::canonicalize(path) else {
-        return true;
-    };
-    let mut log = path.into_os_string();
-    log.push("-wal");
-    !matches!(
-        std::fs::symlink_metadata(&log),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    )
 }
 
 /// Create state for an account that has none. Refuses existing state.
@@ -422,8 +399,8 @@ pub(super) async fn check(state: &State, owner: &AccountOwner) -> anyhow::Result
 }
 
 /// Refuse unless every existing state file, previous and current, belongs
-/// to the account. Reads only: both files stay byte-identical, and state a
-/// sync has not bound to a provider identity stays unbound.
+/// to the account. Reads only: what both files record stays as it was, and
+/// state a sync has not bound to a provider identity stays unbound.
 pub(crate) async fn check_existing(
     location: &Location,
     owner: &AccountOwner,
@@ -820,12 +797,50 @@ mod tests {
         assert!(mine.current.exists());
     }
 
-    /// A dry run copies state a sync left in WAL mode without changing a
-    /// byte of it or creating anything beside it, also when a stopped sync
+    /// Every row of every table in the state file at `path`, with its schema
+    /// version and journal mode.
+    fn recorded(path: &Path) -> Vec<String> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .unwrap();
+        let tables: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut out: Vec<String> = ["user_version", "journal_mode"]
+            .iter()
+            .map(|name| {
+                conn.pragma_query_value(None, name, |row| row.get::<_, rusqlite::types::Value>(0))
+                    .map(|value| format!("{name} {value:?}"))
+                    .unwrap()
+            })
+            .collect();
+        for (name, sql) in tables {
+            out.push(sql);
+            let mut stmt = conn.prepare(&format!("SELECT * FROM \"{name}\"")).unwrap();
+            let columns = stmt.column_count();
+            let rows = stmt
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap();
+            for row in rows {
+                out.push(format!("{name} {:?}", row.unwrap()));
+            }
+        }
+        out
+    }
+
+    /// A dry run copies state a sync left in WAL mode without changing what
+    /// it records or creating anything beside it, also when a stopped sync
     /// left its log. The copy holds every committed record, and state bound
     /// to another account is refused (#1334).
     #[tokio::test]
-    async fn a_dry_run_copy_leaves_the_state_files_byte_identical() {
+    async fn a_dry_run_copy_changes_nothing_the_state_records() {
         let root = crate::test_helpers::state_dir();
         let elsewhere = crate::test_helpers::state_dir();
         let owner = signed_in("me@example.invalid", "1");
@@ -848,27 +863,28 @@ mod tests {
         );
         copy.close().await.unwrap();
 
-        // A sync that stopped with its log beside the state: the copy reads
-        // the log and changes neither file.
+        // A sync that was killed left its log beside the state: the copy
+        // reads the log, and the state still records the same.
         let writer = State::open(&mine.current).await.unwrap();
         writer.set_kv("recorded", "in the log").await.unwrap();
-        let wal = PathBuf::from(format!("{}-wal", mine.current.display()));
-        assert!(wal.exists());
-        let (main, log) = (
-            std::fs::read(&mine.current).unwrap(),
-            std::fs::read(&wal).unwrap(),
-        );
+        let before = recorded(&mine.current);
+        let killed_root = crate::test_helpers::state_dir();
+        let killed = location(killed_root.path(), "me@example.invalid").await;
+        let log =
+            |location: &Location| PathBuf::from(format!("{}-wal", location.current.display()));
+        std::fs::copy(&mine.current, &killed.current).unwrap();
+        std::fs::copy(log(&mine), log(&killed)).unwrap();
+        assert!(std::fs::metadata(log(&killed)).unwrap().len() > 0);
+        writer.close().await.unwrap();
         let target = elsewhere.path().join("logged-preview.db");
-        assert!(copy_unchanged(&mine, &owner, &target).await.unwrap());
-        assert_eq!(std::fs::read(&mine.current).unwrap(), main);
-        assert_eq!(std::fs::read(&wal).unwrap(), log);
+        assert!(copy_unchanged(&killed, &owner, &target).await.unwrap());
+        assert_eq!(recorded(&killed.current), before);
         let copy = State::open(&target).await.unwrap();
         assert_eq!(
             copy.get_kv("recorded").await.unwrap().as_deref(),
             Some("in the log")
         );
         copy.close().await.unwrap();
-        writer.close().await.unwrap();
 
         // Another provider identity, or another account, is refused.
         let refused = elsewhere.path().join("refused-preview.db");

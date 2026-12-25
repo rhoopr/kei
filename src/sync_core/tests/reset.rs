@@ -376,14 +376,15 @@ async fn saved_photo(h: &Harness, owner: &AccountOwner) {
     assert!(h.run().await.complete());
 }
 
-/// #1048 review: `kei reset state` does not carry a metadata rewrite's
-/// temporary-file receipt, so it settles it first: the recorded file goes,
-/// and the reset state records no receipt.
+/// `kei reset state` right after a stopped metadata write forgets the
+/// write's temporary file, which stays beside the photo. The photo is
+/// carried over and not downloaded again.
 #[tokio::test]
-async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_the_recorded_file() {
+async fn a_reset_leaves_a_stopped_writes_temporary_file() {
     let h = Harness::new().await;
     let owner = account("reset@example.invalid");
     let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
+    let before = snapshot(&h.photos());
 
     let reset = upgrade::reset(
         &harness_location(&h),
@@ -394,12 +395,12 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_removes_th
     .await
     .unwrap();
     assert_eq!(reset.carried, 1);
-    assert!(!temp.exists(), "the recorded temporary file is removed");
-    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(downloads(&report), 0);
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+    assert_eq!(snapshot(&h.photos()), before);
+    assert!(temp.exists());
     assert_eq!(row_at(&h, "2023/IMG_0001.JPG").await.meta_temp, None);
 }
 
@@ -425,17 +426,62 @@ async fn reset_ready_with_a_temp_receipt(h: &Harness, owner: &AccountOwner) -> P
     temp
 }
 
-/// #1048 review: a reset whose copy is missing still finishes, and the
-/// temporary file is left behind, as the warning says. Files an interrupted
-/// replacement left that kei cannot identify stay too.
+/// Where a replacement of `2023/IMG_0001.JPG` moves the old file aside on a
+/// filesystem that cannot swap two files.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn moved_aside(h: &Harness) -> PathBuf {
+    use sha2::Digest as _;
+    let digest = format!("{:x}", sha2::Sha256::digest(b"IMG_0001.JPG"));
+    h.photos()
+        .join("2023")
+        .join(format!(".kei-moved-aside-{digest}"))
+}
+
+/// A run killed while it replaced a photo on a filesystem that cannot swap
+/// two files left the photo moved aside, with nothing at its path. The reset
+/// puts it back, so the photo is carried over and not forgotten.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_cannot_settle_leaves_the_file()
- {
-    // The copy is gone, so nothing beside it is removed.
+async fn a_reset_puts_back_a_photo_a_stopped_replacement_moved_aside() {
     let h = Harness::new().await;
     let owner = account("reset@example.invalid");
-    let temp = reset_ready_with_a_temp_receipt(&h, &owner).await;
-    std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
+    reset_ready_with_a_temp_receipt(&h, &owner).await;
+    std::fs::rename(h.photos().join("2023/IMG_0001.JPG"), moved_aside(&h)).unwrap();
+
+    let reset = upgrade::reset(
+        &harness_location(&h),
+        &owner,
+        None,
+        reset_lock(&harness_location(&h)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset.carried, 1);
+    assert!(!moved_aside(&h).exists());
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+}
+
+/// #1048 review: files an interrupted replacement left that kei cannot
+/// identify, and a folder an earlier kei left, stay through a reset.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn contract_temp_file_delete_requires_durable_ownership_a_reset_keeps_files_it_cannot_identify()
+ {
+    use sha2::Digest as _;
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    reset_ready_with_a_temp_receipt(&h, &owner).await;
+    let digest = format!("{:x}", sha2::Sha256::digest(b"IMG_0001.JPG"));
+    let journal = h
+        .photos()
+        .join("2023")
+        .join(format!(".kei-replace-{digest}"));
+    std::fs::write(moved_aside(&h), b"not kei's").unwrap();
+    std::fs::create_dir(&journal).unwrap();
+    std::fs::write(journal.join("original"), b"earlier").unwrap();
     upgrade::reset(
         &harness_location(&h),
         &owner,
@@ -444,51 +490,8 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_reset_that_canno
     )
     .await
     .unwrap();
-    assert!(temp.exists(), "left behind");
-    // #1296: the reset state lists it, though it does not carry the receipt.
-    let state = h.state().await;
-    let listed = upgrade::leftovers_on_disk(&state, Some(&h.photos()))
-        .await
-        .unwrap();
-    assert_eq!(
-        listed
-            .iter()
-            .map(|leftover| (leftover.path.as_str(), leftover.temporary))
-            .collect::<Vec<_>>(),
-        [("2023/.kei-metadata-999-0.kei-part", true)]
-    );
-    drop(state);
-
-    // A file an interrupted replacement moved aside that kei cannot
-    // identify, and a folder an earlier kei left, are kept.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use sha2::Digest as _;
-        let h = Harness::new().await;
-        reset_ready_with_a_temp_receipt(&h, &owner).await;
-        let digest = format!("{:x}", sha2::Sha256::digest(b"IMG_0001.JPG"));
-        let aside = h
-            .photos()
-            .join("2023")
-            .join(format!(".kei-moved-aside-{digest}"));
-        let journal = h
-            .photos()
-            .join("2023")
-            .join(format!(".kei-replace-{digest}"));
-        std::fs::write(&aside, b"not kei's").unwrap();
-        std::fs::create_dir(&journal).unwrap();
-        std::fs::write(journal.join("original"), b"earlier").unwrap();
-        upgrade::reset(
-            &harness_location(&h),
-            &owner,
-            None,
-            reset_lock(&harness_location(&h)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(std::fs::read(&aside).unwrap(), b"not kei's");
-        assert_eq!(std::fs::read(journal.join("original")).unwrap(), b"earlier");
-    }
+    assert_eq!(std::fs::read(moved_aside(&h)).unwrap(), b"not kei's");
+    assert_eq!(std::fs::read(journal.join("original")).unwrap(), b"earlier");
 }
 
 /// #1168 review: an embedded metadata write changes a copy's size. Through

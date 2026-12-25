@@ -152,7 +152,7 @@ When `[download].directory` changes while kei has saved copies recorded in the o
 Names like `2023/01/IMG_0001.JPG` are common, so a file at a copy's path counts only when it is the copy kei saved:
 
 - For a copy that still holds the bytes kei downloaded, kei compares the file's size with the size iCloud gave. This costs nothing extra.
-- A copy kei wrote embedded metadata into, or found already in place, may have another size. When no file matches by size, or fewer match than differ, kei reads 8 such files, smallest first, and compares their checksums with the ones it recorded. If some match and some differ, it reads more, up to 256 files or 256 MiB, until it can tell. The ones it does not read count as matching at the rate the ones it read did: if all 8 match, so do the rest.
+- A copy kei wrote embedded metadata into, or found already in place, may have another size. kei reads up to 8 such files, smallest first, and compares their checksums with the ones it recorded. If all of them match, the ones it did not read count as matching. If half or more differ, the ones it did not read count as differing. Otherwise the ones it did not read do not count.
 - A folder or a link at a copy's path is not the copy.
 
 What happens next:

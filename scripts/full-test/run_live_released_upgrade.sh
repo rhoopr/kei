@@ -5,7 +5,7 @@
 # syncs a bounded selection from the real library into fresh state with its
 # own default config. The candidate then:
 #   1. refuses that config before it writes any state,
-#   2. dry-runs the upgrade without changing files or state,
+#   2. dry-runs the upgrade without changing files or what the state records,
 #   3. syncs, downloading exactly what the dry run counted and keeping every
 #      file the released binary saved, byte for byte,
 #   4. syncs twice more, downloading nothing and changing nothing,
@@ -138,10 +138,54 @@ output.write_text(json.dumps(rows, sort_keys=True))
 PY
 }
 
-# Name and SHA-256 of every SQLite file in the data folder.
+# Name of every state database in the data folder, with the SHA-256 of what it
+# records: its schema and every row. A command that reads a state may fold
+# SQLite's log into the file, so the bytes can differ. Each file is read from a
+# copy, so this changes nothing in the data folder.
 state_listing() {
-    (cd "$data" && find . -maxdepth 1 -type f \( -name '*.db' -o -name '*.db-wal' -o -name '*.db-journal' \) \
-        -exec sha256sum {} + | sort)
+    python3 - "$data" <<'PY'
+import contextlib
+import hashlib
+import pathlib
+import shutil
+import sqlite3
+import sys
+import tempfile
+
+for path in sorted(pathlib.Path(sys.argv[1]).glob("*.db")):
+    with tempfile.TemporaryDirectory() as scratch:
+        for suffix in ("", "-wal", "-journal"):
+            companion = path.with_name(path.name + suffix)
+            if companion.exists():
+                shutil.copyfile(companion, pathlib.Path(scratch) / companion.name)
+        digest = hashlib.sha256()
+        with contextlib.closing(sqlite3.connect(pathlib.Path(scratch) / path.name)) as state:
+            for pragma in ("user_version", "journal_mode"):
+                digest.update(f"{pragma} {state.execute(f'PRAGMA {pragma}').fetchone()[0]}\n".encode())
+            for line in state.iterdump():
+                digest.update(f"{line}\n".encode())
+    print(path.name, digest.hexdigest())
+PY
+}
+
+# SQLite's own files beside the state databases.
+state_companions() {
+    (cd "$data" && find . -maxdepth 1 \( -name '*.db-wal' -o -name '*.db-shm' -o -name '*.db-journal' \) | LC_ALL=C sort)
+}
+
+# Fails when the step named $1 changed what the state records, or left SQLite
+# files that were not there.
+expect_state_unchanged() {
+    [[ "$(state_listing)" == "$(cat "$work/released-state.txt")" ]] || {
+        echo "run_live_released_upgrade: $1 changed the state" >&2
+        exit 1
+    }
+    local added
+    added=$(LC_ALL=C comm -13 "$work/released-companions.txt" <(state_companions))
+    [[ -z "$added" ]] || {
+        echo "run_live_released_upgrade: $1 left SQLite files in the data folder: $added" >&2
+        exit 1
+    }
 }
 
 # Sum of FIELD over the `Library synced` lines a sync logged to stderr.
@@ -164,6 +208,7 @@ if [[ "$released_files" -lt 1 ]]; then
     echo "run_live_released_upgrade: $released_tag saved no files; choose live dates with at least one photo" >&2
     exit 1
 fi
+state_companions >"$work/released-companions.txt"
 state_listing >"$work/released-state.txt"
 if [[ ! -s "$work/released-state.txt" ]]; then
     echo "run_live_released_upgrade: $released_tag left no state in its data folder" >&2
@@ -176,10 +221,7 @@ if [[ -z "$released_config_version" ]]; then
         echo "run_live_released_upgrade: the candidate accepted a config without config_version" >&2
         exit 1
     fi
-    [[ "$(state_listing)" == "$(cat "$work/released-state.txt")" ]] || {
-        echo "run_live_released_upgrade: refusing the config changed the state" >&2
-        exit 1
-    }
+    expect_state_unchanged "refusing the config"
 fi
 
 echo "--- 3. dry run of the upgrade ---"
@@ -189,10 +231,7 @@ cmp -s "$work/released-media.json" "$work/dry-run-media.json" || {
     echo "run_live_released_upgrade: the dry run changed the download folder" >&2
     exit 1
 }
-[[ "$(state_listing)" == "$(cat "$work/released-state.txt")" ]] || {
-    echo "run_live_released_upgrade: the dry run changed the state" >&2
-    exit 1
-}
+expect_state_unchanged "the dry run"
 dry_run_field() {
     python3 - "$work/dry-run.err" "$1" <<'PY'
 import re

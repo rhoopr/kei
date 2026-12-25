@@ -603,14 +603,6 @@ pub(super) async fn settle_temp(
     }
 }
 
-/// The temporary file `receipt` names, relative to the download folder,
-/// for a log line.
-pub(super) fn receipt_path(receipt: &str) -> Option<String> {
-    serde_json::from_str::<TempReceipt>(receipt)
-        .ok()
-        .map(|receipt| receipt.path)
-}
-
 /// What settling a temporary-file receipt did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Settled {
@@ -726,7 +718,7 @@ async fn settle_receipt(
         // that forgets the receipt, so `status` keeps reporting it.
         Some(size) => {
             state
-                .record_left_temp(id, receipt.path.clone(), size, true)
+                .record_left_temp(id, receipt.path.clone(), size)
                 .await?;
         }
         None => state.set_meta_temp(id, None).await?,
@@ -742,33 +734,6 @@ async fn kept_file_size(path: &std::path::Path) -> anyhow::Result<Option<u64>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
-}
-
-/// Put the temporary file `receipt` records beside the copy `id` (`copy_rel`
-/// relative to the download folder `root`) on the leftover list, without
-/// forgetting the receipt, when a regular file is there. For a receipt that
-/// is dropped without being settled, such as by `kei reset state` (#1296).
-/// Returns whether the file was recorded.
-pub(super) async fn record_unsettled_temp(
-    state: &State,
-    root: &std::path::Path,
-    id: i64,
-    copy_rel: &str,
-    receipt: &str,
-) -> anyhow::Result<bool> {
-    let Ok(receipt) = serde_json::from_str::<TempReceipt>(receipt) else {
-        return Ok(false);
-    };
-    let Some(temp) = receipt.locate(&root.join(copy_rel), copy_rel) else {
-        return Ok(false);
-    };
-    let Some(size) = kept_file_size(&temp).await? else {
-        return Ok(false);
-    };
-    state
-        .record_left_temp(id, receipt.path, size, false)
-        .await?;
-    Ok(true)
 }
 
 #[cfg(test)]

@@ -91,7 +91,7 @@ pub(crate) async fn run_import_existing(
         Some(scratch) => {
             // Preview against a copy of the current state, as sync's dry
             // run does, so only the changes since the last listing are read.
-            // The real state is only read: it stays byte-identical.
+            // The real state is only read: what it records stays as it was.
             let copied =
                 crate::sync_core::access::copy_unchanged(&location, &owner, scratch).await?;
             if !copied && location.legacy.exists() {
