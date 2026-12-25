@@ -122,6 +122,7 @@ These apply when `[metadata].embed` is set.
 
 #### Passwords
 
+- When iCloud no longer accepts the saved session, kei now says so before it signs in with your password. Before, it asked for the password or used the stored one without a reason ([#1303](https://github.com/rhoopr/kei/issues/1303)).
 - When kei could not read the config file, its error and `kei doctor` showed the line with the mistake, including a password on it, as in `pass = "..."`. If you shared such output, change your password.
 
 #### Commands

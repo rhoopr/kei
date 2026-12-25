@@ -793,6 +793,7 @@ async fn use_saved_session(
                         "iCloud again sent the sign-in to the wrong server (HTTP 421); \
                          signing in with your password instead"
                     );
+                    return Ok(SavedSession::Refused);
                 }
                 AuthFlowErrorClass::MisdirectedRequest if password_follows => {
                     tracing::debug!(
@@ -805,6 +806,11 @@ async fn use_saved_session(
                 _ => {
                     tracing::debug!(error = %e, "accountLogin refused the session token");
                 }
+            }
+            if password_follows {
+                tracing::info!(
+                    "iCloud no longer accepts the saved session; signing in with your password"
+                );
             }
             Ok(SavedSession::Refused)
         }

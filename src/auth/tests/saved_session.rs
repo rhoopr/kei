@@ -198,11 +198,12 @@ fn srp_init_body() -> String {
     .to_string()
 }
 
-/// Apple refuses a saved session (421 from `/validate` and
+/// Apple refuses a saved session (`refusal` from `/validate` and
 /// `/accountLogin`) and then the password sign-in that still carries it.
 /// `complete_error` is what Apple says to the password sign-in while the
 /// stale trust token is sent. Returns the provider's call count.
 async fn sign_in_after_rejected_saved_session(
+    refusal: u16,
     complete_error: &str,
 ) -> (
     Result<AuthResult, SignInError>,
@@ -214,13 +215,13 @@ async fn sign_in_after_rejected_saved_session(
     let server = wiremock::MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/setup/ws/1/validate"))
-        .respond_with(ResponseTemplate::new(421).set_body_string(r#"{"error":1}"#))
+        .respond_with(ResponseTemplate::new(refusal).set_body_string(r#"{"error":1}"#))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/setup/ws/1/accountLogin"))
         .and(body_string_contains("stale-token"))
-        .respond_with(ResponseTemplate::new(421).set_body_string(r#"{"error":1}"#))
+        .respond_with(ResponseTemplate::new(refusal).set_body_string(r#"{"error":1}"#))
         .with_priority(1)
         .mount(&server)
         .await;
@@ -317,6 +318,7 @@ async fn stale_saved_session_retries_password_sign_in_from_clean_state() {
         return;
     }
     let (result, password_calls, server, cookies) = sign_in_after_rejected_saved_session(
+        421,
         r#"{"serviceErrors":[{"code":"-20283","message":"Check the account information you entered and try again."}]}"#,
     )
     .await;
@@ -366,6 +368,39 @@ async fn stale_saved_session_retries_password_sign_in_from_clean_state() {
     assert_eq!(complete_requests(&server).await.len(), 2);
 }
 
+/// #1303: kei used the password without saying that iCloud had refused the
+/// saved session, unless the refusal was a 421, which has its own warning.
+#[tokio::test]
+async fn a_password_sign_in_says_once_why_the_saved_session_is_not_used() {
+    if crate::test_helpers::skip_if_loopback_bind_blocked(
+        "a_password_sign_in_says_once_why_the_saved_session_is_not_used",
+    ) {
+        return;
+    }
+    for (refusal, line) in [
+        (
+            401,
+            "iCloud no longer accepts the saved session; signing in with your password",
+        ),
+        (
+            421,
+            [
+                "iCloud again sent the sign-in to the wrong server (HTTP 421); signing in with your password instead",
+            ],
+        ),
+    ] {
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
+        let _ = sign_in_after_rejected_saved_session(refusal, "{}").await;
+        let said: Vec<_> = capture
+            .events()
+            .iter()
+            .filter_map(|event| event.message().map(str::to_owned))
+            .filter(|message| message.contains("signing in with your password"))
+            .collect();
+        assert_eq!(said, [line], "{refusal}");
+    }
+}
+
 /// A wrong password is not retried: the saved session and its trust
 /// token stay, and Apple sees one password attempt.
 #[tokio::test]
@@ -376,6 +411,7 @@ async fn wrong_password_after_rejected_saved_session_is_not_retried() {
         return;
     }
     let (result, password_calls, server, cookies) = sign_in_after_rejected_saved_session(
+        421,
         r#"{"serviceErrors":[{"code":"-20101","message":"Your Apple Account or password was incorrect."}]}"#,
     )
     .await;
