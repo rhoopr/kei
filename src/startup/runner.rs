@@ -175,8 +175,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
 
     // Validate download directory is writable before spending time on
-    // authentication. After a failed publication test, the first cycle
-    // whose test passes runs this instead.
+    // authentication.
     if !config.runtime.dry_run
         && at_start == crate::sync_core::FolderAtStart::Ready
         && unpublishable.is_none()

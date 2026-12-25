@@ -38,8 +38,6 @@ use self::naming::{Claim, Collision, Taken, choose_path, relative_path, size_suf
 const BATCH: usize = 256;
 /// `files.album` prefix for smart folder copies.
 pub(crate) const SMART_KEY_PREFIX: &str = "smart:";
-/// Upper bound on collision suffixes tried for one path.
-const MAX_ORDINAL: u64 = 1000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanStats {
@@ -101,19 +99,10 @@ pub(crate) enum Pass<'a> {
     /// view when it was read in full this cycle.
     Foldable {
         view: Option<&'a HashSet<String>>,
-        zones: Zones<'a>,
+        /// Zones whose ordinary photos were planned this cycle: only their
+        /// records can stand for a merged copy.
+        planned: &'a HashSet<String>,
     },
-}
-
-/// The zones of this cycle, for the records a merged copy names.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Zones<'a> {
-    /// Zones whose ordinary photos were planned this cycle: only their
-    /// records can stand for a merged copy.
-    pub(crate) planned: &'a HashSet<String>,
-    /// Selected zones. A merged copy naming a record in one that was not
-    /// planned this cycle waits for it.
-    pub(crate) selected: &'a HashSet<String>,
 }
 
 /// One walk over a zone's marked assets.
@@ -123,18 +112,9 @@ enum Step<'a> {
     /// Merged and burst records the library view lists. Without a view,
     /// those that may be left out wait and the rest are planned.
     Shown(Option<&'a HashSet<String>>),
-    /// Merged and burst records the library view leaves out.
-    LeftOut(&'a HashSet<String>, Zones<'a>),
-}
-
-/// Whether another saved record holds a left-out record's photo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stood {
-    For,
-    Not,
-    /// Not known this cycle: the record it names is in a selected zone that
-    /// was not planned.
-    Unknown,
+    /// Merged and burst records the library view leaves out, with the zones
+    /// planned this cycle.
+    LeftOut(&'a HashSet<String>, &'a HashSet<String>),
 }
 
 /// One asset's planned copies.
@@ -190,12 +170,12 @@ pub(crate) async fn plan_zone(
     };
     match pass {
         Pass::Ordinary => walk.plan(Step::Ordinary, &mut stats).await?,
-        Pass::Foldable { view, zones } => {
+        Pass::Foldable { view, planned } => {
             // Listed records first: a listed frame stands for the frames
             // of its burst that the view leaves out.
             walk.plan(Step::Shown(view), &mut stats).await?;
             if let Some(view) = view {
-                walk.plan(Step::LeftOut(view, zones), &mut stats).await?;
+                walk.plan(Step::LeftOut(view, planned), &mut stats).await?;
             } else {
                 stats.deferred = state.may_be_left_out_waiting(zone).await?;
             }
@@ -275,24 +255,18 @@ impl Walk<'_> {
                             continue;
                         }
                     }
-                    Step::LeftOut(view, zones) => {
+                    Step::LeftOut(view, planned) => {
                         if !left_out(&asset, Some(view)) {
                             continue;
                         }
-                        match stood_for(state, zone, &asset, view, zones).await? {
+                        if stood_for(state, zone, &asset, view, planned).await? {
                             // Its copies stop being wanted; files already
                             // saved stay.
-                            Stood::For => {
-                                stats.folded += 1;
-                                plans.push((asset.name, Vec::new(), false));
-                                continue;
-                            }
-                            Stood::Not => unmatched = true,
-                            Stood::Unknown => {
-                                stats.wait(&asset);
-                                continue;
-                            }
+                            stats.folded += 1;
+                            plans.push((asset.name, Vec::new(), false));
+                            continue;
                         }
+                        unmatched = true;
                     }
                 }
                 match plan_asset(
@@ -418,19 +392,16 @@ async fn stood_for(
     zone: &str,
     asset: &DirtyAsset,
     view: &HashSet<String>,
-    zones: Zones<'_>,
-) -> anyhow::Result<Stood> {
+    planned: &HashSet<String>,
+) -> anyhow::Result<bool> {
     let mut facts = FoldFacts::of(zone, &asset.asset_body);
     // A selected zone that was not planned this cycle may not be up to
     // date yet, and an unselected one holds copies no longer kept up.
-    let waits = facts.remap.as_ref().is_some_and(|(target_zone, _)| {
-        !zones.planned.contains(target_zone) && zones.selected.contains(target_zone)
-    });
     facts.remap = facts
         .remap
-        .filter(|(target_zone, _)| zones.planned.contains(target_zone));
+        .filter(|(target_zone, _)| planned.contains(target_zone));
     if facts.unpicked_burst.is_none() && facts.remap.is_none() {
-        return Ok(if waits { Stood::Unknown } else { Stood::Not });
+        return Ok(false);
     }
     let covers = state
         .fold_covers(zone, &asset.name, facts.unpicked_burst, facts.remap.clone())
@@ -438,15 +409,9 @@ async fn stood_for(
     if let (Some(foldable), Some((target_zone, target))) = (covers.target, &facts.remap)
         && (!foldable || (target_zone == zone && view.contains(target)))
     {
-        return Ok(Stood::For);
+        return Ok(true);
     }
-    if covers.frames.iter().any(|frame| view.contains(frame)) {
-        Ok(Stood::For)
-    } else if waits {
-        Ok(Stood::Unknown)
-    } else {
-        Ok(Stood::Not)
-    }
+    Ok(covers.frames.iter().any(|frame| view.contains(frame)))
 }
 
 /// Where one asset's copies go. `None` means it must wait for more facts.
@@ -730,19 +695,7 @@ async fn comes_back_without_file(directory: &Path, row: &FileRow) -> bool {
     let path = directory.join(&row.path);
     let error = match tokio::fs::symlink_metadata(&path).await {
         Ok(_) => return false,
-        // Windows reports a path under a file as not found, where Unix
-        // reports "not a directory", so not found proves the copy is gone
-        // only when the nearest part of the path that exists is a folder.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match nearest_existing_ancestor_is_dir(directory, &path).await {
-                Ok(true) => return true,
-                Ok(false) => std::io::Error::new(
-                    std::io::ErrorKind::NotADirectory,
-                    "part of the path is not a folder",
-                ),
-                Err(error) => error,
-            }
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
         Err(error) => error,
     };
     // An unreadable path is no proof the file is gone, and owing it would
@@ -754,28 +707,6 @@ async fn comes_back_without_file(directory: &Path, row: &FileRow) -> bool {
         "Could not check a copy that is wanted again; it stays saved"
     );
     false
-}
-
-/// Whether the nearest ancestor of `path` that exists, up to and including
-/// `directory`, is a folder. `false` when none exists.
-async fn nearest_existing_ancestor_is_dir(directory: &Path, path: &Path) -> std::io::Result<bool> {
-    for ancestor in path.ancestors().skip(1) {
-        if !ancestor.starts_with(directory) {
-            break;
-        }
-        match tokio::fs::metadata(ancestor).await {
-            Ok(meta) => return Ok(meta.is_dir()),
-            // Keep walking up to the part that exists: Unix reports a path
-            // under a file as "not a directory", Windows as not found.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(false)
 }
 
 /// The existing copy that `file` continues, if any. A path never changes, so

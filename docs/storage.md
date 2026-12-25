@@ -106,7 +106,7 @@ Folders inside the download folder must be real folders. kei never creates a fol
 
 ### Permissions and a full disk
 
-Before signing in, kei publishes and removes a test file (see [above](#publishing-a-download-without-replacing-anything)), creates the download folder if needed, syncing each new folder into its parent, writes and removes a uniquely named `.kei_probe-…kei-tmp` file in it, never opening a file already there, and refuses to start with less than 1 GiB free. In watch mode, when the publication test failed at startup, the first cycle whose test passes runs these checks and stops if one fails. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
+Before signing in, kei publishes and removes a test file (see [above](#publishing-a-download-without-replacing-anything)), creates the download folder if needed, syncing each new folder into its parent, writes and removes a uniquely named `.kei_probe-…kei-tmp` file in it, never opening a file already there, and refuses to start with less than 1 GiB free. In watch mode, a sync that starts while the publication test fails skips the write and free-space checks. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
 
 | Tier | What holds |
 |------|------------|

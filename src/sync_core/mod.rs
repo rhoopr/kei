@@ -373,7 +373,6 @@ async fn cycle(
     // be read: health, the report and a one-time sync's exit status treat
     // it as a cycle kei could not run. No library is listed, so none is
     // caught up. The next cycle checks again.
-    let mut tested = false;
     // A changed folder setting is checked first, so a mistyped folder is
     // neither probed nor created.
     let change = match directory_change(state, &config.directory, cancel).await? {
@@ -390,11 +389,7 @@ async fn cycle(
         None if config.transfer == Transfer::All => {
             match crate::download::file::folder_publication(&config.directory).await {
                 Some(FolderPublication::Unsupported(problem)) => Some(problem),
-                Some(FolderPublication::Publishable) => {
-                    tested = true;
-                    None
-                }
-                Some(FolderPublication::Untested) | None => None,
+                _ => None,
             }
         }
         problem => problem,
@@ -412,11 +407,6 @@ async fn cycle(
             .unwrap_or(false)
     {
         crate::fs_util::create_dir_all_durable_async(&config.directory).await?;
-    }
-    // A test that passed here may follow one that failed at startup, which
-    // then skipped its writability and free-space checks: run them now.
-    if tested && let Err(error) = crate::check_download_folder(&config.directory).await {
-        return stop_cycle(state, run, libraries, format!("{error:#}")).await;
     }
     // Downloads create folders only while the download folder stays on
     // this filesystem.
@@ -461,7 +451,6 @@ async fn cycle(
             zone: zone.clone(),
             ..ZoneReport::default()
         };
-        repair_album_names(state, &zone).await?;
         let indexing = indexing::Indexing::check(library).await;
         indexed.push(matches!(
             indexing,
@@ -580,10 +569,6 @@ async fn cycle(
             .filter(|(_, ready)| **ready)
             .map(|(library, _)| library.zone_name().to_owned())
             .collect();
-        let selected: std::collections::HashSet<String> = libraries
-            .iter()
-            .map(|library| library.zone_name().to_owned())
-            .collect();
         for (((library, zone_report), indexed), ready) in libraries
             .iter()
             .zip(report.zones.iter_mut())
@@ -606,13 +591,9 @@ async fn cycle(
             };
             let pass = plan::Pass::Foldable {
                 view: view.as_ref(),
-                zones: plan::Zones {
-                    planned: &planned,
-                    selected: &selected,
-                },
+                planned: &planned,
             };
             let stats = plan::plan_zone(state, zone, config, pass).await?;
-            fold_wait::after_plan(state, zone, stats.deferred, now()).await?;
             zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
         }
@@ -1598,23 +1579,6 @@ pub(crate) async fn use_folder(
             ],
         )
         .await
-}
-
-/// Earlier builds did not ask the feed for album fields, so their catalogs
-/// hold albums without names, and iCloud resends an album only when it
-/// changes. List such a zone from the start once to fetch them. Planning
-/// carries on meanwhile; photos in those albums wait.
-async fn repair_album_names(state: &State, zone: &str) -> anyhow::Result<()> {
-    let key = format!("album_names_relisted:{zone}");
-    if state.get_kv(&key).await?.is_some() || state.unnamed_albums(zone).await? == 0 {
-        return Ok(());
-    }
-    tracing::warn!(
-        zone,
-        "Some saved albums have no name; listing the library again once to fetch them"
-    );
-    state.relist(zone).await?;
-    state.set_kv(&key, "1").await
 }
 
 /// The Photos app's library view for a zone, read only when a marked photo

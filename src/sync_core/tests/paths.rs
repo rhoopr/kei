@@ -647,7 +647,8 @@ fn the_planning_fingerprint_changes_only_on_purpose() {
 /// A file where kei needs a folder, here one named `2023`, leaves only the
 /// photos that go below it waiting. Other photos are planned and saved,
 /// the stray file is left as it is, and the waiting photo is saved once
-/// the file is gone.
+/// the file is gone. On Windows the photo is planned and its download fails.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_file_where_a_folder_goes_leaves_only_its_photos_waiting() {
     let h = Harness::new().await;

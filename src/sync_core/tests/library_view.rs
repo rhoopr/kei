@@ -520,7 +520,7 @@ async fn a_copy_left_out_because_of_a_record_that_is_left_out_later_is_saved() {
 }
 
 #[tokio::test]
-async fn a_merged_copy_waits_while_the_library_of_its_photo_cannot_be_planned() {
+async fn a_merged_copy_is_saved_while_the_library_of_its_photo_cannot_be_planned() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {
         config.smart_folders = crate::selection::SmartFolderSelector::Named {
@@ -537,8 +537,8 @@ async fn a_merged_copy_waits_while_the_library_of_its_photo_cannot_be_planned() 
     assert_eq!(sorted_files(&h.photos()), ["2023/SHARED1.JPG"]);
 
     // The Shared Library's smart folders cannot be read yet, so its
-    // photos are not planned this cycle; the new merged copy waits rather
-    // than being saved.
+    // photos are not planned this cycle, and nothing stands for the new
+    // merged copy: the photo is saved twice.
     let state = h.state().await;
     let folder = plan::queried_smart_folders(&h.config().smart_folders).remove(0);
     state
@@ -552,26 +552,18 @@ async fn a_merged_copy_waits_while_the_library_of_its_photo_cannot_be_planned() 
         asset("A1", "M1"),
         json!({"remappedRef": {"value": {"recordName": "S1", "zoneID": {"zoneName": SHARED}}}}),
     ));
-    let waiting = h.run().await;
-    let primary = waiting
-        .zones
-        .iter()
-        .find(|zone| zone.zone == "PrimarySync")
-        .unwrap();
-    assert_eq!((primary.plan.waiting, primary.plan.unmatched), (1, 0));
-    assert_eq!(sorted_files(&h.photos()), ["2023/SHARED1.JPG"]);
-
-    // Once it can be read, the copy is left out.
-    h.world.0.lock().unwrap().smart_fails_in = None;
     let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
     let primary = report
         .zones
         .iter()
         .find(|zone| zone.zone == "PrimarySync")
         .unwrap();
-    assert_eq!(primary.plan.folded, 1);
-    assert_eq!(sorted_files(&h.photos()), ["2023/SHARED1.JPG"]);
+    assert_eq!((primary.plan.waiting, primary.plan.unmatched), (0, 1));
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/COPY.JPG", "2023/SHARED1.JPG"]
+    );
+    assert_eq!(h.file("2023/SHARED1.JPG").unwrap(), jpeg("SHARED1.JPG"));
 }
 
 #[tokio::test]
@@ -707,56 +699,6 @@ async fn a_failed_library_view_is_read_again_once_more_records_wait() {
         sorted_files(&h.photos()),
         ["2023/KEEP.JPG", "2023/PICK.JPG"]
     );
-}
-
-#[tokio::test]
-#[tracing_test::traced_test]
-async fn records_waiting_a_week_for_the_library_view_are_reported_once_a_day() {
-    let h = Harness::new().await;
-    merged_and_burst_library(&h).await;
-    set_library_view(&h, &["A1", "A3"]);
-    *h.indexing.lock().unwrap() = StubIndexing::Running;
-    h.run().await;
-    let state = h.state().await;
-    assert!(
-        state
-            .get_kv("fold_waiting_since:PrimarySync")
-            .await
-            .unwrap()
-            .is_some()
-    );
-    // The records started waiting eight days ago.
-    state
-        .set_kv("fold_waiting_since:PrimarySync", "0")
-        .await
-        .unwrap();
-    state.close().await.unwrap();
-
-    h.run().await;
-    h.run().await;
-    logs_assert(|lines: &[&str]| {
-        match lines
-            .iter()
-            .filter(|line| line.contains("have waited more than a week"))
-            .count()
-        {
-            1 => Ok(()),
-            count => Err(format!("reported {count} times")),
-        }
-    });
-
-    // Once the view is read, nothing waits and the wait is forgotten.
-    *h.indexing.lock().unwrap() = StubIndexing::Finished;
-    let settled = h.run().await;
-    assert!(settled.complete(), "{settled:?}");
-    let state = h.state().await;
-    for key in [
-        "fold_waiting_since:PrimarySync",
-        "fold_waiting_warned:PrimarySync",
-    ] {
-        assert_eq!(state.get_kv(key).await.unwrap(), None, "{key}");
-    }
-    state.close().await.unwrap();
 }
 
 #[tokio::test]
