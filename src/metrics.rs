@@ -453,7 +453,8 @@ pub(crate) fn spawn_server(
         {
             tracing::warn!(error = %e, "The /metrics and /healthz server stopped with an error");
         }
-        tracing::info!(port = local_addr.port(), "HTTP server stopped");
+        // DEBUG, so a requested stop's own message is the last one users see.
+        tracing::debug!(port = local_addr.port(), "HTTP server stopped");
     });
 
     Ok((handle, task, local_addr))
