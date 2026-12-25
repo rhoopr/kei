@@ -945,7 +945,8 @@ async fn a_watching_sync_stopped_during_a_cycle_does_not_say_it_waits() {
         assert_eq!(status.code(), Some(0), "{log}");
         assert!(log.contains("Library synced"), "{log}");
         assert!(!log.contains("Waiting before next cycle"), "{log}");
-        assert!(log.contains("kei stopped, as requested"), "{log}");
+        let last = log.lines().last().unwrap_or_default();
+        assert!(last.ends_with("kei stopped, as requested"), "{log}");
         assert!(fixture.rows().iter().any(|row| row.state == "pending"));
     })
     .await
