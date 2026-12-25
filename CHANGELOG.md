@@ -87,7 +87,7 @@ These apply when `[metadata].embed` is set.
 
 #### Passwords
 
-- With a mistake in the config file, such as `pass` instead of `password`, `kei sync` and `kei doctor --json` printed that line with the password in it. They now give only the line number and the reason. If you shared such output, change your password.
+- When kei could not read the config file, its error and `kei doctor` showed the line with the mistake, including a password on it, as in `pass = "..."`. If you shared such output, change your password.
 
 ## [0.30.2] - 2026-12-13
 

@@ -307,9 +307,15 @@ fn config_errors_never_print_the_password() {
             "line 3, column 1: unknown field `pass`",
         ),
         ("password = \"73190248", "line 3, column "),
+        ("password = \"\"\"73190248\n", "line 3, column "),
+        ("password = 73190248==", "line 3, column "),
         (
             "password = 73190248",
-            "invalid type: integer, expected a string",
+            "line 3, column 12: `password`: invalid type: integer, expected a string",
+        ),
+        (
+            "domain = \"invalid-doctor@example.com\"",
+            "`domain`: unknown variant, expected `com` or `cn`",
         ),
     ] {
         std::fs::write(

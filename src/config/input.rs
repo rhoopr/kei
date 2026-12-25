@@ -314,33 +314,53 @@ pub(crate) fn parse_config_text(contents: &str, path: &Path) -> anyhow::Result<T
     Ok(config)
 }
 
-/// The position and reason of a TOML error, without the line it is on.
+/// The position, setting and reason of a TOML error, without the line it is on.
 ///
 /// The library's own text quotes that line, which can hold a password even
 /// when its key is wrong, such as `pass = "..."`.
 fn describe_parse_error(contents: &str, err: &toml::de::Error) -> String {
-    let message = without_value(err.message());
-    let Some(before) = err.span().and_then(|span| contents.get(..span.start)) else {
-        return message;
+    let refused = without_value(err.message());
+    let reason = refused.as_deref().unwrap_or(err.message());
+    // An error at the end of the file is on its last line.
+    let end = contents.trim_end().len();
+    let Some(before) = err
+        .span()
+        .and_then(|span| contents.get(..span.start.min(end)))
+    else {
+        return reason.to_owned();
     };
     let line = before.matches('\n').count() + 1;
     let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
-    format!("line {line}, column {column}: {message}")
+    // A refused value comes right after its key. Other errors can stop inside
+    // a value, so they name no key.
+    let key = refused
+        .is_some()
+        .then(|| before.trim_end().strip_suffix('='))
+        .flatten()
+        .and_then(|text| {
+            text.trim_end()
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .next()
+        })
+        .filter(|key| !key.is_empty());
+    match key {
+        Some(key) => format!("line {line}, column {column}: `{key}`: {reason}"),
+        None => format!("line {line}, column {column}: {reason}"),
+    }
 }
 
-/// A parse message without the refused value: `invalid type: integer `123`,
-/// expected a string` keeps only the type, since `password = 123` ends here.
-fn without_value(message: &str) -> String {
-    for prefix in ["invalid type: ", "invalid value: "] {
-        if let Some((found, expected)) = message
-            .strip_prefix(prefix)
-            .and_then(|rest| rest.rsplit_once(", expected "))
-        {
-            let kind = found.split(['`', '"']).next().unwrap_or_default().trim();
-            return format!("{prefix}{kind}, expected {expected}");
-        }
-    }
-    message.to_owned()
+/// The message about a refused value, without the value: `invalid type:
+/// integer `123`, expected a string` keeps only the type, since `password =
+/// 123` ends here. `None` for any other message.
+fn without_value(message: &str) -> Option<String> {
+    let (found, expected) = message.rsplit_once(", expected ")?;
+    ["invalid type: ", "invalid value: ", "unknown variant "]
+        .iter()
+        .any(|kind| found.starts_with(kind))
+        .then(|| {
+            let kind = found.split(['`', '"']).next().unwrap_or_default();
+            format!("{}, expected {expected}", kind.trim_end())
+        })
 }
 
 /// Refuse a file that is not `config_version = 2`, the only version this kei

@@ -125,7 +125,7 @@ impl Scrubber {
     /// Remove `value` wherever it appears. Values shorter than 3 bytes are
     /// ignored: removing them would mangle ordinary words.
     pub(crate) fn add(&mut self, value: &str) {
-        if value.len() >= 3 && !self.known.iter().any(|known| known == value) {
+        if value.len() >= 3 {
             self.known.push(value.to_owned());
             // A password file path can hold the Apple ID, so the longer
             // value goes first.
