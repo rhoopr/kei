@@ -179,7 +179,6 @@ fn extract_from_meta(
             }
         }
         Item::Exif => {
-            let known: Vec<u32> = iinf.item_infos.iter().map(|e| e.item_id).collect();
             let exif_item_ids: Vec<u32> = iinf
                 .item_infos
                 .iter()
@@ -190,7 +189,7 @@ fn extract_from_meta(
                 return Ok(None);
             }
             let (_, _, _, iref, primary_item_id, _) = find_meta_layout(file_bytes)?;
-            match select_exif_item_id(file_bytes, iref, primary_item_id, &exif_item_ids, &known)? {
+            match select_exif_item_id(file_bytes, iref, primary_item_id, &exif_item_ids)? {
                 Some(item_id) => item_id,
                 None => return Ok(None),
             }

@@ -1251,10 +1251,16 @@ mod tests {
     }
     /// `error` is the layout refusal `expected`, which is not retried.
     fn assert_layout_refusal(error: &anyhow::Error, expected: &str) {
-        let shown = format!("{error:#}");
         assert!(
-            shown.ends_with(&format!("into this HEIC file: {expected}")),
-            "{shown}"
+            matches!(
+                error.downcast_ref(),
+                Some(heif::HeifError::InvalidLayout { reason }) if *reason == expected
+            ),
+            "{error:?}"
+        );
+        assert!(
+            format!("{error:#}").ends_with("damaged or stored in a way kei does not support"),
+            "{error:#}"
         );
         assert!(super::super::is_lasting_refusal(error), "{error:#}");
     }
@@ -1408,7 +1414,12 @@ mod streaming_failure_tests {
         .err()
         .unwrap();
         assert!(
-            format!("{error:#}").contains("not a HEIF-family file"),
+            matches!(
+                error.downcast_ref(),
+                Some(crate::download::heif::HeifError::InvalidLayout {
+                    reason: "input is not a HEIF-family file"
+                })
+            ),
             "{error:#}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);

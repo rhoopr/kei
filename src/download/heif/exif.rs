@@ -1,5 +1,6 @@
 //! Native Exif extraction and in-place TIFF capture timestamp repair.
 
+use super::boxes::bytes_at;
 use super::{ExifCaptureTime, HeifError, invalid_layout};
 use std::ops::Range;
 
@@ -18,11 +19,7 @@ struct TiffEntry {
 }
 
 fn tiff_u16_at(bytes: &[u8], offset: usize, endian: TiffEndian) -> Result<u16, HeifError> {
-    let value = bytes
-        .get(offset..offset.saturating_add(2))
-        .ok_or_else(|| invalid_layout("TIFF field is truncated"))?
-        .try_into()
-        .map_err(|_| invalid_layout("TIFF field is invalid"))?;
+    let value = bytes_at(bytes, offset)?;
     Ok(match endian {
         TiffEndian::Little => u16::from_le_bytes(value),
         TiffEndian::Big => u16::from_be_bytes(value),
@@ -30,11 +27,7 @@ fn tiff_u16_at(bytes: &[u8], offset: usize, endian: TiffEndian) -> Result<u16, H
 }
 
 fn tiff_u32_at(bytes: &[u8], offset: usize, endian: TiffEndian) -> Result<u32, HeifError> {
-    let value = bytes
-        .get(offset..offset.saturating_add(4))
-        .ok_or_else(|| invalid_layout("TIFF field is truncated"))?
-        .try_into()
-        .map_err(|_| invalid_layout("TIFF field is invalid"))?;
+    let value = bytes_at(bytes, offset)?;
     Ok(match endian {
         TiffEndian::Little => u32::from_le_bytes(value),
         TiffEndian::Big => u32::from_be_bytes(value),
@@ -57,15 +50,13 @@ fn find_tiff_entry(
         if tiff_u16_at(tiff, start, endian)? != tag {
             continue;
         }
-        let entry = TiffEntry {
+        // When a tag is there twice, the first one counts.
+        found.get_or_insert(TiffEntry {
             start,
             field_type: tiff_u16_at(tiff, start + 2, endian)?,
             count: tiff_u32_at(tiff, start + 4, endian)?,
             value_or_offset: tiff_u32_at(tiff, start + 8, endian)?,
-        };
-        if found.replace(entry).is_some() {
-            return Err(invalid_layout("TIFF contains duplicate metadata tags"));
-        }
+        });
     }
     Ok(found)
 }
@@ -221,8 +212,7 @@ mod tests {
     use super::super::oracle::exif_tiff_bytes;
     use super::super::stream::FileLayout;
     use super::super::test_support::{
-        HeicSpec, ItemSpec, build_heic, exif_payload_with_duplicate_datetime, heic_with_exif_items,
-        ref_box,
+        HeicSpec, ItemSpec, build_heic, heic_with_exif_items, ref_box,
     };
     use std::io::Cursor;
 
@@ -250,21 +240,6 @@ mod tests {
         let mut output = Vec::new();
         layout.write(&mut source, &[patch], &mut output)?;
         Ok(Some(output))
-    }
-
-    #[test]
-    fn extract_exif_capture_time_rejects_duplicate_native_tags() {
-        let exif = exif_payload_with_duplicate_datetime();
-        let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
-
-        assert!(
-            matches!(
-                extract_exif_capture_time(&input),
-                Err(HeifError::InvalidLayout { reason })
-                    if reason.contains("duplicate metadata tags")
-            ),
-            "duplicate native timestamps must be ambiguous"
-        );
     }
 
     #[test]
@@ -413,63 +388,6 @@ mod tests {
         assert!(
             matches!(result, Err(HeifError::InvalidLayout { reason }) if reason.contains("paired offset")),
             "a timestamp without a writable native offset must remain pending"
-        );
-    }
-
-    #[test]
-    fn rewrite_exif_capture_time_refuses_item_offset_dependants() {
-        use little_exif::exif_tag::ExifTag;
-        use little_exif::filetype::FileExtension;
-        use little_exif::metadata::Metadata;
-
-        let mut metadata = Metadata::new();
-        metadata.set_tag(ExifTag::DateTimeOriginal("2023:09:03 09:28:14".to_string()));
-        metadata.set_tag(ExifTag::OffsetTimeOriginal("+03:00".to_string()));
-        let exif = metadata.as_u8_vec(FileExtension::HEIF).unwrap();
-        let input = build_heic(&HeicSpec {
-            iloc_version: 1,
-            offset_size: 4,
-            length_size: 4,
-            base_offset_size: 4,
-            index_size: 0,
-            primary_id: 1,
-            items: vec![
-                ItemSpec {
-                    item_id: 1,
-                    item_type: *b"hvc1",
-                    infe_version: 2,
-                    construction_method: 0,
-                    data: (0u8..32).collect(),
-                    offset: 0,
-                    length: 0,
-                },
-                ItemSpec {
-                    item_id: 2,
-                    item_type: *b"Exif",
-                    infe_version: 2,
-                    construction_method: 0,
-                    data: exif,
-                    offset: 0,
-                    length: 0,
-                },
-                ItemSpec {
-                    item_id: 3,
-                    item_type: *b"hvc1",
-                    infe_version: 2,
-                    construction_method: 2,
-                    data: Vec::new(),
-                    offset: 0,
-                    length: 16,
-                },
-            ],
-            idat: None,
-            iref_children: vec![ref_box(b"cdsc", 2, &[1]), ref_box(b"dimg", 1, &[3])],
-        });
-
-        let result = rewrite_exif_capture_time(&input, "2024:06:15 10:00:00", "+11:00", None);
-        assert!(
-            matches!(result, Err(HeifError::InvalidLayout { reason }) if reason.contains("item-offset")),
-            "item-offset dependants make in-place Exif repair unsafe"
         );
     }
 

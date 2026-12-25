@@ -40,22 +40,31 @@ impl RawBox {
     }
 }
 
-#[allow(
-    clippy::indexing_slicing,
-    reason = "The initial get proves the fixed eight-byte header before its size and type fields are sliced."
-)]
+/// The `N` bytes at `at`.
+pub(super) fn bytes_at<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], HeifError> {
+    bytes
+        .get(at..)
+        .and_then(|rest| rest.first_chunk())
+        .copied()
+        .ok_or_else(|| invalid_layout("a HEIC box or field is truncated"))
+}
+
+/// The big-endian integer at `at`.
+pub(super) fn be_u16(bytes: &[u8], at: usize) -> Result<u16, HeifError> {
+    bytes_at(bytes, at).map(u16::from_be_bytes)
+}
+
+pub(super) fn be_u32(bytes: &[u8], at: usize) -> Result<u32, HeifError> {
+    bytes_at(bytes, at).map(u32::from_be_bytes)
+}
+
+pub(super) fn be_u64(bytes: &[u8], at: usize) -> Result<u64, HeifError> {
+    bytes_at(bytes, at).map(u64::from_be_bytes)
+}
+
 pub(super) fn parse_raw_box(bytes: &[u8], start: usize) -> Result<RawBox, HeifError> {
-    let header = bytes
-        .get(start..start.saturating_add(8))
-        .ok_or_else(|| invalid_layout("truncated ISO-BMFF box header"))?;
-    let size32 = u32::from_be_bytes(
-        header[0..4]
-            .try_into()
-            .map_err(|_| invalid_layout("invalid ISO-BMFF box size"))?,
-    );
-    let kind = header[4..8]
-        .try_into()
-        .map_err(|_| invalid_layout("invalid ISO-BMFF box type"))?;
+    let size32 = be_u32(bytes, start)?;
+    let kind = bytes_at(bytes, start + 4)?;
     let (header_size, size) = match size32 {
         0 => {
             return Err(invalid_layout(
@@ -63,16 +72,8 @@ pub(super) fn parse_raw_box(bytes: &[u8], start: usize) -> Result<RawBox, HeifEr
             ));
         }
         1 => {
-            let large = bytes
-                .get(start + 8..start + 16)
-                .ok_or_else(|| invalid_layout("truncated large ISO-BMFF box header"))?;
-            let size = u64::from_be_bytes(
-                large
-                    .try_into()
-                    .map_err(|_| invalid_layout("invalid large ISO-BMFF box size"))?,
-            );
-            let size =
-                usize::try_from(size).map_err(|_| invalid_layout("ISO-BMFF box is too large"))?;
+            let size = usize::try_from(be_u64(bytes, start + 8)?)
+                .map_err(|_| invalid_layout("ISO-BMFF box is too large"))?;
             (16, size)
         }
         size => (8, size as usize),
@@ -146,43 +147,20 @@ pub(super) fn patch_box_size(box_bytes: &mut [u8]) -> Result<(), HeifError> {
     Ok(())
 }
 
-fn unique_required_box(
-    boxes: &[RawBox],
-    kind: [u8; 4],
-    missing: &'static str,
-    duplicate: &'static str,
-) -> Result<RawBox, HeifError> {
-    let mut matches = boxes.iter().copied().filter(|atom| atom.kind == kind);
-    let first = matches.next().ok_or_else(|| invalid_layout(missing))?;
-    if matches.next().is_some() {
-        return Err(invalid_layout(duplicate));
-    }
-    Ok(first)
+fn find_box(boxes: &[RawBox], kind: &[u8; 4]) -> Option<RawBox> {
+    boxes.iter().copied().find(|atom| atom.kind == *kind)
 }
 
-fn unique_optional_box(
-    boxes: &[RawBox],
-    kind: [u8; 4],
-    duplicate: &'static str,
-) -> Result<Option<RawBox>, HeifError> {
-    let mut matches = boxes.iter().copied().filter(|atom| atom.kind == kind);
-    let first = matches.next();
-    if matches.next().is_some() {
-        return Err(invalid_layout(duplicate));
-    }
-    Ok(first)
-}
-
+/// The boxes the item map is read from. [`FileLayout::read`] has refused
+/// files with two of one kind.
+///
+/// [`FileLayout::read`]: super::stream::FileLayout::read
 pub(super) fn find_meta_layout(
     bytes: &[u8],
 ) -> Result<(RawBox, RawBox, RawBox, Option<RawBox>, u32, usize), HeifError> {
     let top = scan_raw_boxes(bytes, 0, bytes.len())?;
-    let meta = unique_required_box(
-        &top,
-        *b"meta",
-        "HEIC has no top-level meta box",
-        "HEIC has multiple top-level meta boxes",
-    )?;
+    let meta =
+        find_box(&top, b"meta").ok_or_else(|| invalid_layout("HEIC has no top-level meta box"))?;
     // Parsing proves syntax and coordinates. Production retained-data
     // allowances belong to the file-backed operation before allocation;
     // a large meta may hold valid image data in idat.
@@ -205,25 +183,13 @@ pub(super) fn find_meta_layout(
         return Err(invalid_layout("HEIC meta box has no handler box"));
     };
     let children = scan_raw_boxes(bytes, body_start + prefix_size, body_end)?;
-    let iinf = unique_required_box(
-        &children,
-        *b"iinf",
-        "HEIC meta box has no iinf box",
-        "HEIC meta box has multiple iinf boxes",
-    )?;
-    let iloc = unique_required_box(
-        &children,
-        *b"iloc",
-        "HEIC meta box has no iloc box",
-        "HEIC meta box has multiple iloc boxes",
-    )?;
-    let iref = unique_optional_box(&children, *b"iref", "HEIC meta box has multiple iref boxes")?;
-    let pitm = unique_required_box(
-        &children,
-        *b"pitm",
-        "HEIC meta box has no primary item",
-        "HEIC meta box has multiple primary-item boxes",
-    )?;
+    let iinf = find_box(&children, b"iinf")
+        .ok_or_else(|| invalid_layout("HEIC meta box has no iinf box"))?;
+    let iloc = find_box(&children, b"iloc")
+        .ok_or_else(|| invalid_layout("HEIC meta box has no iloc box"))?;
+    let iref = find_box(&children, b"iref");
+    let pitm = find_box(&children, b"pitm")
+        .ok_or_else(|| invalid_layout("HEIC meta box has no primary item"))?;
     let primary_item_id = parse_primary_item_id(bytes, pitm)?;
     if iinf.header_size != 8 || iloc.header_size != 8 {
         return Err(invalid_layout(
@@ -240,25 +206,13 @@ pub(super) fn find_meta_layout(
 
 #[allow(
     clippy::indexing_slicing,
-    reason = "The raw-box parser proves the body range, and the six-byte minimum proves the version-0 pitm fields."
+    reason = "The raw-box parser proves the body range."
 )]
 fn parse_primary_item_id(bytes: &[u8], pitm: RawBox) -> Result<u32, HeifError> {
     let body = &bytes[pitm.body_start()..pitm.end()];
-    if body.len() < 6 {
-        return Err(invalid_layout("pitm box is truncated"));
-    }
-    match body[0] {
-        0 => Ok(u32::from(u16::from_be_bytes([body[4], body[5]]))),
-        1 => {
-            let item_id = body
-                .get(4..8)
-                .ok_or_else(|| invalid_layout("pitm version 1 box is truncated"))?;
-            Ok(u32::from_be_bytes(
-                item_id
-                    .try_into()
-                    .map_err(|_| invalid_layout("invalid pitm item id"))?,
-            ))
-        }
+    match body.first() {
+        Some(0) => be_u16(body, 4).map(u32::from),
+        Some(1) => be_u32(body, 4),
         _ => Err(invalid_layout("unsupported pitm version")),
     }
 }

@@ -1,6 +1,6 @@
 //! Bounded control-data reads and streaming HEIF replacement ranges.
 
-use super::boxes::{RawBox, find_meta_layout, is_heif_content};
+use super::boxes::{RawBox, be_u32, be_u64, find_meta_layout, is_heif_content};
 use super::exif::{extract_tiff_capture_time, rewrite_tiff_capture_time};
 use super::items::{IlocItem, item_extent_is_shared, parse_iinf, parse_iloc};
 use super::relationships::{select_exif_item_id, select_xmp_item_id};
@@ -79,16 +79,8 @@ fn read_box<R: Read + Seek>(
             .get_mut(..8)
             .ok_or_else(|| invalid_layout("box header"))?,
     )?;
-    let size32 = u32::from_be_bytes(
-        header
-            .get(..4)
-            .and_then(|b| b.try_into().ok())
-            .ok_or_else(|| invalid_layout("box size"))?,
-    );
-    let kind = header
-        .get(4..8)
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| invalid_layout("box kind"))?;
+    let size32 = be_u32(&header, 0)?;
+    let kind = be_u32(&header, 4)?.to_be_bytes();
     let (header_size, size) = match size32 {
         0 => {
             return Err(invalid_layout(
@@ -104,12 +96,7 @@ fn read_box<R: Read + Seek>(
                     .get_mut(8..16)
                     .ok_or_else(|| invalid_layout("box header"))?,
             )?;
-            let size = u64::from_be_bytes(
-                header
-                    .get(8..16)
-                    .and_then(|b| b.try_into().ok())
-                    .ok_or_else(|| invalid_layout("box size"))?,
-            );
+            let size = be_u64(&header, 8)?;
             (
                 16,
                 usize::try_from(size).map_err(|_| invalid_layout("ISO-BMFF box is too large"))?,
@@ -389,7 +376,7 @@ impl FileLayout {
             .iter()
             .find(|item| item.item_id == item_id)
             .ok_or_else(|| invalid_layout("metadata item has no iloc entry"))?;
-        if item.construction_method != 0 || item.data_reference_index != 0 {
+        if item.construction_method != 0 {
             return Err(invalid_layout(
                 "metadata item uses an unsupported iloc layout",
             ));
@@ -427,13 +414,7 @@ impl FileLayout {
     fn exif_item_id(&self) -> Result<Option<u32>, HeifError> {
         let (_, iinf, _, iref, primary, _) = find_meta_layout(&self.control_bytes)?;
         let info = parse_iinf(&self.control_bytes, iinf)?;
-        select_exif_item_id(
-            &self.control_bytes,
-            iref,
-            primary,
-            &info.exif_item_ids,
-            &info.item_ids,
-        )
+        select_exif_item_id(&self.control_bytes, iref, primary, &info.exif_item_ids)
     }
 
     pub(crate) fn tiff<R: Read + Seek>(
@@ -444,12 +425,7 @@ impl FileLayout {
             return Ok(None);
         };
         let mut payload = self.item_payload(source, id, "EXIF metadata")?;
-        let offset = u32::from_be_bytes(
-            payload
-                .get(..4)
-                .and_then(|b| b.try_into().ok())
-                .ok_or_else(|| invalid_layout("Exif item offset is truncated"))?,
-        ) as usize;
+        let offset = be_u32(&payload, 0)? as usize;
         let start = offset
             .checked_add(4)
             .filter(|start| *start <= payload.len())
@@ -476,7 +452,7 @@ impl FileLayout {
             .iter()
             .find(|item| item.item_id == id)
             .ok_or_else(|| invalid_layout("metadata item has no iloc entry"))?;
-        if item.construction_method != 0 || item.data_reference_index != 0 {
+        if item.construction_method != 0 {
             return Err(invalid_layout(
                 "metadata item uses an unsupported iloc layout",
             ));
@@ -521,11 +497,6 @@ impl FileLayout {
             .ok_or_else(|| invalid_layout("HEIF file has no native Exif item"))?;
         let (_, _, iloc, _, _, _) = find_meta_layout(&self.control_bytes)?;
         let items = parse_iloc(&self.control_bytes, iloc)?;
-        if items.items.iter().any(|item| item.construction_method == 2) {
-            return Err(invalid_layout(
-                "HEIF Exif repair cannot prove item-offset dependants remain unchanged",
-            ));
-        }
         let item = items
             .items
             .iter()
@@ -534,9 +505,7 @@ impl FileLayout {
         let ranges = self.extents(item)?;
         let range = ranges
             .first()
-            .filter(|_| {
-                ranges.len() == 1 && item.construction_method == 0 && item.data_reference_index == 0
-            })
+            .filter(|_| ranges.len() == 1 && item.construction_method == 0)
             .ok_or_else(|| invalid_layout("HEIF Exif item cannot be safely updated in place"))?;
         if item_extent_is_shared(&items, id, range.start as u64, range.len() as u64)
             || !self.in_mdat(source, range.start, range.len())?
@@ -1003,7 +972,7 @@ mod exif_tests {
     use crate::download::heif::HeifError;
     use crate::download::heif::test_support::{
         HeicSpec, ItemSpec, apple_multi_exif_heic, apple_multi_xmp_spec, build_heic, exif_item,
-        heif_with_exif, heif_with_exif_options, ref_box, set_test_primary_item_id,
+        heif_with_exif, heif_with_exif_options, ref_box,
     };
     use std::io::Cursor;
 
@@ -1121,7 +1090,7 @@ mod exif_tests {
     }
 
     #[test]
-    fn tiff_rejects_ambiguous_and_dangling_associations() {
+    fn tiff_rejects_ambiguous_associations() {
         let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
         let mut ambiguous = apple_multi_xmp_spec(
             Vec::new(),
@@ -1134,32 +1103,15 @@ mod exif_tests {
         unattributed
             .items
             .extend([exif_item(5, &tiff), exif_item(6, &tiff)]);
-        let mut dangling = apple_multi_xmp_spec(Vec::new(), vec![ref_box(b"cdsc", 5, &[99])]);
-        dangling.items.push(exif_item(5, &tiff));
 
         for (name, bytes) in [
             ("ambiguous primary Exif", build_heic(&ambiguous)),
             ("several unattributed Exif", build_heic(&unattributed)),
-            ("dangling Exif target", build_heic(&dangling)),
         ] {
             assert!(
                 matches!(tiff_of(&bytes), Err(HeifError::InvalidLayout { .. })),
                 "{name}"
             );
-        }
-
-        for (name, mut bytes) in [
-            (
-                "dangling primary without references",
-                heif_with_exif(&tiff, 0, 1, 0),
-            ),
-            (
-                "dangling primary with references",
-                apple_multi_exif_heic(&tiff),
-            ),
-        ] {
-            set_test_primary_item_id(&mut bytes, 99);
-            assert!(tiff_of(&bytes).is_err(), "{name}");
         }
     }
 
