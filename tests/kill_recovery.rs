@@ -952,3 +952,65 @@ async fn a_watching_sync_stopped_during_a_cycle_does_not_say_it_waits() {
     .await
     .unwrap();
 }
+
+/// The friendly display hides INFO lines, so a dry run, a sync and a repeat
+/// each print their own result. kei uses it only in a terminal, which
+/// `script` provides, and never in a container.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_in_a_terminal_says_what_it_did() {
+    if std::path::Path::new("/.dockerenv").exists() {
+        return;
+    }
+    let fixture = Fixture::new(
+        vec![
+            photo("a", "IMG_0001.JPG", "pattern.jpg"),
+            photo("b", "IMG_0002.HEIC", "icloud-still.heic"),
+        ],
+        false,
+    )
+    .await;
+    tokio::task::spawn_blocking(move || {
+        let config = std::fs::read_to_string(&fixture.config).unwrap();
+        let config = config.replace("= false", "= true");
+        std::fs::write(&fixture.config, config).unwrap();
+        let in_terminal = |args: &[&str]| {
+            fixture.refresh_validation();
+            let kei = fixture.command_for(args);
+            let words: Vec<_> = std::iter::once(kei.get_program())
+                .chain(kei.get_args())
+                .map(|word| format!("'{}'", word.to_str().unwrap()))
+                .collect();
+            let output = std::process::Command::new("script")
+                .args(["-qec", &words.join(" "), "/dev/null"])
+                .env("TERM", "xterm")
+                .env("KEI_DATA_DIR", &fixture.data)
+                .env_remove("RUST_LOG")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(output.status.success(), "{text}");
+            text
+        };
+        let dry = in_terminal(&["sync", "--dry-run"]);
+        assert!(
+            dry.contains("Dry run: a sync would download 2 files, "),
+            "{dry}"
+        );
+        let first = in_terminal(&["sync"]);
+        assert!(first.contains("Saving 2 files"), "{first}");
+        assert!(
+            first.contains("✓ Sync complete: downloaded 2 files, 2 saved in total"),
+            "{first}"
+        );
+        let repeat = in_terminal(&["sync"]);
+        assert!(
+            repeat.contains("✓ Sync complete: downloaded 0 files, 2 saved in total"),
+            "{repeat}"
+        );
+        assert!(!repeat.contains("Saving"), "{repeat}");
+    })
+    .await
+    .unwrap();
+}

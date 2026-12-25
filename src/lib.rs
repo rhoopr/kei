@@ -289,6 +289,9 @@ async fn run(
         globals.data_dir.clone(),
         config.toml.as_ref().and_then(|t| t.data_dir.clone()),
     );
+    // The file to create, when no config file was found.
+    let missing_config = matches!(config.source, config::ConfigSource::Absent { .. })
+        .then(|| (config.path.clone(), config.explicitly_set));
     let result = dispatch_command(
         command,
         &globals,
@@ -297,7 +300,15 @@ async fn run(
         redact_password,
         input_mode,
     )
-    .await;
+    .await
+    .map_err(|error| match missing_config {
+        Some((path, explicit)) if error.is::<config::MissingAppleId>() => anyhow::anyhow!(
+            "No config file was found at {}. Run `{}` to create it, then run kei again.",
+            path.display(),
+            cli::command_for_config("config setup", explicit.then_some(path.as_path()))
+        ),
+        _ => error,
+    });
     // A notification sent just before exit, such as `sync_complete` or
     // `2fa_required` in a one-time sync, runs in its own task. Let it finish
     // while logging still works; dropping the runtime would stop it.

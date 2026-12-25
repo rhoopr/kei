@@ -395,6 +395,7 @@ impl Harness {
             bandwidth: None,
             metadata: None,
             refresh_metadata: false,
+            personality: crate::personality::Mode::Off,
         };
         if let Some(tweak) = *self.tweak.lock().unwrap() {
             tweak(&mut config);

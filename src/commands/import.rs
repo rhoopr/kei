@@ -119,6 +119,7 @@ pub(crate) async fn run_import_existing(
         bandwidth: None,
         metadata: None,
         refresh_metadata: false,
+        personality: crate::personality::Mode::Off,
     };
     let client = shared_session.read().await.download_client().clone();
     let (report, granted) = match import_cycle(&state, &libraries, &core, &client, &shutdown_token)

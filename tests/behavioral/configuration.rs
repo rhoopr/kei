@@ -264,6 +264,28 @@ fn sync_without_a_config_file_points_to_setup_and_writes_none() {
     );
 }
 
+/// A first run, or a mistyped `--config`, names the missing file instead of
+/// asking for an Apple ID.
+#[test]
+fn commands_without_a_config_file_name_the_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("typo.toml");
+    for command in ["sync", "status"] {
+        clean_cmd()
+            .env_remove("ICLOUD_USERNAME")
+            .args([command, "--config", config_path.to_str().unwrap()])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(format!(
+                "No config file was found at {}. Run `kei --config",
+                config_path.display()
+            )))
+            .stderr(predicate::str::contains(
+                "config setup` to create it, then run kei again.",
+            ));
+    }
+}
+
 /// `config show` reads the config without creating kei's data folder.
 #[test]
 fn config_show_creates_no_data_folder() {

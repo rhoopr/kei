@@ -235,12 +235,16 @@ pub(crate) fn resolve_metadata(
     Ok(metadata)
 }
 
-/// The error for a command that needs an Apple ID when none is set.
-pub(crate) const MISSING_APPLE_ID: &str = "No Apple ID is set. Set [auth].username in your config file or ICLOUD_USERNAME, then run kei again.";
+/// A command needs an Apple ID and none is set.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "No Apple ID is set. Set [auth].username in your config file or ICLOUD_USERNAME, then run kei again."
+)]
+pub(crate) struct MissingAppleId;
 
-/// Fail with [`MISSING_APPLE_ID`] when `username` is empty.
+/// Fail with [`MissingAppleId`] when `username` is empty.
 pub(crate) fn require_apple_id(username: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(!username.is_empty(), MISSING_APPLE_ID);
+    anyhow::ensure!(!username.is_empty(), MissingAppleId);
     Ok(())
 }
 

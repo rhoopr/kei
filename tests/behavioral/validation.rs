@@ -68,7 +68,7 @@ fn login_requires_username() {
         .args(["login"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
+        .stderr(predicate::str::contains("No config file was found at"));
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn list_albums_requires_username() {
         .args(["list", "albums"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
+        .stderr(predicate::str::contains("No config file was found at"));
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn password_set_requires_username() {
         .args(["password", "set"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
+        .stderr(predicate::str::contains("No config file was found at"));
 }
 
 #[test]

@@ -609,6 +609,7 @@ fn the_planning_fingerprint_changes_only_on_purpose() {
             bandwidth: None,
             metadata: None,
             refresh_metadata: false,
+            personality: crate::personality::Mode::Off,
         };
         if let Some(tweak) = tweak {
             tweak(&mut config);

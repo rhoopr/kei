@@ -31,6 +31,7 @@ use crate::download::file::FolderPublication;
 use crate::download::filter::PathDerivationConfig;
 use crate::icloud::photos::PhotoLibrary;
 use crate::icloud::photos::feed::FeedError;
+use crate::personality::{Mode, narration};
 use crate::retry::RetryConfig;
 use crate::selection::{AlbumSelector, SmartFolderSelector};
 
@@ -85,6 +86,8 @@ pub(crate) struct CoreConfig {
     pub(crate) metadata: Option<crate::download::metadata_pass::Settings>,
     /// Plan every saved copy's metadata again this cycle.
     pub(crate) refresh_metadata: bool,
+    /// Whether long steps also report progress as friendly terminal lines.
+    pub(crate) personality: Mode,
 }
 
 /// Which owed copies a cycle works on.
@@ -457,7 +460,9 @@ async fn cycle(
             indexing::Indexing::Finished | indexing::Indexing::Unavailable(_)
         ));
         indexing::before_observe(state, &zone, indexing).await?;
-        if let Err(error) = observe(state, library, cancel, &mut zone_report).await {
+        if let Err(error) =
+            observe(state, library, config.personality, cancel, &mut zone_report).await
+        {
             report.session_expired |= crate::icloud::photos::session::is_session_error(&error);
             let busy = crate::icloud::photos::session::is_busy_error(&error);
             let error = describe(state, error, &mut report.data_folder_full).await;
@@ -653,9 +658,8 @@ async fn cycle(
             let result = metadata::run_zone(
                 state,
                 library.zone_name(),
-                &config.directory,
+                config,
                 (settings, &key),
-                config.concurrency,
                 cancel,
                 &mut zone_report.metadata,
             )
@@ -1600,6 +1604,7 @@ async fn smart_folders_read(
 async fn observe(
     state: &State,
     library: &PhotoLibrary,
+    personality: Mode,
     cancel: &CancellationToken,
     report: &mut ZoneReport,
 ) -> anyhow::Result<()> {
@@ -1610,6 +1615,10 @@ async fn observe(
         tracing::info!(
             zone,
             "Listing the whole library; a first listing of a large library can take a while"
+        );
+        narration::line_to_stderr(
+            personality,
+            "Listing the whole library; this can take a while",
         );
     }
     let mut reset = false;
@@ -1669,6 +1678,10 @@ async fn observe(
                 pages = report.pages,
                 records = report.records,
                 "Listing library: progress saved"
+            );
+            narration::line_to_stderr(
+                personality,
+                &format!("Read {} library entries so far", report.records),
             );
         }
     }

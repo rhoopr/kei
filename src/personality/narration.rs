@@ -49,6 +49,15 @@ fn libraries_resolved_line(library_count: usize) -> String {
     }
 }
 
+/// `count` files, as narration writes it.
+pub fn files(count: u64) -> String {
+    if count == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{count} files")
+    }
+}
+
 /// First-Ctrl+C acknowledgement. Friendly mode filters `tracing::info` to
 /// WARN+, so the shutdown handler's existing log lines are silent here -
 /// without this narration the user sees no response and assumes the app

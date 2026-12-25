@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::download::core_io;
 use crate::download::metadata_pass::{self as writers, Outcome, Settings};
 use crate::icloud::photos::feed::stored_asset;
+use crate::personality::narration;
 use crate::photo_metadata::EmbeddedMetadataFields;
 
 use super::state::{Hold, MetadataRow, State};
@@ -69,15 +70,14 @@ pub(crate) async fn prepare(
     Ok(fingerprint)
 }
 
-/// Run the pass over one zone's copies, up to `concurrency` at a time.
+/// Run the pass over one zone's copies, up to `config.concurrency` at a time.
 /// Each copy's work touches only its own file and row. `stats` keeps what
 /// was done before an error stopped the pass.
 pub(crate) async fn run_zone(
     state: &State,
     zone: &str,
-    directory: &std::path::Path,
+    config: &super::CoreConfig,
     (settings, key): (&Settings, &str),
-    concurrency: usize,
     cancel: &CancellationToken,
     stats: &mut MetadataStats,
 ) -> anyhow::Result<()> {
@@ -94,8 +94,8 @@ pub(crate) async fn run_zone(
         after = last.id;
         let mut visits = futures_util::stream::iter(rows)
             .take_while(|_| std::future::ready(!cancel.is_cancelled()))
-            .map(|row| visit(state, directory, (settings, key), row))
-            .buffer_unordered(concurrency.max(1));
+            .map(|row| visit(state, &config.directory, (settings, key), row))
+            .buffer_unordered(config.concurrency.max(1));
         while let Some(outcome) = visits.next().await {
             match outcome? {
                 Visit::Written => stats.written += 1,
@@ -116,6 +116,13 @@ pub(crate) async fn run_zone(
                     failed = stats.failed,
                     refused = stats.refused,
                     "Updating metadata"
+                );
+                narration::line_to_stderr(
+                    config.personality,
+                    &format!(
+                        "Wrote metadata for {} so far",
+                        narration::files(stats.written)
+                    ),
                 );
             }
         }
