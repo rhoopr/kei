@@ -36,8 +36,6 @@ use crate::selection::{AlbumSelector, SmartFolderSelector};
 
 pub(crate) use state::State;
 
-/// Pages read before a zone yields to planning and downloads.
-const MAX_PAGES_PER_CYCLE: usize = 100_000;
 const PLAN_CONFIG_KEY: &str = "plan_config";
 /// Kv key holding the [`LIBRARY_VIEW_RULES`] every merged duplicate and
 /// burst frame was last marked for planning under.
@@ -1713,7 +1711,7 @@ async fn observe(
     }
     let mut reset = false;
     let mut progress = progress::Progress::start();
-    for _ in 0..MAX_PAGES_PER_CYCLE {
+    loop {
         if cancel.is_cancelled() {
             return Ok(());
         }
@@ -1771,7 +1769,6 @@ async fn observe(
             );
         }
     }
-    Ok(())
 }
 
 fn now() -> i64 {

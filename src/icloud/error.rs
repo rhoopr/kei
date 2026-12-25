@@ -1,5 +1,13 @@
 use thiserror::Error;
 
+/// How to turn off Advanced Data Protection, for the errors it causes.
+pub(crate) const TURN_OFF_ADP: &str = "\
+Change both settings on your iPhone or iPad, then run kei again:
+  1. Turn off ADP: Settings > [your name] > iCloud > Advanced Data Protection
+  2. Allow web access: Settings > [your name] > iCloud > iCloud.com > Allow Data Access \
+(before iOS 26.4: Access iCloud Data on the Web)
+For the steps on a Mac, see https://github.com/rhoopr/kei/blob/main/docs/sign-in.md#turn-off-adp-and-turn-on-web-access";
+
 #[derive(Error, Debug)]
 pub enum ICloudError {
     #[error("{0}")]
@@ -12,14 +20,9 @@ pub enum ICloudError {
     Busy(String),
     #[error(
         "iCloud Photos is not available through Apple's web API ({code}): {reason}\n\n\
-         This usually means one of:\n  \
-         1. Advanced Data Protection (ADP) is on. Change both settings on your iPhone or iPad:\n     \
-            - Turn off ADP: Settings > [your name] > iCloud > Advanced Data Protection\n     \
-            - Allow web access: Settings > [your name] > iCloud > iCloud.com > Allow Data Access \
-            (before iOS 26.4: Access iCloud Data on the Web)\n  \
-         2. iCloud Photos setup is not finished.\n     \
-            Sign in at https://www.icloud.com/ and open Photos once.\n\
-         For the steps on a Mac, and more help, see https://github.com/rhoopr/kei/blob/main/docs/sign-in.md#turn-off-adp-and-turn-on-web-access"
+         This usually means one of:\n\
+         - iCloud Photos setup is not finished. Sign in at https://www.icloud.com/ and open Photos once.\n\
+         - Advanced Data Protection (ADP) is on. {TURN_OFF_ADP}"
     )]
     ServiceNotActivated { code: String, reason: String },
     /// CloudKit rejected the request with an auth-class HTTP status. Typically
@@ -34,32 +37,6 @@ pub enum ICloudError {
     /// the connection pool and retry on a fresh connection.
     #[error("iCloud sent the request to the wrong server (HTTP 421)")]
     MisdirectedRequest,
-    #[error(transparent)]
-    Http(Box<reqwest::Error>),
-    #[error(transparent)]
-    Io(Box<std::io::Error>),
-    #[error(transparent)]
-    Json(Box<serde_json::Error>),
-}
-
-impl From<reqwest::Error> for ICloudError {
-    // reqwest's error text includes the request URL, whose query string
-    // carries the account's dsid.
-    fn from(e: reqwest::Error) -> Self {
-        Self::Http(Box::new(e.without_url()))
-    }
-}
-
-impl From<std::io::Error> for ICloudError {
-    fn from(e: std::io::Error) -> Self {
-        Self::Io(Box::new(e))
-    }
-}
-
-impl From<serde_json::Error> for ICloudError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Json(Box::new(e))
-    }
 }
 
 const _: () = assert!(std::mem::size_of::<ICloudError>() <= 80);

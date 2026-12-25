@@ -7,7 +7,6 @@ use super::config::PathDerivationConfig;
 /// Reason an asset was filtered out during content/metadata filtering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilterReason {
-    MalformedAsset,
     MediaType,
     LivePhoto,
     DateRange,
@@ -22,10 +21,6 @@ pub(crate) fn is_asset_filtered(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
 ) -> Option<FilterReason> {
-    if !asset.has_valid_id() {
-        tracing::warn!(target: "kei::download::filter", "Skipping an item iCloud sent without an ID; kei cannot download it");
-        return Some(FilterReason::MalformedAsset);
-    }
     if asset.is_live_photo() && !config.media.live_photos {
         tracing::debug!(target: "kei::download::filter", asset = %crate::redact::alias(asset.id()), "Skipping live photo (media filter)");
         return Some(FilterReason::MediaType);

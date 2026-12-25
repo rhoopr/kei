@@ -32,11 +32,8 @@ pub(crate) async fn init_photos_service(
     if auth_result.data.i_cdp_enabled {
         anyhow::bail!(
             "Advanced Data Protection (ADP) is enabled on this account.\n\n\
-             kei cannot read your photos while ADP is on. Change both settings on your iPhone or iPad, then run kei again:\n  \
-             1. Turn off ADP: Settings > [your name] > iCloud > Advanced Data Protection\n  \
-             2. Allow web access: Settings > [your name] > iCloud > iCloud.com > Allow Data Access \
-             (before iOS 26.4: Access iCloud Data on the Web)\n\
-             For the steps on a Mac, see https://github.com/rhoopr/kei/blob/main/docs/sign-in.md#turn-off-adp-and-turn-on-web-access"
+             kei cannot read your photos while ADP is on. {}",
+            icloud::error::TURN_OFF_ADP
         );
     }
 
@@ -157,27 +154,25 @@ pub(crate) fn build_photos_params(
     params
 }
 
-/// Resolve a [`crate::selection::LibrarySelector`] into the concrete set of
-/// `PhotoLibrary` instances the sync loop iterates over. Walks every zone the
-/// account exposes (primary + private + shared) and hands them to
-/// [`select_libraries`]. `source` is where the selector's values came from,
-/// so errors name `[filters].libraries` or `--library`.
+/// Open the libraries a [`crate::selection::LibrarySelector`] selects, from
+/// every library the account has. `source` is where the selector's values came
+/// from, so errors name `[filters].libraries` or `--library`.
 pub(crate) async fn resolve_libraries(
     selector: &crate::selection::LibrarySelector,
     source: crate::selection::SelectorSource,
-    photos_service: &mut icloud::photos::PhotosService,
+    photos_service: &icloud::photos::PhotosService,
 ) -> anyhow::Result<Vec<icloud::photos::PhotoLibrary>> {
-    // Default selection qualifies primary ownership through cached private
-    // discovery. It does not need the shared database listing.
+    // The default selection needs no list of the other libraries.
     if selector == &crate::selection::LibrarySelector::default() {
-        let lib = photos_service
-            .get_library(crate::icloud::photos::PRIMARY_ZONE_NAME)
-            .await?;
-        return Ok(vec![lib.clone()]);
+        return Ok(vec![photos_service.primary_library()]);
     }
 
-    let all = photos_service.all_libraries().await?;
-    select_libraries(selector, source, &all)
+    let all = photos_service.list_libraries().await?;
+    let mut libraries = Vec::new();
+    for listed in select_libraries(selector, source, &all)? {
+        libraries.push(photos_service.open_library(listed).await?);
+    }
+    Ok(libraries)
 }
 
 /// Pick the libraries `selector` names from every library the account has.
@@ -189,11 +184,11 @@ pub(crate) async fn resolve_libraries(
 /// insensitive) or by the truncated 8-char form
 /// (`paths::truncate_library_zone`) so the on-disk `{library}` segment can
 /// be copied straight back into the selector.
-fn select_libraries(
+fn select_libraries<'a>(
     selector: &crate::selection::LibrarySelector,
     source: crate::selection::SelectorSource,
-    all: &[icloud::photos::PhotoLibrary],
-) -> anyhow::Result<Vec<icloud::photos::PhotoLibrary>> {
+    all: &'a [icloud::photos::ListedLibrary],
+) -> anyhow::Result<Vec<&'a icloud::photos::ListedLibrary>> {
     use crate::download::paths::truncate_library_zone;
     use crate::selection::library_entry_matches_zone;
 
@@ -202,10 +197,10 @@ fn select_libraries(
     // libraries). `named` only; `excluded` misses just warn.
     let mut named_hits: std::collections::HashSet<&str> =
         std::collections::HashSet::with_capacity(selector.named.len());
-    let mut chosen: Vec<icloud::photos::PhotoLibrary> = Vec::new();
+    let mut chosen = Vec::new();
 
     for lib in all {
-        let zone = lib.zone_name();
+        let zone = lib.name();
         let truncated = truncate_library_zone(zone);
         let by_sentinel = (selector.primary && zone == crate::icloud::photos::PRIMARY_ZONE_NAME)
             || (selector.shared_all && crate::icloud::photos::is_shared_zone(zone));
@@ -217,13 +212,9 @@ fn select_libraries(
         {
             named_hits.insert(entry.as_str());
         }
-        if !selector.selects_zone(zone) {
-            continue;
+        if selector.selects_zone(zone) {
+            chosen.push(lib);
         }
-
-        // `all_libraries()` returns disjoint sets (primary, private minus
-        // PrimarySync, shared) so no cross-source dedup is needed here.
-        chosen.push(lib.clone());
     }
 
     if let Some(missed) = selector
@@ -233,7 +224,7 @@ fn select_libraries(
     {
         let known: Vec<&str> = all
             .iter()
-            .map(icloud::photos::PhotoLibrary::zone_name)
+            .map(icloud::photos::ListedLibrary::name)
             .collect();
         anyhow::bail!(
             "`{missed}` in {source} did not match any iCloud Photos library. Available libraries: {}. Run `kei list libraries` to list them.",
@@ -247,66 +238,78 @@ fn select_libraries(
         );
     }
 
-    // Path collision guard. `truncate_library_zone` keeps the first 8 hex
-    // chars of `SharedSync-<UUID>`; CloudKit UUIDs are not guaranteed
-    // unique on that prefix, so two distinct shared zones can render to
-    // the same `{library}` path segment. If both land in the chosen set,
-    // multi-library sync silently overwrites one zone's bytes with the
-    // other's (state DB stays per-zone distinct under the v8 PK so the
-    // corruption is invisible). Bail with both full zone names and the
-    // truncated form. A selector entry matches only a full zone name or the
-    // truncated form, so the way out is the full zone name.
-    let mut by_truncated: std::collections::HashMap<&str, Vec<&str>> =
-        std::collections::HashMap::with_capacity(chosen.len());
-    for lib in &chosen {
-        let zone = lib.zone_name();
-        by_truncated
-            .entry(truncate_library_zone(zone))
-            .or_default()
-            .push(zone);
-    }
-    if let Some((truncated, zones)) = by_truncated.iter().find(|(_, zones)| zones.len() > 1) {
-        let mut sorted = zones.clone();
-        sorted.sort_unstable();
-        anyhow::bail!(
-            "The selected libraries {full} would share the folder name `{truncated}`. Select only one of them in {source}, by the full name `kei list libraries` shows.",
-            full = sorted.join(", "),
-        );
-    }
-
-    match chosen.as_slice() {
-        [only] if only.zone_name() != crate::icloud::photos::PRIMARY_ZONE_NAME => {
-            tracing::debug!(library = %only.zone_name(), "Using non-default library");
-        }
-        [_] => {} // primary-only logged in the fast path above
-        many => tracing::debug!(count = many.len(), "Using multiple libraries"),
-    }
-
+    tracing::debug!(count = chosen.len(), "Selected libraries");
     Ok(chosen)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::select_libraries;
-    use crate::icloud::photos::PhotoLibrary;
-    use crate::selection::{SelectorSource, parse_library_selector};
-    use crate::test_helpers::MockPhotosSession;
+    use super::{resolve_libraries, select_libraries};
+    use crate::icloud::photos::ListedLibrary;
+    use crate::icloud::photos::tests::{Libraries, zone};
+    use crate::selection::{LibrarySelector, SelectorSource, parse_library_selector};
 
-    const SHARED_A: &str = "SharedSync-AAAA1111-0000-0000-0000-000000000001";
-    const SHARED_B: &str = "SharedSync-AAAA1111-0000-0000-0000-000000000002";
-
-    fn libraries(zones: &[&str]) -> Vec<PhotoLibrary> {
-        zones
-            .iter()
-            .map(|zone| PhotoLibrary::new_stub_with_zone(Box::new(MockPhotosSession), zone))
-            .collect()
+    fn selector(raw: &[&str], source: SelectorSource) -> LibrarySelector {
+        let raw: Vec<String> = raw.iter().map(|s| (*s).to_string()).collect();
+        parse_library_selector(&raw, source).unwrap()
     }
 
     fn select(raw: &[&str], source: SelectorSource, zones: &[&str]) -> anyhow::Result<Vec<String>> {
-        let raw: Vec<String> = raw.iter().map(|s| (*s).to_string()).collect();
-        let selector = parse_library_selector(&raw, source)?;
-        let chosen = select_libraries(&selector, source, &libraries(zones))?;
-        Ok(chosen.iter().map(|l| l.zone_name().to_string()).collect())
+        let all: Vec<_> = zones
+            .iter()
+            .map(|name| ListedLibrary::named(name))
+            .collect();
+        let chosen = select_libraries(&selector(raw, source), source, &all)?;
+        Ok(chosen.iter().map(|l| l.name().to_string()).collect())
+    }
+
+    /// The names of the libraries `raw` opens, in order.
+    async fn resolve(raw: &[&str], session: &Libraries) -> anyhow::Result<Vec<String>> {
+        let source = SelectorSource::Libraries;
+        let service = session.service().await?;
+        let libraries = resolve_libraries(&selector(raw, source), source, &service).await?;
+        Ok(libraries
+            .iter()
+            .map(|library| library.zone_name().to_owned())
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn the_default_selection_lists_no_other_library() {
+        let session = Libraries::default();
+        assert_eq!(
+            resolve(&["primary"], &session).await.unwrap(),
+            ["PrimarySync"]
+        );
+        assert_eq!(session.requests.lock().unwrap().len(), 1);
+    }
+
+    /// Whether iCloud lists a library with an error or the library does not
+    /// open, a sync that does not select it goes on. One that selects a
+    /// library listed with an error leaves it to the cycle, which reads it
+    /// and reports it; one that does not open stops startup.
+    #[tokio::test]
+    async fn a_broken_library_counts_only_when_it_is_selected() {
+        let mut failed = zone("SharedSync-FAILED");
+        failed["serverErrorCode"] = "THROTTLED".into();
+        let listed_with_error = Libraries {
+            private: vec![zone("PrimarySync"), zone("SharedSync-GOOD"), failed],
+            unreadable: "SharedSync-FAILED",
+            ..Libraries::default()
+        };
+        let mut does_not_open = listed_with_error.clone();
+        does_not_open.private[2] = zone("SharedSync-FAILED");
+        for session in [&listed_with_error, &does_not_open] {
+            for raw in [&["SharedSync-GOOD"][..], &["shared", "!SharedSync-FAILED"]] {
+                assert_eq!(resolve(raw, session).await.unwrap(), ["SharedSync-GOOD"]);
+            }
+        }
+        assert_eq!(
+            resolve(&["all"], &listed_with_error).await.unwrap(),
+            ["PrimarySync", "SharedSync-GOOD", "SharedSync-FAILED"]
+        );
+        let error = resolve(&["all"], &does_not_open).await.unwrap_err();
+        assert!(error.to_string().contains("SharedSync-FAILED"), "{error}");
     }
 
     #[test]
@@ -346,42 +349,6 @@ mod tests {
         assert!(
             msg.starts_with("--library did not select any libraries"),
             "{msg}"
-        );
-    }
-
-    /// Two shared zones with the same 8-character prefix collide on the
-    /// `{library}` folder. The error points at the full zone name, and the
-    /// full zone name does select only that library.
-    #[test]
-    fn folder_name_collision_points_at_the_full_zone_name() {
-        let zones = ["PrimarySync", SHARED_A, SHARED_B];
-        let msg = select(&["shared"], SelectorSource::Libraries, &zones)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            msg.contains("Select only one of them in [filters].libraries, by the full name"),
-            "{msg}"
-        );
-        assert!(!msg.contains("prefix"), "{msg}");
-
-        // The truncated form matches both zones, so it still collides.
-        assert!(select(&["SharedSync-AAAA1111"], SelectorSource::Libraries, &zones).is_err());
-        // A longer prefix is not a zone name, so it matches nothing.
-        let msg = select(
-            &["SharedSync-AAAA1111-0000"],
-            SelectorSource::Libraries,
-            &zones,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            msg.contains("did not match any iCloud Photos library"),
-            "{msg}"
-        );
-        // The full zone name selects exactly one library.
-        assert_eq!(
-            select(&[SHARED_A], SelectorSource::Libraries, &zones).unwrap(),
-            vec![SHARED_A.to_string()]
         );
     }
 }

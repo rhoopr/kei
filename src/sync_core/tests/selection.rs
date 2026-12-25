@@ -71,78 +71,6 @@ async fn a_photo_only_in_excluded_albums_is_saved_as_unfiled() {
     assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
 }
 
-/// beta.4 planned album photos with no copy when their album was not
-/// selected, and its upgrade then dropped their carried-over copies. The
-/// next cycle re-plans every photo and takes over the file still on disk
-/// instead of downloading it again (#1150).
-#[tokio::test]
-async fn a_state_planned_under_the_old_album_rule_takes_over_the_file_on_disk() {
-    use sha2::Digest as _;
-
-    let h = Harness::new().await;
-    *h.tweak.lock().unwrap() = Some(no_albums);
-    library_with_album(&h).await;
-    assert!(h.run().await.complete());
-
-    // The state beta.4 left: no row for the album photo, its file still on
-    // disk from the previous release, and every photo planned under the
-    // fingerprint beta.4 computed, which had no planner rules version.
-    let config = h.config();
-    let beta4 = format!(
-        "{:x}",
-        sha2::Sha256::digest(
-            format!(
-                "{:?}|{:?}|{:?}|{:?}|{}",
-                config.paths,
-                config.albums,
-                config.smart_folders,
-                config.unfiled,
-                config.directory.display()
-            )
-            .as_bytes()
-        )
-    );
-    assert_ne!(beta4, config.plan_fingerprint());
-    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
-    db.execute("DELETE FROM files WHERE asset = 'A2'", [])
-        .unwrap();
-    db.execute(
-        "UPDATE kv SET value = ?1 WHERE key = 'plan_config'",
-        [&beta4],
-    )
-    .unwrap();
-    assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM assets WHERE dirty = 1", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .unwrap(),
-        0
-    );
-    drop(db);
-    let before = media_requests(&h).await;
-
-    let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(report.zones[0].drain.downloaded, 0);
-    assert_eq!(report.zones[0].drain.adopted, 1);
-    assert_eq!(media_requests(&h).await, before, "nothing downloaded again");
-    let state = h.state().await;
-    let rows = state.files_for_asset("PrimarySync", "A2").await.unwrap();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].path, "2023/IMG_0002.JPG");
-    assert_eq!(rows[0].album, "");
-    drop(state);
-    assert_eq!(
-        sorted_files(&h.photos()),
-        ["2023/IMG_0001.JPG", "2023/IMG_0002.JPG"]
-    );
-
-    let quiet = h.run().await;
-    assert!(quiet.complete(), "{quiet:?}");
-    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
-    assert_eq!(media_requests(&h).await, before);
-}
-
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn a_photo_in_an_album_without_a_name_waits_instead_of_vanishing() {
@@ -814,4 +742,50 @@ async fn an_album_with_a_slash_in_its_name_is_one_folder() {
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["Trip_2024/IMG_0001.JPG"]);
+}
+
+/// A selected library iCloud cannot serve, such as one it lists with an
+/// error, is named and keeps the backup incomplete. The other library's
+/// photos are still saved, and nothing is lost once the library is back.
+#[tokio::test]
+async fn an_unreadable_library_is_named_and_leaves_the_backup_incomplete() {
+    let h = Harness::new().await;
+    h.zones.lock().unwrap().push(SHARED.into());
+    let m1 = h.master("M1", "IMG_1.JPG", &jpeg("one")).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    assert!(h.run().await.complete());
+
+    h.world.0.lock().unwrap().feed_fails_in = Some(SHARED.into());
+    let m2 = h.master("M2", "IMG_2.JPG", &jpeg("two")).await;
+    h.push(m2);
+    h.push(asset("A2", "M2"));
+    let s1 = h.master("MS1", "SHARED1.JPG", &jpeg("shared")).await;
+    h.push_to(SHARED, s1);
+    h.push_to(SHARED, asset("S1", "MS1"));
+    let report = h.run().await;
+    let reasons: Vec<_> = report
+        .backup()
+        .reasons
+        .iter()
+        .map(|reason| (reason.reason, reason.count))
+        .collect();
+    assert_eq!(reasons, [("listing_unfinished", 1)]);
+    let failed = report
+        .zones
+        .iter()
+        .find(|zone| zone.zone == SHARED)
+        .unwrap();
+    assert!(failed.error.is_some(), "{report:?}");
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_1.JPG", "2023/IMG_2.JPG"]
+    );
+
+    h.world.0.lock().unwrap().feed_fails_in = None;
+    assert!(h.run().await.complete());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_1.JPG", "2023/IMG_2.JPG", "2023/SHARED1.JPG"]
+    );
 }

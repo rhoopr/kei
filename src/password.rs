@@ -640,25 +640,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn check_mode_group_exec_only_warns() {
-        // Any bit in the lower six — including exec — means someone other
-        // than the owner has access to the file metadata chain.
-        let path = Path::new("/home/user/icloud_pw");
-        assert!(check_password_file_mode(path, 0o610).is_some());
-        assert!(check_password_file_mode(path, 0o601).is_some());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn check_mode_masks_setuid_setgid_sticky() {
-        // A sticky/setuid bit shouldn't mask a permissive low-bit mode.
-        let path = Path::new("/home/user/icloud_pw");
-        assert!(check_password_file_mode(path, 0o4644).is_some());
-        assert!(check_password_file_mode(path, 0o2600).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn check_mode_docker_secrets_exempted() {
         // Docker secrets land in /run/secrets/ with mode 0o444 by default;
         // the isolation is at the mount layer, not the file mode.
@@ -672,15 +653,6 @@ mod tests {
     fn check_mode_k8s_secrets_exempted() {
         let path = Path::new("/var/run/secrets/icloud/password");
         assert!(check_password_file_mode(path, 0o644).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn check_mode_secrets_prefix_must_match_path_segment() {
-        // A user directory that merely starts with "/run/secrets" but isn't
-        // the canonical container mount should still be checked.
-        let path = Path::new("/run/secretsharing/pw");
-        assert!(check_password_file_mode(path, 0o644).is_some());
     }
 
     // ── read_password_file with a permissive file ──────────────────

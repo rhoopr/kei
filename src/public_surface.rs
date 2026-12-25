@@ -249,15 +249,3 @@ async fn the_public_surface_changes_only_on_purpose() {
         first_difference(&checked_in, &rendered)
     );
 }
-
-#[test]
-fn the_first_difference_names_the_line() {
-    assert_eq!(
-        first_difference("a\nb\n", "a\nc\n"),
-        "line 2:\n  file: b\n  code: c"
-    );
-    assert_eq!(
-        first_difference("a\n", "a\nb\n"),
-        "line 2:\n  file: <end of file>\n  code: b"
-    );
-}

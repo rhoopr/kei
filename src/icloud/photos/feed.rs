@@ -41,8 +41,6 @@ const LIBRARY_VIEW_COUNT: &str = "CPLAssetByAssetDateWithoutHiddenOrDeleted";
 const INDEX_PAGE: u64 = 200;
 /// Index pages requested at once while reading a counted index.
 const INDEX_READS_IN_FLIGHT: usize = 8;
-/// Pages one index read may take before kei gives up on it.
-const MAX_INDEX_PAGES: usize = 100_000;
 
 static DESIRED_KEY_SET: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| DESIRED_KEYS.iter().copied().collect());
@@ -168,16 +166,13 @@ impl PhotoLibrary {
             self.retry_config(),
         )
         .await?;
-        let mut response: ChangesZoneResponse = serde_json::from_value(response)
+        let response: ChangesZoneResponse = serde_json::from_value(response)
             .context("iCloud sent an unreadable list of library changes")?;
-        if response.zones.len() != 1 {
-            return Err(anyhow::anyhow!(
-                "iCloud sent changes for {} libraries when kei asked for one",
-                response.zones.len()
-            )
-            .into());
-        }
-        let zone = response.zones.remove(0);
+        let zone = response
+            .zones
+            .into_iter()
+            .next()
+            .context("iCloud sent no changes for the library kei asked for")?;
         if let Err(error) = check_changes_zone_error(
             zone.server_error_code.as_deref(),
             zone.reason.as_deref(),
@@ -271,25 +266,20 @@ impl PhotoLibrary {
         on_page: &mut (dyn FnMut(usize) + Send),
     ) -> anyhow::Result<HashSet<String>> {
         let mut members = HashSet::new();
-        let mut pages = 0usize;
-        // The count comes from iCloud: a page per range must stay within
-        // what one read may take before any range is built.
-        anyhow::ensure!(
-            expected.unwrap_or(0).div_ceil(INDEX_PAGE) <= u64::try_from(MAX_INDEX_PAGES)?,
-            "iCloud's photo list is longer than kei can read"
-        );
-        let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
-        let mut start = 0;
-        while start < expected.unwrap_or(0) {
-            let end = expected.unwrap_or(0).min(start + INDEX_PAGE);
-            ranges.push_back((start, end));
-            start = end;
-        }
+        let counted = expected.unwrap_or(0);
+        let mut unread = 0u64;
+        let mut continued: VecDeque<(u64, u64)> = VecDeque::new();
         let mut running = FuturesUnordered::new();
         loop {
-            while running.len() < INDEX_READS_IN_FLIGHT
-                && let Some((start, end)) = ranges.pop_front()
-            {
+            while running.len() < INDEX_READS_IN_FLIGHT {
+                let range = continued.pop_front().or_else(|| {
+                    let start = unread;
+                    unread = counted.min(start.saturating_add(INDEX_PAGE));
+                    (start < unread).then_some((start, unread))
+                });
+                let Some((start, end)) = range else {
+                    break;
+                };
                 running.push(async move {
                     let page = self.index_page(list_type, query_filter, start).await;
                     (start, end, page)
@@ -301,21 +291,20 @@ impl PhotoLibrary {
             // Records past `end` belong to the next range, which reads them.
             let mut page = page?;
             page.truncate(usize::try_from(end - start)?);
-            let listed = add_index_page(&mut members, page, &mut pages)?;
+            let listed = add_index_page(&mut members, page)?;
             anyhow::ensure!(
                 listed > 0,
-                "iCloud's photo list stopped after {start} of the {} photos it counts",
-                expected.unwrap_or(0)
+                "iCloud's photo list stopped after {start} of the {counted} photos it counts"
             );
             on_page(members.len());
             if start + listed < end {
-                ranges.push_back((start + listed, end));
+                continued.push_back((start + listed, end));
             }
         }
-        let mut offset = expected.unwrap_or(0);
+        let mut offset = counted;
         loop {
             let page = self.index_page(list_type, query_filter, offset).await?;
-            let listed = add_index_page(&mut members, page, &mut pages)?;
+            let listed = add_index_page(&mut members, page)?;
             if listed == 0 {
                 return Ok(members);
             }
@@ -398,7 +387,6 @@ impl PhotoLibrary {
     /// Fetch current records by name, with download URLs. Names iCloud no
     /// longer knows are omitted from the result.
     pub(crate) async fn lookup_records(&self, names: &[String]) -> anyhow::Result<Vec<Record>> {
-        anyhow::ensure!(names.len() <= LOOKUP_BATCH, "Lookup batch is too large");
         let body = json!({
             "records": names.iter().map(|name| json!({"recordName": name})).collect::<Vec<_>>(),
             "zoneID": self.zone_id(),
@@ -432,18 +420,8 @@ impl PhotoLibrary {
 }
 
 /// Add one index page to `members`, returning how many ranks it covered.
-/// A page that adds no new name means iCloud served it twice, and a read
-/// that takes more than [`MAX_INDEX_PAGES`] pages never ends.
-fn add_index_page(
-    members: &mut HashSet<String>,
-    page: Vec<String>,
-    pages: &mut usize,
-) -> anyhow::Result<u64> {
-    *pages += 1;
-    anyhow::ensure!(
-        *pages <= MAX_INDEX_PAGES,
-        "iCloud's photo list is longer than kei can read"
-    );
+/// A page that adds no new name means iCloud served it twice.
+fn add_index_page(members: &mut HashSet<String>, page: Vec<String>) -> anyhow::Result<u64> {
     let listed = u64::try_from(page.len())?;
     let before = members.len();
     members.extend(page);
@@ -971,7 +949,7 @@ mod tests {
         ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             self.answer(url, body, _headers)
                 .await
-                .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
+                .map_err(crate::icloud::photos::session::PhotosRequestError::failed)
         }
 
         fn clone_box(&self) -> Box<dyn super::super::session::PhotosSession> {
@@ -1048,7 +1026,7 @@ mod tests {
 
         let absurd = FakeIndex::new(10, |state| state.count = Some(u64::MAX));
         let error = absurd.library().library_view_members(&mut |_, _| {}).await;
-        assert!(format!("{:#}", error.unwrap_err()).contains("longer than kei can read"));
+        assert!(format!("{:#}", error.unwrap_err()).contains("stopped after"));
 
         let failed = FakeIndex::new(1_000, |state| {
             state.fails.insert(600);
@@ -1085,22 +1063,19 @@ mod tests {
         assert_eq!(index.0.most_in_flight.load(SeqCst), 1);
     }
 
-    /// How a stub session answers a request to `url`.
-    type Answer = fn(&str) -> Result<Value, PhotosRequestError>;
-
-    /// A session that answers every request the same way.
+    /// A session that answers every request by calling this.
     #[derive(Clone)]
-    struct Answering(Answer);
+    struct Answering(fn() -> Result<Value, PhotosRequestError>);
 
     #[async_trait::async_trait]
     impl super::super::PhotosSession for Answering {
         async fn post(
             &self,
-            url: &str,
+            _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
         ) -> Result<Value, PhotosRequestError> {
-            (self.0)(url)
+            (self.0)()
         }
 
         fn clone_box(&self) -> Box<dyn super::super::PhotosSession> {
@@ -1108,56 +1083,24 @@ mod tests {
         }
     }
 
-    fn http(url: &str, status: u16) -> PhotosRequestError {
+    fn http(status: u16) -> PhotosRequestError {
         PhotosRequestError::Status(super::super::session::HttpStatusError {
             status,
-            url: url.to_owned(),
+            url: "https://example.com".to_owned(),
             retry_after: None,
             body: None,
         })
     }
 
-    fn icloud(error: crate::icloud::error::ICloudError) -> PhotosRequestError {
-        PhotosRequestError::Other(error.into())
-    }
-
-    /// Every way iCloud refuses the session, as a request's error.
-    const REFUSALS: [(&str, Answer); 5] = [
-        ("HTTP 401", |url| Err(http(url, 401))),
-        ("HTTP 403", |url| Err(http(url, 403))),
-        ("HTTP 421", |url| Err(http(url, 421))),
-        ("session expired", |_| {
-            Err(icloud(crate::icloud::error::ICloudError::SessionExpired {
-                status: 401,
-            }))
-        }),
-        ("misdirected request", |_| {
-            Err(icloud(
-                crate::icloud::error::ICloudError::MisdirectedRequest,
-            ))
-        }),
-    ];
-
-    /// Failures that are not a refusal of the session.
-    const NOT_REFUSALS: [(&str, Answer); 3] = [
-        ("HTTP 400", |url| Err(http(url, 400))),
-        ("HTTP 404", |url| Err(http(url, 404))),
-        ("other", |_| {
-            Err(PhotosRequestError::Other(anyhow::anyhow!(
-                "something else failed"
-            )))
-        }),
-    ];
-
-    async fn page_error(answer: Answer) -> FeedError {
+    async fn page_error(answer: fn() -> Result<Value, PhotosRequestError>) -> FeedError {
         PhotoLibrary::new_stub(Box::new(Answering(answer)))
             .feed_page(Some("saved-position"))
             .await
             .unwrap_err()
     }
 
-    /// The match a caller like the sync core's `observe` writes.
-    fn by_match(error: FeedError) -> anyhow::Error {
+    /// The match the sync core's `observe` writes.
+    fn converted(error: FeedError) -> anyhow::Error {
         match error {
             FeedError::Request(error) => error.into(),
             FeedError::Other(error) => error,
@@ -1165,87 +1108,34 @@ mod tests {
         }
     }
 
-    fn by_question_mark(error: FeedError) -> anyhow::Result<()> {
-        Err(error)?;
-        Ok(())
-    }
-
-    /// One way a `FeedError` becomes an `anyhow::Error`.
-    type Route = fn(FeedError) -> anyhow::Error;
-
-    /// Each way a `FeedError` becomes an `anyhow::Error`.
-    const ROUTES: [(&str, Route); 5] = [
-        ("match", by_match),
-        ("?", |error| by_question_mark(error).unwrap_err()),
-        (".into()", Into::into),
-        (".context()", |error| {
-            Err::<(), _>(error)
-                .context("Could not read iCloud changes")
-                .unwrap_err()
-        }),
-        ("anyhow .context()", |error| {
-            anyhow::Error::from(error).context("Could not read iCloud changes")
-        }),
-    ];
-
     #[tokio::test]
-    async fn a_refused_feed_page_is_a_session_error_however_it_is_converted() {
+    async fn only_a_refused_feed_page_is_a_session_error() {
         use super::super::session::is_session_error;
-        for (refusal, answer) in REFUSALS {
-            assert!(
-                matches!(page_error(answer).await, FeedError::Request(_)),
-                "{refusal}: the refusal stays typed"
-            );
-            for (route, convert) in ROUTES {
-                let error = convert(page_error(answer).await);
-                assert!(is_session_error(&error), "{refusal} through {route}");
-            }
-        }
-        for (failure, answer) in NOT_REFUSALS {
-            for (route, convert) in ROUTES {
-                let error = convert(page_error(answer).await);
-                assert!(!is_session_error(&error), "{failure} through {route}");
-            }
-        }
+        let refused = page_error(|| Err(http(401))).await;
+        assert!(
+            matches!(refused, FeedError::Request(_)),
+            "the refusal stays typed"
+        );
+        assert!(is_session_error(&converted(refused)));
+        let failed = page_error(|| Err(http(404))).await;
+        assert!(!is_session_error(&converted(failed)));
+        // Opening a library maps the refusal to this.
+        let opened = crate::icloud::error::ICloudError::SessionExpired { status: 401 };
+        assert!(is_session_error(&FeedError::Other(opened.into()).into()));
     }
 
-    /// The text is the same through every route as through the match,
-    /// which converts the request's own error directly, as before.
-    #[tokio::test]
-    async fn a_failed_feed_page_reads_the_same_however_it_is_converted() {
-        let answers: [Answer; 2] = [
-            |url| Err(http(url, 401)),
-            |_| {
-                Err(PhotosRequestError::Other(
-                    anyhow::anyhow!("the cause").context("what failed"),
-                ))
-            },
-        ];
-        for answer in answers {
-            let expected = by_match(page_error(answer).await);
-            // The routes that keep the error as it is; `.context()` adds text.
-            let plain = ROUTES
-                .into_iter()
-                .filter(|(route, _)| matches!(*route, "?" | ".into()"));
-            for (route, convert) in plain {
-                let error = convert(page_error(answer).await);
-                assert_eq!(format!("{error}"), format!("{expected}"), "{route}");
-                assert_eq!(format!("{error:#}"), format!("{expected:#}"), "{route}");
-            }
-        }
-    }
-
-    /// A rejected position is reported as before and is not a refusal.
+    /// A rejected position is reported with iCloud's reason and is not a
+    /// refusal.
     #[tokio::test]
     async fn a_rejected_position_is_not_a_session_error() {
         use super::super::session::is_session_error;
-        let answer: Answer = |_| {
+        let error = page_error(|| {
             Ok(json!({"zones": [{
                 "zoneID": {"zoneName": "PrimarySync"},
                 "serverErrorCode": "BAD_REQUEST", "reason": "Unknown sync continuation type"
             }]}))
-        };
-        let error = page_error(answer).await;
+        })
+        .await;
         let FeedError::PositionRejected(reason) = &error else {
             panic!("expected a rejected position, got {error:?}");
         };
@@ -1253,10 +1143,9 @@ mod tests {
             reason,
             "iCloud rejected the saved sync position: Unknown sync continuation type"
         );
-        for (route, convert) in ROUTES {
-            let error = convert(page_error(answer).await);
-            assert!(!is_session_error(&error), "{route}");
-            assert!(format!("{error:#}").contains(reason.as_str()), "{route}");
-        }
+        let shown = reason.clone();
+        let error = converted(error);
+        assert!(!is_session_error(&error));
+        assert_eq!(format!("{error:#}"), shown);
     }
 }

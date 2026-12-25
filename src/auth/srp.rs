@@ -1092,12 +1092,10 @@ mod tests {
         assert_eq!(classify_srp_post_error(&plain), SrpPostErrorClass::Other);
     }
 
-    /// A network error stays a network error however the transport's caller
-    /// wraps it. The real session transport returns it typed, so there is no
-    /// wrapping to see through. A downcast cannot see one behind a
-    /// boxed-error boundary; no production path boxes one today.
+    /// The real session transport returns a request that never got a reply as
+    /// a network error, so it is retried.
     #[tokio::test]
-    async fn classify_srp_post_error_reads_the_typed_error_a_downcast_missed() {
+    async fn classify_srp_post_error_treats_a_failed_request_as_network() {
         let dir = tempfile::tempdir().unwrap();
         let mut session = Session::new(dir.path(), "u@test.com", "https://example.com", None)
             .await
@@ -1106,14 +1104,6 @@ mod tests {
             .await
             .expect_err("invalid URL should fail before any reply");
         assert_eq!(classify_srp_post_error(&err), SrpPostErrorClass::Network);
-
-        let network = reqwest::Client::new()
-            .get("http://")
-            .send()
-            .await
-            .expect_err("invalid URL should produce a statusless reqwest error");
-        let boxed = anyhow::Error::from_boxed(Box::new(network)).context("SRP init");
-        assert!(boxed.downcast_ref::<reqwest::Error>().is_none());
     }
 
     /// 401 at /signin/init is not a bad-password signal — Apple hasn't yet

@@ -149,14 +149,3 @@ The report is a private file for the person who runs kei, not something to share
 The notification script receives `KEI_EVENT`, `KEI_MESSAGE` and `KEI_ICLOUD_USERNAME`. After a cycle it also receives `KEI_ASSETS_SEEN`, `KEI_DOWNLOADED`, `KEI_FAILED`, `KEI_BYTES_DOWNLOADED`, `KEI_EXIF_FAILURES`, `KEI_ELAPSED_SECS`, `KEI_INTERRUPTED`, `KEI_BACKUP` (`complete` or `incomplete`) and `KEI_BACKUP_REASONS` (such as `owed=3,failed=1` or `needs_you=1`, empty when complete), and `KEI_REPORT_JSON` when `[report].json` is set.
 
 Prometheus metrics in watch mode count copies in `kei_db_assets_total` and `kei_db_assets_size_bytes` with `status` set to `saved`, `owed`, `failed`, `locally_modified` or `needs_you` (copies kept from a new version until you act).
-
-## Retired maintenance
-
-The v0.30 sync engine does not keep the earlier engine's provider inbox, checkpoints, selection generations, legacy coverage certificates or preservation evidence. These no longer apply:
-
-- `kei reconcile trust-legacy-files plan` and `apply` refuse and point to `kei sync`. Trust records from earlier releases were not carried over by the upgrade.
-- `kei doctor --missing-reference-inventory` refuses.
-- `[download].legacy_preservation_allow_hardlinks` is refused. Remove it from your config.
-- `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule instead.
-- The `unattributed_legacy_assets` and `unattributed_legacy_pending` fields are no longer written to health output. `asset_delta_hydration_incomplete` holds and sparse-identity retry schedules no longer exist; a photo whose details iCloud has not sent yet stays owed until it does.
-- `--retry-failed` is rejected; ordinary sync retries unfinished work.

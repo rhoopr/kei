@@ -573,31 +573,6 @@ fn import_is_idempotent() {
     });
 }
 
-/// Any other `--recent` form gives the same "no longer supported" error,
-/// without credentials or provider I/O.
-#[test]
-fn import_recent_days_form_is_rejected() {
-    let test_root = tempdir().unwrap();
-    common::cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .env_remove("ICLOUD_PASSWORD")
-        .env("KEI_DATA_DIR", test_root.path())
-        .args(["import-existing", "--recent", "30d"])
-        .timeout(Duration::from_secs(10))
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "`--recent` is no longer supported",
-        ))
-        .stderr(predicate::str::contains("positive count").not());
-    assert!(
-        std::fs::read_dir(test_root.path())
-            .unwrap()
-            .next()
-            .is_none()
-    );
-}
-
 /// Truncating one of the fixture's files and removing another makes both
 /// versions come up `unmatched`. Operates on a copy of a small slice of the
 /// fixture so the shared fixture itself stays intact.

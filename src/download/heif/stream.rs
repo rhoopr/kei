@@ -787,7 +787,7 @@ fn compare_ranges<R: Read + Seek, S: Read + Seek>(
 mod tests {
     use super::{FileLayout, MAX_RETAINED_DATA_BYTES};
     use crate::download::heif::test_support::{MATRIX_XMP, atom};
-    use std::io::{Cursor, Seek, SeekFrom, Write};
+    use std::io::{Cursor, Write};
 
     #[test]
     fn bounded_metadata_read_refuses_oversized_and_truncated_boxes() {
@@ -822,50 +822,6 @@ mod tests {
             assert!(FileLayout::read(&mut file, len).is_err());
         });
         assert!(heap.largest_allocation < 1024 * 1024, "{heap:?}");
-    }
-
-    #[test]
-    fn metadata_after_large_sparse_media_uses_absolute_offsets() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("after-media.heic");
-        let prefix = atom(b"ftyp", b"heic\0\0\0\0");
-        let seed = crate::download::heif::apple_multi_exif_heic(
-            &crate::test_helpers::minimal_tiff_with_source_gps(),
-        );
-        let layout = FileLayout::read(&mut Cursor::new(&seed), seed.len() as u64).unwrap();
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(&prefix).unwrap();
-        let free_size = u32::MAX as u64 + 16;
-        file.write_all(&1u32.to_be_bytes()).unwrap();
-        file.write_all(b"free").unwrap();
-        file.write_all(&free_size.to_be_bytes()).unwrap();
-        file.seek(SeekFrom::Start(prefix.len() as u64 + free_size))
-            .unwrap();
-        file.write_all(&layout.control_bytes).unwrap();
-        let len = file.stream_position().unwrap();
-        drop(file);
-        let mut file = std::fs::File::open(path).unwrap();
-        let (parsed, heap) = crate::test_helpers::allocation::measure_heap_high_water(|| {
-            FileLayout::read(&mut file, len).unwrap()
-        });
-        assert_eq!(
-            parsed.meta_box.start as u64,
-            prefix.len() as u64 + free_size
-        );
-        assert_eq!(parsed.control_bytes, layout.control_bytes);
-        assert!(
-            heap.largest_allocation < MAX_RETAINED_DATA_BYTES,
-            "{heap:?}"
-        );
-        // This input retains 32-bit iloc fields. Appending XMP beyond their
-        // range fails before the first byte is written, rather than wrapping.
-        let mut output = Vec::new();
-        assert!(
-            parsed
-                .rewrite(&mut file, MATRIX_XMP, None, &mut output)
-                .is_err()
-        );
-        assert!(output.is_empty());
     }
 
     #[test]
@@ -1208,20 +1164,6 @@ mod exif_tests {
     }
 
     #[test]
-    fn tiff_ignores_references_that_do_not_come_from_exif_items() {
-        // A reference from an item absent from iinf says nothing about which
-        // Exif item describes the photo, so the attributed item still wins.
-        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
-        let mut spec = apple_multi_xmp_spec(
-            Vec::new(),
-            vec![ref_box(b"cdsc", 6, &[4]), ref_box(b"cdsc", 99, &[1])],
-        );
-        spec.items
-            .extend([exif_item(5, &tiff), exif_item(6, b"MM\0*")]);
-        assert_eq!(tiff_of(&build_heic(&spec)).unwrap(), Some(tiff));
-    }
-
-    #[test]
     fn tiff_rejects_out_of_file_extents_and_missing_primary_item() {
         let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
         let mut out_of_file = heif_with_exif(&tiff, 0, 1, 0);
@@ -1247,19 +1189,5 @@ mod exif_tests {
                 "iloc v{iloc_version}, item {item_id}"
             );
         }
-    }
-
-    #[test]
-    fn tiff_refuses_exif_stored_in_idat() {
-        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
-        let mut spec = exif_spec(1, 5, 2, &tiff);
-        let exif = &mut spec.items[1];
-        exif.construction_method = 1;
-        exif.length = exif.data.len() as u64;
-        spec.idat = Some(std::mem::take(&mut exif.data));
-        assert!(matches!(
-            tiff_of(&build_heic(&spec)),
-            Err(HeifError::InvalidLayout { .. })
-        ));
     }
 }

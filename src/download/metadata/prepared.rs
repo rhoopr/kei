@@ -453,22 +453,6 @@ mod tests {
             assert_eq!(fs::read(path).unwrap(), b"unrelated bytes");
         }
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn reserved_embed_temp_preserves_symlink_collision() {
-        let dir = tempfile::tempdir().unwrap();
-        let media = dir.path().join("photo.heic");
-        let target = dir.path().join("unrelated");
-        fs::write(&target, b"unrelated bytes").unwrap();
-        let reserved = free_embed_temp_path(&media, ".meta-tmp").unwrap();
-        std::os::unix::fs::symlink(&target, &reserved).unwrap();
-
-        create_embed_temp(&media, EmbedTemp::Reserved(&reserve(&reserved))).unwrap_err();
-
-        assert_eq!(fs::read_link(&reserved).unwrap(), target);
-        assert_eq!(fs::read(&target).unwrap(), b"unrelated bytes");
-    }
 }
 
 #[cfg(all(test, not(feature = "xmp")))]

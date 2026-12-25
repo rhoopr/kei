@@ -1397,7 +1397,6 @@ dependencies = [
  "kei",
  "libfuzzer-sys",
  "serde_json",
- "xmp_toolkit",
 ]
 
 [[package]]

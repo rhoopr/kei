@@ -170,7 +170,7 @@ kei does not read the files it compares by size. A different photo of exactly th
 
 | Tier | What holds |
 |------|------------|
-| Supported | An external drive or bind mount that is not attached is caught before kei writes to the empty mount point or creates the folder on another disk. A drive that goes away while downloads run gets no new folders, and the cycle stops: tests move the folder away mid-cycle on Linux and macOS, and on Windows remove the drive letter (`subst /d`) while a file on it is open. A folder emptied of files but not of folders is caught only when it is now on another filesystem. |
+| Supported | An external drive or bind mount that is not attached is caught before kei writes to the empty mount point or creates the folder on another disk. A drive that goes away while downloads run gets no new folders, and the cycle stops. A folder emptied of files but not of folders is caught only when it is now on another filesystem. |
 | Unverified | A network mount that hangs makes the check, like every other file access, wait for the mount. |
 | Unsupported | Not applicable. |
 

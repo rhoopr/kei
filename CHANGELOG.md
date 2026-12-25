@@ -44,9 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Times in `health.json`, the sync report, `kei manifest` and support bundles end in `Z` without trailing zeros, such as `2024-01-02T09:31:12.5Z`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - `--skip-created-before` and `--skip-created-after` accept a time in the hour daylight saving skips or repeats. The limit can then be an hour off ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 
+#### Start of a sync
+
+- kei asks iCloud for less when it starts: it lists your libraries only when you select more than the personal one, and opens only the ones you select.
+
 #### Support files
 
-- `kei support-export` writes schema version 3. It no longer samples or limits the evidence it saves, so `groups_omitted`, `max_groups_per_record`, `max_bytes` and the `observations_total`, `observations_shown` and `observations_omitted` counts are gone. A history file kei cannot read always has the status `unreadable`.
+- `kei support-export` writes schema version 3. It no longer samples or limits the evidence it saves, so `groups_omitted`, `max_groups_per_record`, `max_bytes` and the `observations_total`, `observations_shown` and `observations_omitted` counts are gone. So are the records about finding your libraries. A history file kei cannot read always has the status `unreadable`.
 
 ### Removed
 
@@ -71,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The backup is no longer reported as complete while photos wait for details from iCloud, or after kei skipped items it could not read. `backup_reasons` in the report can now be `waiting` or `skipped_records`.
 - One item iCloud sends in a form kei cannot read no longer stops every sync of its library. kei skips it and saves the rest.
 - Listing the same album, smart folder, library or kind of media twice in `[filters]` is no longer an error.
+- A problem with a Shared Library you did not select no longer stops the sync.
+- Photos that Apple serves from a new download address are saved. Before, kei skipped them until it knew the address.
 
 #### Saving files
 

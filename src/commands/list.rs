@@ -58,20 +58,14 @@ pub(crate) async fn run_list(
     // so recovery narration would have nothing to coexist with. Off-mode
     // preserves today's exact output for scripted consumers parsing the album
     // list.
-    let (_shared_session, mut photos_service) =
+    let (_shared_session, photos_service) =
         init_photos_service(auth_result, api_retry_config, crate::personality::Mode::Off).await?;
 
     match what {
         cli::ListCommand::Libraries => {
-            let private: Vec<String> = {
-                let private = photos_service.fetch_private_libraries().await?;
-                private.keys().cloned().collect()
-            };
-            let shared: Vec<String> = {
-                let shared = photos_service.fetch_shared_libraries().await?;
-                shared.keys().cloned().collect()
-            };
-            print!("{}", format_libraries(private, shared));
+            let listed = photos_service.list_libraries().await?;
+            let names = listed.iter().map(|library| library.name().to_owned());
+            print!("{}", format_libraries(names));
         }
         cli::ListCommand::Albums => {
             // Album names come from the local catalog, which every sync keeps
@@ -135,13 +129,8 @@ fn classify_library(zone_name: &str) -> Option<&'static str> {
     }
 }
 
-fn format_libraries(
-    private: impl IntoIterator<Item = String>,
-    shared: impl IntoIterator<Item = String>,
-) -> String {
-    let mut all: BTreeSet<String> = BTreeSet::new();
-    all.extend(private);
-    all.extend(shared);
+fn format_libraries(names: impl IntoIterator<Item = String>) -> String {
+    let all: BTreeSet<String> = names.into_iter().collect();
 
     let mut ordered: Vec<String> = Vec::with_capacity(all.len());
     if all.contains("PrimarySync") {
@@ -209,8 +198,7 @@ mod tests {
     #[test]
     fn format_libraries_primary_then_shared_with_labels() {
         let rendered = format_libraries(
-            ["SharedSync-AAAA", "PrimarySync"].map(str::to_string),
-            ["SharedSync-BBBB"].map(str::to_string),
+            ["SharedSync-AAAA", "PrimarySync", "SharedSync-BBBB"].map(str::to_string),
         );
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines[0], "Libraries:");
@@ -224,17 +212,16 @@ mod tests {
     }
 
     #[test]
-    fn format_libraries_dedupes_names_from_private_and_shared_sources() {
+    fn format_libraries_lists_a_name_once() {
         let rendered = format_libraries(
-            ["PrimarySync", "SharedSync-AAAA"].map(str::to_string),
-            ["SharedSync-AAAA"].map(str::to_string),
+            ["PrimarySync", "SharedSync-AAAA", "SharedSync-AAAA"].map(str::to_string),
         );
         assert_eq!(rendered.matches("SharedSync-AAAA").count(), 1);
     }
 
     #[test]
     fn format_libraries_unknown_zone_stays_copy_pasteable() {
-        let rendered = format_libraries(["CustomZone".to_string()], Vec::new());
+        let rendered = format_libraries(["CustomZone".to_string()]);
         assert!(rendered.contains("  CustomZone"));
         assert!(!rendered.contains("CustomZone ("));
     }

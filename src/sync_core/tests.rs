@@ -41,6 +41,7 @@ mod reset_while_watching;
 mod selection;
 /// iCloud refuses the session during a cycle; the runner signs in again.
 mod session_refusal;
+#[cfg(feature = "xmp")]
 mod stress;
 mod upgrade_folders;
 mod upgrade_leftovers;
@@ -66,6 +67,8 @@ struct World {
     library_count_reads: usize,
     /// A zone whose smart folder queries fail.
     smart_fails_in: Option<String>,
+    /// A zone whose changes cannot be read.
+    feed_fails_in: Option<String>,
     current: HashMap<String, Value>,
     page_size: usize,
     /// Positions iCloud refuses with `BAD_REQUEST`.
@@ -77,8 +80,6 @@ struct World {
     pages_served: usize,
     requested_positions: Vec<Option<String>>,
     looked_up: Vec<String>,
-    /// Added to every record lookup, as network latency.
-    lookup_delay: std::time::Duration,
     /// Record lookup requests served so far, and how many succeed before
     /// the rest fail.
     lookup_requests: usize,
@@ -102,18 +103,16 @@ impl FakeICloud {
         _headers: &[(&str, &str)],
     ) -> anyhow::Result<Value> {
         let body: Value = serde_json::from_str(&body)?;
-        if url.contains("/records/lookup") {
-            let delay = self.0.lock().unwrap().lookup_delay;
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
-        }
         let mut world = self.0.lock().unwrap();
         if url.contains("/changes/zone") {
             let zone = body["zones"][0]["zoneID"]["zoneName"]
                 .as_str()
                 .unwrap()
                 .to_owned();
+            anyhow::ensure!(
+                world.feed_fails_in.as_ref() != Some(&zone),
+                "changes cannot be read"
+            );
             let position = body["zones"][0]["syncToken"]
                 .as_str()
                 .map(ToOwned::to_owned);
@@ -281,7 +280,7 @@ impl PhotosSession for FakeICloud {
         }
         self.answer(url, body, _headers)
             .await
-            .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
+            .map_err(crate::icloud::photos::session::PhotosRequestError::failed)
     }
 
     fn clone_box(&self) -> Box<dyn PhotosSession> {

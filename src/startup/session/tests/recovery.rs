@@ -73,11 +73,6 @@ async fn unknown_indexing_state_does_not_hold_up_discovery() {
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({"records":[{"fields":{"state":{"value":"UNKNOWN"}}}]}),
         ))
-        .mount(&server)
-        .await;
-    Mock::given(path_regex("/private/zones/list$")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"zones":[{"zoneID":{"zoneName":"PrimarySync","ownerRecordName":"_defaultOwner"}}]}))).expect(1).mount(&server).await;
-    Mock::given(path_regex("/shared/zones/list$"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"zones":[]})))
         .expect(1)
         .mount(&server)
         .await;
@@ -103,14 +98,14 @@ async fn unknown_indexing_state_does_not_hold_up_discovery() {
             crate::InputMode::NoInput,
         )),
     );
-    let (_, mut service, selected) = initialize.await.unwrap();
-    assert_eq!(selected.len(), 1);
-    assert!(selected[0].is_qualified_private_primary());
-    let libraries = service.all_libraries().await.unwrap();
-    let [primary] = libraries.as_slice() else {
-        panic!("expected a single published library");
+    let (_, selected) = initialize.await.unwrap();
+    let [primary] = selected.as_slice() else {
+        panic!("expected only the primary library");
     };
-    assert!(primary.is_qualified_private_primary());
+    assert_eq!(
+        primary.zone_name(),
+        crate::icloud::photos::PRIMARY_ZONE_NAME
+    );
     server.verify().await;
 }
 
@@ -162,6 +157,8 @@ async fn a_busy_icloud_at_library_discovery_exits_6_after_the_code_wait_ends() {
         config.auth.username = username.to_owned();
         config.auth.cookie_directory = directory.path().to_owned();
         config.watch.interval = None;
+        // `all`, so that opening the libraries lists them too.
+        config.filters.selection.libraries.shared_all = true;
         let password_provider: crate::password::PasswordProvider =
             std::sync::Arc::new(|| panic!("the saved session is enough"));
         crate::health::Health::load(directory.path())
