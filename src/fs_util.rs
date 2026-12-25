@@ -1232,15 +1232,25 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+/// The file [`write_private`] prepares before it renames it to `path`.
+pub(crate) fn private_temp(path: &Path) -> PathBuf {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    PathBuf::from(temp)
+}
+
 /// Replace `path` with a file holding `bytes` that on Unix only its owner can
 /// read: write a private file beside it, sync that, and rename it into place.
 /// On failure `path` is as it was and the temporary file is removed. The
 /// caller syncs the folder.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    let mut file = create_private(&temp)?;
+    let temp = private_temp(path);
+    let mut file = create_private(&temp).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("could not create {}: {error}", temp.display()),
+        )
+    })?;
     let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all());
     drop(file);
     let installed = written.and_then(|()| std::fs::rename(&temp, path));

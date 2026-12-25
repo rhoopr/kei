@@ -271,6 +271,9 @@ impl CredentialStore {
 
     fn file_delete_outcome(&self) -> DeleteOutcome {
         let cred_path = self.credential_file_path();
+        // A save a crash stopped can have left the password in its temporary
+        // file.
+        crate::fs_util::log_remove(&crate::fs_util::private_temp(&cred_path));
         match std::fs::remove_file(&cred_path) {
             Ok(()) => DeleteOutcome::Deleted,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => DeleteOutcome::NotFound,
@@ -366,6 +369,22 @@ mod tests {
             std::fs::read(legacy).unwrap(),
             b"synthetic legacy ciphertext"
         );
+    }
+
+    #[test]
+    fn clearing_the_password_removes_what_a_stopped_save_left() {
+        let (_td, dir) = test_dir("clear_leftover");
+        let store = CredentialStore::new("user@example.com", &dir, "com");
+        store.file_store("super_secret_pw").unwrap();
+        let path = store.credential_file_path();
+        let leftover = crate::fs_util::private_temp(&path);
+        std::fs::copy(&path, &leftover).unwrap();
+        assert!(matches!(
+            store.file_delete_outcome(),
+            DeleteOutcome::Deleted
+        ));
+        assert!(!path.exists());
+        assert!(!leftover.exists());
     }
 
     #[test]

@@ -189,6 +189,7 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         // The report names the download folder and failed photo IDs.
         crate::fs_util::create_private(&temp_path)
             .and_then(|mut file| std::io::Write::write_all(&mut file, json.as_bytes()))
+            .inspect_err(|_| crate::fs_util::log_remove(&temp_path))
             .with_context(|| format!("Could not write report to {}", temp_path.display()))?;
         atomic_install(&temp_path, &path)
             .with_context(|| format!("Could not save the JSON report to {}", path.display()))?;
