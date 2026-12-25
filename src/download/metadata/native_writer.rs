@@ -30,15 +30,6 @@ pub(super) fn prepare_metadata_native<'a>(
             .into(),
         );
     }
-    // Checked on the bytes just matched against the plan, so a file that
-    // changed since then is reported as changed, not as a failure.
-    if write.orientation.is_some() {
-        anyhow::ensure!(
-            super::probe::orientation_missing_in(&input, path)?,
-            "kei can no longer confirm that {} has no orientation",
-            path.display()
-        );
-    }
     let source_permissions = std::fs::metadata(path)
         .with_context(|| format!("Could not inspect permissions of {}", path.display()))?
         .permissions();
@@ -98,10 +89,6 @@ pub(super) fn prepare_metadata_native<'a>(
         ));
     }
     if let Some(orientation) = write.orientation {
-        anyhow::ensure!(
-            !(&metadata).into_iter().any(|tag| tag.as_u16() == 0x0112),
-            "Cannot replace an existing orientation"
-        );
         metadata.set_tag(ExifTag::Orientation(vec![u16::from(orientation)]));
     }
     if let Some(dt) = &write.datetime {

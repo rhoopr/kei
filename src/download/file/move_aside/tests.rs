@@ -40,11 +40,9 @@ fn fingerprint(path: &Path) -> crate::download::file::ExistingFileFingerprint {
 fn replace_installs_the_new_version_and_removes_the_old() {
     let f = fixture();
     let expected = fingerprint(&f.target);
-    let new = fingerprint(&f.part);
     replace(
         &Entries::open(&f.part, &f.target).unwrap(),
         expected,
-        Some(new),
         ReadOnlyTarget::Keep,
     )
     .unwrap();
@@ -63,7 +61,6 @@ fn a_changed_file_is_put_back() {
     let error = replace(
         &Entries::open(&f.part, &f.target).unwrap(),
         expected,
-        None,
         ReadOnlyTarget::Keep,
     )
     .unwrap_err();
@@ -71,27 +68,6 @@ fn a_changed_file_is_put_back() {
     assert_eq!(fs::read(&f.target).unwrap(), b"user edt");
     assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
     assert!(!aside_path(&f.target).unwrap().exists());
-}
-
-/// An approved new version that changed after kei checked it is found
-/// once installed; the old version is kept.
-#[test]
-fn a_changed_new_version_keeps_the_old_one() {
-    let f = fixture();
-    let expected = fingerprint(&f.target);
-    let approved = fingerprint(&f.part);
-    fs::write(&f.part, b"tampered").unwrap();
-    let error = replace(
-        &Entries::open(&f.part, &f.target).unwrap(),
-        expected,
-        Some(approved),
-        ReadOnlyTarget::Keep,
-    )
-    .unwrap_err();
-    let disposition = classify_conditional_publish_error(&error);
-    let aside = aside_path(&f.target).unwrap();
-    assert!(disposition.retained_paths.contains(&aside));
-    assert_eq!(fs::read(&aside).unwrap(), b"original");
 }
 
 #[test]
@@ -104,7 +80,6 @@ fn replace_refuses_while_an_earlier_file_is_moved_aside() {
         replace(
             &Entries::open(&f.part, &f.target).unwrap(),
             expected,
-            None,
             ReadOnlyTarget::Keep
         )
         .is_err()

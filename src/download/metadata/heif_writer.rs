@@ -25,7 +25,6 @@ pub(super) fn prepare_metadata_heif<'a>(
     expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     let temp = temp.into();
-    let _admission = super::prepared::admit_heif_metadata();
 
     // CONTRACT: HEIF_EMBED_REWRITE_REQUIRES_STABLE_INPUT
     ensure_initialized();
@@ -777,40 +776,41 @@ mod tests {
         );
     }
 
+    /// The metadata pass rewrites up to 64 HEIC photos at once
+    /// (`[download].threads`). Each gets its own metadata.
     #[test]
-    fn apply_metadata_heic_refuses_temp_changed_after_validation() {
+    fn many_heic_photos_are_rewritten_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let path = fresh_heic(dir.path(), "changed_temp.heic");
-        let original = fs::read(&path).unwrap();
-
-        let prepared = prepare_metadata_heif(
-            &path,
-            &MetadataWrite {
-                rating: Some(5),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            current_fingerprint(&path),
-        )
-        .unwrap();
-        let error = prepared
-            .publish_with(&path, |src, dst, expected, expected_replacement| {
-                fs::write(src, b"unapproved temporary bytes")?;
-                crate::download::file::publish_file_if_unchanged_blocking(
-                    src,
-                    dst,
-                    expected,
-                    expected_replacement,
-                )
+        let photos: Vec<_> = (0..64)
+            .map(|number| {
+                let path = fresh_heic(dir.path(), &format!("{number}.heic"));
+                (path, format!("Photo {number}"))
             })
-            .expect_err("temporary bytes changed after validation must not be published");
-
-        assert_eq!(fs::read(&path).unwrap(), original);
-        let retained = embed_temp_entries(dir.path(), ".meta-tmp");
-        assert_eq!(retained.len(), 1);
-        let disposition = crate::download::file::classify_conditional_publish_error(&error);
-        assert!(disposition.retained_paths.contains(&retained[0]));
-        fs::remove_file(&retained[0]).unwrap();
+            .collect();
+        let start = std::sync::Barrier::new(photos.len());
+        std::thread::scope(|scope| {
+            for (path, title) in &photos {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    apply_metadata_with_default_suffix(
+                        path,
+                        &MetadataWrite {
+                            title: Some(title.clone()),
+                            ..MetadataWrite::default()
+                        },
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        for (path, title) in &photos {
+            let (written, _) = read_heif_meta(&fs::read(path).unwrap())
+                .localized_text(xmp_ns::DC, "title", None, "x-default")
+                .unwrap();
+            assert_eq!(&written.value, title);
+        }
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
     }
 
     #[test]
@@ -1371,7 +1371,7 @@ mod streaming_failure_tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
-        // Failed validation releases admission for a successful retry.
+        // A failed validation does not stop a successful retry.
         drop(
             prepare_metadata_heif(
                 &path,

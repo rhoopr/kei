@@ -72,10 +72,8 @@ pub(in crate::download) fn read_source_gps_from_file(
         // The probe and the writer read the same Exif item through the same
         // layout, so all three agree on which item describes the photo. A
         // TIFF in one extent is streamed from the file, as before.
-        let tiff = {
-            let _admission = super::prepared::admit_heif_metadata();
-            heif::FileLayout::read(source, source_len).and_then(|layout| layout.tiff_source(source))
-        };
+        let tiff = heif::FileLayout::read(source, source_len)
+            .and_then(|layout| layout.tiff_source(source));
         let tiff = match tiff {
             Ok(Some(tiff)) => tiff,
             // A layout kei cannot read has no source GPS to report.

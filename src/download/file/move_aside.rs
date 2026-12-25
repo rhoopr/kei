@@ -124,14 +124,12 @@ pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
 }
 
 /// Replace `entries.target` with `entries.part` while the target holds
-/// `expected`. With `expected_replacement`, the file installed must still
-/// hold those bytes.
+/// `expected`.
 /// Every move goes through the entries' open folders, and the aside name
 /// through the target's. Same error types as the swap.
 pub(super) fn replace(
     entries: &Entries,
     expected: ExistingFileFingerprint,
-    expected_replacement: Option<ExistingFileFingerprint>,
     read_only: ReadOnlyTarget,
 ) -> Result<()> {
     let (part, target) = (entries.part.path(), entries.target.path());
@@ -206,25 +204,6 @@ pub(super) fn replace(
     sync(target_entry).map_err(|error| retain(error, target, vec![aside.clone()]))?;
     crate::kill_point::reached("replacement-installed");
 
-    if let Some(expected_replacement) = expected_replacement {
-        match fingerprint_regular_file_blocking(target) {
-            Ok(installed) if installed == expected_replacement => {}
-            Ok(_) => {
-                return Err(retain(
-                    anyhow::anyhow!("The new version changed right after kei saved it"),
-                    target,
-                    vec![aside],
-                ));
-            }
-            Err(error) => {
-                return Err(retain(
-                    error.context("Could not check the new version after saving it"),
-                    target,
-                    vec![aside],
-                ));
-            }
-        }
-    }
     // A failure is reported, not just logged: the caller then keeps the
     // copy's recorded bytes, which is what lets the next sync identify the
     // old version and remove it.

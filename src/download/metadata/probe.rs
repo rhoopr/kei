@@ -125,43 +125,19 @@ impl ExifProbe {
 /// Prove an orientation omission without treating failed/unsupported reads as absence.
 pub(in crate::download) fn original_orientation_missing(path: &Path) -> Result<bool> {
     use std::io::Read;
+    const ORIENTATION_TAG: u16 = 0x0112;
+    const XMP_TAG: u16 = 0x02bc;
     let mut source = std::fs::File::open(path)?;
     let mut head = [0; 12];
     let count = source.read(&mut head)?;
     let head = head.get(..count).unwrap_or_default();
     // Only JPEG and TIFF are read in full.
-    if native_orientation_type(head).is_none() {
-        return Ok(false);
-    }
-    let mut bytes = head.to_vec();
-    source.read_to_end(&mut bytes)?;
-    orientation_missing_in(&bytes, path)
-}
-
-fn native_orientation_type(head: &[u8]) -> Option<FileExtension> {
-    if head.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some(FileExtension::JPEG)
-    } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
-        Some(FileExtension::TIFF)
-    } else {
-        None
-    }
-}
-
-/// [`original_orientation_missing`] for `bytes` already read from `path`.
-/// Native-only builds read nothing more; XMP builds read the XMP packet from
-/// `path`.
-#[allow(
-    clippy::ptr_arg,
-    reason = "little_exif reads a &Vec<u8>; taking a slice would copy the whole file"
-)]
-pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) -> Result<bool> {
-    const ORIENTATION_TAG: u16 = 0x0112;
-    const XMP_TAG: u16 = 0x02bc;
-    let Some(file_type) = native_orientation_type(bytes) else {
+    let Some(file_type) = native_orientation_type(head) else {
         return Ok(false);
     };
-    let metadata = match super::exif_bounds::decode_native(bytes, file_type) {
+    let mut bytes = head.to_vec();
+    source.read_to_end(&mut bytes)?;
+    let metadata = match super::exif_bounds::decode_native(&bytes, file_type) {
         Ok(metadata) => metadata,
         Err(error)
             if file_type == FileExtension::JPEG && super::is_missing_native_metadata(&error) =>
@@ -198,8 +174,17 @@ pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) 
     #[cfg(not(feature = "xmp"))]
     {
         // Native-only builds cannot prove the contents of an XMP packet.
-        let _ = path;
         Ok(false)
+    }
+}
+
+fn native_orientation_type(head: &[u8]) -> Option<FileExtension> {
+    if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(FileExtension::JPEG)
+    } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        Some(FileExtension::TIFF)
+    } else {
+        None
     }
 }
 
@@ -299,7 +284,6 @@ pub(super) fn read_xmp_packet_with(file: &mut XmpFile, path: &Path) -> Option<Xm
 
 #[cfg(feature = "xmp")]
 fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
-    let _admission = super::prepared::admit_heif_metadata();
     let mut source = std::fs::File::open(path)?;
     let len = source.metadata()?.len();
     let layout = heif::FileLayout::read(&mut source, len)?;

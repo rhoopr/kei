@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - kei asks iCloud for less when it starts: it lists your libraries only when you select more than the personal one, and opens only the ones you select.
 
+#### Metadata
+
+- Writing metadata into photos and videos is faster: kei reads each file fewer times, and works on several HEIC photos at once ([#1232](https://github.com/rhoopr/kei/issues/1232)).
+
 #### Support files
 
 - `kei support-export` writes schema version 3. It no longer samples or limits the evidence it saves, so `groups_omitted`, `max_groups_per_record`, `max_bytes` and the `observations_total`, `observations_shown` and `observations_omitted` counts are gone. So are the records about finding your libraries. A history file kei cannot read always has the status `unreadable`.
@@ -110,6 +114,10 @@ These apply when `[metadata].embed` is set.
 - A photo made read-only while kei writes its metadata is left as it is, and photos keep their permission bits. Their owner is not kept when kei runs as root, so in Docker set `PUID` and `PGID`.
 - kei no longer writes metadata into photos through a symlinked folder. They wait until the link is replaced with a real folder; see [linked folders](docs/storage.md#linked-folders).
 - A crash while kei saved metadata could leave the photo's previous version beside it as a hidden file. The next sync now removes it.
+
+#### Sidecars
+
+- With `[metadata].embed` also set, sidecars left out the GPS accuracy the camera recorded. New and updated sidecars now have it.
 
 #### Passwords
 
