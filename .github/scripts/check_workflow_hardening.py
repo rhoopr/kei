@@ -215,7 +215,7 @@ def check_required_steps(errors: list[str]) -> None:
 
 def check_publication_credentials(errors: list[str]) -> None:
     for name in ("pr.yml", "ci.yml", "checks.yml", "platform-tests.yml", "qualification.yml",
-                 "artifacts.yml", "nightly.yml", "storage-unverified.yml"):
+                 "artifacts.yml", "nightly.yml", "lost-runner-retry.yml", "storage-unverified.yml"):
         text = workflow_text(name)
         if re.search(r"(?:contents|packages): write|push: true|secrets: inherit", text):
             errors.append(f"{name}: qualification must not receive publication credentials")

@@ -1,0 +1,44 @@
+name: Lost runner retry
+
+# GitHub cancels a job that waited 15 minutes for a hosted machine, which
+# happens to macOS jobs when machines are short. This re-runs such jobs on the
+# same machine type and leaves every other failure alone; the rule is in
+# scripts/ci/lost_runners.py. A workflow cannot re-run its own jobs while it
+# runs, so this runs after it completes. GitHub starts it only from the
+# default branch, and it checks out that branch, never a pull request's code.
+on:
+  workflow_run:
+    workflows: [PR baseline, Rust CI, Heavy qualification, Release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+# One at a time per run, so two never re-run the same attempt.
+concurrency:
+  group: lost-runner-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    # It waits for each re-run to end, at least 15 minutes when no machine comes.
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Re-run jobs that never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 scripts/ci/lost_runners.py
