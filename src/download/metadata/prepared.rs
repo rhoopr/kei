@@ -3,7 +3,17 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-static EMBED_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Numbers for temporary file names. They start at the current time in
+/// milliseconds, not 0: kei often has the same process id after a restart,
+/// as in Docker, and a name an earlier run recorded must not be given to
+/// another photo's file, because kei removes the file by that name.
+static EMBED_TEMP_SEQUENCE: std::sync::LazyLock<std::sync::atomic::AtomicU64> =
+    std::sync::LazyLock::new(|| {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
+        std::sync::atomic::AtomicU64::new(started)
+    });
 
 /// Publish a prepared file over `final_path` by their paths, for tests.
 #[cfg(test)]
@@ -335,6 +345,15 @@ mod tests {
         assert!(super::is_embed_temp_name(name), "{name}");
         assert!(super::is_embed_temp_name(".kei-metadata-7-3.kei-tmp"));
         assert!(!super::is_embed_temp_name("IMG_0001.JPG"));
+    }
+
+    /// In Docker kei has the same process id after every restart. A name an
+    /// earlier run recorded for one photo must not come back for another.
+    #[test]
+    fn embed_temp_names_do_not_start_over_with_each_run() {
+        let next = super::EMBED_TEMP_SEQUENCE.load(std::sync::atomic::Ordering::Relaxed);
+        // 2023 in milliseconds: later runs start higher.
+        assert!(next > 1_672_531_200_000, "{next}");
     }
 
     #[test]

@@ -227,8 +227,8 @@ nothing records a sidecar's bytes. Updates to that sidecar then wait, without
 counting as failed, until you check the old one and delete it. A `.kei-replace-*` folder from an
 earlier kei version is kept and reported; it can contain original user bytes.
 Conflicting or changed bytes stay available and block completion instead of
-being overwritten. A temporary file kei was still writing when it stopped is
-kept and listed by `kei status --leftovers`; see
+being overwritten. The temporary file of an embedded write kei was stopped
+during is removed by the next sync, unless you changed the photo since; see
 [Temporary metadata files](backup-maintenance.md#temporary-metadata-files).
 
 Sidecars have their own existing-packet ownership and byte checks;

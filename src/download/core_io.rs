@@ -236,27 +236,22 @@ pub(crate) fn staging_path_for_tests(path: &Path, checksum: &str, suffix: &str) 
 
 pub(crate) use super::file::RecordedTemp;
 
-/// Remove the temporary file at `path` only while it is the file kei
-/// recorded: `identity`, where the filesystem gave one, and `size` and
-/// `sha256` (lowercase hex) of the bytes kei wrote. Its folder is synced
-/// after a removal. `root` is the download folder `path` is below.
-pub(crate) async fn remove_recorded_temp(
+/// Remove the regular file at `path`, a metadata rewrite's temporary file,
+/// only while `may_remove` accepts the SHA-256 (lowercase hex) of its bytes.
+/// Its folder is synced after a removal. `root` is the download folder
+/// `path` is below.
+pub(crate) async fn remove_temp_if(
     root: &Path,
     path: &Path,
-    size: u64,
-    sha256: &str,
-    identity: Option<crate::fs_util::FileIdentity>,
+    may_remove: impl FnOnce(&str) -> bool + Send + 'static,
 ) -> anyhow::Result<RecordedTemp> {
-    let Some(sha256) = parse_sha256(sha256) else {
-        return Ok(RecordedTemp::Kept("its recorded SHA-256 is malformed"));
-    };
     let (root, path) = (root.to_path_buf(), path.to_path_buf());
     tokio::task::spawn_blocking(move || {
-        super::file::remove_recorded_temp_blocking(
+        super::file::remove_checked(
             &root,
             &path,
-            ExistingFileFingerprint { size, sha256 },
-            identity,
+            |actual| may_remove(&data_encoding::HEXLOWER.encode(&actual.sha256)),
+            None,
         )
     })
     .await?
@@ -283,25 +278,6 @@ pub(crate) async fn remove_displaced_copies(
     );
     tokio::task::spawn_blocking(move || {
         super::file::remove_displaced_copies_blocking(&root, &path, &temp_suffix, recorded)
-    })
-    .await?
-}
-
-/// Remove the file at `path`, where a finished replacement displaced the
-/// copy's old version, only while it holds `recorded` (lowercase hex
-/// SHA-256), the bytes the copy's row recorded before the replacement.
-/// `root` is the download folder `path` is below.
-pub(crate) async fn remove_displaced_copy(
-    root: &Path,
-    path: &Path,
-    recorded: &str,
-) -> anyhow::Result<RecordedTemp> {
-    let Some(recorded) = parse_sha256(recorded) else {
-        return Ok(RecordedTemp::Kept("its recorded SHA-256 is malformed"));
-    };
-    let (root, path) = (root.to_path_buf(), path.to_path_buf());
-    tokio::task::spawn_blocking(move || {
-        super::file::remove_displaced_copy_blocking(&root, &path, recorded)
     })
     .await?
 }

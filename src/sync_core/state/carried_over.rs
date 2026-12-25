@@ -76,8 +76,8 @@ pub(crate) struct LeftoverRecord {
 }
 
 /// A file the previous release saved that no copy took over after the
-/// upgrade, or a metadata rewrite's temporary file kei kept because it
-/// could not prove the file was its own (#1296). It stays on disk; kei no
+/// upgrade, or a metadata rewrite's temporary file kei kept because
+/// the photo or the file changed after kei was stopped (#1296). It stays on disk; kei no
 /// longer tracks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Leftover {
@@ -314,8 +314,8 @@ impl State {
     }
 
     /// Record `path`, a metadata rewrite's temporary file beside the copy
-    /// `id` that kei keeps because it cannot prove the file is its own, in
-    /// the leftover list, so `status` reports it (#1296). The copy's
+    /// `id` that kei keeps because it may hold an earlier version, in the
+    /// leftover list, so `status` reports it (#1296). The copy's
     /// temporary-file receipt is forgotten in the same transaction, so the
     /// file is never left unrecorded. The file itself is not touched.
     pub(crate) async fn record_left_temp(

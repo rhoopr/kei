@@ -3,14 +3,14 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileIdentity {
     device: u64,
     inode: u64,
 }
 
 #[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileIdentity {
     Extended { volume: u64, index: [u8; 16] },
     Legacy { volume: u32, index: u64 },
@@ -85,57 +85,6 @@ pub(crate) fn move_file_no_replace_blocking(
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
-    }
-}
-
-impl FileIdentity {
-    /// This identity as the same file would have on a volume mounted again
-    /// under another device or volume number.
-    #[cfg(test)]
-    pub(crate) fn remounted(self) -> Self {
-        #[cfg(unix)]
-        {
-            Self {
-                device: self.device.wrapping_add(1),
-                inode: self.inode,
-            }
-        }
-        #[cfg(windows)]
-        {
-            match self {
-                Self::Extended { volume, index } => Self::Extended {
-                    volume: volume.wrapping_add(1),
-                    index,
-                },
-                Self::Legacy { volume, index } => Self::Legacy {
-                    volume: volume.wrapping_add(1),
-                    index,
-                },
-            }
-        }
-    }
-
-    /// The same file number on a volume that may have been mounted again:
-    /// the inode, or the Windows file index, without the device or volume
-    /// number, which can change when a network or removable volume (NFS,
-    /// SMB, FUSE, USB) is mounted again. Callers must still check the bytes.
-    pub(crate) fn same_file_number(self, other: Self) -> bool {
-        #[cfg(unix)]
-        {
-            self.inode == other.inode
-        }
-        #[cfg(windows)]
-        {
-            match (self, other) {
-                (Self::Extended { index: left, .. }, Self::Extended { index: right, .. }) => {
-                    left == right
-                }
-                (Self::Legacy { index: left, .. }, Self::Legacy { index: right, .. }) => {
-                    left == right
-                }
-                _ => false,
-            }
-        }
     }
 }
 

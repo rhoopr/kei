@@ -72,8 +72,8 @@ pub(crate) async fn run_status(
     }
     if !temporary.is_empty() {
         println!(
-            "  Temporary files:  {} (left by a metadata write kei was stopped during; safe to \
-             delete while kei is not running, see --leftovers)",
+            "  Temporary files:  {} (left by a metadata write kei was stopped during; check \
+             them, then delete them, see --leftovers)",
             temporary.len()
         );
     }
@@ -203,9 +203,10 @@ pub(crate) async fn run_status(
     if args.leftovers && !temporary.is_empty() {
         println!();
         println!(
-            "Temporary metadata files (left by a metadata write kei was stopped during. kei \
-             cannot confirm they are its own, so it keeps them. They are safe to delete while \
-             kei is not running. `kei reset leftovers` dismisses this list):"
+            "Temporary metadata files (left by a metadata write kei was stopped during. The \
+             photo or the file changed since, so kei keeps them: they may hold an earlier \
+             version of the photo. Check them, then delete them while kei is not running. \
+             `kei reset leftovers` dismisses this list):"
         );
         for leftover in temporary.iter().take(LISTING_CAP) {
             println!("  {} ({} bytes)", leftover.path, leftover.size);

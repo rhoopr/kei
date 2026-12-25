@@ -150,8 +150,8 @@ mod tests {
     use crate::download::metadata::test_support::current_fingerprint;
     use std::fs;
 
-    /// #1048: the identity a prepared rewrite records for its temporary
-    /// file is the file at the reserved path holding the bytes publication
+    /// The identity a prepared rewrite is checked against before it is
+    /// published is the file at the reserved path holding the bytes publication
     /// installs, also when the XMP Toolkit replaced the file kei created.
     #[test]
     fn prepared_temp_identity_names_the_file_holding_the_output() {
