@@ -198,8 +198,7 @@ the wrong packet moves the photograph's rating and keywords onto the gain map.
 Its primary is a derived `grid`, which also keeps the tiled layout covered.
 
 Hand-built containers still appear in unit tests for layouts no real file
-provides, such as construction method 2, item IDs above `u16`, and deliberately
-malformed boxes.
+provides, such as item IDs above `u16` and deliberately malformed boxes.
 
 ## HEIF streaming allocation regression
 

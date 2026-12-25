@@ -1,6 +1,6 @@
 //! Primary-image metadata ownership and item-reference encoding.
 
-use super::boxes::{RawBox, box_with_body, scan_raw_boxes};
+use super::boxes::{RawBox, be_u16, be_u32, box_with_body, scan_raw_boxes};
 use super::items::IinfLayout;
 use super::{HeifError, invalid_layout};
 use std::collections::HashSet;
@@ -27,61 +27,24 @@ fn item_reference_pairs(
         }
         let child_body = &body[child.body_start()..child.end()];
         let (from_item_id, count_pos, id_width) = match version {
-            0 => {
-                if child_body.len() < 4 {
-                    return Err(invalid_layout("iref child is truncated"));
-                }
-                (
-                    u32::from(u16::from_be_bytes([child_body[0], child_body[1]])),
-                    2,
-                    2,
-                )
-            }
-            1 => {
-                if child_body.len() < 6 {
-                    return Err(invalid_layout("iref version 1 child is truncated"));
-                }
-                (
-                    u32::from_be_bytes(
-                        child_body[0..4]
-                            .try_into()
-                            .map_err(|_| invalid_layout("invalid iref source item ID"))?,
-                    ),
-                    4,
-                    4,
-                )
-            }
+            0 => (u32::from(be_u16(child_body, 0)?), 2, 2),
+            1 => (be_u32(child_body, 0)?, 4, 4),
             _ => return Err(invalid_layout("unsupported iref version")),
         };
-        let count = usize::from(u16::from_be_bytes(
-            child_body[count_pos..count_pos + 2]
-                .try_into()
-                .map_err(|_| invalid_layout("invalid iref reference count"))?,
-        ));
-        let expected_len = count_pos
-            .checked_add(2)
-            .and_then(|length| length.checked_add(count.checked_mul(id_width)?))
-            .ok_or_else(|| invalid_layout("iref reference list overflows"))?;
-        if child_body.len() != expected_len {
+        let count = usize::from(be_u16(child_body, count_pos)?);
+        if child_body.len() != count_pos + 2 + count * id_width {
             return Err(invalid_layout("iref reference list is inconsistent"));
         }
-        let mut targets = Vec::with_capacity(count);
-        for index in 0..count {
-            let start = count_pos + 2 + index * id_width;
-            let to_item_id = if id_width == 2 {
-                u32::from(u16::from_be_bytes([
-                    child_body[start],
-                    child_body[start + 1],
-                ]))
-            } else {
-                u32::from_be_bytes(
-                    child_body[start..start + id_width]
-                        .try_into()
-                        .map_err(|_| invalid_layout("invalid iref target item ID"))?,
-                )
-            };
-            targets.push(to_item_id);
-        }
+        let targets = (0..count)
+            .map(|index| {
+                let at = count_pos + 2 + index * id_width;
+                if id_width == 2 {
+                    be_u16(child_body, at).map(u32::from)
+                } else {
+                    be_u32(child_body, at)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         pairs.push((from_item_id, targets));
     }
     Ok(pairs)
@@ -255,15 +218,10 @@ pub(super) fn select_exif_item_id(
     iref: Option<RawBox>,
     primary_item_id: u32,
     exif_item_ids: &[u32],
-    known_item_ids: &[u32],
 ) -> Result<Option<u32>, HeifError> {
     let Some((first, rest)) = exif_item_ids.split_first() else {
         return Ok(None);
     };
-    // Exif describes the primary image only when that image exists.
-    if !known_item_ids.contains(&primary_item_id) {
-        return Err(invalid_layout("HEIC primary item is absent from iinf"));
-    }
     let Some(iref) = iref else {
         return if rest.is_empty() {
             Ok(Some(*first))
@@ -274,17 +232,6 @@ pub(super) fn select_exif_item_id(
         };
     };
     let pairs = cdsc_pairs(bytes, iref)?;
-    let known_item_ids: HashSet<u32> = known_item_ids.iter().copied().collect();
-    if pairs.iter().any(|(from, targets)| {
-        exif_item_ids.contains(from)
-            && targets
-                .iter()
-                .any(|target| !known_item_ids.contains(target))
-    }) {
-        return Err(invalid_layout(
-            "Exif item describes an item absent from iinf",
-        ));
-    }
     let mut primary = exif_item_ids.iter().copied().filter(|item_id| {
         pairs
             .iter()
@@ -324,15 +271,13 @@ fn cdsc_body(version: u8, from_item_id: u32, to_item_ids: &[u32]) -> Result<Vec<
     let mut body = Vec::new();
     match version {
         0 => {
-            let from = u16::try_from(from_item_id).map_err(|_| HeifError::ValueOverflow {
-                field: "16-bit cdsc source item id",
-            })?;
+            let from = u16::try_from(from_item_id)
+                .map_err(|_| invalid_layout("cdsc source item ID does not fit 16 bits"))?;
             body.extend_from_slice(&from.to_be_bytes());
             body.extend_from_slice(&count.to_be_bytes());
             for to_item_id in to_item_ids {
-                let to = u16::try_from(*to_item_id).map_err(|_| HeifError::ValueOverflow {
-                    field: "16-bit cdsc target item id",
-                })?;
+                let to = u16::try_from(*to_item_id)
+                    .map_err(|_| invalid_layout("cdsc target item ID does not fit 16 bits"))?;
                 body.extend_from_slice(&to.to_be_bytes());
             }
         }
@@ -357,78 +302,14 @@ pub(super) fn append_cdsc_reference(
     iref: RawBox,
     xmp_item_id: u32,
     described_item_ids: &[u32],
-    known_item_ids: &[u32],
 ) -> Result<Vec<u8>, HeifError> {
     let body = &bytes[iref.body_start()..iref.end()];
     if body.len() < 4 {
         return Err(invalid_layout("iref box is truncated"));
     }
     let version = body[0];
-    let children = scan_raw_boxes(body, 4, body.len())?;
-    let known_item_ids: HashSet<u32> = known_item_ids.iter().copied().collect();
-    for child in children {
-        let child_body = &body[child.body_start()..child.end()];
-        let (from_item_id, count_pos, id_width) = match version {
-            0 => {
-                if child_body.len() < 4 {
-                    return Err(invalid_layout("iref child is truncated"));
-                }
-                (
-                    u32::from(u16::from_be_bytes([child_body[0], child_body[1]])),
-                    2,
-                    2,
-                )
-            }
-            1 => {
-                if child_body.len() < 6 {
-                    return Err(invalid_layout("iref version 1 child is truncated"));
-                }
-                (
-                    u32::from_be_bytes(
-                        child_body[0..4]
-                            .try_into()
-                            .map_err(|_| invalid_layout("invalid iref source item ID"))?,
-                    ),
-                    4,
-                    4,
-                )
-            }
-            _ => return Err(invalid_layout("unsupported iref version")),
-        };
-        let count = u16::from_be_bytes(
-            child_body[count_pos..count_pos + 2]
-                .try_into()
-                .map_err(|_| invalid_layout("invalid iref reference count"))?,
-        ) as usize;
-        let expected_len = count_pos
-            .checked_add(2)
-            .and_then(|len| len.checked_add(count.checked_mul(id_width)?))
-            .ok_or_else(|| invalid_layout("iref reference list overflows"))?;
-        if child_body.len() != expected_len {
-            return Err(invalid_layout("iref reference list is inconsistent"));
-        }
-        if !known_item_ids.contains(&from_item_id) {
-            return Err(invalid_layout("iref source item ID is absent from iinf"));
-        }
-        for index in 0..count {
-            let start = count_pos + 2 + index * id_width;
-            let to_item_id = if id_width == 2 {
-                u32::from(u16::from_be_bytes([
-                    child_body[start],
-                    child_body[start + 1],
-                ]))
-            } else {
-                u32::from_be_bytes(
-                    child_body[start..start + id_width]
-                        .try_into()
-                        .map_err(|_| invalid_layout("invalid iref target item ID"))?,
-                )
-            };
-            if !known_item_ids.contains(&to_item_id) {
-                return Err(invalid_layout("iref target item ID is absent from iinf"));
-            }
-        }
-    }
+    // Appending needs complete boxes to append after.
+    let _ = cdsc_pairs(bytes, iref)?;
     let mut new_body = body.to_vec();
     new_body.extend_from_slice(&box_with_body(
         *b"cdsc",

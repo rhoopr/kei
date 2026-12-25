@@ -79,8 +79,7 @@ pub(in crate::download) fn read_source_gps_from_file(
         let tiff = match tiff {
             Ok(Some(tiff)) => tiff,
             // A layout kei cannot read has no source GPS to report.
-            Ok(None)
-            | Err(heif::HeifError::InvalidLayout { .. } | heif::HeifError::ValueOverflow { .. }) => {
+            Ok(None) | Err(heif::HeifError::InvalidLayout { .. }) => {
                 return Ok(SourceGpsMetadata::default());
             }
             Err(heif::HeifError::Io(error)) => {

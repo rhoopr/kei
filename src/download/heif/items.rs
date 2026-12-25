@@ -1,6 +1,6 @@
 //! Item information, extent maps, and byte-preserving item-table updates.
 
-use super::boxes::{RawBox, box_with_body, scan_raw_boxes};
+use super::boxes::{RawBox, be_u16, be_u32, be_u64, box_with_body, scan_raw_boxes};
 use super::{HeifError, invalid_layout};
 use std::collections::HashSet;
 
@@ -16,7 +16,6 @@ pub(super) struct IlocExtent {
 pub(super) struct IlocItem {
     pub(super) item_id: u32,
     pub(super) construction_method: u8,
-    pub(super) data_reference_index: u16,
     pub(super) base_offset_pos: Option<usize>,
     pub(super) base_offset: u64,
     pub(super) extents: Vec<IlocExtent>,
@@ -58,21 +57,7 @@ pub(super) fn parse_iinf(bytes: &[u8], iinf: RawBox) -> Result<IinfLayout, HeifE
     let version = body[0];
     let (count_pos, count_size, count) = match version {
         0 => (4, 2, u16::from_be_bytes([body[4], body[5]]) as u32),
-        1 => {
-            if body.len() < 8 {
-                return Err(invalid_layout("iinf version 1 box is truncated"));
-            }
-            (
-                4,
-                4,
-                u32::from_be_bytes(
-                    body.get(4..8)
-                        .ok_or_else(|| invalid_layout("iinf entry count is truncated"))?
-                        .try_into()
-                        .map_err(|_| invalid_layout("invalid iinf entry count"))?,
-                ),
-            )
-        }
+        1 => (4, 4, be_u32(body, 4)?),
         _ => return Err(invalid_layout("unsupported iinf version")),
     };
     let entry_start = count_pos + count_size;
@@ -132,20 +117,7 @@ fn parse_infe(body: &[u8]) -> Result<(u32, Option<[u8; 4]>, Option<String>), Hei
         0 => (u16::from_be_bytes([body[4], body[5]]) as u32, None),
         1 => return Err(invalid_layout("unsupported infe version 1")),
         2 => (u16::from_be_bytes([body[4], body[5]]) as u32, Some(8)),
-        3 => {
-            if body.len() < 14 {
-                return Err(invalid_layout("infe version 3 box is truncated"));
-            }
-            (
-                u32::from_be_bytes(
-                    body.get(4..8)
-                        .ok_or_else(|| invalid_layout("infe item id is truncated"))?
-                        .try_into()
-                        .map_err(|_| invalid_layout("invalid infe item id"))?,
-                ),
-                Some(10),
-            )
-        }
+        3 => (be_u32(body, 4)?, Some(10)),
         _ => return Err(invalid_layout("unsupported infe version")),
     };
     let Some(type_pos) = type_pos else {
@@ -215,41 +187,16 @@ pub(super) fn parse_iloc(bytes: &[u8], iloc: RawBox) -> Result<IlocLayout, HeifE
         }
     }
     let (count_pos, count_size, count) = if version == 2 {
-        if body.len() < 10 {
-            return Err(invalid_layout("iloc version 2 box is truncated"));
-        }
-        (
-            6,
-            4,
-            u32::from_be_bytes(
-                body.get(6..10)
-                    .ok_or_else(|| invalid_layout("iloc item count is truncated"))?
-                    .try_into()
-                    .map_err(|_| invalid_layout("invalid iloc item count"))?,
-            ) as u64,
-        )
+        (6, 4, u64::from(be_u32(body, 6)?))
     } else {
         (6, 2, u16::from_be_bytes([body[6], body[7]]) as u64)
     };
-    let count =
-        usize::try_from(count).map_err(|_| invalid_layout("iloc item count is too large"))?;
-    // Every item occupies at least its id, the optional construction and
-    // reserved fields, the data-reference index, its base offset, and the
-    // extent count. Reject a count that cannot be backed by the remaining
-    // body so a crafted iloc cannot force a large speculative allocation.
-    let item_id_size = if version == 2 { 4u8 } else { 2 };
-    let min_item_bytes = usize::from(item_id_size)
-        + usize::from(if version == 0 { 0u8 } else { 2 })
-        + 2
-        + usize::from(base_offset_size)
-        + 2;
-    let body_after_count = body.len() - (count_pos + count_size);
-    if count > body_after_count / min_item_bytes {
-        return Err(invalid_layout("iloc item count exceeds its box body"));
-    }
+    let item_id_size = if version == 2 { 4 } else { 2 };
     let mut cursor = count_pos + count_size;
-    let mut items = Vec::with_capacity(count);
-    let mut item_ids = HashSet::with_capacity(count);
+    // Never sized from a count in the file: a damaged count then runs out of
+    // bytes instead of memory.
+    let mut items = Vec::new();
+    let mut item_ids = HashSet::new();
     for _ in 0..count {
         let item_id = u32::try_from(read_uint(body, &mut cursor, item_id_size)?)
             .map_err(|_| invalid_layout("iloc item ID is too large"))?;
@@ -262,8 +209,9 @@ pub(super) fn parse_iloc(bytes: &[u8], iloc: RawBox) -> Result<IlocLayout, HeifE
             let packed = read_uint(body, &mut cursor, 2)?;
             (packed & 0x0f) as u8
         };
-        let data_reference_index = u16::try_from(read_uint(body, &mut cursor, 2)?)
-            .map_err(|_| invalid_layout("iloc data reference index is too large"))?;
+        if read_uint(body, &mut cursor, 2)? != 0 {
+            return Err(invalid_layout("HEIC item uses an external data reference"));
+        }
         let base_offset_pos = if base_offset_size == 0 {
             None
         } else {
@@ -271,23 +219,13 @@ pub(super) fn parse_iloc(bytes: &[u8], iloc: RawBox) -> Result<IlocLayout, HeifE
         };
         let base_offset = read_uint(body, &mut cursor, base_offset_size)?;
         let extent_count = read_uint(body, &mut cursor, 2)?;
-        let extent_count = usize::try_from(extent_count)
-            .map_err(|_| invalid_layout("iloc extent count is too large"))?;
-        // Each extent occupies its optional index plus its offset and length
-        // fields (index_size is zero for version 0). When all three widths are
-        // zero the extents carry no bytes, so more than one is meaningless;
-        // otherwise reject a count the remaining body cannot hold before
-        // allocating for it.
-        let min_extent_bytes =
-            usize::from(index_size) + usize::from(offset_size) + usize::from(length_size);
-        let max_extents = match min_extent_bytes {
-            0 => 1,
-            unit => (body.len() - cursor) / unit,
-        };
-        if extent_count > max_extents {
-            return Err(invalid_layout("iloc extent count exceeds its box body"));
+        // Such extents take no bytes, so nothing else bounds their number.
+        if extent_count > 1 && offset_size == 0 && length_size == 0 && index_size == 0 {
+            return Err(invalid_layout(
+                "iloc has several extents without a position",
+            ));
         }
-        let mut extents = Vec::with_capacity(extent_count);
+        let mut extents = Vec::new();
         for _ in 0..extent_count {
             if version != 0 {
                 let _ = read_uint(body, &mut cursor, index_size)?;
@@ -306,7 +244,6 @@ pub(super) fn parse_iloc(bytes: &[u8], iloc: RawBox) -> Result<IlocLayout, HeifE
         items.push(IlocItem {
             item_id,
             construction_method,
-            data_reference_index,
             base_offset_pos,
             base_offset,
             extents,
@@ -314,9 +251,6 @@ pub(super) fn parse_iloc(bytes: &[u8], iloc: RawBox) -> Result<IlocLayout, HeifE
     }
     if cursor != body.len() {
         return Err(invalid_layout("iloc contains an unparsed tail"));
-    }
-    if items.iter().any(|item| item.data_reference_index != 0) {
-        return Err(invalid_layout("HEIC item uses an external data reference"));
     }
     Ok(IlocLayout {
         version,
@@ -331,38 +265,14 @@ pub(super) fn parse_iloc(bytes: &[u8], iloc: RawBox) -> Result<IlocLayout, HeifE
 }
 
 fn read_uint(bytes: &[u8], cursor: &mut usize, width: u8) -> Result<u64, HeifError> {
-    let width = usize::from(width);
-    if width == 0 {
-        return Ok(0);
-    }
-    let end = cursor
-        .checked_add(width)
-        .ok_or_else(|| invalid_layout("HEIC integer position overflows"))?;
     let value = match width {
-        2 => u16::from_be_bytes(
-            bytes
-                .get(*cursor..end)
-                .ok_or_else(|| invalid_layout("truncated HEIC integer"))?
-                .try_into()
-                .map_err(|_| invalid_layout("invalid HEIC integer"))?,
-        ) as u64,
-        4 => u32::from_be_bytes(
-            bytes
-                .get(*cursor..end)
-                .ok_or_else(|| invalid_layout("truncated HEIC integer"))?
-                .try_into()
-                .map_err(|_| invalid_layout("invalid HEIC integer"))?,
-        ) as u64,
-        8 => u64::from_be_bytes(
-            bytes
-                .get(*cursor..end)
-                .ok_or_else(|| invalid_layout("truncated HEIC integer"))?
-                .try_into()
-                .map_err(|_| invalid_layout("invalid HEIC integer"))?,
-        ),
+        0 => 0,
+        2 => u64::from(be_u16(bytes, *cursor)?),
+        4 => u64::from(be_u32(bytes, *cursor)?),
+        8 => be_u64(bytes, *cursor)?,
         _ => return Err(invalid_layout("unsupported HEIC integer width")),
     };
-    *cursor = end;
+    *cursor += usize::from(width);
     Ok(value)
 }
 
@@ -389,52 +299,17 @@ pub(super) fn write_uint(
         .ok_or_else(|| invalid_layout("HEIC integer field is truncated"))?;
     match width {
         2 => {
-            let value = u16::try_from(value).map_err(|_| HeifError::ValueOverflow {
-                field: "16-bit HEIC field",
-            })?;
+            let value = u16::try_from(value)
+                .map_err(|_| invalid_layout("a value does not fit its 16-bit HEIC field"))?;
             dst.copy_from_slice(&value.to_be_bytes());
         }
         4 => {
-            let value = u32::try_from(value).map_err(|_| HeifError::ValueOverflow {
-                field: "32-bit HEIC field",
-            })?;
+            let value = u32::try_from(value)
+                .map_err(|_| invalid_layout("a value does not fit its 32-bit HEIC field"))?;
             dst.copy_from_slice(&value.to_be_bytes());
         }
         8 => dst.copy_from_slice(&value.to_be_bytes()),
         _ => return Err(invalid_layout("unsupported HEIC integer width")),
-    }
-    Ok(())
-}
-
-/// Refuse insertion when a construction-method-0 item's data overlaps the
-/// `meta` box. Insertion grows `meta` and relocates everything after it, so an
-/// item whose bytes fall inside the region being rewritten cannot be preserved
-/// or safely repointed. Such a layout is malformed; fail closed and leave the
-/// file untouched rather than emit a file whose item points at changed bytes.
-pub(super) fn reject_meta_overlapping_items(
-    layout: &IlocLayout,
-    meta: RawBox,
-) -> Result<(), HeifError> {
-    let meta_start = meta.start as u64;
-    let meta_end = meta.end() as u64;
-    for item in &layout.items {
-        if item.construction_method != 0 {
-            continue;
-        }
-        for extent in &item.extents {
-            let start = item
-                .base_offset
-                .checked_add(extent.offset)
-                .ok_or_else(|| invalid_layout("HEIC item offset overflows"))?;
-            let end = start
-                .checked_add(extent.length)
-                .ok_or_else(|| invalid_layout("HEIC item extent overflows"))?;
-            if start < meta_end && meta_start < end {
-                return Err(invalid_layout(
-                    "HEIC item data overlaps the meta box and cannot be rewritten",
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -592,16 +467,12 @@ fn write_uint_vec(bytes: &mut Vec<u8>, width: u8, value: u64) -> Result<(), Heif
         }
         2 => bytes.extend_from_slice(
             &u16::try_from(value)
-                .map_err(|_| HeifError::ValueOverflow {
-                    field: "16-bit HEIC field",
-                })?
+                .map_err(|_| invalid_layout("a value does not fit its 16-bit HEIC field"))?
                 .to_be_bytes(),
         ),
         4 => bytes.extend_from_slice(
             &u32::try_from(value)
-                .map_err(|_| HeifError::ValueOverflow {
-                    field: "32-bit HEIC field",
-                })?
+                .map_err(|_| invalid_layout("a value does not fit its 32-bit HEIC field"))?
                 .to_be_bytes(),
         ),
         8 => bytes.extend_from_slice(&value.to_be_bytes()),
@@ -638,63 +509,32 @@ pub(super) fn append_iloc_entry(
     let body = &bytes[iloc.body_start()..iloc.end()];
     let mut new_body = body.to_vec();
     for item in &layout.items {
-        if item.construction_method != 0 {
+        let moves = item.extents.iter().any(|extent| {
+            extent_at_or_past_boundary(item.base_offset, extent.offset, shift_boundary)
+        });
+        if item.construction_method != 0 || !moves {
             continue;
         }
-        let shifted = item
-            .extents
-            .iter()
-            .map(|extent| {
-                extent_at_or_past_boundary(item.base_offset, extent.offset, shift_boundary)
-            })
-            .collect::<Vec<_>>();
-        if shifted.iter().any(|shift| *shift) {
-            if shifted.iter().all(|shift| *shift) {
-                if let Some(pos) = item.base_offset_pos {
-                    write_uint(
-                        &mut new_body,
-                        pos,
-                        layout.base_offset_size,
-                        item.base_offset
-                            .checked_add(delta)
-                            .ok_or_else(|| invalid_layout("HEIC iloc base offset overflows"))?,
-                    )?;
-                } else if item
-                    .extents
-                    .iter()
-                    .any(|extent| extent.offset_pos.is_none())
-                {
-                    return Err(invalid_layout("HEIC iloc offset cannot be shifted safely"));
-                } else {
-                    for extent in &item.extents {
-                        let shifted_offset = extent
-                            .offset
-                            .checked_add(delta)
-                            .ok_or_else(|| invalid_layout("HEIC iloc offset overflows"))?;
-                        if let Some(pos) = extent.offset_pos {
-                            write_uint(&mut new_body, pos, layout.offset_size, shifted_offset)?;
-                        }
-                    }
-                }
-            } else if item
-                .extents
-                .iter()
-                .any(|extent| extent.offset_pos.is_none())
-            {
-                return Err(invalid_layout("HEIC iloc extents shift inconsistently"));
-            } else {
-                for extent in &item.extents {
-                    if extent_at_or_past_boundary(item.base_offset, extent.offset, shift_boundary)
-                        && let Some(pos) = extent.offset_pos
-                    {
-                        let shifted_offset = extent
-                            .offset
-                            .checked_add(delta)
-                            .ok_or_else(|| invalid_layout("HEIC iloc offset overflows"))?;
-                        write_uint(&mut new_body, pos, layout.offset_size, shifted_offset)?;
-                    }
-                }
-            }
+        let shifted = |offset: u64| {
+            offset
+                .checked_add(delta)
+                .ok_or_else(|| invalid_layout("HEIC iloc offset overflows"))
+        };
+        if let Some(pos) = item.base_offset_pos {
+            let base_offset = shifted(item.base_offset)?;
+            write_uint(&mut new_body, pos, layout.base_offset_size, base_offset)?;
+            continue;
+        }
+        for extent in &item.extents {
+            let pos = extent
+                .offset_pos
+                .ok_or_else(|| invalid_layout("HEIC iloc offset cannot be shifted safely"))?;
+            write_uint(
+                &mut new_body,
+                pos,
+                layout.offset_size,
+                shifted(extent.offset)?,
+            )?;
         }
     }
     let mut count_cursor = layout.count_pos;
@@ -719,37 +559,42 @@ mod tests {
     use super::super::boxes::parse_raw_box;
     use super::super::test_support::sbox;
     use super::parse_iloc;
+    use crate::test_helpers::allocation::measure_heap_high_water;
 
+    /// Damaged counts are refused without memory for the items they claim.
+    /// The last case has no position fields, so its extents take no bytes.
     #[test]
-    fn parse_iloc_rejects_item_count_exceeding_body() {
-        let mut body = vec![0u8, 0, 0, 0];
-        body.push(0x44);
-        body.push(0x00);
-        body.extend_from_slice(&u16::MAX.to_be_bytes());
-        let boxed = sbox(b"iloc", &body);
-        let raw = parse_raw_box(&boxed, 0).expect("iloc header");
-        let err = parse_iloc(&boxed, raw).unwrap_err();
-        assert!(
-            matches!(err, HeifError::InvalidLayout { reason } if reason.contains("item count")),
-            "a count with no backing bytes must be refused, got {err:?}"
-        );
+    fn parse_iloc_refuses_counts_its_box_cannot_hold() {
+        const MANY: [u8; 2] = u16::MAX.to_be_bytes();
+        const ONE: [u8; 2] = 1u16.to_be_bytes();
+        for (name, version, widths, rest) in [
+            ("items", 0, 0x44, MANY.to_vec()),
+            ("items, version 2", 2, 0x44, [0xff; 4].to_vec()),
+            ("extents", 0, 0x44, [ONE, ONE, [0, 0], MANY].concat()),
+            ("empty extents", 0, 0, [ONE, ONE, [0, 0], MANY].concat()),
+        ] {
+            let boxed = sbox(b"iloc", &[&[version, 0, 0, 0, widths, 0], &*rest].concat());
+            let raw = parse_raw_box(&boxed, 0).expect("iloc header");
+            let (result, heap) = measure_heap_high_water(|| parse_iloc(&boxed, raw));
+            assert!(
+                matches!(result, Err(HeifError::InvalidLayout { .. })),
+                "{name}: {result:?}"
+            );
+            assert!(heap.largest_allocation < 4096, "{name}: {heap:?}");
+        }
     }
 
     #[test]
-    fn parse_iloc_rejects_extent_count_exceeding_body() {
-        let mut body = vec![0u8, 0, 0, 0];
-        body.push(0x44);
-        body.push(0x00);
-        body.extend_from_slice(&1u16.to_be_bytes());
-        body.extend_from_slice(&1u16.to_be_bytes());
-        body.extend_from_slice(&0u16.to_be_bytes());
-        body.extend_from_slice(&u16::MAX.to_be_bytes());
+    fn parse_iloc_refuses_item_data_in_another_file() {
+        let mut body = vec![0, 0, 0, 0, 0x44, 0, 0, 1, 0, 1];
+        body.extend([0, 1]); // data reference index
+        body.extend([0; 2]); // no extents
         let boxed = sbox(b"iloc", &body);
         let raw = parse_raw_box(&boxed, 0).expect("iloc header");
-        let err = parse_iloc(&boxed, raw).unwrap_err();
+        let result = parse_iloc(&boxed, raw);
         assert!(
-            matches!(err, HeifError::InvalidLayout { reason } if reason.contains("extent count")),
-            "an extent count with no backing bytes must be refused, got {err:?}"
+            matches!(result, Err(HeifError::InvalidLayout { reason }) if reason.contains("external data")),
+            "{result:?}"
         );
     }
 }
