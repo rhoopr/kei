@@ -144,10 +144,13 @@ impl FileLayout {
         let mut trailer = None;
         while offset < len {
             let atom = read_box(source, offset, len)?;
-            let in_trailer = matches!(&atom.kind, b"mpvd" | b"sefd");
-            trailer = in_trailer.then(|| trailer.unwrap_or(atom.start));
-            insertion_safe &=
-                in_trailer || matches!(&atom.kind, b"ftyp" | b"meta" | b"mdat" | b"free" | b"wide");
+            if matches!(&atom.kind, b"mpvd" | b"sefd") {
+                trailer.get_or_insert(atom.start);
+            } else {
+                // A video with anything after it is not where phones look.
+                insertion_safe &= trailer.take().is_none()
+                    && matches!(&atom.kind, b"ftyp" | b"meta" | b"mdat" | b"free" | b"wide");
+            }
             if atom.kind == *b"meta" && meta_box.replace(atom).is_some() {
                 return Err(invalid_layout("HEIC has multiple top-level meta boxes"));
             }
@@ -224,6 +227,73 @@ impl FileLayout {
             insertion_safe,
             data_end: trailer.unwrap_or(len),
         })
+    }
+
+    /// The change to Samsung's record of where a motion photo's video starts
+    /// when the end of the file moves by `shift` bytes. `None` when nothing
+    /// moves or the file has no such record.
+    ///
+    /// Samsung's data ends with a table, its length and `SEFT`. An entry
+    /// gives a record's type, its distance before the table and its length.
+    /// The data of `MotionPhoto_Data` (0x0a30) is `mpv2` with the video's
+    /// offset in the file and its length.
+    pub(super) fn video_offset_patch<R: Read + Seek>(
+        &self,
+        source: &mut R,
+        shift: usize,
+    ) -> Result<Option<Patch>, HeifError> {
+        fn le32(bytes: &[u8], at: usize) -> Option<usize> {
+            let value = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+            usize::try_from(u32::from_le_bytes(value)).ok()
+        }
+        let Some(table_end) = self.len.checked_sub(8).filter(|end| *end > self.data_end) else {
+            return Ok(None);
+        };
+        if shift == 0 {
+            return Ok(None);
+        }
+        let footer = read_range(source, table_end..self.len)?;
+        let Some(table_start) = le32(&footer, 0)
+            .filter(|_| footer.ends_with(b"SEFT"))
+            .and_then(|length| table_end.checked_sub(length))
+            .filter(|start| *start >= self.data_end)
+        else {
+            return Ok(None);
+        };
+        let table = read_range(source, table_start..table_end)?;
+        // The table starts with `SEFH`, a version and the number of entries.
+        let data = table
+            .get(12..)
+            .unwrap_or_default()
+            .chunks_exact(12)
+            .find(|entry| entry.get(2..4) == Some(&[0x30, 0x0a]))
+            .and_then(|entry| {
+                let end = table_start
+                    .checked_sub(le32(entry, 4)?)?
+                    .checked_add(le32(entry, 8)?)?;
+                Some(end.checked_sub(12)?..end)
+            })
+            .filter(|data| data.start >= self.data_end && data.end <= table_start);
+        let Some(data) = data else {
+            return Ok(None);
+        };
+        let record = read_range(source, data.clone())?;
+        let Some(offset) = record
+            .strip_prefix(b"mpv2")
+            .and_then(|rest| rest.first_chunk::<4>())
+            .map(|offset| u32::from_be_bytes(*offset))
+            .filter(|offset| (self.data_end..self.len).contains(&(*offset as usize)))
+        else {
+            return Ok(None);
+        };
+        let moved = u32::try_from(shift)
+            .ok()
+            .and_then(|shift| offset.checked_add(shift))
+            .ok_or_else(|| invalid_layout("motion photo video offset overflows"))?;
+        Ok(Some(Patch {
+            range: data.start + 4..data.start + 8,
+            bytes: moved.to_be_bytes().to_vec(),
+        }))
     }
 
     pub(super) fn ensure_insertion(&self) -> Result<(), HeifError> {
@@ -608,12 +678,14 @@ impl FileLayout {
             output.meta_box.body_start()..output.children_start,
             None,
         )?;
+        let shift = output.data_end.saturating_sub(self.data_end);
+        let video_offset = self.video_offset_patch(source, shift)?;
         compare_ranges(
             source,
             self.data_end..self.len,
             rewritten,
             output.data_end..output.len,
-            None,
+            video_offset.as_ref(),
         )?;
         let mut before_cursor = self.children_start;
         let mut after_cursor = output.children_start;

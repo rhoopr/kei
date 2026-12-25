@@ -80,7 +80,7 @@ These apply when `[metadata].embed` is set.
 
 - When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
 - kei now keeps a photo as it was if writing metadata would change anything else in the file, or if it cannot read the result back. The sidecar is still written.
-- Writing metadata into a HEIC motion photo from a Samsung or Pixel phone could make apps no longer find its video. The video is still in the file. To repair such a photo, delete it, run `kei reconcile`, then sync.
+- Writing metadata into a HEIC motion photo from a Samsung or Pixel phone could stop apps from finding its video, which is still in the file. To repair a photo that is still in iCloud, move the file to another folder, run `kei reconcile`, then sync.
 - HEIC photos from Samsung phones can now get metadata. Before, kei refused many of them.
 - A photo with damaged EXIF data could make kei run out of memory or stop responding.
 - A photo made read-only while kei writes its metadata is left as it is, and photos keep their permission bits. Their owner is not kept when kei runs as root, so in Docker set `PUID` and `PGID`.
