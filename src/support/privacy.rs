@@ -81,47 +81,6 @@ const ERROR_CLASSES: &[&str] = &[
     "invalid_content",
 ];
 
-/// Owner categories from `icloud::photos::owner_diagnostic_shape`, never the owner itself.
-const OWNERS: &[&str] = &[
-    "absent",
-    "null",
-    "empty",
-    "private_default",
-    "other_string",
-    "malformed",
-];
-const OWNER_TYPES: &[&str] = &[
-    "absent", "null", "string", "number", "boolean", "array", "object",
-];
-
-const DISCOVERY: &[(&str, Rule)] = &[
-    (
-        "phase",
-        Rule::Label(&[
-            "name_only_indexing",
-            "primary_discovery",
-            "selected_qualified_indexing",
-            "primary_publication",
-        ]),
-    ),
-    ("database", Rule::Label(&["private", "shared"])),
-    ("zone_class", Rule::Label(&["primary", "other"])),
-    ("listing_validated", Rule::Bool),
-    (
-        "primary_eligibility",
-        Rule::Label(&[
-            "eligible",
-            "no_primary",
-            "primary_deleted",
-            "owner_unqualified",
-        ]),
-    ),
-    ("owner", Rule::Label(OWNERS)),
-    ("owner_type", Rule::Label(OWNER_TYPES)),
-    ("selected_indexing", Rule::Bool),
-    ("qualification_published", Rule::Bool),
-];
-
 const METADATA: &[(&str, Rule)] = &[
     ("operation", Rule::Label(&["prepare", "probe", "sidecar"])),
     ("backend", Rule::Label(&["native_exif", "heif", "xmp"])),
@@ -165,7 +124,6 @@ const STARTUP: &[(&str, Rule)] = &[
 /// The diagnostic kinds current producers write, with their field contracts.
 /// Recording another field does not add it to the export.
 const CONTRACTS: &[(&str, &[(&str, Rule)])] = &[
-    ("support_discovery_v1", DISCOVERY),
     ("support_metadata_v1", METADATA),
     ("support_task_error_v1", TASK_ERROR),
     ("support_startup_v1", STARTUP),

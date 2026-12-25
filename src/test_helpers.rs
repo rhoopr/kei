@@ -8,9 +8,7 @@ pub(crate) mod allocation;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
-
-use crate::icloud::photos::session::PhotosSession;
+use serde_json::Value;
 
 /// A temporary data folder for a test's sync state: under
 /// `KEI_TEST_STATE_ROOT` when it is set, otherwise in the temp folder. The
@@ -380,27 +378,6 @@ impl tracing::field::Visit for FieldVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         self.fields
             .insert(field.name().to_string(), format!("{value:?}"));
-    }
-}
-
-// ── Mock PhotosSession ──────────────────────────────────────────────
-
-/// A `PhotosSession` that answers every call with an empty result.
-pub struct MockPhotosSession;
-
-#[async_trait::async_trait]
-impl PhotosSession for MockPhotosSession {
-    async fn post(
-        &self,
-        _url: &str,
-        _body: String,
-        _headers: &[(&str, &str)],
-    ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
-        Ok(json!({"records": []}))
-    }
-
-    fn clone_box(&self) -> Box<dyn PhotosSession> {
-        Box::new(Self)
     }
 }
 

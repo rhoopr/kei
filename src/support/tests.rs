@@ -40,16 +40,6 @@ fn the_debug_line_shows_only_allowlisted_fields() {
 fn producer_observations() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         (
-            "support_discovery_v1",
-            json!({"phase":"primary_discovery","database":"private","zone_class":"primary","listing_validated":true,
-                "primary_eligibility":"owner_unqualified","owner":"other_string","owner_type":"string","qualification_published":false}),
-        ),
-        (
-            "support_discovery_v1",
-            json!({"phase":"selected_qualified_indexing","database":"shared","zone_class":"other","owner":"malformed",
-                "owner_type":"number","selected_indexing":true,"qualification_published":true}),
-        ),
-        (
             "support_metadata_v1",
             json!({"operation":"prepare","backend":"native_exif","planned_fractional":true}),
         ),
@@ -111,10 +101,10 @@ fn label_fields_reject_values_outside_their_closed_sets() {
         let clean = privacy::diagnostic(kind, &extra).unwrap();
         assert!(!clean.contains_key("path") && !clean.contains_key("count"));
     }
-    // A numeric owner cannot escape through a numeric allowance.
-    let fields = json!({"owner": 123_456_789, "owner_type": "PRIVATE_TYPE"});
+    // A number cannot stand in for a label.
+    let fields = json!({"class": 123_456_789, "operation": "PRIVATE"});
     assert!(
-        privacy::diagnostic("support_discovery_v1", fields.as_object().unwrap())
+        privacy::diagnostic("support_task_error_v1", fields.as_object().unwrap())
             .unwrap()
             .is_empty()
     );

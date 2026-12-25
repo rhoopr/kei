@@ -342,4 +342,12 @@ async fn cookies_reload_with_broad_domain_scope() {
         "Expected WEBAUTH cookie for ckdatabasews, got: {}",
         cookie_str.to_str().unwrap()
     );
+
+    // Media comes from other domains, which never get the session.
+    for media in [
+        "https://cvws.icloud-content.com/",
+        "https://cvws.apzones.com/",
+    ] {
+        assert_eq!(session2.cookie_jar.cookies(&media.parse().unwrap()), None);
+    }
 }

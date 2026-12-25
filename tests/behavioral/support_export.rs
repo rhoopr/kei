@@ -470,12 +470,13 @@ fn support_export_leaves_out_retired_kinds_and_private_values() {
             "started_at": "2026-10-11T00:00:00Z", "completed_at": "2026-10-11T00:01:00Z",
             "outcome": "partial_failure", "build_version": "0.25.1",
             "configuration": {}, "stats": {},
-            "observations_total": 2, "observations_shown": 2, "observations_omitted": 0,
+            "observations_total": 3, "observations_shown": 3, "observations_omitted": 0,
             "diagnostics": [
                 diagnostic("legacy_inventory_failure_v2", json!({"raw_owner": "PRIVATE_OWNER"})),
-                diagnostic("support_discovery_v1", json!({
-                    "owner": 123_456_789, "zone_class": "PRIVATE_ZONE",
-                    "private_payload": "https://PRIVATE_URL", "listing_validated": true})),
+                diagnostic("support_discovery_v1", json!({"listing_validated": true})),
+                diagnostic("support_task_error_v1", json!({
+                    "operation": 123_456_789, "class": "PRIVATE_CLASS",
+                    "private_payload": "https://PRIVATE_URL", "errno": 5})),
             ],
         }],
     });
@@ -499,6 +500,6 @@ fn support_export_leaves_out_retired_kinds_and_private_values() {
     let cycle = &bundle["history"]["data"]["cycles"][0];
     let events = cycle["diagnostics"].as_array().unwrap();
     assert_eq!(events.len(), 1, "{text}");
-    assert_eq!(events[0]["kind"], "support_discovery_v1");
-    assert_eq!(events[0]["fields"], json!({"listing_validated": true}));
+    assert_eq!(events[0]["kind"], "support_task_error_v1");
+    assert_eq!(events[0]["fields"], json!({"errno": 5}));
 }
