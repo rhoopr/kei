@@ -336,7 +336,6 @@ fn a_copy_read_only_when_moved_aside_is_put_back() {
     let error = super::super::move_aside::replace(
         &super::Entries::open(&part, &target).unwrap(),
         fingerprint_regular_file_blocking(&target).unwrap(),
-        Some(fingerprint_regular_file_blocking(&part).unwrap()),
         super::ReadOnlyTarget::Keep,
     )
     .unwrap_err();
@@ -354,7 +353,7 @@ fn a_read_only_sidecar_is_still_replaced() {
         &part,
         &target,
         fingerprint_regular_file_blocking(&target).unwrap(),
-        super::NewBytes::Unmeasured,
+        None,
         super::ReadOnlyTarget::Replace,
     )
     .unwrap();

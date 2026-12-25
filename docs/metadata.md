@@ -201,20 +201,13 @@ already on disk.
 ### GPS accuracy
 
 In sidecars, kei adds the horizontal accuracy the camera recorded only when
-the file's own GPS position matches iCloud's, and kei can show that the file
-still holds the bytes it downloaded: the SHA-256 it recorded at download. A
-match that exists only because kei wrote iCloud's location into the file does
-not count. There is no tolerance, so a rounding difference leaves accuracy out.
+the file's own GPS position matches iCloud's. There is no tolerance, so a
+rounding difference leaves accuracy out. Metadata from the camera, or that kei
+did not write, stays. A rewrite removes an out-of-date accuracy value only when
+kei wrote it.
 
-A new download records that SHA-256 before any metadata write. Older copies,
-copies kei took over or reconciled, and copies whose bytes a metadata write
-changed may have no such record, so kei can leave out an accuracy value that
-looks right. kei does not use other checksums in its place. Metadata from the
-camera, or that kei did not write, stays. A rewrite removes an out-of-date
-accuracy value only when kei wrote it.
-
-If kei cannot read the file to check, it still writes iCloud's values and tries
-the file's own values again on a later sync. If the file reads but its metadata
+If kei cannot read the file to check, it leaves the sidecar as it is and tries
+again on a later sync. If the file reads but its metadata
 is unsupported or malformed, kei writes iCloud's values only. This does not
 change how GPS speed, GPS time or movie fields are handled.
 

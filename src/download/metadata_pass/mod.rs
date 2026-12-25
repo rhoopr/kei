@@ -4,9 +4,9 @@
 //! This module builds each copy's payload from the catalog, plans the
 //! embedded write against what the file already holds, and drives the
 //! guarded writers in [`super::metadata`]. An embedded rewrite replaces the
-//! media only while both the file and the prepared output still match the
-//! fingerprints it was planned from; a sidecar is replaced only while it
-//! still matches the writer's initial read.
+//! media only while the file still matches the fingerprint it was planned
+//! from; a sidecar is replaced only while it still matches the writer's
+//! initial read.
 
 mod planning;
 
@@ -650,22 +650,14 @@ pub(crate) async fn write_sidecar(
     settings: &Settings,
     root: &Path,
     path: &Path,
-    source_sha256: Option<&str>,
     payload: &Payload,
 ) -> Outcome<()> {
     let media = path.to_path_buf();
-    let source = source_sha256.map(ToOwned::to_owned);
     let plan_payload = payload.sidecar.clone();
     let fields = settings.sidecar;
     let created_local = payload.created_local;
     let planned = tokio::task::spawn_blocking(move || {
-        plan_sidecar_write(
-            &media,
-            &plan_payload,
-            fields,
-            created_local.as_ref(),
-            source.as_deref(),
-        )
+        plan_sidecar_write(&media, &plan_payload, fields, created_local.as_ref())
     })
     .await;
     let (write, source_error) = match planned {
@@ -717,7 +709,6 @@ pub(crate) async fn write_sidecar(
     _settings: &Settings,
     _root: &Path,
     _path: &Path,
-    _source_sha256: Option<&str>,
     _payload: &Payload,
 ) -> Outcome<()> {
     Outcome::Unchanged
@@ -726,18 +717,16 @@ pub(crate) async fn write_sidecar(
 /// The sidecar fields `fields` lists. Fields it does not list are left as
 /// the sidecar holds them, neither written nor cleared. Source GPS facts are
 /// read from the media on each attempt that writes the location. Native
-/// horizontal accuracy needs the exact downloaded bytes and matching
-/// coordinates.
+/// horizontal accuracy needs matching coordinates.
 #[cfg(feature = "xmp")]
 fn plan_sidecar_write(
     path: &Path,
     payload: &MetadataPayload,
     fields: MetadataFlags,
     created_local: Option<&crate::dates::LocalTime>,
-    source_sha256: Option<&str>,
 ) -> (super::metadata::MetadataWrite, Option<anyhow::Error>) {
     let location = fields.contains(MetadataFlags::LOCATION);
-    let (source_gps, mut source_error) = if location {
+    let (source_gps, source_error) = if location {
         match super::metadata::read_source_gps(path) {
             Ok(metadata) => (metadata, None),
             Err(error) => (super::metadata::SourceGpsMetadata::default(), Some(error)),
@@ -755,21 +744,6 @@ fn plan_sidecar_write(
             .is_some_and(|(latitude, longitude)| {
                 payload.latitude == Some(latitude) && payload.longitude == Some(longitude)
             });
-    // An earlier embed may have inserted these coordinates, so only the bytes
-    // kei downloaded establish native provenance.
-    let original_source = accuracy_matches_location
-        && source_gps.horizontal_positioning_error.is_some()
-        && source_sha256.is_some_and(|expected| {
-            match super::file::fingerprint_regular_file_snapshot_blocking(path) {
-                Ok(actual) => {
-                    data_encoding::HEXLOWER.encode(&actual.fingerprint.sha256) == expected
-                }
-                Err(error) => {
-                    source_error = Some(error);
-                    false
-                }
-            }
-        });
     let mut write = super::metadata::MetadataWrite {
         datetime: created_local.map(|created| created.xmp_date_time()),
         // An offset describes a timestamp; an undated photo has none.
@@ -779,7 +753,7 @@ fn plan_sidecar_write(
         gps_speed_ref: source_gps.speed_ref,
         gps_h_positioning_error: source_gps
             .horizontal_positioning_error
-            .filter(|_| original_source),
+            .filter(|_| accuracy_matches_location),
         preserve_source_gps: source_error.is_some(),
         rating: payload.rating,
         gps: gps_from_payload(payload),
@@ -953,15 +927,10 @@ mod tests {
     }
 
     #[test]
-    fn contract_xmp_gps_accuracy_requires_matching_location_and_downloaded_bytes() {
+    fn contract_xmp_gps_accuracy_requires_matching_location() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("photo.jpg");
-        let bytes = jpeg_with_location();
-        std::fs::write(&path, &bytes).unwrap();
-        let downloaded = data_encoding::HEXLOWER.encode(&{
-            use sha2::Digest;
-            Sha256::digest(&bytes)
-        });
+        std::fs::write(&path, jpeg_with_location()).unwrap();
         let source = super::super::metadata::read_source_gps(&path).unwrap();
         let payload = |latitude, longitude| MetadataPayload {
             latitude: Some(latitude),
@@ -979,10 +948,10 @@ mod tests {
             &payload(latitude, longitude),
             MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
-            Some(&downloaded),
         );
         assert!(error.is_none());
-        assert!(write.gps_h_positioning_error.is_some());
+        let accuracy = write.gps_h_positioning_error;
+        assert!(accuracy.is_some());
 
         // Coordinates that differ from the file's fix carry no accuracy.
         let (write, _) = plan_sidecar_write(
@@ -990,27 +959,38 @@ mod tests {
             &payload(latitude + 0.001, longitude),
             MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
-            Some(&downloaded),
         );
         assert!(write.gps_h_positioning_error.is_none());
 
-        // Without the downloaded bytes, kei cannot tell its own embed from the camera's.
-        let (write, _) = plan_sidecar_write(
+        // kei embeds before it writes the sidecar, so the camera's accuracy
+        // still counts in a file kei has rewritten.
+        let expected = {
+            let bytes = std::fs::read(&path).unwrap();
+            ExistingFileFingerprint {
+                size: bytes.len() as u64,
+                sha256: Sha256::digest(&bytes).into(),
+            }
+        };
+        super::super::metadata::prepare_metadata_with_expected_fingerprint(
+            &path,
+            &super::super::metadata::MetadataWrite {
+                rating: Some(5),
+                ..Default::default()
+            },
+            super::super::metadata::EmbedTemp::Unique(".meta-tmp"),
+            expected,
+        )
+        .unwrap()
+        .publish(&path)
+        .unwrap();
+        let (write, error) = plan_sidecar_write(
             &path,
             &payload(latitude, longitude),
             MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
-            None,
         );
-        assert!(write.gps_h_positioning_error.is_none());
-        let (write, _) = plan_sidecar_write(
-            &path,
-            &payload(latitude, longitude),
-            MetadataFlags::LEGACY_SIDECAR,
-            Some(&created),
-            Some(&"0".repeat(64)),
-        );
-        assert!(write.gps_h_positioning_error.is_none());
+        assert!(error.is_none());
+        assert_eq!(write.gps_h_positioning_error, accuracy);
     }
 
     /// Each output gets the keywords its list names: the photo's own with
@@ -1060,8 +1040,7 @@ mod tests {
             crate::dates::Offset::UTC,
         );
         let without_location = MetadataFlags::LEGACY_SIDECAR.difference(MetadataFlags::LOCATION);
-        let (write, error) =
-            plan_sidecar_write(&path, &payload, without_location, Some(&created), None);
+        let (write, error) = plan_sidecar_write(&path, &payload, without_location, Some(&created));
         assert!(error.is_none());
         assert!(write.gps.is_none());
         assert!(write.gps_datetime.is_none());
@@ -1072,8 +1051,7 @@ mod tests {
         assert!(write.datetime.is_some());
         assert_eq!(write.title.as_deref(), Some("Bridge"));
 
-        let (write, _) =
-            plan_sidecar_write(&path, &payload, MetadataFlags::RATING, Some(&created), None);
+        let (write, _) = plan_sidecar_write(&path, &payload, MetadataFlags::RATING, Some(&created));
         assert_eq!(write.rating, Some(5));
         assert!(write.datetime.is_none() && write.title.is_none() && write.description.is_none());
         assert!(write.keywords.is_empty());

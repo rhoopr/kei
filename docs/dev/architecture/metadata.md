@@ -34,7 +34,7 @@ Datetime and GPS are written only when the file has none, except under explicit 
 
 ## GPS provenance
 
-Sidecars read the media's own GPS facts on each attempt. Native horizontal accuracy is included only when the file's coordinates equal iCloud's and the file still holds the bytes kei downloaded; an earlier embed could otherwise have supplied those coordinates. A read failure keeps the existing sidecar values and retries.
+Sidecars read the media's own GPS facts on each attempt. Native horizontal accuracy is included only when the file's coordinates equal iCloud's. A read failure keeps the existing sidecar values and retries.
 
 ## HEIF publication and recovery
 
@@ -61,8 +61,10 @@ other than the resolved XMP packet, every opaque `meta` sub-box, and a motion
 photo's video at the end of the file remain byte-identical apart from that offset, and that re-reading the rewritten file resolves the packet just
 written, allowing for the space padding an in-place replacement leaves in the
 reused extent. Every embedded writer exclusively creates a unique sibling and
-replaces the source only while the displaced bytes and prepared replacement
-still match their approved fingerprints. Atomic exchange is preferred.
+replaces the source only while the displaced bytes still match the approved
+fingerprint. The prepared file is hashed once, by the writer that checked it; that
+hash goes into the receipt. Publication reads the new file again only when it has to
+put the old one back. Atomic exchange is preferred.
 The metadata pass passes the recorded fingerprint into the writer, closing the
 interval between its own check and the writer's read. Existing regular
 files and links at candidate temporary paths remain untouched. Safe pre-exchange
@@ -91,6 +93,15 @@ there (`refuse_if_blocked`). A `.kei-replace-` folder left by an earlier kei
 is warned about and never removed. Previews do not settle. See
 [storage support](../../storage.md). Settling does not mark a copy saved by
 itself.
+
+## Memory use
+
+HEIF rewrites run at the same time, up to `[download].threads` (10 by default, 64 at
+most). Each one streams the image data and holds only the metadata: at most 8 MiB each
+of item tables, EXIF and XMP (`MAX_RETAINED_DATA_BYTES`), and what the parsers build
+from them. A larger block is refused before it is read. The memory per file therefore
+depends on the size of its metadata, usually far below 1 MiB, and not on the size of
+the photo.
 
 ## Movie preparation
 
@@ -129,6 +140,6 @@ file, is a lasting refusal: the original media is kept and the copy's metadata i
 not rewritten again until the file or its values change. If the original changed
 during the comparison, the copy is reported as changed locally instead.
 
-The comparison reads the rewritten file once and also yields its fingerprint, and
-the source is fingerprinted while it is copied, so a movie rewrite costs no more
-whole-file reads than before the check.
+The comparison reads the rewritten file once and also yields the fingerprint that
+goes into the receipt, and the source is fingerprinted while it is copied, so neither
+costs a whole-file read of its own.

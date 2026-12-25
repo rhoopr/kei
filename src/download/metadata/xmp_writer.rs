@@ -88,13 +88,6 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     if movie {
         validate_movie_metadata_layout(&tmp_path).map_err(lasting_unless_io)?;
     }
-    if write.orientation.is_some() {
-        anyhow::ensure!(
-            super::probe::original_orientation_missing(&tmp_path)?,
-            "kei can no longer confirm that {} has no orientation",
-            path.display()
-        );
-    }
     let clearing = write.clear_embedded != Default::default();
     let png = super::png_layout::is_png(&tmp_path)?;
     let png_has_xmp = png
@@ -314,8 +307,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         ));
     }
     // The toolkit replaces the file kei created with its own on close, so
-    // the file is opened once more. Its identity and the bytes publication
-    // installs both come from this one handle.
+    // the file is opened once more for its identity.
     let mut temp = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -325,15 +317,17 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     // here, after the toolkit is done with it.
     finish_prepared_file(&temp, path, source_permissions)?;
     let temp_identity = handle_identity(&temp);
-    let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
-        .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
+    // Nothing writes the file's bytes after the format check hashed them. A
+    // format with no check is hashed here.
+    let output = match checked_output {
+        Some(checked) => checked,
+        None => {
+            super::prepared::fingerprint_open_file(&mut temp, &tmp_path).with_context(|| {
+                format!("Could not read back the updated copy of {}", path.display())
+            })?
+        }
+    };
     drop(temp);
-    // Nothing writes the temp file's bytes after the format check hashed them.
-    anyhow::ensure!(
-        checked_output.is_none_or(|checked| checked == output),
-        "The updated copy of {} changed while kei was checking it",
-        path.display()
-    );
     Ok(PreparedMetadataFile {
         embedded_fields: Box::new(embedded_fields),
         guard,

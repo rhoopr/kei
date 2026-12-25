@@ -371,15 +371,7 @@ async fn visit(
     let mut sidecar = false;
     let mut sidecar_deferred = false;
     if settings_writes_sidecar(settings) {
-        match writers::write_sidecar(
-            settings,
-            directory,
-            &path,
-            row.source_sha.as_deref(),
-            &payload,
-        )
-        .await
-        {
+        match writers::write_sidecar(settings, directory, &path, &payload).await {
             Outcome::Written(()) => sidecar = true,
             Outcome::Unchanged => {}
             Outcome::Deferred => sidecar_deferred = true,

@@ -143,20 +143,6 @@ pub(in crate::download) enum FinalPublication {
     },
 }
 
-/// What a replacement knows about the new file's bytes.
-#[derive(Debug, Clone, Copy)]
-enum NewBytes {
-    /// Measured by the caller from the file it still holds open.
-    Known(ExistingFileFingerprint),
-    /// Approved by the caller; the file must still hold them, before and
-    /// after it is installed.
-    Approved(ExistingFileFingerprint),
-    /// Measured here. Only an XMP sidecar publication leaves them unmeasured.
-    // Only XMP sidecars publish unmeasured bytes.
-    #[cfg_attr(not(feature = "xmp"), allow(dead_code))]
-    Unmeasured,
-}
-
 /// Publish a prepared file only while the destination still matches the
 /// caller's initial observation. `None` means the destination did not exist;
 /// `Some` authorizes replacement of exactly those bytes and no others.
@@ -173,7 +159,7 @@ pub(in crate::download) async fn publish_file_if_unchanged(
                 &part_path,
                 &final_path,
                 expected,
-                NewBytes::Unmeasured,
+                None,
                 ReadOnlyTarget::Replace,
             )
         })
@@ -218,7 +204,7 @@ pub(super) async fn replace_file_if_unchanged(
             let result = replace_entries_if_unchanged_blocking(
                 &staged,
                 fingerprint,
-                NewBytes::Known(replacement),
+                Some(replacement),
                 ReadOnlyTarget::Keep,
             );
             if result.is_err() {
@@ -231,7 +217,7 @@ pub(super) async fn replace_file_if_unchanged(
         replace_entries_if_unchanged_blocking(
             &entries,
             fingerprint,
-            NewBytes::Known(replacement),
+            Some(replacement),
             ReadOnlyTarget::Keep,
         )
     })
@@ -239,15 +225,15 @@ pub(super) async fn replace_file_if_unchanged(
 }
 
 /// Replace the copy at `final_path` with the prepared file `prepared` while
-/// the copy still holds `expected` and `prepared` holds
-/// `expected_replacement`. `final_path` is taken in `prepared`'s open folder,
-/// so neither is looked up by path again and both stay checked against the
-/// folder `prepared` was opened from.
+/// the copy still holds `expected`. `replacement` is `prepared`'s bytes, as
+/// its writer measured them. `final_path` is taken in `prepared`'s open
+/// folder, so neither is looked up by path again and both stay checked
+/// against the folder `prepared` was opened from.
 pub(in crate::download) fn publish_entry_if_unchanged_blocking(
     prepared: &ConfinedPath,
     final_path: &Path,
     expected: ExistingFileFingerprint,
-    expected_replacement: ExistingFileFingerprint,
+    replacement: ExistingFileFingerprint,
 ) -> anyhow::Result<()> {
     let unverifiable = || ConditionalPublishTargetChanged::Unverifiable {
         path: final_path.to_path_buf(),
@@ -259,7 +245,7 @@ pub(in crate::download) fn publish_entry_if_unchanged_blocking(
     replace_entries_if_unchanged_blocking(
         &entries,
         expected,
-        NewBytes::Approved(expected_replacement),
+        Some(replacement),
         ReadOnlyTarget::Keep,
     )
 }
@@ -270,13 +256,13 @@ pub(in crate::download) fn publish_file_if_unchanged_blocking(
     part_path: &Path,
     final_path: &Path,
     expected: ExistingFileFingerprint,
-    expected_replacement: ExistingFileFingerprint,
+    replacement: ExistingFileFingerprint,
 ) -> anyhow::Result<()> {
     replace_file_if_unchanged_blocking(
         part_path,
         final_path,
         expected,
-        NewBytes::Approved(expected_replacement),
+        Some(replacement),
         ReadOnlyTarget::Keep,
     )
 }
@@ -286,7 +272,7 @@ fn replace_file_if_unchanged_blocking(
     part_path: &Path,
     final_path: &Path,
     expected: ExistingFileFingerprint,
-    new_bytes: NewBytes,
+    replacement: Option<ExistingFileFingerprint>,
     read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     let entries = Entries::open(part_path, final_path).context(
@@ -294,7 +280,7 @@ fn replace_file_if_unchanged_blocking(
             path: final_path.to_path_buf(),
         },
     )?;
-    replace_entries_if_unchanged_blocking(&entries, expected, new_bytes, read_only)
+    replace_entries_if_unchanged_blocking(&entries, expected, replacement, read_only)
 }
 
 /// The name beside the staging file `part` where a download's replacement
@@ -430,10 +416,12 @@ fn warn_left_at_swap(staged: &ConfinedPath, error: &anyhow::Error) {
     );
 }
 
+/// `replacement` is the new file's bytes, as the caller measured them; `None`
+/// measures them here, as an XMP sidecar publication needs.
 fn replace_entries_if_unchanged_blocking(
     entries: &Entries,
     expected: ExistingFileFingerprint,
-    new_bytes: NewBytes,
+    replacement: Option<ExistingFileFingerprint>,
     read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     let part_path = entries.part.path();
@@ -455,39 +443,19 @@ fn replace_entries_if_unchanged_blocking(
         }
     }
 
-    let expected_replacement = match new_bytes {
-        NewBytes::Approved(approved) => Some(approved),
-        NewBytes::Known(_) | NewBytes::Unmeasured => None,
+    let replacement = match replacement {
+        Some(replacement) => replacement,
+        None => fingerprint_regular_file_blocking(part_path)
+            .with_context(|| {
+                format!(
+                    "Could not check the new version before replacing {}",
+                    final_path.display()
+                )
+            })
+            .context(ConditionalPublishMustRetainPaths {
+                paths: vec![part_path.to_path_buf()],
+            })?,
     };
-    let replacement = match new_bytes {
-        NewBytes::Known(known) => known,
-        NewBytes::Approved(_) | NewBytes::Unmeasured => {
-            match fingerprint_regular_file_blocking(part_path) {
-                Ok(replacement) => replacement,
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| {
-                            format!(
-                                "Could not check the new version before replacing {}",
-                                final_path.display()
-                            )
-                        })
-                        .context(ConditionalPublishMustRetainPaths {
-                            paths: vec![part_path.to_path_buf()],
-                        });
-                }
-            }
-        }
-    };
-    if expected_replacement.is_some_and(|approved| approved != replacement) {
-        return Err(anyhow::anyhow!(
-            "Did not replace {}: the new version changed after kei checked it",
-            final_path.display()
-        ))
-        .context(ConditionalPublishMustRetainPaths {
-            paths: vec![part_path.to_path_buf()],
-        });
-    }
     // A file an interrupted replacement left beside the copy, and that kei
     // could not identify, blocks every route, not only the one that made
     // it: the user is told kei does not replace the copy until it is gone.
@@ -495,13 +463,13 @@ fn replace_entries_if_unchanged_blocking(
     super::move_aside::refuse_if_blocked(final_path)?;
     #[cfg(target_os = "linux")]
     if crate::kill_point::force_move_aside() {
-        return super::move_aside::replace(entries, expected, expected_replacement, read_only);
+        return super::move_aside::replace(entries, expected, read_only);
     }
     let displaced_path = match exchange_repair_files_blocking(entries, expected) {
         Ok(displaced_path) => displaced_path,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Err(error) if classify_conditional_publish_error(&error).filesystem_unsupported => {
-            return super::move_aside::replace(entries, expected, expected_replacement, read_only);
+            return super::move_aside::replace(entries, expected, read_only);
         }
         Err(error) if classify_conditional_publish_error(&error).target_changed => {
             return Err(error).context(ConditionalPublishTargetChanged::Unverifiable {
@@ -519,32 +487,6 @@ fn replace_entries_if_unchanged_blocking(
             };
         }
     };
-    if let Some(expected_replacement) = expected_replacement {
-        match fingerprint_regular_file_blocking(final_path) {
-            Ok(installed) if installed == expected_replacement => {}
-            Ok(_) => {
-                return Err(anyhow::anyhow!(
-                    "The new version changed right after kei saved it"
-                ))
-                .context(ConditionalPublishTargetChanged::Unverifiable {
-                    path: final_path.to_path_buf(),
-                })
-                .context(ConditionalPublishMustRetainPaths {
-                    paths: vec![displaced_path],
-                });
-            }
-            Err(error) => {
-                return Err(error)
-                    .context("Could not check the new version after saving it")
-                    .context(ConditionalPublishTargetChanged::Unverifiable {
-                        path: final_path.to_path_buf(),
-                    })
-                    .context(ConditionalPublishMustRetainPaths {
-                        paths: vec![displaced_path],
-                    });
-            }
-        }
-    }
     let displaced = match fingerprint_regular_file_blocking(&displaced_path) {
         Ok(displaced) => displaced,
         Err(error) => {

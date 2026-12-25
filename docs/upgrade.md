@@ -86,7 +86,7 @@ v0.30 saves a photo that is in a selected album only in that album's folder; onl
 
 ### Original bytes
 
-Some metadata writers need to know that a file still holds the bytes kei downloaded: filling a missing orientation, and the GPS accuracy field in sidecars. A carried-over copy keeps that proof only when the old state recorded the downloaded bytes' checksum (`source_checksum`) and it matches the copy's recorded checksum. Copies from older rows, copies whose bytes an earlier metadata write changed, and files taken over without a download start without it. Those writers skip such copies, and every other metadata field is written as usual. A copy gains the proof again when kei next downloads it.
+To fill in a missing orientation, kei needs to know that a file still holds the bytes it downloaded. A carried-over copy keeps that proof only when the old state recorded the downloaded bytes' checksum (`source_checksum`) and it matches the copy's recorded checksum. Copies from older rows, copies whose bytes an earlier metadata write changed, and files taken over without a download start without it. kei fills in no orientation for such copies, and every other metadata field is written as usual. A copy gains the proof again when kei next downloads it.
 
 ### Cleaning up the old state
 

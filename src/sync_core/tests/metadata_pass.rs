@@ -63,10 +63,11 @@ async fn metadata_is_written_after_download_then_stays_quiet_until_icloud_change
     );
 }
 
-/// #1192: a visit reads a copy whole once before the embedded writer, for
-/// its hash; the writer's checks (one read for XMP, two for HEIF) and
-/// publication's one, of the old version after the swap, follow. Only
-/// the writer then proves the copy still
+/// #1192, #1232: a visit reads a copy whole once before the embedded
+/// writer, for its hash; the writer's checks (one read for XMP, two for
+/// HEIF) follow. Publication hashes only the old version, which the swap
+/// left at the temporary name, and never kei's own new file. Only the
+/// writer then proves the copy still
 /// holds those bytes: an edit after the hash leaves the copy as edited,
 /// counted as changed locally with no temporary file, and the next cycle
 /// leaves it alone.
@@ -89,9 +90,18 @@ async fn an_embedded_write_reads_once_before_the_writer_which_catches_edits() {
         .iter()
         .map(|file| h.photos().join(&file.path))
         .collect();
+    let temp_reads = || {
+        crate::download::file::full_reads::take_all(|path| {
+            path.starts_with(h.photos())
+                && path.file_name().is_some_and(|name| {
+                    crate::download::metadata::is_embed_temp_name(&name.to_string_lossy())
+                })
+        })
+    };
     copies
         .iter()
         .for_each(|path| _ = crate::download::file::full_reads::take(path));
+    temp_reads();
     let set = |on| {
         ["A1", "A2"]
             .into_iter()
@@ -103,13 +113,10 @@ async fn an_embedded_write_reads_once_before_the_writer_which_catches_edits() {
     for path in &copies {
         let heif = crate::download::heif::is_heif_content(&std::fs::read(path).unwrap()[..12]);
         let reads = crate::download::file::full_reads::take(path);
-        assert_eq!(
-            reads,
-            1 + if heif { 2 } else { 1 } + 1,
-            "{}",
-            path.display()
-        );
+        assert_eq!(reads, 1 + if heif { 2 } else { 1 }, "{}", path.display());
     }
+    // Each old version once, and the HEIC writer's hash of its output.
+    assert_eq!(temp_reads(), 2 + 1);
 
     let mut edited = Vec::new();
     for path in &copies {
