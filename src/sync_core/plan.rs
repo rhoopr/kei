@@ -32,7 +32,6 @@ mod naming;
 
 use self::albums::Albums;
 pub(crate) use self::albums::{album_paths, missing_named_albums, shared_album_folders};
-pub(crate) use self::carried_over::link_leftovers;
 use self::carried_over::{carried_over, other_days};
 use self::naming::{Claim, Collision, Taken, choose_path, relative_path, size_suffix_first};
 
@@ -65,9 +64,6 @@ pub(crate) struct PlanStats {
     /// Planned photos that iCloud sent without a capture date. Their copies
     /// go to `unknown-date` folders and get no capture date written.
     pub(crate) undated: u64,
-    /// Leftover files given back to the photos deleted in iCloud they
-    /// belong to (#1166).
-    pub(crate) linked: u64,
     /// Files found at a planned name that more than one photo could own,
     /// since the photos share the name and size. No photo adopts them.
     pub(crate) contested: u64,
@@ -90,7 +86,6 @@ impl PlanStats {
         self.unmatched += other.unmatched;
         self.deferred += other.deferred;
         self.undated += other.undated;
-        self.linked += other.linked;
         self.contested += other.contested;
     }
 }

@@ -697,14 +697,15 @@ async fn a_malformed_record_does_not_hold_up_the_library_but_leaves_the_backup_i
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.push(json!({"recordName": "BROKEN", "recordType": "CPLContainerRelation", "fields": {}}));
+    h.push(json!({"recordName": "ODD", "recordType": "CPLAlbum", "deleted": "no"}));
 
     let report = h.run().await;
-    assert_eq!(report.zones[0].skipped_records, 1);
+    assert_eq!(report.zones[0].skipped_records, 2);
     assert_eq!(
         report.backup().reasons,
         [BackupReason {
             reason: "skipped_records",
-            count: 1
+            count: 2
         }]
     );
     assert_eq!(
@@ -716,6 +717,7 @@ async fn a_malformed_record_does_not_hold_up_the_library_but_leaves_the_backup_i
     assert!(!quiet.complete(), "{quiet:?}");
 
     h.push(album("BROKEN", "Fixed"));
+    h.push(album("ODD", "Also fixed"));
     let fixed = h.run().await;
     assert!(fixed.complete(), "{fixed:?}");
 }

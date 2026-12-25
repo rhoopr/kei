@@ -7,7 +7,7 @@ use anyhow::Context;
 use rusqlite::Connection;
 
 use super::migrate::migrate;
-use super::{SCHEMA_VERSION, State};
+use super::{OLDEST_SCHEMA_VERSION, SCHEMA_VERSION, State};
 
 impl State {
     /// The sync core's database file for an account's legacy state path.
@@ -41,15 +41,21 @@ impl State {
     }
 
     pub(super) fn init(conn: Connection) -> anyhow::Result<Self> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        // Checked before anything is written: a file kei refuses stays as
+        // it was.
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         anyhow::ensure!(
             version <= SCHEMA_VERSION,
             "The state database was written by a newer kei (schema {version}; this kei reads up to schema {SCHEMA_VERSION}). Use a kei version at least as new as the one that wrote it."
         );
+        anyhow::ensure!(
+            version == 0 || version >= OLDEST_SCHEMA_VERSION,
+            "An unreleased build of kei wrote the state database (schema {version}), and this kei cannot read it. kei left the file as it was. To start over, move the .sync.db file out of kei's data folder and sync again; kei then takes over the photos already in the download folder."
+        );
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&conn, version)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

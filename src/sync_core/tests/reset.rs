@@ -181,6 +181,46 @@ async fn a_reset_splits_a_shared_album_folder_and_lists_what_moved_as_leftovers(
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// #1168: a reset keeps the copy of a photo deleted in iCloud with its
+/// photo, not wanted, instead of listing the file as a leftover.
+#[tokio::test]
+async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_icloud() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    assert!(h.run().await.complete());
+    h.push(deleted(asset("A1", "M1")));
+    assert!(h.run().await.complete());
+    let kept = (
+        "2023/IMG_0001.JPG".into(),
+        String::new(),
+        state::FileState::Done,
+        false,
+    );
+    assert_eq!(only_row(&h, "A1").await, kept);
+    let before = snapshot(&h.photos());
+
+    let location = harness_location(&h);
+    let reset = upgrade::reset(&location, &owner, None, reset_lock(&location))
+        .await
+        .unwrap();
+    assert_eq!(reset.carried, 1);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(only_row(&h, "A1").await, kept);
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.leftovers, 0);
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
 /// #1168: a reset keeps the account binding, the recorded download folder
 /// and the leftover list, and forgets everything iCloud reported.
 #[tokio::test]

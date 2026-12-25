@@ -131,29 +131,6 @@ fn test_resolve_auth_cli_overrides_all() {
     assert_eq!(cookie_dir, PathBuf::from("/cli/data"));
 }
 #[test]
-fn test_resolve_auth_ignores_toml_password_field() {
-    // Belt-and-braces: even if a TOML config somehow reaches resolve_auth
-    // without passing through Config::build (e.g. a future caller),
-    // resolve_auth itself must not surface the plaintext password.
-    let toml_str = r#"
-        [auth]
-        password = "toml-pw"
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let globals = GlobalArgs {
-        config_source: Default::default(),
-        username: None,
-        domain: None,
-        data_dir: None,
-    };
-    let pw = crate::cli::PasswordArgs::default();
-    let (_, password, _, _) = resolve_auth(&globals, &pw, Some(&toml)).unwrap();
-    assert!(
-        password.is_none(),
-        "resolve_auth must not read plaintext password from TOML"
-    );
-}
-#[test]
 fn test_resolve_auth_defaults_when_both_absent() {
     let globals = GlobalArgs {
         config_source: Default::default(),

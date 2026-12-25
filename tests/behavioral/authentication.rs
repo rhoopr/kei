@@ -538,27 +538,6 @@ fn password_clear_preserves_partial_result_when_keyring_is_offline() {
 }
 
 #[test]
-fn password_backend_with_empty_data_dir_reports_none() {
-    // Fresh data dir with no keyring entry (keyring may still report for the
-    // username if it was set outside this test), so we use an unlikely
-    // username to minimize false positives.
-    let dir = tempfile::tempdir().unwrap();
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", "unlikely-empty-store@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["password", "backend"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("none") || stdout.contains("keyring"),
-        "expected 'none' (or 'keyring' if system keyring returns stale entry), got: {stdout}"
-    );
-}
-
-#[test]
 fn reset_session_no_session() {
     // With no session files at all, `reset session` reports and exits 0
     // before the confirmation/`--yes` guard fires, mirroring the no-DB

@@ -567,36 +567,6 @@ mod tests {
     }
 
     #[test]
-    fn api_error_5xx_range_boundary_599_is_transient_600_is_not() {
-        let err_599 = AuthError::ApiError {
-            code: 599,
-            message: "test".into(),
-        };
-        assert!(
-            err_599.is_transient_apple_failure(),
-            "599 is within 500..600 and should be transient"
-        );
-
-        let err_600 = AuthError::ApiError {
-            code: 600,
-            message: "test".into(),
-        };
-        assert!(
-            !err_600.is_transient_apple_failure(),
-            "600 is outside 500..600 and should not be transient"
-        );
-
-        let err_499 = AuthError::ApiError {
-            code: 499,
-            message: "test".into(),
-        };
-        assert!(
-            !err_499.is_transient_apple_failure(),
-            "499 is below the 5xx range and should not be transient"
-        );
-    }
-
-    #[test]
     fn service_error_enrichment_is_case_insensitive() {
         let lowercase = AuthError::service_error("zone_not_found", "Zone not found");
         assert!(

@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::icloud::photos::enc::decode_stored_entry;
 
 use super::carried_over::{IMPORTED_COLUMNS, ImportedCopy, imported_from_row};
-use super::migrate::{has_column, table_exists};
+use super::migrate::has_column;
 use super::{FileState, State};
 
 /// Read access to the catalog during [`State::read_catalog`].
@@ -517,19 +517,15 @@ pub(super) const SAVED_OR_HELD: &str =
 /// [`State::carried_over_to_look_for`] lists. Reads only, so a read-only
 /// connection can use it.
 pub(crate) fn saved_or_held_count(conn: &Connection) -> anyhow::Result<u64> {
-    // State from schema 4 and earlier has no `held` column until it is
-    // opened for writing; none of its copies is held.
+    // State from schema 4 has no `held` column until it is opened for
+    // writing; none of its copies is held.
     let sql = if has_column(conn, "files", "held")? {
         format!("SELECT COUNT(*) FROM files WHERE {SAVED_OR_HELD}")
     } else {
         "SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'".to_owned()
     };
     let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
-    let carried = if table_exists(conn, "imported")? {
-        row_count(conn, "imported")?
-    } else {
-        0
-    };
+    let carried = row_count(conn, "imported")?;
     Ok(u64::try_from(count)? + carried)
 }
 
@@ -544,12 +540,8 @@ pub(crate) fn saved_copy_sample(
     // Carried-over copies are files kei expects in the folder as much as
     // saved ones: until the first full listing takes them over, they are
     // the only record of an upgraded or reset backup. Taking one over
-    // deletes its row. State an older build wrote may not have the table.
-    let carried = if table_exists(conn, "imported")? {
-        row_count(conn, "imported")?
-    } else {
-        0
-    };
+    // deletes its row.
+    let carried = row_count(conn, "imported")?;
     let mut paths = spread(conn, SAVED, "id", saved, limit)?;
     let room = limit.saturating_sub(u64::try_from(paths.len())?);
     paths.extend(spread(conn, "imported", "rowid", carried, room)?);

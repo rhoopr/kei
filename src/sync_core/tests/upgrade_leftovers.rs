@@ -170,8 +170,8 @@ async fn a_removed_leftover_is_no_longer_listed() {
 }
 
 /// #1166: beta.4 gave a photo deleted in iCloud no placement, so the copy
-/// the previous release saved was never taken over: beta.4 dropped it when
-/// its cleanup ran, and later `main` builds before #1174 made it a leftover.
+/// the previous release saved was never taken over, and beta.4 dropped it
+/// when its cleanup ran.
 /// The copy is kept as a row that is not wanted, the upgrade leaves no
 /// leftover, and restoring the photo in iCloud wants the same copy again
 /// without downloading it.
@@ -246,7 +246,6 @@ async fn an_upgrade_keeps_the_copy_of_a_photo_deleted_in_icloud() {
 
     let quiet = h.run().await;
     assert_eq!(downloads(&quiet), 0);
-    assert_eq!(quiet.zones[0].plan.linked, 0);
     assert_eq!(
         only_row(&h, "A1").await,
         (
@@ -416,133 +415,6 @@ async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
     }
 }
 
-/// #1166: a state from a `main` build with #1159 but not #1174, whose upgrade
-/// already finished, keeps the copies of deleted photos as leftovers, which
-/// record no photo. (beta.4 itself kept no leftovers; #1230.) The next cycle
-/// gives a leftover back to its deleted photo when it is at the path that photo's
-/// copy would have, with the same size, and no other deleted photo claims
-/// it. A path two deleted photos could own, or a file whose size differs,
-/// stays a leftover. No file is touched, and the check runs once. Only the
-/// path and size were matched, so the linked copy is hashed when its photo
-/// is restored and wanted again.
-#[tokio::test]
-async fn leftovers_of_deleted_photos_are_given_back_once() {
-    let h = Harness::new().await;
-    let one = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
-    h.push(one);
-    h.push(deleted(asset("A1", "M1")));
-    // Two deleted photos with the same name and size in the same folder.
-    for (asset_name, master) in [("A3", "M3"), ("A4", "M4")] {
-        let record = h.master(master, "IMG_0003.JPG", &jpeg("three")).await;
-        h.push(record);
-        h.push(deleted(asset(asset_name, master)));
-    }
-    let five = h.master("M5", "IMG_0005.JPG", &jpeg("five")).await;
-    h.push(five);
-    h.push(deleted(asset("A5", "M5")));
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    assert_eq!(first.completeness.done, 0);
-
-    // The state such a build left after its upgrade finished.
-    let photos = h.photos();
-    write_files(
-        &h,
-        &[
-            ("2023/IMG_0001.JPG", jpeg("one")),
-            ("2023/IMG_0003.JPG", jpeg("three")),
-            ("2023/IMG_0005.JPG", jpeg("five, edited")),
-        ],
-    );
-    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
-    for (path, bytes) in [
-        ("2023/IMG_0001.JPG", jpeg("one")),
-        ("2023/IMG_0003.JPG", jpeg("three")),
-        ("2023/IMG_0005.JPG", jpeg("five")),
-    ] {
-        db.execute(
-            "INSERT INTO leftovers (path, zone, rendition, size, sha256)
-             VALUES (?1, 'PrimarySync', 'original', ?2, ?3)",
-            rusqlite::params![path, bytes.len() as i64, sha256_hex(&bytes)],
-        )
-        .unwrap();
-    }
-    drop(db);
-    let before = snapshot(&photos);
-    let requests = media_requests(&h).await;
-
-    let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(report.zones[0].plan.linked, 1);
-    assert_eq!(downloads(&report), 0);
-    assert_eq!(
-        only_row(&h, "A1").await,
-        (
-            "2023/IMG_0001.JPG".into(),
-            String::new(),
-            state::FileState::Adopt,
-            false
-        )
-    );
-    let state = h.state().await;
-    let row = &state.files_for_asset("PrimarySync", "A1").await.unwrap()[0];
-    assert_eq!(row.sha256, None, "nothing hashed while not wanted");
-    for unlinked in ["A3", "A4", "A5"] {
-        assert!(
-            state
-                .files_for_asset("PrimarySync", unlinked)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-    let left: Vec<String> = state
-        .list_leftovers()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|leftover| leftover.path)
-        .collect();
-    assert_eq!(left, ["2023/IMG_0003.JPG", "2023/IMG_0005.JPG"]);
-    assert_eq!(
-        state.get_kv("leftovers_linked").await.unwrap().as_deref(),
-        Some("1")
-    );
-    drop(state);
-    assert_eq!(snapshot(&photos), before, "no file was added or changed");
-
-    let quiet = h.run().await;
-    assert_eq!(quiet.zones[0].plan.linked, 0);
-    assert_eq!(downloads(&quiet), 0);
-    assert_eq!(media_requests(&h).await, requests);
-    assert_eq!(snapshot(&photos), before);
-
-    // Restored in iCloud: the linked copy is hashed, not downloaded again.
-    h.push(asset("A1", "M1"));
-    let restored = h.run().await;
-    assert!(restored.complete(), "{restored:?}");
-    assert_eq!(downloads(&restored), 0);
-    assert_eq!(restored.zones[0].drain.adopted, 1);
-    assert_eq!(
-        only_row(&h, "A1").await,
-        (
-            "2023/IMG_0001.JPG".into(),
-            String::new(),
-            state::FileState::Done,
-            true
-        )
-    );
-    let state = h.state().await;
-    let row = &state.files_for_asset("PrimarySync", "A1").await.unwrap()[0];
-    assert_eq!(
-        row.sha256.as_deref(),
-        Some(sha256_hex(&jpeg("one")).as_str())
-    );
-    drop(state);
-    assert_eq!(media_requests(&h).await, requests);
-    assert_eq!(snapshot(&photos), before);
-}
-
 /// A photo deleted in iCloud after its copy was saved keeps the copy's row,
 /// not wanted, and the catalog records the deletion with iCloud's date.
 #[tokio::test]
@@ -649,101 +521,6 @@ async fn a_deleted_photo_planned_by_beta4_keeps_its_waiting_carried_over_copy() 
     let quiet = h.run().await;
     assert_eq!(downloads(&quiet), 0);
     assert_eq!(snapshot(&photos), before);
-}
-
-/// Seed a leftover the way an upgrade on a `main` build with #1159 but not
-/// #1174 recorded it.
-fn seed_leftover(h: &Harness, path: &str, zone: &str, bytes: &[u8]) {
-    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
-    db.execute(
-        "INSERT INTO leftovers (path, zone, rendition, size, sha256)
-         VALUES (?1, ?2, 'original', ?3, ?4)",
-        rusqlite::params![path, zone, bytes.len() as i64, sha256_hex(bytes)],
-    )
-    .unwrap();
-}
-
-/// #1166 review: while a deleted photo cannot be placed yet, here because
-/// its master record has not arrived, no leftover is linked and the check
-/// is not marked done, since that photo could claim a path too. Once the
-/// master arrives, both leftovers are linked.
-#[tokio::test]
-async fn leftovers_wait_while_a_deleted_photo_cannot_be_placed() {
-    let h = Harness::new().await;
-    let one = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
-    h.push(one);
-    h.push(deleted(asset("A1", "M1")));
-    h.push(deleted(asset("A2", "M2")));
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    write_files(
-        &h,
-        &[
-            ("2023/IMG_0001.JPG", jpeg("one")),
-            ("2023/IMG_0002.JPG", jpeg("two")),
-        ],
-    );
-    seed_leftover(&h, "2023/IMG_0001.JPG", "PrimarySync", &jpeg("one"));
-    seed_leftover(&h, "2023/IMG_0002.JPG", "PrimarySync", &jpeg("two"));
-    let before = snapshot(&h.photos());
-
-    let waiting = h.run().await;
-    assert_eq!(waiting.zones[0].plan.linked, 0);
-    let state = h.state().await;
-    assert!(state.get_kv("leftovers_linked").await.unwrap().is_none());
-    assert_eq!(state.list_leftovers().await.unwrap().len(), 2);
-    drop(state);
-
-    let two = h.master("M2", "IMG_0002.JPG", &jpeg("two")).await;
-    h.push(two);
-    let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(report.zones[0].plan.linked, 2);
-    assert_eq!(downloads(&report), 0);
-    for (asset_name, path) in [("A1", "2023/IMG_0001.JPG"), ("A2", "2023/IMG_0002.JPG")] {
-        assert_eq!(
-            only_row(&h, asset_name).await,
-            (path.into(), String::new(), state::FileState::Adopt, false)
-        );
-    }
-    let state = h.state().await;
-    assert!(state.list_leftovers().await.unwrap().is_empty());
-    drop(state);
-    let quiet = h.run().await;
-    assert_eq!(quiet.zones[0].plan.linked, 0);
-    assert_eq!(downloads(&quiet), 0);
-    assert_eq!(snapshot(&h.photos()), before);
-}
-
-/// #1166 review: an older release could record a Shared Library photo's
-/// copy under the personal library (#1146), so such a leftover names the
-/// wrong zone. The leftover is still given back to the deleted Shared
-/// Library photo, under that photo's zone.
-#[tokio::test]
-async fn a_leftover_recorded_under_another_zone_is_given_back() {
-    let h = Harness::new().await;
-    h.zones.lock().unwrap().push(SHARED.into());
-    let shared = h.master("MS1", "IMG_0001.JPG", &jpeg("shared")).await;
-    h.push_to(SHARED, shared);
-    h.push_to(SHARED, deleted(asset("S1", "MS1")));
-    let first = h.run().await;
-    assert!(first.complete(), "{first:?}");
-    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("shared"))]);
-    seed_leftover(&h, "2023/IMG_0001.JPG", "PrimarySync", &jpeg("shared"));
-    let before = snapshot(&h.photos());
-
-    let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    let linked: u64 = report.zones.iter().map(|zone| zone.plan.linked).sum();
-    assert_eq!(linked, 1);
-    let state = h.state().await;
-    let rows = state.files_for_asset(SHARED, "S1").await.unwrap();
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].path, "2023/IMG_0001.JPG");
-    assert!(!rows[0].wanted);
-    assert!(state.list_leftovers().await.unwrap().is_empty());
-    drop(state);
-    assert_eq!(snapshot(&h.photos()), before);
 }
 
 /// #1166 review: while carried-over copies wait, a saved photo deleted in

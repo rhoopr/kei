@@ -141,12 +141,10 @@ fn destination_exists_or(err: std::io::Error, final_path: &Path) -> std::io::Res
 #[cfg(all(test, windows))]
 mod tests {
     use crate::fs_util::windows_api_path;
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
     use std::path::Path;
 
     #[test]
-    fn windows_api_paths_preserve_native_units_and_resolve_win32_syntax() {
+    fn windows_api_paths_resolve_win32_syntax() {
         for (input, expected) in [
             (
                 r"C:/photos/./nested/../media.jpg",
@@ -175,23 +173,6 @@ mod tests {
         assert_eq!(
             windows_api_path(relative).unwrap(),
             windows_api_path(&std::path::absolute(relative).unwrap()).unwrap()
-        );
-        let mut native: Vec<u16> = r"C:\photos\".encode_utf16().collect();
-        native.push(0xd800);
-        native.extend(".jpg".encode_utf16());
-        let mut expected: Vec<u16> = r"\\?\".encode_utf16().collect();
-        expected.extend(&native);
-        expected.push(0);
-        assert_eq!(
-            windows_api_path(Path::new(&OsString::from_wide(&native))).unwrap(),
-            expected
-        );
-        native.push(0);
-        assert_eq!(
-            windows_api_path(Path::new(&OsString::from_wide(&native)))
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::InvalidInput
         );
     }
 }

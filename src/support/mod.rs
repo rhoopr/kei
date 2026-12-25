@@ -1,4 +1,4 @@
-//! Privacy-safe offline support export and bounded normal-operation evidence.
+//! Privacy-safe offline support export and evidence from normal operation.
 mod collect;
 mod configuration;
 pub(crate) mod history;
@@ -21,17 +21,33 @@ pub(crate) fn initialize(
     globals: &crate::config::GlobalArgs,
     toml: Option<&crate::config::TomlConfig>,
     explicit: bool,
-) -> anyhow::Result<Option<(history::Recorder, history::Guard)>> {
+) -> anyhow::Result<Option<history::Guard>> {
     let (username, _, domain, directory) =
         crate::config::resolve_auth(globals, &crate::cli::PasswordArgs::default(), toml)?;
     if username.is_empty() {
         return Ok(None);
     }
     let configuration = configuration(toml, explicit);
-    Ok(history::start(
+    Ok(history::activate(
         history_path(&directory, &username, domain.as_str()),
         configuration,
     ))
+}
+
+/// How kei was installed, when its files show it.
+pub(crate) fn install_method() -> Option<&'static str> {
+    if Path::new("/.dockerenv").exists() {
+        return Some("docker");
+    }
+    let executable = std::env::current_exe().unwrap_or_default();
+    let name = executable.to_string_lossy();
+    if name.contains("/Cellar/") || name.contains("/Homebrew/") {
+        Some("homebrew")
+    } else if name.contains("/.cargo/bin/") {
+        Some("cargo")
+    } else {
+        None
+    }
 }
 
 /// The settings a sync cycle runs with, for its support history record.

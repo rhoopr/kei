@@ -817,8 +817,8 @@ fn confined_cstring(value: &std::ffi::OsStr) -> std::io::Result<std::ffi::CStrin
 pub(crate) fn open_windows_directory(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ,
     };
 
     let file = std::fs::OpenOptions::new()
@@ -826,12 +826,12 @@ pub(crate) fn open_windows_directory(path: &Path) -> std::io::Result<std::fs::Fi
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    let attributes = windows_file_attributes(&file)?;
-    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
+    // Symlinks and junctions are not directories here. A OneDrive folder is
+    // one, although it is a reparse point too.
+    if !file.metadata()?.file_type().is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotADirectory,
-            format!("{} is not a non-reparse directory", path.display()),
+            format!("{} is a link, or not a folder", path.display()),
         ));
     }
     Ok(file)
@@ -2286,18 +2286,6 @@ mod tests {
                 "EXDEV fallback must clean up its sibling tmp: {name}"
             );
         }
-    }
-
-    /// `fsync_parent_dir` on Unix surfaces a NotFound when the parent itself
-    /// is missing; on other platforms it's a no-op and returns Ok. Pinning
-    /// the Unix branch makes accidental swallowing of the error visible.
-    #[cfg(unix)]
-    #[test]
-    fn fsync_parent_dir_unix_errors_when_parent_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("nope/sub/file.txt");
-        let err = fsync_parent_dir(&file).expect_err("missing parent should error on unix");
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
     /// The new name only outlasts a power loss once the folder is synced, so

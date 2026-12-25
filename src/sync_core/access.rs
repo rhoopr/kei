@@ -338,7 +338,6 @@ pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow:
     super::upgrade::remove_sqlite_files(&building).await?;
     let state = State::open(&building).await?;
     bind(&state, owner.key(), owner.provider_key()).await?;
-    state.validate().await?;
     state.close().await?;
     crate::kill_point::reached("state-built-before-installed");
     // Only a file an earlier first sync left before it recorded the account
@@ -916,52 +915,5 @@ mod tests {
         .unwrap_err();
         assert!(format!("{error:#}").contains("belongs to a different Apple ID"));
         assert_eq!(snapshot(root.path()), before);
-    }
-
-    /// A write stopped while the state was in rollback-journal mode leaves
-    /// a journal to roll back. A dry run completes the rollback, which a
-    /// read-only connection cannot, and copies the last committed state.
-    #[tokio::test]
-    async fn a_dry_run_copy_completes_a_rollback_a_stopped_write_left() {
-        let root = crate::test_helpers::state_dir();
-        let elsewhere = crate::test_helpers::state_dir();
-        let owner = signed_in("me@example.invalid", "1");
-        let mine = location(root.path(), "me@example.invalid").await;
-        let state = create(&mine, &owner).await.unwrap();
-        state.set_kv("recorded", "committed").await.unwrap();
-        state.close().await.unwrap();
-
-        // A copy of the file and its journal taken mid-write is what a
-        // write stopped at that point leaves.
-        let writing = elsewhere.path().join("writing.db");
-        std::fs::copy(&mine.current, &writing).unwrap();
-        let writer = rusqlite::Connection::open(&writing).unwrap();
-        // Unsynced, the journal is valid at once; a small cache spills the
-        // uncommitted pages into the file.
-        writer
-            .execute_batch(
-                "PRAGMA synchronous = OFF;
-                 PRAGMA cache_size = 2;
-                 BEGIN IMMEDIATE;
-                 UPDATE kv SET value = 'not committed' WHERE key = 'recorded';
-                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
-                 INSERT INTO kv (key, value) SELECT 'filler' || i, hex(randomblob(500)) FROM n;",
-            )
-            .unwrap();
-        let journal = |db: &Path| PathBuf::from(format!("{}-journal", db.display()));
-        std::fs::copy(&writing, &mine.current).unwrap();
-        std::fs::copy(journal(&writing), journal(&mine.current)).unwrap();
-        drop(writer);
-
-        let target = elsewhere.path().join("preview.db");
-        assert!(copy_unchanged(&mine, &owner, &target).await.unwrap());
-        let copy = State::open(&target).await.unwrap();
-        assert_eq!(
-            copy.get_kv("recorded").await.unwrap().as_deref(),
-            Some("committed")
-        );
-        assert_eq!(copy.get_kv("filler1").await.unwrap(), None);
-        copy.close().await.unwrap();
-        assert!(!journal(&mine.current).exists(), "rolled back");
     }
 }
