@@ -39,6 +39,14 @@ fn check_min_disk_space_rejects_less_than_one_gib() {
     }
 }
 
+/// A filesystem that gives no size is not a full one. `/proc` is such a
+/// filesystem, as some network mounts are.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_filesystem_without_a_size_is_not_full() {
+    assert_eq!(available_disk_space(std::path::Path::new("/proc")), None);
+}
+
 /// The write probe never opens a file already in the download folder: a
 /// file or link at the old fixed probe name keeps its bytes and its target,
 /// and no probe is left behind.
