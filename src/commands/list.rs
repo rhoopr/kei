@@ -149,7 +149,7 @@ fn format_libraries(names: impl IntoIterator<Item = String>) -> String {
             }
         }
     }
-    out.push_str("\nUse these names in [filters].libraries, or use: primary, shared, all, none.\n");
+    out.push_str("\nUse these names in [filters].libraries, or use: primary, shared, all.\n");
     out
 }
 
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(lines[3], "  SharedSync-BBBB (shared)");
         assert_eq!(
             lines[5],
-            "Use these names in [filters].libraries, or use: primary, shared, all, none."
+            "Use these names in [filters].libraries, or use: primary, shared, all."
         );
     }
 
