@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `kei manifest` has these v0.26 fields again: `created_at`, `added_at`, `filename`, `download_checksum`, `media_type` and `albums`. With a new `album_name`, they are the last CSV columns; see [changes from v0.26](docs/manifest.md#changes-from-v026) ([#1314](https://github.com/rhoopr/kei/issues/1314), [#1318](https://github.com/rhoopr/kei/issues/1318)).
 - `kei login submit-code` can read the two-factor code from standard input or `KEI_TWO_FACTOR_CODE`, so other programs cannot see it in the process list. For example, `echo 123456 | kei login submit-code` ([#891](https://github.com/rhoopr/kei/issues/891)).
-- `kei status` counts temporary files a stopped metadata write left beside your photos, and `kei status --leftovers` lists them. See [Temporary metadata files](docs/backup-maintenance.md#temporary-metadata-files) ([#1296](https://github.com/rhoopr/kei/issues/1296)).
+- If kei is stopped while it writes metadata into a photo, the next sync removes the temporary file it left. When you changed the photo in between, kei keeps the file, and `kei status --leftovers` lists it. See [Temporary metadata files](docs/backup-maintenance.md#temporary-metadata-files) ([#1296](https://github.com/rhoopr/kei/issues/1296)).
 - The sync report has a new count, `stats.rate_limited`: how often iCloud refused kei as busy. The report's schema version is now 9.
 
 ### Changed

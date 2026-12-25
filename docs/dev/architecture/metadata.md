@@ -8,7 +8,7 @@ Metadata writing is opt-in. Without an enabled writer in `[metadata]`, no pass r
 
 A copy is visited when its metadata may be stale: after it is downloaded or adopted, when its photo changes in iCloud (any re-observation replans it), when the metadata settings change, and on `--refresh-metadata`. Each visit:
 
-1. Settles an interrupted replacement at the path, then hashes the file.
+1. Settles an interrupted replacement at the path, hashes the file, then settles the temporary file a stopped run recorded beside it (`TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP`, and the [states it covers](../sync-core.md#open-items)).
 2. Accepts a pending receipt: if the file holds the bytes kei recorded just before publishing, those bytes become the recorded copy.
 3. Leaves the copy alone and marks it locally modified when the file no longer holds the recorded bytes.
 4. Builds the payload from the stored records (`src/download/metadata_pass/`): capture time and offset, rating, location, title, description, keywords, and album titles when enabled. People stay empty: iCloud's person names are not part of the change feed.

@@ -73,7 +73,7 @@ pub(crate) async fn write_sidecar(
             let output = prepared.output;
             let identity = prepared.identity;
             tokio::task::spawn_blocking(move || {
-                match crate::download::file::remove_recorded_temp_blocking(&root, &temp, output, Some(identity)) {
+                match crate::download::file::remove_checked(&root, &temp, |actual| *actual == output, Some(identity)) {
                     Ok(crate::download::file::RecordedTemp::Removed | crate::download::file::RecordedTemp::Missing) => {}
                     Ok(crate::download::file::RecordedTemp::Kept(reason)) => {
                         tracing::warn!(path = %temp.display(), reason, "Left a temporary XMP sidecar file in place, because it is not the file kei wrote");

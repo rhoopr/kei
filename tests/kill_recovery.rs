@@ -208,7 +208,6 @@ async fn contract_metadata_completes_after_restart_killed_after_a_metadata_recei
         let receipt: Value = serde_json::from_str(rows[0].meta_temp.as_deref().unwrap()).unwrap();
         assert_eq!(receipt["path"], json!(temp_path));
         assert_eq!(receipt["written"]["sha256"], json!(sha256_hex(temp_bytes)));
-        assert_eq!(receipt["written"]["size"], json!(temp_bytes.len()));
 
         let media_before = fixture.media_requests();
         fixture.sync();
@@ -225,6 +224,49 @@ async fn contract_metadata_completes_after_restart_killed_after_a_metadata_recei
         let written = settled.values().next().unwrap();
         assert_ne!(written, &downloaded, "the rating was embedded");
         assert!(fixture.rows()[0].meta_hash.is_some());
+        fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// Killed after the rewrite was written into its temporary file and before
+/// its bytes were recorded, on a row that knows only the file's name. The file
+/// is cut short here, as when the kill came during the write, and replaced
+/// by a copy, as after a restore, so its file number is another one. The next
+/// run removes it, writes the metadata once and leaves nothing to clean up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_temp_file_delete_requires_durable_ownership_killed_while_writing_a_metadata_rewrite()
+ {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], true).await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("metadata-temp-written", |_| true);
+        let downloaded = fixture.photo("one").bytes.clone();
+        let rows = fixture.rows();
+        assert_eq!(rows[0].sha256, Some(sha256_hex(&downloaded)));
+        assert_eq!(rows[0].pending_sha, None, "the bytes are not recorded yet");
+        let receipt: Value = serde_json::from_str(rows[0].meta_temp.as_deref().unwrap()).unwrap();
+        let temp_path = receipt["path"].as_str().unwrap();
+        assert_eq!(receipt, json!({"path": temp_path}));
+        let files = fixture.files();
+        assert_eq!(files.len(), 2, "{:?}", files.keys());
+        assert_eq!(files[&rows[0].path], downloaded, "the photo is untouched");
+        let written = &files[temp_path];
+        let temp = fixture.photos_dir.join(temp_path);
+        let restored = temp.with_file_name("restored");
+        std::fs::write(&restored, &written[..written.len() / 2]).unwrap();
+        std::fs::rename(&restored, &temp).unwrap();
+
+        let media_before = fixture.media_requests();
+        fixture.sync();
+        assert_eq!(fixture.media_requests(), media_before);
+        // Only recorded copies are on disk: the partial file is gone.
+        let settled = fixture.assert_settled();
+        assert_ne!(
+            settled[rows[0].path.as_str()],
+            downloaded,
+            "the rating was embedded"
+        );
         fixture.assert_quiet_repeat(&settled);
     })
     .await

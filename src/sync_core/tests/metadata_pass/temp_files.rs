@@ -80,17 +80,21 @@ async fn downloaded_photo(h: &Harness) {
 async fn killed_after_preparing(h: &Harness, bytes: &[u8]) -> PathBuf {
     let temp = h.photos().join(KILLED_TEMP);
     std::fs::write(&temp, bytes).unwrap();
-    record_receipt(h, &temp, bytes).await;
+    record_receipt(h, bytes).await;
     temp
 }
 
-/// Record the receipt a run that prepared `bytes` in the file now at
-/// `prepared` writes, as `set_pending_embed` writes it.
-async fn record_receipt(h: &Harness, prepared: &Path, bytes: &[u8]) {
-    let identity = crate::fs_util::file_identity(&std::fs::File::open(prepared).unwrap()).unwrap();
+/// Record the receipt of a run that prepared `bytes`, as `set_pending_embed`
+/// writes it. Earlier builds recorded a file number too. The one here is
+/// never the file's, as after a restore or on an exFAT drive.
+async fn record_receipt(h: &Harness, bytes: &[u8]) {
     let receipt = json!({
         "path": KILLED_TEMP,
-        "written": {"size": bytes.len(), "sha256": sha256_hex(bytes), "identity": identity},
+        "written": {
+            "size": bytes.len(),
+            "sha256": sha256_hex(bytes),
+            "identity": {"device": 1, "inode": 0},
+        },
     });
     let state = h.state().await;
     let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
@@ -98,6 +102,20 @@ async fn record_receipt(h: &Harness, prepared: &Path, bytes: &[u8]) {
         .set_pending_embed(row.id, &sha256_hex(bytes), "{}".into(), receipt.to_string())
         .await
         .unwrap();
+}
+
+/// What a run killed while it still wrote an embedded rewrite of the photo
+/// left: part of the new file, and only its name on the row.
+async fn killed_while_writing(h: &Harness) -> PathBuf {
+    let temp = h.photos().join(KILLED_TEMP);
+    std::fs::write(&temp, &prepared()[..20]).unwrap();
+    let state = h.state().await;
+    let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
+    state
+        .set_meta_temp(row.id, Some(json!({"path": KILLED_TEMP}).to_string()))
+        .await
+        .unwrap();
+    temp
 }
 
 fn prepared() -> Vec<u8> {
@@ -142,8 +160,7 @@ async fn assert_written_then_quiet(h: &Harness, report: &CycleReport) {
 
 /// #1048: a run killed between preparing an embedded rewrite and
 /// publishing it left a full-size copy beside the photo. The next sync
-/// proves it is the file kei recorded, removes it, then writes the
-/// metadata once.
+/// removes it by its recorded name and bytes, then writes the metadata once.
 #[tokio::test]
 async fn contract_temp_file_delete_requires_durable_ownership_a_recorded_temporary_file_is_removed()
 {
@@ -158,50 +175,22 @@ async fn contract_temp_file_delete_requires_durable_ownership_a_recorded_tempora
     assert_written_then_quiet(&h, &report).await;
 }
 
-/// #1048: whatever else is at the recorded path is kept as it is: another
-/// file with the bytes kei wrote, or kei's file with other bytes. The
-/// receipt is forgotten, `kei status` lists the file (#1296), and the
-/// metadata is still written.
+/// A run killed while it still wrote the rewrite left part of a file. The
+/// photo still holds its recorded bytes, so the next sync removes the part
+/// and writes the metadata once, with nothing for the user to delete.
 #[tokio::test]
-async fn contract_temp_file_delete_requires_durable_ownership_another_file_at_the_recorded_path_is_kept()
+async fn contract_temp_file_delete_requires_durable_ownership_a_file_kei_stopped_writing_is_removed()
  {
-    fn another_file(temp: &Path) {
-        let other = temp.with_file_name("other");
-        std::fs::write(&other, prepared()).unwrap();
-        std::fs::rename(&other, temp).unwrap();
-    }
-    fn changed_bytes(temp: &Path) {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new().append(true).open(temp).unwrap();
-        file.write_all(b" and edited").unwrap();
-    }
-    for change in [another_file as fn(&Path), changed_bytes] {
-        let h = Harness::new().await;
-        downloaded_photo(&h).await;
-        let temp = killed_after_preparing(&h, &prepared()).await;
-        change(&temp);
-        let kept = std::fs::read(&temp).unwrap();
+    let h = Harness::new().await;
+    downloaded_photo(&h).await;
+    let temp = killed_while_writing(&h).await;
 
-        *h.tweak.lock().unwrap() = Some(rating);
-        let report = h.run().await;
-        assert_eq!(
-            std::fs::read(&temp).unwrap(),
-            kept,
-            "the file is left alone"
-        );
-        assert_eq!(
-            sorted_files(&h.photos()),
-            ["2023/IMG_0001.JPG", "2023/kei-metadata-999-0.kei-part"]
-        );
-        assert_written_then_quiet(&h, &report).await;
-        assert_eq!(std::fs::read(&temp).unwrap(), kept);
-        let size = u64::try_from(kept.len()).unwrap();
-        assert_eq!(
-            listed_temps(&h).await,
-            [(KILLED_TEMP.to_owned(), size)],
-            "#1296: status lists the kept file"
-        );
-    }
+    *h.tweak.lock().unwrap() = Some(rating);
+    let report = h.run().await;
+    assert!(!temp.exists(), "the partly written file is removed");
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
+    assert_written_then_quiet(&h, &report).await;
+    assert_eq!(listed_temps(&h).await, [], "nothing to list");
 }
 
 /// What a run killed right after swapping an embedded rewrite in, on Linux
@@ -212,7 +201,7 @@ async fn killed_after_swapping(h: &Harness, published: &[u8]) -> PathBuf {
     let temp = h.photos().join(KILLED_TEMP);
     std::fs::rename(&copy, &temp).unwrap();
     std::fs::write(&copy, published).unwrap();
-    record_receipt(h, &copy, published).await;
+    record_receipt(h, published).await;
     temp
 }
 
@@ -236,45 +225,88 @@ async fn contract_temp_file_delete_requires_durable_ownership_the_previous_versi
     assert_eq!(listed_temps(&h).await, [], "nothing to list");
 }
 
-/// The previous version a swap left stays when the copy no longer holds
-/// the bytes kei wrote, since kei cannot tell the swap finished, and when
-/// the file no longer holds the bytes the row recorded. A copy the user
-/// edited keeps the edit and counts as locally modified.
+/// Whatever state the killed run left, the temporary file stays when the
+/// user edited the photo since, because it may then hold the last version
+/// kei saved, and when the file itself holds bytes kei does not know. The
+/// receipt is forgotten and `kei status` lists the file (#1296) until it is
+/// deleted. An edited photo keeps the edit and counts as locally modified.
 #[tokio::test]
-async fn contract_temp_file_delete_requires_durable_ownership_the_previous_version_stays_unless_the_swap_is_proven()
+async fn contract_temp_file_delete_requires_durable_ownership_an_edit_after_the_kill_keeps_the_file()
  {
-    fn copy_edited(h: &Harness, _temp: &Path) {
-        std::fs::write(h.photos().join("2023/IMG_0001.JPG"), b"edited by the user").unwrap();
+    #[derive(Clone, Copy, Debug)]
+    enum Killed {
+        Writing,
+        Prepared,
+        Swapped,
     }
-    fn previous_edited(_h: &Harness, temp: &Path) {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new().append(true).open(temp).unwrap();
-        file.write_all(b" and edited").unwrap();
-    }
-    for (change, user_edited) in [
-        (copy_edited as fn(&Harness, &Path), true),
-        (previous_edited, false),
+    for (killed, photo_edited) in [
+        (Killed::Writing, true),
+        (Killed::Prepared, true),
+        (Killed::Prepared, false),
+        (Killed::Swapped, true),
+        (Killed::Swapped, false),
     ] {
+        let case = format!("{killed:?}, photo edited: {photo_edited}");
         let h = Harness::new().await;
         downloaded_photo(&h).await;
-        let temp = killed_after_swapping(&h, &prepared()).await;
-        change(&h, &temp);
+        let temp = match killed {
+            Killed::Writing => killed_while_writing(&h).await,
+            Killed::Prepared => killed_after_preparing(&h, &prepared()).await,
+            Killed::Swapped => killed_after_swapping(&h, &prepared()).await,
+        };
+        let copy = h.photos().join("2023/IMG_0001.JPG");
+        let edited = if photo_edited { &copy } else { &temp };
+        std::fs::write(edited, b"edited by the user").unwrap();
         let kept = std::fs::read(&temp).unwrap();
 
         *h.tweak.lock().unwrap() = Some(rating);
-        h.run().await;
-        assert_eq!(
-            std::fs::read(&temp).unwrap(),
-            kept,
-            "the file is left alone"
-        );
-        let size = u64::try_from(kept.len()).unwrap();
-        assert_eq!(listed_temps(&h).await, [(KILLED_TEMP.to_owned(), size)]);
-        if user_edited {
-            assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), b"edited by the user");
+        let report = h.run().await;
+        assert_eq!(std::fs::read(&temp).unwrap(), kept, "{case}");
+        let listed = [(KILLED_TEMP.to_owned(), u64::try_from(kept.len()).unwrap())];
+        assert_eq!(listed_temps(&h).await, listed, "{case}");
+        if photo_edited {
+            assert_eq!(std::fs::read(&copy).unwrap(), b"edited by the user");
             let (_, state) = recorded(&h, "2023/IMG_0001.JPG").await;
-            assert_eq!(state, FileState::Modified);
+            assert_eq!(state, FileState::Modified, "{case}");
+            h.run().await;
+        } else {
+            assert_written_then_quiet(&h, &report).await;
         }
+        assert_eq!(temp_receipt(&h).await, None, "{case}");
+        assert_eq!(std::fs::read(&temp).unwrap(), kept, "still kept: {case}");
+        assert_eq!(listed_temps(&h).await, listed, "{case}");
+        std::fs::remove_file(&temp).unwrap();
+        assert_eq!(listed_temps(&h).await, [], "{case}");
+    }
+}
+
+/// Nothing beside a missing photo is removed: the temporary file may be the
+/// only version left. Once the photo is back, the file goes.
+#[tokio::test]
+async fn contract_temp_file_delete_requires_durable_ownership_a_missing_photo_keeps_the_file() {
+    for swapped in [false, true] {
+        let h = Harness::new().await;
+        downloaded_photo(&h).await;
+        let temp = if swapped {
+            killed_after_swapping(&h, &prepared()).await
+        } else {
+            killed_while_writing(&h).await
+        };
+        let kept = std::fs::read(&temp).unwrap();
+        let copy = h.photos().join("2023/IMG_0001.JPG");
+        let photo = std::fs::read(&copy).unwrap();
+        std::fs::remove_file(&copy).unwrap();
+        let receipt = temp_receipt(&h).await;
+
+        *h.tweak.lock().unwrap() = Some(rating);
+        h.run().await;
+        assert_eq!(std::fs::read(&temp).unwrap(), kept, "swapped: {swapped}");
+        assert_eq!(temp_receipt(&h).await, receipt, "swapped: {swapped}");
+
+        std::fs::write(&copy, photo).unwrap();
+        let report = h.run().await;
+        assert!(!temp.exists(), "swapped: {swapped}");
+        assert_written_then_quiet(&h, &report).await;
     }
 }
 
@@ -313,39 +345,6 @@ async fn contract_temp_file_delete_requires_durable_ownership_survives_a_restart
     let report = h.run().await;
     assert!(!temp.exists(), "the recorded temporary file is removed");
     assert_written_then_quiet(&h, &report).await;
-}
-
-/// #1048: kei records the temporary file before creating it but its bytes
-/// only once they are written. A file it stopped while writing cannot be
-/// proven to be kei's, so it is kept, and `kei status` lists it (#1296).
-#[tokio::test]
-async fn contract_temp_file_delete_requires_durable_ownership_a_file_kei_stopped_writing_is_kept() {
-    let h = Harness::new().await;
-    downloaded_photo(&h).await;
-    let temp = h.photos().join(KILLED_TEMP);
-    std::fs::write(&temp, prepared()).unwrap();
-    let state = h.state().await;
-    let row = state.file_at("2023/IMG_0001.JPG").await.unwrap().unwrap();
-    state
-        .set_meta_temp(row.id, Some(json!({"path": KILLED_TEMP}).to_string()))
-        .await
-        .unwrap();
-    drop(state);
-
-    *h.tweak.lock().unwrap() = Some(rating);
-    let report = h.run().await;
-    assert_eq!(std::fs::read(&temp).unwrap(), prepared(), "kept");
-    assert_written_then_quiet(&h, &report).await;
-
-    // #1296: `kei status` keeps reporting the file after the receipt
-    // is forgotten, until it is deleted or the list is dismissed.
-    let size = u64::try_from(prepared().len()).unwrap();
-    assert_eq!(listed_temps(&h).await, [(KILLED_TEMP.to_owned(), size)]);
-    h.run().await;
-    assert_eq!(listed_temps(&h).await, [(KILLED_TEMP.to_owned(), size)]);
-    assert_eq!(std::fs::read(&temp).unwrap(), prepared(), "still kept");
-    std::fs::remove_file(&temp).unwrap();
-    assert_eq!(listed_temps(&h).await, []);
 }
 
 /// #1048 review: a receipt that cannot be settled stays, and no new

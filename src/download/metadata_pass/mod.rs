@@ -209,17 +209,6 @@ impl PreparedEmbed {
         data_encoding::HEXLOWER.encode(&self.prepared.output_fingerprint().sha256)
     }
 
-    /// Size of the bytes publication installs.
-    pub(crate) fn output_size(&self) -> u64 {
-        self.prepared.output_fingerprint().size
-    }
-
-    /// The temporary file's identity once it was written, where the
-    /// filesystem gives one.
-    pub(crate) fn temp_identity(&self) -> Option<crate::fs_util::FileIdentity> {
-        self.temp_identity
-    }
-
     /// The embedded fields kei owns after publication, as JSON.
     pub(crate) fn fields_json(&self) -> anyhow::Result<String> {
         Ok(serde_json::to_string(&*self.prepared.embedded_fields)?)

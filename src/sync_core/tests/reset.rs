@@ -413,10 +413,9 @@ async fn reset_ready_with_a_temp_receipt(h: &Harness, owner: &AccountOwner) -> P
     let temp = h.photos().join(temp_rel);
     let prepared = [jpeg("one"), b"prepared by a killed run".to_vec()].concat();
     std::fs::write(&temp, &prepared).unwrap();
-    let identity = crate::fs_util::file_identity(&std::fs::File::open(&temp).unwrap()).unwrap();
     let receipt = json!({
         "path": temp_rel,
-        "written": {"size": prepared.len(), "sha256": sha256_hex(&prepared), "identity": identity},
+        "written": {"sha256": sha256_hex(&prepared)},
     });
     edit_state(
         h,

@@ -89,11 +89,11 @@ After you change `[download].directory`, `kei reconcile` also makes the new fold
 
 ## Temporary metadata files
 
-With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Before v0.31 the name began with a dot. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync removes it when it can prove the file is the one kei wrote. If kei stopped right after swapping the new version in, the file holds the photo's previous version, and the next sync removes that too.
+With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Before v0.31 the name began with a dot. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync that writes metadata removes it, also when it is only partly written. If kei stopped right after swapping the new version in, the file holds the photo's previous version, and that is removed too.
 
-kei cannot prove that for a copy it was still writing when it stopped, and it never deletes a file it cannot prove is its own. It keeps the file and logs a warning. `kei status` counts these files as `Temporary files:`, and `kei status --leftovers` lists them. The photo itself is correct and recorded.
+kei keeps the file when you edited the photo, or the file, after kei was stopped, because the file may then hold the last version kei saved. While the photo is missing, kei keeps the file as well. For an edit it logs a warning, `kei status` counts the file under `Temporary files:`, and `kei status --leftovers` lists it.
 
-These files are safe to delete while kei is not running. Once you delete one, `kei status` stops listing it. A file an earlier release left, or one kei had not cleaned up yet when you ran `kei reset state`, may not be listed, and is safe to delete the same way. `kei reset leftovers` dismisses the list and leaves the files on disk.
+Check a listed file, then delete it while kei is not running. Once you delete one, `kei status` stops listing it. A file an earlier release left, or one that was still there when you ran `kei reset state`, may not be listed; check it the same way. `kei reset leftovers` dismisses the list and leaves the files on disk.
 
 ## Photos hidden on a Samba share
 

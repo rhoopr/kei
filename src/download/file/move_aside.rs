@@ -257,9 +257,8 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
             .and_then(|file| crate::fs_util::file_identity(&file))
     };
     let current = identity(&target_entry).ok();
-    let same = current.is_some_and(|current| {
-        identity(&aside_entry).is_ok_and(|aside| aside.same_file_number(current))
-    });
+    let same =
+        current.is_some_and(|current| identity(&aside_entry).is_ok_and(|aside| aside == current));
     let outcome = if same {
         remove_checked(root, &aside, |_| true, current)?
     } else if let Some(recorded) = recorded {
