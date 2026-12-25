@@ -384,9 +384,8 @@ async fn a_password_sign_in_says_once_why_the_saved_session_is_not_used() {
         ),
         (
             421,
-            [
-                "iCloud again sent the sign-in to the wrong server (HTTP 421); signing in with your password instead",
-            ],
+            "iCloud again sent the sign-in to the wrong server (HTTP 421); signing in with your \
+             password instead",
         ),
     ] {
         let (capture, _guard) = crate::test_helpers::TracingCapture::install();
