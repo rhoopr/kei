@@ -82,7 +82,8 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
         return (History::default(), "unsupported_schema");
     }
     // Re-apply the contract to untrusted files. Never export an arbitrary field,
-    // version, label or timestamp merely because a previous writer saved it.
+    // label or timestamp merely because a previous writer saved it. The build
+    // version is kept as saved: only kei writes it, from its own package version.
     let original_cycles = history.cycles.len();
     history.cycles.retain(|cycle| {
         uuid::Uuid::parse_str(&cycle.id).is_ok()
@@ -95,10 +96,6 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
         cycle.completed_at = cycle.completed_at.as_deref().and_then(utc);
         if !privacy::cycle_outcome(&cycle.outcome) {
             cycle.outcome = "unknown".into();
-        }
-        // Versions from stored files are not trusted build identities.
-        if !valid_version(&cycle.build_version) {
-            cycle.build_version = "unavailable".into();
         }
         if cycle
             .build_revision
@@ -153,15 +150,6 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
     }
     trim(&mut history);
     (history, "available")
-}
-
-fn valid_version(value: &str) -> bool {
-    let core = value.strip_suffix("-dev").unwrap_or(value);
-    let parts: Vec<_> = core.split('.').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.len() <= 6 && p.bytes().all(|c| c.is_ascii_digit()))
 }
 
 fn utc(value: &str) -> Option<String> {

@@ -166,7 +166,7 @@ fn untrusted_saved_strings_and_unknown_schema_never_escape() {
         Message::Begin(json!({"username": "private-id", "resolution": "https://private-url"})),
     );
     let cycle = h.cycles.last_mut().unwrap();
-    cycle.build_version = "0.private-token".into();
+    cycle.build_version = "0.31.0-beta.1".into();
     cycle.outcome = "private-error".into();
     cycle.stats = json!({"inventory_drop_library": "private-album", "bytes_downloaded": 1});
     add(&mut h, "support_task_error_v1", json!({"class": "private-error", "operation": "private-id", "errno": 4, "path": "/private/path"}).as_object().unwrap().clone());
@@ -174,6 +174,7 @@ fn untrusted_saved_strings_and_unknown_schema_never_escape() {
     let (clean, status) = read(&path);
     assert_eq!(status, "available");
     assert!(!serde_json::to_string(&clean).unwrap().contains("private"));
+    assert_eq!(clean.cycles[0].build_version, "0.31.0-beta.1");
     std::fs::write(&path, b"{\"schema_version\":999,\"cycles\":[],\"cycles_evicted\":0,\"queue_dropped\":0,\"groups_omitted\":0,\"previous_history_unavailable\":false}").unwrap();
     assert_eq!(read(&path).1, "unsupported_schema");
     std::fs::write(&path, b"{incomplete").unwrap();

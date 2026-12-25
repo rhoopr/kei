@@ -177,7 +177,7 @@ The HTTP server runs only while kei keeps running: with `[watch].interval` or un
 | `friendly` | on in a terminal | Show the friendly progress display and summary. |
 | `progress_bar` | `true` | Show the progress bar. `--no-progress-bar` hides it for one run. |
 
-kei uses plain log lines instead of the friendly display when output is not a terminal, under `kei service run` or systemd, in a container, with `TERM=dumb`, or with `--no-progress-bar`, `--only-print-filenames`, `--log-level`, `--verbose`, `RUST_LOG` or `[report].json`. `friendly = true` and `--friendly` do not change that.
+kei uses plain log lines instead of the friendly display when output is not a terminal, under `kei service run`, in a container, with `TERM=dumb`, or with `--no-progress-bar`, `--only-print-filenames`, `--log-level`, `--verbose`, `RUST_LOG` or `[report].json`. `friendly = true` and `--friendly` do not change that.
 
 ## Choose what to back up
 
