@@ -155,6 +155,8 @@ CREATE TABLE IF NOT EXISTS files (
 
 const SCHEMA_TAIL: &str = "
 CREATE INDEX IF NOT EXISTS files_by_state ON files (state) WHERE wanted = 1;
+CREATE INDEX IF NOT EXISTS files_owed ON files (zone, id)
+    WHERE wanted = 1 AND state IN ('pending', 'adopt', 'failed');
 CREATE INDEX IF NOT EXISTS files_meta_dirty ON files (zone, id)
     WHERE meta_dirty = 1 AND state = 'done' AND wanted = 1;
 CREATE TABLE IF NOT EXISTS imported (

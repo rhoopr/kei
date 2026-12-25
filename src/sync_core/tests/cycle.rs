@@ -122,6 +122,43 @@ async fn a_drain_that_stops_early_reports_the_failures_it_recorded() {
     assert_eq!(report.zones[0].drain.failed, marked, "{report:?}");
 }
 
+/// A disk that runs low during a sync, as when a large library does not fit,
+/// stops the downloads. The copies left are not marked failed, so the first
+/// cycle with space again saves them.
+#[tokio::test]
+async fn a_nearly_full_disk_stops_downloads_and_leaves_them_owed() {
+    let h = Harness::new().await;
+    for index in 1..=2 {
+        let name = format!("IMG_{index}.JPG");
+        let master = h.master(&format!("M{index}"), &name, &jpeg(&name)).await;
+        h.push(master);
+        h.push(asset(&format!("A{index}"), &format!("M{index}")));
+    }
+    *h.tweak.lock().unwrap() = Some(|config| config.min_free_bytes = u64::MAX);
+
+    let report = h.run().await;
+    let error = report.zones[0].error.as_deref().unwrap();
+    assert!(error.starts_with("Not enough disk space: only "), "{error}");
+    assert!(!report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.failed, 0, "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), Vec::<String>::new());
+    let rows = row_states(&h, "IMG_");
+    assert_eq!(rows.len(), 2);
+    for (_, state, attempts) in rows {
+        assert_eq!((state.as_str(), attempts), ("pending", 0));
+    }
+
+    *h.tweak.lock().unwrap() = None;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 2);
+    assert_eq!(sorted_files(&h.photos()).len(), 2);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 0);
+}
+
 /// Copies that keep failing never hold up other work: a backlog of failed
 /// copies larger than one page of the work queue, with retry times that
 /// have come, is tried in the same cycle as new photos and new versions of

@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Download folder
 
+- kei stops downloading while the disk has less than 1 GiB free, and says so. The rest is saved by a later sync once there is space. Before, every file left was tried and marked failed.
 - After you change `[download].directory`, kei checks that the new folder holds your saved photos, and stops if it does not. To use the new folder anyway, run `kei reconcile`, then sync ([#1260](https://github.com/rhoopr/kei/issues/1260), [#1325](https://github.com/rhoopr/kei/issues/1325)).
 - In a moved backup, files that differ from what kei saved are kept and counted as locally modified ([#1325](https://github.com/rhoopr/kei/issues/1325)).
 - On macOS and Windows, a download that was only partly done when you upgrade starts over, and its old partial file (`kei-v1-….kei-tmp`) stays in the folder. You can delete it while kei is not running.
@@ -50,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Start of a sync
 
 - kei asks iCloud for less when it starts: it lists your libraries only when you select more than the personal one, and opens only the ones you select.
+- The first sync of a large library is faster, most of all when it finds files already in the download folder, as after moving from icloudpd.
 
 #### Metadata
 
@@ -131,6 +133,7 @@ These apply when `[metadata].embed` is set.
 
 #### Commands
 
+- On a computer that sleeps, a daily sync could run days late, because time asleep did not count. An overdue sync now starts within about a minute of waking.
 - After a sync was killed or lost power, `kei status` said it was still in progress until the next sync started. It now says that the sync stopped before it finished ([#1391](https://github.com/rhoopr/kei/issues/1391)).
 - `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally; only `kei manifest` still reports an error, because its export is incomplete.
 - Log lines contain color codes only when they go to a terminal, and no longer in log files, the systemd journal or `docker logs` of a container without `tty: true`. Alerts or filters that match the codes need updating ([#1298](https://github.com/rhoopr/kei/issues/1298)).

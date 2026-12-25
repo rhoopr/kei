@@ -149,7 +149,7 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         narration::line_to_stderr(config.ui.personality_mode, &next_sync_line(interval));
         tokio::select! {
             () = run.shutdown.cancelled() => return crate::shutdown::stop_result(true),
-            () = tokio::time::sleep(Duration::from_secs(interval)) => {}
+            () = wait_out(Duration::from_secs(interval), crate::dates::now) => {}
         }
         if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
             return crate::shutdown::stop_result(true);
@@ -538,6 +538,7 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
             crate::download::PARTIAL_SUFFIX,
         ),
         refresh_metadata: config.runtime.refresh_metadata,
+        min_free_bytes: crate::disk_space::MIN_FREE_BYTES,
         personality: config.ui.personality_mode,
     }
 }
@@ -619,6 +620,22 @@ fn exit_problem(report: &CycleReport) -> Option<String> {
             "Sync finished with {failed} failed metadata writes; the copies are saved and the next run retries their metadata"
         )
     })
+}
+
+/// Wait for `interval`, counting time the computer spent asleep. The timer
+/// alone stops during sleep, so a laptop would sync days late; the clock
+/// alone can be set back. The wait ends when either says it is over.
+async fn wait_out(interval: Duration, now: impl Fn() -> jiff::Timestamp) {
+    const CHECK_EVERY: Duration = Duration::from_secs(60);
+    let (started, clock) = (tokio::time::Instant::now(), now());
+    loop {
+        let by_clock = Duration::try_from(now().duration_since(clock)).unwrap_or_default();
+        let left = interval.saturating_sub(started.elapsed().max(by_clock));
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(CHECK_EVERY)).await;
+    }
 }
 
 /// When the next watch-mode cycle starts, for the friendly display.
@@ -785,6 +802,29 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
 mod tests {
     use super::*;
     use crate::sync_core::ZoneReport;
+
+    /// How long the timer runs in a one-hour wait whose clock reads `clock`
+    /// seconds after `timer` seconds.
+    async fn timer_time(clock: fn(i64) -> i64) -> u64 {
+        let started = tokio::time::Instant::now();
+        let now = move || {
+            let timer = i64::try_from(started.elapsed().as_secs()).unwrap();
+            jiff::Timestamp::from_second(1_800_000_000 + clock(timer)).unwrap()
+        };
+        wait_out(Duration::from_secs(3600), now).await;
+        started.elapsed().as_secs()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_counts_time_asleep() {
+        assert_eq!(timer_time(|timer| timer).await, 3600);
+        // Asleep for two hours after ten minutes: over at the next check.
+        let slept = |timer| if timer < 600 { timer } else { timer + 7200 };
+        assert_eq!(timer_time(slept).await, 600);
+        // A clock set back a day does not make the wait longer.
+        let set_back = |timer| if timer < 600 { timer } else { timer - 86_400 };
+        assert_eq!(timer_time(set_back).await, 3600);
+    }
 
     #[test]
     fn the_result_line_says_how_the_cycle_ended() {

@@ -67,6 +67,7 @@ impl CoreConfig {
             bandwidth: _,
             metadata: _,
             refresh_metadata: _,
+            min_free_bytes: _,
             personality: _,
         } = self;
         write!(text, "{PLAN_RULES}|")?;

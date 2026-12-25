@@ -2,7 +2,9 @@
 // The parent already gates this module; the inner attribute also marks the
 // file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 
-use super::albums::{album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal};
+use super::albums::{
+    Listings, album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal,
+};
 use super::*;
 use crate::sync_core::state::{AlbumRow, ImportedCopy};
 
@@ -234,18 +236,35 @@ async fn only_a_name_listed_as_written_counts_as_found() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("Trip")).unwrap();
     std::fs::write(dir.path().join("Trip/IMG_0001.JPG"), b"x").unwrap();
+    let mut listings = Listings::new();
     assert!(
-        listed_as_written(dir.path(), &["Trip", "IMG_0001.JPG"])
+        listed_as_written(dir.path(), &["Trip", "IMG_0001.JPG"], &mut listings)
             .await
             .unwrap()
     );
     // Storage that ignores case would open these, but lists neither.
     for other in [["trip", "IMG_0001.JPG"], ["Trip", "img_0001.jpg"]] {
         assert!(
-            !listed_as_written(dir.path(), &other).await.unwrap(),
+            !listed_as_written(dir.path(), &other, &mut listings)
+                .await
+                .unwrap(),
             "{other:?}"
         );
     }
+
+    // Each folder is read once: a later file is found only in a new batch.
+    std::fs::write(dir.path().join("Trip/IMG_0002.JPG"), b"x").unwrap();
+    let later = ["Trip", "IMG_0002.JPG"];
+    assert!(
+        !listed_as_written(dir.path(), &later, &mut listings)
+            .await
+            .unwrap()
+    );
+    assert!(
+        listed_as_written(dir.path(), &later, &mut Listings::new())
+            .await
+            .unwrap()
+    );
 }
 
 #[test]
