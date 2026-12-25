@@ -375,8 +375,8 @@ impl ConfinedPath {
         }
     }
 
-    /// Open an existing regular file for append without following a leaf link.
-    /// The returned handle, not another pathname open, must supply the resume offset.
+    /// Open an existing regular file for reading and writing without following
+    /// a leaf link. Writes start at the beginning until the caller seeks.
     pub(crate) fn open_optional_writable(&self) -> std::io::Result<Option<std::fs::File>> {
         self.validate_namespace()?;
         match self.open_regular_with_access(ConfinedAccess::Write) {
@@ -658,7 +658,7 @@ impl ConfinedPath {
             use std::os::fd::AsRawFd;
 
             let access_flags = match access {
-                ConfinedAccess::Write => libc::O_RDWR | libc::O_APPEND,
+                ConfinedAccess::Write => libc::O_RDWR,
                 ConfinedAccess::Read | ConfinedAccess::Metadata => libc::O_RDONLY,
             };
             let flags = access_flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;

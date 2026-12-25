@@ -245,8 +245,10 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
 /// patterns (which complete within minutes) without the long exposure.
 const STALE_PART_FILE_SECS: u64 = 3600;
 
-/// How much a download may write before kei syncs its .part file.
-const SYNC_EVERY: u64 = 8 * 1024 * 1024;
+/// How much a download may write before kei syncs its .part file. Unit tests
+/// use a tiny value so their files stay small; `tests/kill_recovery.rs` runs
+/// the real one.
+const SYNC_EVERY: u64 = if cfg!(test) { 2 } else { 8 * 1024 * 1024 };
 
 /// How much of the end of a .part file kei downloads again. After a power
 /// cut or an unplugged drive a file can keep its length while the bytes that
@@ -311,11 +313,13 @@ async fn attempt_download<C: DownloadClient>(
     let mut retained_bytes = 0;
     let resume_offset = if let Some(file) = &resume_file {
         let meta = file.metadata().await?;
-        let on_disk = meta
-            .len()
-            .saturating_sub(UNSYNCED_TAIL)
-            .max((*synced).min(meta.len()));
-        retained_bytes = on_disk;
+        // A file longer than the photo holds something kei did not write.
+        if expected_size.is_none_or(|size| meta.len() <= size) {
+            retained_bytes = meta
+                .len()
+                .saturating_sub(UNSYNCED_TAIL)
+                .max((*synced).min(meta.len()));
+        }
         let stale = match meta.modified() {
             Ok(mtime) => {
                 mtime.elapsed().unwrap_or(std::time::Duration::ZERO)
@@ -334,7 +338,7 @@ async fn attempt_download<C: DownloadClient>(
                 "The partial download is more than an hour old; downloading it again from the start");
             0
         } else {
-            on_disk
+            retained_bytes
         }
     } else {
         0
@@ -498,9 +502,10 @@ async fn attempt_download<C: DownloadClient>(
     let (confined, file) = tokio::task::spawn_blocking(move || {
         let mut file = file;
         confined.validate_identity(file_identity(&file)?)?;
-        // Only the server's answer to the resume request makes the tail
-        // unneeded; until then a stop must not shorten the file further.
-        file.set_len(effective_offset)?;
+        // The end of a resumed file is written over, never cut off. Another
+        // kei, such as one with its own data folder, can be writing the same
+        // bytes at its own place in this file, and a cut would leave a gap
+        // before that place.
         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(effective_offset))?;
         Ok::<_, std::io::Error>((confined, file))
     })
@@ -556,7 +561,11 @@ async fn attempt_download<C: DownloadClient>(
             file.write_all(&chunk).await?;
             bytes_written += chunk.len() as u64;
             crate::kill_point::reached("download-body-partly-written");
-            if bytes_written - *synced >= SYNC_EVERY {
+            // The next run trusts at most the photo's size less the tail, so
+            // past that only the last sync matters.
+            if bytes_written - *synced >= SYNC_EVERY
+                && expected_size.is_none_or(|size| size > synced.saturating_add(UNSYNCED_TAIL))
+            {
                 file.sync_data().await?;
                 *synced = bytes_written;
             }
@@ -568,21 +577,21 @@ async fn attempt_download<C: DownloadClient>(
     // Settle that work on errors and interruption too, before retry can read
     // the retained length or the caller can retire temporary-file ownership.
     // A disk failure takes precedence over a retryable transport error.
-    let stream_result = match file.flush().await {
-        Ok(()) => match stream_result {
-            Ok(()) => file.sync_data().await.map_err(DownloadError::from),
-            // Synced so the next attempt resumes from here.
-            Err(error) if error.is_retryable() => match file.sync_data().await {
-                Ok(()) => {
-                    *synced = bytes_written;
-                    Err(error)
-                }
-                Err(disk) => Err(disk.into()),
-            },
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error.into()),
-    };
+    let settled: std::io::Result<()> = async {
+        file.flush().await?;
+        if stream_result
+            .as_ref()
+            .err()
+            .is_none_or(DownloadError::is_retryable)
+        {
+            file.sync_data().await?;
+            // The next attempt resumes from here.
+            *synced = bytes_written;
+        }
+        Ok(())
+    }
+    .await;
+    let stream_result = settled.map_err(DownloadError::from).and(stream_result);
     drop(file);
     let written_identity = file_identity(&retained.file).ok();
     if let Err(e) = stream_result {

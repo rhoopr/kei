@@ -72,13 +72,13 @@ async fn attempt_download_resume_rejects_version_rotation_via_content_length() {
 #[tokio::test]
 async fn attempt_download_resume_fallback_truncates_and_rewrites() {
     let case = FetchCase::new("resume_fallback.jpg", JPEG.len() as u64);
-    case.seed_part(b"stale partial data");
+    case.seed_part(b"old");
     // Server ignores Range and returns 200 with the full body
     let client = StubDownloadClient::ok(&JPEG);
 
     let fetched = case.fetch(&client).await.unwrap();
 
-    assert_eq!(client.requests(), vec![Some(18)]);
+    assert_eq!(client.requests(), vec![Some(3)]);
     // Server returned 200 (full body), so the stale .part was overwritten.
     case.assert_published(&fetched, &JPEG);
 }
@@ -280,12 +280,10 @@ async fn retry_in_the_same_run_resumes_from_the_synced_length() {
 /// end that the next run downloads again.
 #[tokio::test]
 async fn a_long_download_never_leaves_more_unsynced_than_the_next_run_drops() {
-    let chunk = 1024 * 1024;
     let size = 3 * UNSYNCED_TAIL;
     let case = FetchCase::new("long.mov", size);
-    let mut client = StubDownloadClient::ok(&[]).with_content_length(Some(size));
-    client.body = vec![0; chunk];
-    let sent = usize::try_from(2 * UNSYNCED_TAIL).unwrap() / chunk + 1;
+    let client = StubDownloadClient::ok(&[0]).with_content_length(Some(size));
+    let sent = usize::try_from(2 * UNSYNCED_TAIL).unwrap() + 1;
     struct Stops(StubDownloadClient, usize, CancellationToken);
     #[async_trait::async_trait]
     impl DownloadClient for Stops {
@@ -305,20 +303,9 @@ async fn a_long_download_never_leaves_more_unsynced_than_the_next_run_drops() {
     let client = Stops(client, sent, cancel.clone());
     let mut synced = 0;
 
-    let result = Box::pin(attempt_download(
-        &client,
-        &case.url,
-        &case.path,
-        &case.part(),
-        Some(&case.root),
-        Some(size),
-        DownloadLimits {
-            bandwidth_limiter: None,
-            shutdown_token: Some(&cancel),
-        },
-        &mut synced,
-    ))
-    .await;
+    let result = case
+        .attempt(&client, None, Some(&cancel), &mut synced)
+        .await;
 
     assert!(matches!(result, Err(DownloadError::Interrupted { .. })));
     let written = std::fs::metadata(case.part()).unwrap().len();
@@ -326,8 +313,62 @@ async fn a_long_download_never_leaves_more_unsynced_than_the_next_run_drops() {
     assert!(written - synced <= UNSYNCED_TAIL, "{written} {synced}");
 }
 
-/// A second kei with its own data folder writes to the same partial file:
-/// the file is longer than what this one counted, so it is not published.
+/// Two keis with their own data folders share a partial file. This one
+/// resumes behind the place the other is writing at, and the other finishes
+/// first: the file has no gap.
+#[tokio::test]
+async fn resuming_a_partial_file_another_kei_is_writing_leaves_no_gap() {
+    struct OtherFinishes(PathBuf);
+    #[async_trait::async_trait]
+    impl DownloadClient for OtherFinishes {
+        async fn fetch(&self, _: &str, resume: Option<u64>) -> Result<DownloadResponse, BoxError> {
+            let body = [&JPEG[..], &JPEG[..]].concat();
+            let offset = usize::try_from(resume.unwrap())?;
+            let mut response = StubDownloadClient::ok(&body[offset..])
+                .with_status(206)
+                .fetch("", resume)
+                .await?;
+            let part = self.0.clone();
+            response.stream = Box::pin(futures_util::stream::once(async move {
+                // The other kei was at byte 12 and writes the rest.
+                let mut other = std::fs::OpenOptions::new().write(true).open(&part)?;
+                std::io::Seek::seek(&mut other, std::io::SeekFrom::Start(12))?;
+                std::io::Write::write_all(&mut other, &body[12..])?;
+                assert_eq!(
+                    std::fs::read(&part)?,
+                    body,
+                    "nothing before byte 12 is missing"
+                );
+                Ok(Bytes::copy_from_slice(&body[offset..]))
+            }));
+            Ok(response)
+        }
+    }
+    let body = [&JPEG[..], &JPEG[..]].concat();
+    let case = FetchCase::new("shared.jpg", body.len() as u64);
+    std::fs::write(case.part(), &body[..12]).unwrap();
+
+    let fetched = case.fetch(&OtherFinishes(case.part())).await.unwrap();
+
+    case.assert_resumed(&fetched, &body, 8);
+}
+
+/// A partial file longer than the photo is not resumed.
+#[tokio::test]
+async fn a_partial_file_longer_than_the_photo_is_downloaded_again() {
+    let case = FetchCase::new("too_long.jpg", JPEG.len() as u64);
+    std::fs::write(case.part(), [0xAA; 9]).unwrap();
+    let client = StubDownloadClient::ok(&JPEG);
+
+    let fetched = case.fetch(&client).await.unwrap();
+
+    assert_eq!(client.requests(), vec![None]);
+    case.assert_published(&fetched, &JPEG);
+}
+
+/// An earlier release of kei with its own data folder appends to the same
+/// partial file: the file is longer than what this one counted, so it is not
+/// published.
 #[tokio::test]
 async fn a_partial_file_another_kei_wrote_to_is_not_published() {
     struct SharedPart(PathBuf);
@@ -492,6 +533,7 @@ impl DownloadClient for EofRangeClient {
 #[tokio::test]
 async fn tactical_complete_part_416_recovers_with_full_download() {
     let body = include_bytes!("../../../../../tests/data/media/pattern.jpg").to_vec();
+    let kept = body.len() - usize::try_from(UNSYNCED_TAIL).unwrap();
     let client = EofRangeClient {
         fresh_status: 200,
         fresh_content_type: "image/jpeg",
@@ -499,7 +541,7 @@ async fn tactical_complete_part_416_recovers_with_full_download() {
         requests: Mutex::new(Vec::new()),
     };
     let case = FetchCase::new("complete.jpg", body.len() as u64).with_retries(2);
-    case.seed_part(&body);
+    case.seed_part(&body[..kept]);
 
     let fetched = case
         .fetch(&client)
@@ -508,7 +550,7 @@ async fn tactical_complete_part_416_recovers_with_full_download() {
 
     assert_eq!(
         *client.requests.lock().unwrap(),
-        vec![Some(body.len() as u64), None]
+        vec![Some(kept as u64), None]
     );
     case.assert_published(&fetched, &body);
 }
@@ -517,6 +559,7 @@ async fn tactical_complete_part_416_recovers_with_full_download() {
 async fn tactical_416_fresh_failure_is_bounded_and_retains_part() {
     for fresh_status in [416, 503] {
         let body = include_bytes!("../../../../../tests/data/media/pattern.jpg").to_vec();
+        let kept = body.len() - usize::try_from(UNSYNCED_TAIL).unwrap();
         let client = EofRangeClient {
             body: body.clone(),
             requests: Mutex::new(Vec::new()),
@@ -524,7 +567,7 @@ async fn tactical_416_fresh_failure_is_bounded_and_retains_part() {
             fresh_content_type: "image/jpeg",
         };
         let case = FetchCase::new("failed-fresh.jpg", body.len() as u64);
-        case.seed_part(&body);
+        case.seed_part(&body[..kept]);
 
         let result = download_error(case.fetch(&client).await);
 
@@ -534,9 +577,9 @@ async fn tactical_416_fresh_failure_is_bounded_and_retains_part() {
         );
         assert_eq!(
             *client.requests.lock().unwrap(),
-            vec![Some(body.len() as u64), None]
+            vec![Some(kept as u64), None]
         );
-        case.assert_part_kept(&body);
+        case.assert_part_kept(&body[..kept]);
         case.assert_nothing_published();
     }
 }
@@ -545,6 +588,7 @@ async fn tactical_416_fresh_failure_is_bounded_and_retains_part() {
 async fn tactical_416_rejected_fresh_content_type_preserves_retained_part() {
     for content_type in ["text/html", "application/json"] {
         let body = include_bytes!("../../../../../tests/data/media/pattern.jpg").to_vec();
+        let kept = body.len() - usize::try_from(UNSYNCED_TAIL).unwrap();
         let client = EofRangeClient {
             body: b"error document".to_vec(),
             fresh_status: 200,
@@ -552,7 +596,7 @@ async fn tactical_416_rejected_fresh_content_type_preserves_retained_part() {
             requests: Mutex::new(Vec::new()),
         };
         let case = FetchCase::new("rejected-fresh.jpg", body.len() as u64);
-        case.seed_part(&body);
+        case.seed_part(&body[..kept]);
 
         let result = download_error(case.fetch(&client).await);
 
@@ -562,9 +606,9 @@ async fn tactical_416_rejected_fresh_content_type_preserves_retained_part() {
         );
         assert_eq!(
             *client.requests.lock().unwrap(),
-            vec![Some(body.len() as u64), None]
+            vec![Some(kept as u64), None]
         );
-        case.assert_part_kept(&body);
+        case.assert_part_kept(&body[..kept]);
         case.assert_nothing_published();
     }
 }

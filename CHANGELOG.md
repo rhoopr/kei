@@ -74,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file kei found in your download folder no longer fails on every sync when iCloud has a newer version. kei keeps the file; run `kei import-existing` to let kei update it.
 - If kei stops right after saving a new version of a photo, a power cut during the next sync can no longer undo it.
 - After a power cut or an unplugged drive, a resumed download could save a video or photo with a damaged part. kei now downloads the last part of the unfinished file again.
-- Two copies of kei saving to the same folder could mix their downloads of one photo into a damaged file. kei now checks the finished file's size and downloads it again.
+- Two copies of kei saving to the same folder could mix their downloads of one photo into a damaged file. They no longer do.
 
 #### Metadata written into photos
 

@@ -123,9 +123,9 @@ pub(crate) async fn fetch<C: DownloadClient>(
         Err(error) => return Err(FetchError::Failed(error.into())),
     };
     let fingerprint = downloaded.fingerprint().await.map_err(FetchError::Failed)?;
-    // The transfer counted the bytes it wrote. The file itself is longer or
-    // shorter when another kei, such as one with its own data folder, wrote
-    // to the same partial file.
+    // The transfer counted the bytes it wrote. The file itself is longer when
+    // an earlier release of kei with its own data folder, which appends,
+    // wrote to the same partial file.
     if fingerprint.size != request.size {
         downloaded.discard().await;
         return Err(FetchError::Failed(

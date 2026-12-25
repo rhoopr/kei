@@ -30,7 +30,8 @@ impl DownloadClient for BlockedWriteClient {
                 let _ = release.recv();
             });
             ready.await.unwrap();
-            Ok(Bytes::from_static(&[0xff, 0xd8, 0xff, 0xe0]))
+            // Less than `SYNC_EVERY`, so no sync waits for the worker.
+            Ok(Bytes::from_static(&JPEG[..1]))
         });
         let stream_exit = Arc::clone(&self.stream_exit);
         let cancel = self.cancel.clone();
@@ -69,7 +70,8 @@ fn assert_failed_transfer_waits_for_pending_write(cancel: bool) {
             cancel: cancel.then(|| token.clone()),
         };
         let case = FetchCase::new("pending-write.jpg", 8);
-        let download = case.attempt(&client, None, cancel.then_some(&token));
+        let mut synced = 0;
+        let download = case.attempt(&client, None, cancel.then_some(&token), &mut synced);
         tokio::pin!(download);
         let observation = async {
             let controller = async {
@@ -100,7 +102,7 @@ fn assert_failed_transfer_waits_for_pending_write(cancel: bool) {
                 assert!(matches!(
                     result,
                     Err(DownloadError::Interrupted {
-                        bytes_written: 4,
+                        bytes_written: 1,
                         ..
                     })
                 ));
@@ -108,14 +110,14 @@ fn assert_failed_transfer_waits_for_pending_write(cancel: bool) {
                 assert!(matches!(
                     result,
                     Err(DownloadError::Http {
-                        bytes_written: 4,
+                        bytes_written: 1,
                         ..
                     })
                 ));
             }
-            assert_eq!(std::fs::read(case.part()).unwrap(), JPEG[..4]);
-            // The next fetch, with a fresh token, cannot know that these few
-            // bytes reached the disk, so it starts over and publishes.
+            assert_eq!(std::fs::read(case.part()).unwrap(), JPEG[..1]);
+            // The next fetch, with a fresh token, cannot know that this byte
+            // reached the disk, so it starts over and publishes.
             let next = StubDownloadClient::ok(&JPEG);
             let fetched = case.fetch(&next).await.unwrap();
             assert_eq!(next.requests(), vec![None]);
@@ -223,7 +225,8 @@ async fn tactical_cancel_during_bandwidth_wait_is_prompt_and_preserves_part() {
     case.seed_part(&initial);
     let limiter = BandwidthLimiter::new(1);
     let token = CancellationToken::new();
-    let download = case.attempt(&client, Some(&limiter), Some(&token));
+    let mut synced = 0;
+    let download = case.attempt(&client, Some(&limiter), Some(&token), &mut synced);
     tokio::pin!(download);
     let cancel = async {
         // Notification comes from polling the ready stream chunk. The same poll
@@ -233,7 +236,7 @@ async fn tactical_cancel_during_bandwidth_wait_is_prompt_and_preserves_part() {
     };
     let observe = async { tokio::time::timeout(Duration::from_secs(1), &mut download).await };
     let (result, ()) = tokio::join!(observe, cancel);
-    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
+    case.assert_part_kept(&initial);
     assert!(
         matches!(
             result,
@@ -275,7 +278,7 @@ async fn tactical_cancelled_full_response_preserves_resume_before_truncation() {
     let initial = [0xff, 0xd8, 0xff, 0xe0];
     case.seed_part(&initial);
 
-    let result = case.attempt(&client, None, Some(&token)).await;
+    let result = case.attempt(&client, None, Some(&token), &mut 0).await;
 
     assert!(matches!(
         result,
@@ -296,7 +299,7 @@ async fn tactical_precancelled_transfer_does_not_fetch_or_reset_part() {
     let token = CancellationToken::new();
     token.cancel();
 
-    let result = case.attempt(&client, None, Some(&token)).await;
+    let result = case.attempt(&client, None, Some(&token), &mut 0).await;
 
     assert!(matches!(
         result,
@@ -319,7 +322,8 @@ async fn tactical_bandwidth_cancel_then_resume_reuses_refunded_limiter() {
     case.seed_part(&initial);
     let limiter = BandwidthLimiter::new(128);
     let token = CancellationToken::new();
-    let download = case.attempt(&client, Some(&limiter), Some(&token));
+    let mut synced = 0;
+    let download = case.attempt(&client, Some(&limiter), Some(&token), &mut synced);
     let cancel = async {
         client.delivered.notified().await;
         token.cancel();
@@ -332,9 +336,7 @@ async fn tactical_bandwidth_cancel_then_resume_reuses_refunded_limiter() {
             ..
         })
     ));
-    assert_eq!(std::fs::read(case.part()).unwrap(), initial);
-    // The cancelled attempt cut the end it could not trust. Put one back.
-    case.seed_part(&initial);
+    case.assert_part_kept(&initial);
     assert_eq!(
         limiter.total_bytes_consumed(),
         0,

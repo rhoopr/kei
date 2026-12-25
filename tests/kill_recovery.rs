@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use fake_icloud::{Fixture, USERNAME, ZONE, corpus, namespace, photo, sha256_hex};
+use fake_icloud::{Fixture, USERNAME, ZONE, corpus, jpeg_of_size, namespace, photo, sha256_hex};
 
 fn is_temporary(path: &str) -> bool {
     path.ends_with(".kei-tmp")
@@ -83,6 +83,38 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
         let settled = fixture.assert_settled();
         assert_eq!(settled.values().collect::<Vec<_>>(), [&full]);
         fixture.assert_quiet_repeat(&settled);
+    })
+    .await
+    .unwrap();
+}
+
+/// A power cut stopped a long download: the end of the partial file came back
+/// as zeros. The next run resumes with a `Range` request from before that end
+/// and saves the whole photo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn contract_restart_resumes_owed_work_killed_mid_download_resumes_a_long_one() {
+    const MIB: usize = 1024 * 1024;
+    let mut long = jpeg_of_size("long", "IMG_0001.JPG", 20 * MIB);
+    long.bytes[MIB..].fill(7);
+    let fixture = Fixture::new(vec![long], false).await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("download-body-partly-written", |fixture| {
+            fixture.files().keys().any(|path| is_temporary(path))
+        });
+        let full = fixture.photo("long").bytes.clone();
+        let staging = fixture.files().into_keys().next().unwrap();
+        // As if kei had got further before the power cut.
+        let mut partial = full[..18 * MIB].to_vec();
+        partial[2 * MIB..].fill(0);
+        std::fs::write(fixture.photos_dir.join(&staging), partial).unwrap();
+
+        fixture.sync();
+        assert_eq!(
+            fixture.fake.served.lock().unwrap().ranges,
+            [None, Some(format!("bytes={}-", 2 * MIB))]
+        );
+        let settled = fixture.assert_settled();
+        assert_eq!(settled.values().collect::<Vec<_>>(), [&full]);
     })
     .await
     .unwrap();

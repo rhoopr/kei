@@ -191,6 +191,7 @@ impl FetchCase {
         client: &impl DownloadClient,
         bandwidth: Option<&BandwidthLimiter>,
         cancel: Option<&CancellationToken>,
+        synced: &mut u64,
     ) -> Result<u64, DownloadError> {
         let part = self.part();
         Box::pin(attempt_download(
@@ -204,7 +205,7 @@ impl FetchCase {
                 bandwidth_limiter: bandwidth,
                 shutdown_token: cancel,
             },
-            &mut 0,
+            synced,
         ))
         .await
         .map(|downloaded| downloaded.bytes_fetched)
