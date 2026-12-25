@@ -132,6 +132,7 @@ These apply when `[metadata].embed` is set.
 - `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally; only `kei manifest` still reports an error, because its export is incomplete.
 - The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there; `--no-friendly` turns it off.
 - `kei service run` stopped at startup if kei could not find the path of its own program. It now starts.
+- `kei list libraries` suggested `none` for `[filters].libraries`, which kei refuses. It no longer does ([#1407](https://github.com/rhoopr/kei/issues/1407)).
 - `kei support-export` showed the version of past syncs as unavailable for beta and release-candidate builds.
 
 ## [0.30.2] - 2026-12-13

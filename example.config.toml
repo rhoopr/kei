@@ -109,7 +109,7 @@ threads = 10
 [filters]
 # Option: filters.libraries
 # Default value: ["primary"]
-# Valid values: array of selectors: primary, shared, all, none, a library name as kei list libraries shows it, !name exclusion, =literal escape
+# Valid values: array of selectors: primary, shared, all, a library name as kei list libraries shows it, !name exclusion, =literal escape
 # Description: Selects which iCloud Photos libraries are synced. Albums, smart folders and unfiled photos come only from these libraries.
 libraries = ["primary"]
 

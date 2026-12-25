@@ -149,7 +149,7 @@ impl TomlMetadata {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TomlFilters {
     /// Repeatable library selector. Accepts `primary`, `shared`, `all`,
-    /// `none`, raw zone names, and `!name` exclusions.
+    /// raw zone names, and `!name` exclusions.
     pub libraries: Option<Vec<String>>,
     pub albums: Option<Vec<String>>,
     /// Smart-folder selector. Same value grammar as `albums`.
