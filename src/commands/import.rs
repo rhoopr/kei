@@ -1,8 +1,3 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print import-existing results to stdout"
-)]
-
 //! `kei import-existing`: adopt local files already at the paths a sync
 //! would plan, without downloading anything.
 
@@ -10,6 +5,7 @@ use crate::auth;
 use crate::cli;
 use crate::config;
 use crate::download::filter::PathDerivationConfig;
+use crate::output::println;
 use crate::retry;
 use crate::systemd::SystemdNotifier;
 

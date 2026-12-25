@@ -2,13 +2,9 @@
 //! changed download folder, and confirm damage to one copy so the next sync
 //! replaces exactly those bytes. It never deletes or changes files.
 
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print a reconcile report to stdout"
-)]
-
 use crate::cli;
 use crate::config;
+use crate::output::println;
 
 use super::{LISTING_CAP, print_truncation_tail};
 

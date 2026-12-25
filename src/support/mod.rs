@@ -1,13 +1,10 @@
 //! Privacy-safe offline support export and bounded normal-operation evidence.
-#![allow(
-    clippy::print_stdout,
-    reason = "support-export prints its local result and review instructions"
-)]
 mod collect;
 mod configuration;
 pub(crate) mod history;
 mod privacy;
 
+use crate::output::println;
 pub(crate) use history::{begin, complete, observe};
 
 use serde_json::{Value, json};

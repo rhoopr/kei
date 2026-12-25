@@ -1,11 +1,7 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print login/2FA status to stdout"
-)]
-
 use crate::auth;
 use crate::cli;
 use crate::config;
+use crate::output::{print, println};
 
 use crate::startup::retry_on_lock_contention;
 
