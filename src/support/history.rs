@@ -82,7 +82,8 @@ pub(super) fn read(path: &Path) -> (History, &'static str) {
         return (History::default(), "unsupported_schema");
     }
     // Re-apply the contract to untrusted files. Never export an arbitrary field,
-    // label or timestamp merely because a previous writer saved it.
+    // label or timestamp merely because a previous writer saved it. The build
+    // version is kept as saved: only kei writes it, from its own package version.
     let original_cycles = history.cycles.len();
     history.cycles.retain(|cycle| {
         uuid::Uuid::parse_str(&cycle.id).is_ok()

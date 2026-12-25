@@ -87,7 +87,7 @@ These apply when `[metadata].embed` is set.
 
 #### Commands
 
-- The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there.
+- The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there; `--no-friendly` turns it off.
 - `kei service run` stopped at startup if kei could not find the path of its own program. It now starts.
 - `kei support-export` showed the version of past syncs as unavailable for beta and release-candidate builds.
 

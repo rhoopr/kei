@@ -21,11 +21,11 @@ use crate::config;
 use crate::startup;
 
 pub(crate) async fn run(globals: &config::GlobalArgs, args: startup::SyncArgs) -> Result<()> {
-    let exe = std::env::current_exe()
-        .map(|exe| exe.canonicalize().unwrap_or(exe))
-        .unwrap_or_default();
+    let exe = std::env::current_exe().map(|exe| exe.canonicalize().unwrap_or(exe));
     tracing::info!(
-        executable = %exe.display(),
+        executable = exe
+            .ok()
+            .map(|exe| tracing::field::display(exe.display().to_string())),
         "Starting the kei service",
     );
 

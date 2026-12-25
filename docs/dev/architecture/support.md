@@ -42,7 +42,8 @@ owner cannot escape through a numeric allowance. Missing older fields remain
 missing.
 
 Stored history is revalidated against the same contract when it is read, for
-export and before the worker writes it again. A kind no current producer
+export and before the worker writes it again. The build version of a record is the
+one string kept as saved: kei writes it from its own package version. A kind no current producer
 writes, such as the inventory, lookup, token and checkpoint records the sync
 engine before v0.30 wrote, is dropped there and counted in that record's
 `observations_omitted`, so the export reports partial evidence while the record
