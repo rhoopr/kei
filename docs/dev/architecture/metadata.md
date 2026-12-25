@@ -30,7 +30,7 @@ is still written.
 
 `files.meta_fields` lists the embedded fields kei wrote into a copy. A field iCloud explicitly cleared is removed only when kei owns it; camera and third-party values stay. A new download resets ownership, since the new bytes carry none of kei's writes. Copies carried over from a previous release start with no owned fields.
 
-Datetime and GPS are written only when the file has none, except under explicit capture-timestamp repair. The writer reads a repaired HEIF capture time back with both kei's reader and little_exif. A HEIF whose capture time kei's reader finds but whose EXIF little_exif rejects is therefore planned as without repair: its capture time stays and its other fields are written. A HEIF whose EXIF kei's reader cannot read still plans the repair, which fails and stays due. Rating and description follow iCloud. Orientation is filled only for the untransformed original, proven by the bytes kei downloaded.
+Datetime and GPS are written only when the file has none, except under explicit capture-timestamp repair. Repair of a HEIF replaces the capture time, time zone and subseconds in place, without resizing or moving anything in the EXIF, and the writer reads them back with kei's own reader before publication. EXIF that also describes the photo's HDR version, as on iPhones, is repaired like any other. A HEIF whose EXIF little_exif rejects is repaired when kei's reader finds a capture time and a time zone in it, and subseconds when iCloud gives them; otherwise its capture time stays and its other fields are written. A HEIF whose EXIF kei's reader cannot read still plans the repair, which fails and stays due. Rating and description follow iCloud. Orientation is filled only for the untransformed original, proven by the bytes kei downloaded.
 
 ## GPS provenance
 
@@ -52,10 +52,13 @@ map, and no existing XMP item already describes that tone map, the XMP receives
 the same two targets so Apple keeps the HDR rendition. Missing, conflicting,
 additional, or ambiguous relationship or ownership evidence fails closed.
 External item data references and top-level boxes whose absolute offsets are
-not adjusted are also rejected.
+not adjusted are also rejected. New item data goes at the end of the file, or
+before the `mpvd` and `sefd` boxes that end a motion photo, because phones find
+its video by counting back from the end. Samsung's `sefd` data can also hold the
+video's offset in the file, which is updated when the video moves.
 Before publication, validation confirms that every construction-method-0 item
-other than the resolved XMP packet, and every opaque `meta` sub-box, remains
-byte-identical, and that re-reading the rewritten file resolves the packet just
+other than the resolved XMP packet, every opaque `meta` sub-box, and a motion
+photo's video at the end of the file remain byte-identical apart from that offset, and that re-reading the rewritten file resolves the packet just
 written, allowing for the space padding an in-place replacement leaves in the
 reused extent. Every embedded writer exclusively creates a unique sibling and
 replaces the source only while the displaced bytes and prepared replacement

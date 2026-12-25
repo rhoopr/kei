@@ -1,7 +1,7 @@
 //! Primary-image metadata ownership and item-reference encoding.
 
-use super::boxes::{RawBox, box_with_body, find_meta_layout, scan_raw_boxes};
-use super::items::{IinfLayout, parse_iinf};
+use super::boxes::{RawBox, box_with_body, scan_raw_boxes};
+use super::items::IinfLayout;
 use super::{HeifError, invalid_layout};
 use std::collections::HashSet;
 
@@ -312,50 +312,6 @@ pub(super) fn select_exif_item_id(
     }
 }
 
-fn ensure_metadata_item_is_primary_only(
-    bytes: &[u8],
-    iref: Option<RawBox>,
-    item_id: u32,
-    primary_item_id: u32,
-) -> Result<(), HeifError> {
-    let Some(iref) = iref else {
-        return Ok(());
-    };
-    let pairs = cdsc_pairs(bytes, iref)?;
-    let mut describes_primary = false;
-    let mut describes_other = false;
-    for (_, targets) in pairs.iter().filter(|(from, _)| *from == item_id) {
-        describes_primary |= targets.contains(&primary_item_id);
-        describes_other |= targets.iter().any(|target| *target != primary_item_id);
-    }
-    if describes_primary && describes_other {
-        return Err(invalid_layout(
-            "HEIF metadata item is shared by the primary and another image",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_capture_repair_item_ownership(bytes: &[u8]) -> Result<(), HeifError> {
-    let (_, iinf, _, iref, primary_item_id, _) = find_meta_layout(bytes)?;
-    let iinf_layout = parse_iinf(bytes, iinf)?;
-    if let Some(exif_item_id) = select_exif_item_id(
-        bytes,
-        iref,
-        primary_item_id,
-        &iinf_layout.exif_item_ids,
-        &iinf_layout.item_ids,
-    )? {
-        ensure_metadata_item_is_primary_only(bytes, iref, exif_item_id, primary_item_id)?;
-    }
-    if let Some(xmp_item_id) =
-        select_xmp_item_id(bytes, iref, primary_item_id, &iinf_layout.xmp_item_ids)?
-    {
-        ensure_metadata_item_is_primary_only(bytes, iref, xmp_item_id, primary_item_id)?;
-    }
-    Ok(())
-}
-
 /// Encode one `cdsc` reference from a descriptive item to the images it
 /// describes. `version` is the enclosing `iref` version, which fixes the
 /// item-id width at 16 or 32 bits.
@@ -506,34 +462,4 @@ pub(super) fn synthesise_cdsc_iref(
         &cdsc_body(version, xmp_item_id, described_item_ids)?,
     )?);
     box_with_body(*b"iref", &body)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::HeifError;
-
-    use super::super::test_support::{
-        PRIMARY_XMP, apple_multi_xmp_spec, build_heic, capture_exif_payload, heic_with_exif_items,
-        ref_box, xmp_item,
-    };
-    use super::validate_capture_repair_item_ownership;
-
-    #[test]
-    fn capture_repair_rejects_metadata_shared_with_an_auxiliary_image() {
-        let exif = capture_exif_payload(false);
-        let shared_exif = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1, 4])]);
-        assert!(matches!(
-            validate_capture_repair_item_ownership(&shared_exif),
-            Err(HeifError::InvalidLayout { reason }) if reason.contains("shared")
-        ));
-
-        let shared_xmp = build_heic(&apple_multi_xmp_spec(
-            vec![xmp_item(6, PRIMARY_XMP)],
-            vec![ref_box(b"cdsc", 6, &[1, 4])],
-        ));
-        assert!(matches!(
-            validate_capture_repair_item_ownership(&shared_xmp),
-            Err(HeifError::InvalidLayout { reason }) if reason.contains("shared")
-        ));
-    }
 }

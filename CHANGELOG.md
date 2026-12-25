@@ -73,20 +73,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - kei stops before syncing to a filesystem that does not reliably refuse to replace files, as some FUSE and SMB servers do not.
 - A file kei found in your download folder no longer fails on every sync when iCloud has a newer version. kei keeps the file; run `kei import-existing` to let kei update it.
 - If kei stops right after saving a new version of a photo, a power cut during the next sync can no longer undo it.
+- After a power cut or an unplugged drive, a resumed download could save a video or photo with a damaged part. kei now downloads the last part of the unfinished file again.
+- Two copies of kei saving to the same folder could mix their downloads of one photo into a damaged file. They no longer do.
 
 #### Metadata written into photos
 
 These apply when `[metadata].embed` is set.
 
 - When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
+- `--repair-capture-timestamps` skipped HDR photos taken on an iPhone, and HEIC photos with a malformed EXIF field even when it had a time zone to replace. To fix them, run `kei sync --refresh-metadata --repair-capture-timestamps` again.
 - kei now keeps a photo as it was if writing metadata would change anything else in the file, or if it cannot read the result back. The sidecar is still written.
+- Writing metadata into a HEIC motion photo from a Samsung or Pixel phone could stop apps from finding its video, which is still in the file. To repair a photo that is still in iCloud, move the file to another folder, run `kei reconcile`, then sync.
+- HEIC photos from Samsung phones can now get metadata. Before, kei refused many of them.
 - A photo with damaged EXIF data could make kei run out of memory or stop responding.
 - A photo made read-only while kei writes its metadata is left as it is, and photos keep their permission bits. Their owner is not kept when kei runs as root, so in Docker set `PUID` and `PGID`.
 - kei no longer writes metadata into photos through a symlinked folder. They wait until the link is replaced with a real folder; see [linked folders](docs/storage.md#linked-folders).
 - A crash while kei saved metadata could leave the photo's previous version beside it as a hidden file. The next sync now removes it.
 
+#### Passwords
+
+- When kei could not read the config file, its error and `kei doctor` showed the line with the mistake, including a password on it, as in `pass = "..."`. If you shared such output, change your password.
+
 #### Commands
 
+- `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally; only `kei manifest` still reports an error, because its export is incomplete.
 - The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there; `--no-friendly` turns it off.
 - `kei service run` stopped at startup if kei could not find the path of its own program. It now starts.
 - `kei support-export` showed the version of past syncs as unavailable for beta and release-candidate builds.

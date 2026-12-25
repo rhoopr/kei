@@ -332,10 +332,6 @@ struct Outcome<'a> {
 
 /// Plan a cycle against a scratch copy of the state and report what a sync
 /// would download. Real state and media are not changed.
-#[allow(
-    clippy::print_stdout,
-    reason = "--only-print-filenames prints the planned files to stdout"
-)]
 async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::Result<()> {
     let config = run.config;
     let scratch = location.current.with_extension("preview.db");
@@ -386,7 +382,7 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     let owed: Vec<_> = owed?.into_iter().filter(|file| file.wanted).collect();
     if config.runtime.only_print_filenames {
         for file in &owed {
-            println!("{}", config.download.directory.join(&file.path).display());
+            crate::output::println!("{}", config.download.directory.join(&file.path).display());
         }
     } else {
         log_report(&report, &scope.unwrap_or_default());

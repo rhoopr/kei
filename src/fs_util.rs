@@ -254,7 +254,7 @@ pub(crate) enum ConfinedRoot {
 enum ConfinedAccess {
     Read,
     Metadata,
-    Append,
+    Write,
 }
 
 #[derive(Debug)]
@@ -375,11 +375,11 @@ impl ConfinedPath {
         }
     }
 
-    /// Open an existing regular file for append without following a leaf link.
-    /// The returned handle, not another pathname open, must supply the resume offset.
-    pub(crate) fn open_optional_append(&self) -> std::io::Result<Option<std::fs::File>> {
+    /// Open an existing regular file for reading and writing without following
+    /// a leaf link. Writes start at the beginning until the caller seeks.
+    pub(crate) fn open_optional_writable(&self) -> std::io::Result<Option<std::fs::File>> {
         self.validate_namespace()?;
-        match self.open_regular_with_access(ConfinedAccess::Append) {
+        match self.open_regular_with_access(ConfinedAccess::Write) {
             Ok(file) => Ok(Some(file)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -658,7 +658,7 @@ impl ConfinedPath {
             use std::os::fd::AsRawFd;
 
             let access_flags = match access {
-                ConfinedAccess::Append => libc::O_RDWR | libc::O_APPEND,
+                ConfinedAccess::Write => libc::O_RDWR,
                 ConfinedAccess::Read | ConfinedAccess::Metadata => libc::O_RDONLY,
             };
             let flags = access_flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
@@ -682,7 +682,7 @@ impl ConfinedPath {
         {
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::{
-                FILE_APPEND_DATA, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+                FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
                 FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
                 FILE_WRITE_ATTRIBUTES,
             };
@@ -694,7 +694,7 @@ impl ConfinedPath {
                 .access_mode(match access {
                     ConfinedAccess::Read => FILE_GENERIC_READ | FILE_READ_ATTRIBUTES,
                     ConfinedAccess::Metadata => FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES,
-                    ConfinedAccess::Append => FILE_GENERIC_READ | FILE_APPEND_DATA,
+                    ConfinedAccess::Write => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
                 })
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)

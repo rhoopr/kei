@@ -85,14 +85,15 @@ pub(super) fn locate_xmp(
 
 /// Rewrite an XMP packet without decoding or re-encoding the surrounding
 /// HEIC item graph. Existing packets are replaced in place when possible;
-/// otherwise only the XMP iloc entry is repointed to an appended mdat. Files
+/// otherwise only the XMP iloc entry is repointed to a new mdat, at the end of
+/// the file or before a motion photo's video. Files
 /// without XMP receive one new item, one new location, and a `cdsc` reference
 /// to the primary image, synthesising an `iref` box when the file has none.
 /// Every unrelated box and payload is copied unchanged.
 ///
 /// Insertion is limited to files whose top-level boxes have no unhandled
-/// absolute offsets. Existing-XMP updates do not grow `meta` and can append
-/// after otherwise unsupported top-level boxes. Unchanged ranges stream to
+/// absolute offsets. Existing-XMP updates do not grow `meta` and can add the
+/// packet after otherwise unsupported top-level boxes. Unchanged ranges stream to
 /// `writer` through a fixed-size buffer.
 #[allow(
     clippy::indexing_slicing,
@@ -123,6 +124,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
     use super::stream::Patch;
     let input = layout.control_bytes.as_slice();
     let file_len = layout.len;
+    let data_end = layout.data_end;
     let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(input)?;
     let iloc_layout = parse_iloc(input, iloc)?;
     let (
@@ -141,6 +143,10 @@ pub(super) fn plan_xmp<R: Read + Seek>(
             let _ = layout.extents(item)?;
         }
     }
+    let new_data_offset = u64::try_from(data_end)
+        .ok()
+        .and_then(|end| end.checked_add(8))
+        .ok_or_else(|| invalid_layout("new XMP offset overflows"))?;
 
     if let Some(location) = existing {
         let item = iloc_layout
@@ -179,10 +185,6 @@ pub(super) fn plan_xmp<R: Read + Seek>(
                 bytes: packet,
             }]);
         }
-        let new_data_offset = u64::try_from(file_len)
-            .ok()
-            .and_then(|len| len.checked_add(8))
-            .ok_or_else(|| invalid_layout("new XMP offset overflows"))?;
         let new_iloc = rewrite_existing_iloc(
             input,
             iloc,
@@ -194,7 +196,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         let mut patches = vec![
             layout.meta_patch(iloc.start..iloc.end(), new_iloc)?,
             Patch {
-                range: file_len..file_len,
+                range: data_end..data_end,
                 bytes: box_with_body(*b"mdat", xmp)?,
             },
         ];
@@ -207,8 +209,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
                 bytes: vec![b' '; location.extent_length],
             });
         }
-        patches.sort_by_key(|patch| patch.range.start);
-        return Ok(patches);
+        return with_video_offset(layout, source, patches);
     }
 
     if xmp_item_id.is_some() {
@@ -253,10 +254,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         iloc,
         &iloc_layout,
         new_item_id,
-        u64::try_from(file_len)
-            .ok()
-            .and_then(|len| len.checked_add(8))
-            .ok_or_else(|| invalid_layout("new XMP offset overflows"))?,
+        new_data_offset,
         xmp_length,
         0,
         u64::try_from(layout.meta_box.end())
@@ -278,10 +276,8 @@ pub(super) fn plan_xmp<R: Read + Seek>(
                 .and_then(|old_len| new_len.checked_sub(old_len))
         })
         .ok_or_else(|| invalid_layout("new HEIC meta size is invalid"))?;
-    let data_offset = u64::try_from(file_len)
-        .ok()
-        .and_then(|len| len.checked_add(delta))
-        .and_then(|len| len.checked_add(8))
+    let data_offset = new_data_offset
+        .checked_add(delta)
         .ok_or_else(|| invalid_layout("new XMP offset overflows"))?;
     let new_iloc = append_iloc_entry(
         input,
@@ -320,13 +316,26 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         layout.meta_patch(iinf.start..iinf.end(), iinf_bytes)?,
         layout.meta_patch(iloc.start..iloc.end(), new_iloc)?,
         Patch {
-            range: file_len..file_len,
+            range: data_end..data_end,
             bytes: box_with_body(*b"mdat", xmp)?,
         },
     ];
     if let Some(patch) = iref_patch {
         patches.push(patch);
     }
+    with_video_offset(layout, source, patches)
+}
+
+/// `patches` in file order. New data in front of a motion photo's video moves
+/// the video, so its offset in Samsung's data moves too.
+fn with_video_offset<R: Read + Seek>(
+    layout: &FileLayout,
+    source: &mut R,
+    mut patches: Vec<super::stream::Patch>,
+) -> Result<Vec<super::stream::Patch>, HeifError> {
+    let before: usize = patches.iter().map(|patch| patch.range.len()).sum();
+    let after: usize = patches.iter().map(|patch| patch.bytes.len()).sum();
+    patches.extend(layout.video_offset_patch(source, after.saturating_sub(before))?);
     patches.sort_by_key(|patch| patch.range.start);
     Ok(patches)
 }

@@ -1,10 +1,6 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print a status report to stdout"
-)]
-
 use crate::cli;
 use crate::config;
+use crate::output::println;
 use crate::sync_core::state::{Completeness, FileState};
 
 use super::{LISTING_CAP, print_truncation_tail};
