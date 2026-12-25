@@ -55,7 +55,7 @@ RUN export TARGET=$(cat /tmp/target) && \
 FROM debian:bookworm-20261123-slim
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends bash curl ca-certificates libdbus-1-3 gosu && \
+    apt-get install -y --no-install-recommends bash curl ca-certificates libdbus-1-3 gosu tzdata && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /kei /usr/local/bin/kei

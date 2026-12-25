@@ -10,6 +10,7 @@ use crate::auth::SharedSession;
 use crate::config::Config;
 use crate::download::filter::PathDerivationConfig;
 use crate::icloud::photos::{PRIMARY_ZONE_NAME, PhotoLibrary};
+use crate::personality::narration;
 use crate::retry::RetryConfig;
 
 use super::{CoreConfig, CycleReport, run_cycle};
@@ -53,6 +54,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
     let core = core_config(config, run.retry);
     anyhow::ensure!(!run.libraries.is_empty(), "No library is selected.");
 
+    let status_command =
+        crate::cli::command_for_config("status", config.runtime.config_path.as_deref());
     let mut reauth_attempts = 0;
     loop {
         run.notifier.notify(
@@ -68,6 +71,9 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         let report = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await?;
         let scope = cycle_scope(config, &state, &run.libraries, &report).await;
         log_report(&report, &scope);
+        if let Some(line) = result_line(&report, &status_command) {
+            narration::line_to_stderr(config.ui.personality_mode, &line);
+        }
         publish(&run, &state, &report, &scope, started.elapsed()).await;
         if config.watch.interval.is_none()
             && !report.interrupted
@@ -140,6 +146,7 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         run.systemd
             .notify_status(&format!("Waiting {interval} seconds..."));
         tracing::info!(interval_secs = interval, "Waiting before next cycle");
+        narration::line_to_stderr(config.ui.personality_mode, &next_sync_line(interval));
         tokio::select! {
             () = run.shutdown.cancelled() => return crate::shutdown::stop_result(true),
             () = tokio::time::sleep(Duration::from_secs(interval)) => {}
@@ -401,6 +408,11 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
             other = totals.other,
             "Dry run: no files or state were changed"
         );
+        // A library kei could not list has its own warning; the totals would
+        // read as the whole answer.
+        if report.zones.iter().all(super::ZoneReport::listed_to_end) {
+            narration::line_to_stderr(config.ui.personality_mode, &totals.summary());
+        }
     }
     Ok(())
 }
@@ -526,6 +538,7 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
             crate::download::PARTIAL_SUFFIX,
         ),
         refresh_metadata: config.runtime.refresh_metadata,
+        personality: config.ui.personality_mode,
     }
 }
 
@@ -606,6 +619,45 @@ fn exit_problem(report: &CycleReport) -> Option<String> {
             "Sync finished with {failed} failed metadata writes; the copies are saved and the next run retries their metadata"
         )
     })
+}
+
+/// When the next watch-mode cycle starts, for the friendly display.
+fn next_sync_line(interval: u64) -> String {
+    crate::dates::now()
+        .checked_add(Duration::from_secs(interval))
+        .and_then(|next| crate::dates::LocalTime::in_host_zone(next).render("%Y-%m-%d %H:%M"))
+        .map_or_else(
+            |_| "Waiting for the next sync".to_owned(),
+            |next| format!("Next sync: {next}. Press Ctrl+C to stop"),
+        )
+}
+
+/// The cycle's result for the friendly display, which shows no INFO lines.
+/// `None` when the cycle stopped early or repeats after a new sign-in: an
+/// error or another cycle follows and says more.
+fn result_line(report: &CycleReport, status_command: &str) -> Option<String> {
+    if report.stopped.is_some() || report.session_expired {
+        return None;
+    }
+    let downloaded = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
+    let c = report.completeness;
+    let counts = format!(
+        "downloaded {}, {} saved in total",
+        narration::files(downloaded),
+        c.done
+    );
+    if report.complete() {
+        return Some(format!("✓ Sync complete: {counts}"));
+    }
+    let state = if report.interrupted {
+        "Sync stopped"
+    } else {
+        "Sync finished, but the backup is not complete"
+    };
+    Some(format!(
+        "{state}: {counts}, {} still to download, {} failed. Run `{status_command}` for details.",
+        c.pending, c.failed
+    ))
 }
 
 fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
@@ -733,6 +785,38 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
 mod tests {
     use super::*;
     use crate::sync_core::ZoneReport;
+
+    #[test]
+    fn the_result_line_says_how_the_cycle_ended() {
+        let mut report = CycleReport::default();
+        report.zones.push(ZoneReport {
+            caught_up: true,
+            ..ZoneReport::default()
+        });
+        report.zones[0].drain.downloaded = 1;
+        report.completeness.done = 7;
+        let line = |report: &CycleReport| result_line(report, "kei status");
+        assert_eq!(
+            line(&report).unwrap(),
+            "✓ Sync complete: downloaded 1 file, 7 saved in total"
+        );
+
+        report.completeness.failed = 2;
+        assert_eq!(
+            line(&report).unwrap(),
+            "Sync finished, but the backup is not complete: downloaded 1 file, 7 saved in total, \
+             0 still to download, 2 failed. Run `kei status` for details."
+        );
+        report.interrupted = true;
+        assert!(line(&report).unwrap().starts_with("Sync stopped: "));
+
+        // The error, or the repeated cycle, that follows says more.
+        report.stopped = Some("The download folder is missing".into());
+        assert_eq!(line(&report), None);
+        report.stopped = None;
+        report.session_expired = true;
+        assert_eq!(line(&report), None);
+    }
 
     /// A step that found the data folder full ends a one-time sync with the
     /// same plain message and exit status as a full folder found outside a

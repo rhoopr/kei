@@ -49,7 +49,7 @@ pub(crate) use persistence::{CONFIG_VERSION, ConfigStyle, render_config, write_c
     reason = "preserve existing config facade paths and visibility"
 )]
 pub(crate) use resolve::{
-    MISSING_APPLE_ID, PathDerivationFields, THREADS_RANGE, WATCH_INTERVAL_RANGE, default_threads,
+    MissingAppleId, PathDerivationFields, THREADS_RANGE, WATCH_INTERVAL_RANGE, default_threads,
     require_apple_id, resolve_account, resolve_auth, resolve_library_selector,
     resolve_media_selection, resolve_metadata, resolve_notify_systemd,
     resolve_path_derivation_fields, resolve_selection, unfiled_default,

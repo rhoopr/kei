@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kei manifest` has these v0.26 fields again: `created_at`, `added_at`, `filename`, `download_checksum`, `media_type` and `albums`. With a new `album_name`, they are the last CSV columns; see [changes from v0.26](docs/manifest.md#changes-from-v026) ([#1314](https://github.com/rhoopr/kei/issues/1314), [#1318](https://github.com/rhoopr/kei/issues/1318)).
 - `kei login submit-code` can read the two-factor code from standard input or `KEI_TWO_FACTOR_CODE`, so other programs cannot see it in the process list. For example, `echo 123456 | kei login submit-code` ([#891](https://github.com/rhoopr/kei/issues/891)).
 - If kei is stopped while it writes metadata into a photo, the next sync removes the temporary file it left. When you changed the photo in between, kei keeps the file, and `kei status --leftovers` lists it. See [Temporary metadata files](docs/backup-maintenance.md#temporary-metadata-files) ([#1296](https://github.com/rhoopr/kei/issues/1296)).
+- `kei sync` in a terminal now shows how many files it has saved so far, and how the sync ended. `kei sync --dry-run` shows how much a sync would download. Before, both showed nothing after listing your libraries.
+- In Docker, `TZ` accepts a time zone name, such as `TZ=Europe/Paris`. Before, kei ignored it and used UTC for photos that iCloud sends without a time zone. Files already saved stay where they are.
 - The sync report has a new count, `stats.rate_limited`: how often iCloud refused kei as busy. The report's schema version is now 9.
 
 ### Changed
@@ -135,6 +137,7 @@ These apply when `[metadata].embed` is set.
 - The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there; `--no-friendly` turns it off.
 - When kei was told to stop during a sync in watch mode, its log ended with `Waiting before next cycle`, as if it were still running. It now ends with a line saying that kei stopped ([#1297](https://github.com/rhoopr/kei/issues/1297)).
 - `kei service run` stopped at startup if kei could not find the path of its own program. It now starts.
+- When there is no config file, or `--config` names one that does not exist, kei now names the missing file and points to `kei config setup`. Before, it only said that no Apple ID is set.
 - `kei list libraries` suggested `none` for `[filters].libraries`, which kei refuses. It no longer does ([#1407](https://github.com/rhoopr/kei/issues/1407)).
 - `kei support-export` showed the version of past syncs as unavailable for beta and release-candidate builds.
 

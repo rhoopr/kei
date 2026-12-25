@@ -69,7 +69,7 @@ kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07
 | `--dry-run` | Signs in and lists the library, then logs how many files and bytes a sync would download. Nothing is downloaded, and your files and what kei has recorded are not changed. Runs once even when `[watch].interval` is set. |
 | `--only-print-filenames` | Like `--dry-run`, but prints the path of each file a sync would download. |
 | `--skip-created-before <DATE>`, `--skip-created-after <DATE>` | Limit this run to photos taken in a date range, such as `2025-01-02`. Both dates are inclusive. Replaces `[filters].skip_created_before` and `[filters].skip_created_after` for this run. Add a time, such as `2025-01-02T14:30:00`, to compare in this computer's time zone. |
-| `--no-progress-bar` | Hide the progress bar. |
+| `--no-progress-bar` | Show plain log lines instead of the friendly progress display. |
 | `--friendly`, `--no-friendly` | Turn the friendly progress display on or off. It is on by default in a terminal, and off when output is not a terminal, in a container, under `kei service run`, or with `--log-level`, `-v`, `--no-progress-bar`, `--only-print-filenames` or `[report].json`. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for this run. See [Sign in](sign-in.md). |
 | `--save-password` | After signing in, save the `--password` value in the system keyring or an encrypted file. `kei password set` is the usual way. |
@@ -282,7 +282,7 @@ kei import-existing
 |---|---|
 | `--dry-run` | Show how many files would be adopted, without changing what kei has recorded. Use it to check that your folder and filename settings match the files. |
 | `--library <NAME>` | Library to import; repeat for more. Takes `primary`, `shared`, `all`, a name from `kei list libraries`, or `!name`. Replaces `[filters].libraries` for this run. |
-| `--no-progress-bar` | Hide the progress bar. |
+| `--no-progress-bar` | Show plain log lines instead of the friendly progress display. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for the sign-in. |
 
 `[download].directory` must be set and must exist. Use the same config for the import and later syncs. A file with the wrong name, folder or size is left alone and counted as unmatched, and the next sync may download another copy. When iCloud lists no photos and kei has no record of any, the import stops, because that is often a temporary iCloud or sign-in problem. Running the import also lets kei update files that an earlier sync found in place; see [copies that need you](backup-maintenance.md#copies-that-need-you). [Migrating from icloudpd](migration-from-icloudpd.md) walks through matching an existing archive.

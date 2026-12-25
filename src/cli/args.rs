@@ -77,7 +77,7 @@ pub struct SyncArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Hide the progress bar
+    /// Show plain log lines instead of the friendly progress display
     #[arg(long)]
     pub no_progress_bar: bool,
 
@@ -243,7 +243,7 @@ pub struct ImportArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Hide the progress bar
+    /// Show plain log lines instead of the friendly progress display
     #[arg(long)]
     pub no_progress_bar: bool,
 }

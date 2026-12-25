@@ -67,6 +67,7 @@ impl CoreConfig {
             bandwidth: _,
             metadata: _,
             refresh_metadata: _,
+            personality: _,
         } = self;
         write!(text, "{PLAN_RULES}|")?;
         write_paths(text, paths)?;

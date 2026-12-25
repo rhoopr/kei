@@ -34,6 +34,32 @@ impl PlannedDownloads {
         }
         totals
     }
+
+    /// What a dry run found, for the friendly display.
+    pub(crate) fn summary(&self) -> String {
+        let kinds = [
+            (self.originals, "originals"),
+            (self.edits, "edits"),
+            (self.alternatives, "RAW/JPEG pairs"),
+            (self.live_videos, "Live Photo videos"),
+            (self.other, "other files"),
+        ];
+        let count = kinds.iter().map(|(count, _)| count).sum();
+        if count == 0 {
+            return "Dry run: nothing to download. No files or state were changed.".to_owned();
+        }
+        let kinds: Vec<_> = kinds
+            .iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, kind)| format!("{kind}: {count}"))
+            .collect();
+        format!(
+            "Dry run: a sync would download {}, {} ({}). No files or state were changed.",
+            crate::personality::narration::files(count),
+            approximate_size(self.bytes),
+            kinds.join(", ")
+        )
+    }
 }
 
 /// A byte count in decimal units with one decimal place, such as `61.8 GB`.
@@ -136,7 +162,16 @@ mod planned_download_tests {
                 other: 1,
             }
         );
-        assert_eq!(super::approximate_size(totals.bytes), "30.0 MB");
+        assert_eq!(
+            totals.summary(),
+            "Dry run: a sync would download 6 files, 30.0 MB (originals: 1, edits: 2, \
+             RAW/JPEG pairs: 1, Live Photo videos: 1, other files: 1). No files or state were \
+             changed."
+        );
+        assert_eq!(
+            super::PlannedDownloads::default().summary(),
+            "Dry run: nothing to download. No files or state were changed."
+        );
     }
 
     #[test]

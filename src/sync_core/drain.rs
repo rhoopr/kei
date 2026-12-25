@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::download::core_io::{self, ExpectedFile, Fetch, FetchError, Recorded};
 use crate::icloud::photos::PhotoLibrary;
 use crate::icloud::photos::feed::{LOOKUP_BATCH, current_asset};
+use crate::personality::{Mode, narration};
 
 use super::CoreConfig;
 use super::state::{FileRow, FileState, Hold, State};
@@ -61,7 +62,7 @@ pub(crate) async fn drain_zone(
     let zone = library.zone_name().to_owned();
     release_holds(state, &zone, &config.directory).await?;
     release_restored(state, &zone, &config.directory, cancel).await?;
-    let mut stats = Tally::start(&zone, state.owed(&zone).await?);
+    let mut stats = Tally::start(&zone, state.owed(&zone).await?, config.personality);
     let ctx = Ctx {
         state,
         library,
@@ -410,18 +411,21 @@ struct Tally {
     /// Copies owed when the step started.
     owed: u64,
     progress: super::progress::Progress,
+    personality: Mode,
 }
 
 impl Tally {
-    fn start(zone: &str, owed: u64) -> Self {
+    fn start(zone: &str, owed: u64, personality: Mode) -> Self {
         if owed > 0 {
             tracing::info!(zone, owed, "Saving owed copies");
+            narration::line_to_stderr(personality, &format!("Saving {}", narration::files(owed)));
         }
         Self {
             stats: DrainStats::default(),
             zone: zone.to_owned(),
             owed,
             progress: super::progress::Progress::start(),
+            personality,
         }
     }
 
@@ -437,7 +441,24 @@ impl Tally {
     fn tick(&mut self) {
         if self.progress.due() {
             self.report("Saving copies");
+            narration::line_to_stderr(self.personality, &self.progress_line());
         }
+    }
+
+    /// How far the step is, for the friendly display.
+    fn progress_line(&self) -> String {
+        let s = self.stats;
+        let failed = if s.failed > 0 {
+            format!(", {} failed", s.failed)
+        } else {
+            String::new()
+        };
+        format!(
+            "Saved {} of {} ({} downloaded{failed})",
+            s.downloaded + s.adopted,
+            narration::files(self.owed),
+            crate::sync_stats::approximate_size(s.bytes),
+        )
     }
 
     fn finish(&self) {
