@@ -504,6 +504,63 @@ async fn the_date_range_limits_which_photos_are_saved() {
     assert_eq!(sorted_files(&h.photos()), ["2023/OLD.JPG", "2025/NEW.JPG"]);
 }
 
+/// Syncs one item of each kind, with an edit of the GIF, under `tweak`. Gives
+/// the saved files and how many items kei could not tell are photos or videos.
+async fn sync_every_type(tweak: fn(&mut CoreConfig)) -> (Vec<String>, u64) {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(tweak);
+    for (id, filename, item_type) in [
+        ("M1", "PLAIN.JPG", "public.jpeg"),
+        ("M2", "FUNNY.GIF", "com.compuserve.gif"),
+        ("M3", "SCAN.TIF", "public.tiff"),
+        ("M4", "NEW.XYZ", "com.example.new-type"),
+        ("M5", "CLIP.MP4", "public.mpeg-4"),
+    ] {
+        let item_type = json!({"value": item_type});
+        h.push(with_fields(
+            h.master(id, filename, filename.as_bytes()).await,
+            json!({"itemType": item_type, "resOriginalFileType": item_type}),
+        ));
+        let name = id.replace('M', "A");
+        h.push(if id == "M2" {
+            edited_asset(&h, &name, id, &jpeg("edit")).await
+        } else {
+            asset(&name, id)
+        });
+    }
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    (sorted_files(&h.photos()), report.zones[0].plan.unknown_type)
+}
+
+/// #1406: kei took every type it did not know for a video, so leaving out
+/// videos also left out GIF and TIFF photos, and their edits were never
+/// saved. An item of a type kei does not know is saved whichever of the two
+/// is left out.
+#[tokio::test]
+async fn leaving_out_videos_or_photos_leaves_out_only_what_is_known_to_be_one() {
+    let all = [
+        "2023/CLIP.MP4",
+        "2023/FUNNY.GIF",
+        "2023/FUNNY_edited.JPG",
+        "2023/NEW.XYZ",
+        "2023/PLAIN.JPG",
+        "2023/SCAN.TIF",
+    ];
+    let (saved, unknown) = sync_every_type(|config| config.paths.media.videos = false).await;
+    assert_eq!(saved, all[1..]);
+    assert_eq!(unknown, 1);
+
+    let (saved, unknown) = sync_every_type(|config| config.paths.media.photos = false).await;
+    assert_eq!(saved, ["2023/CLIP.MP4", "2023/NEW.XYZ"]);
+    assert_eq!(unknown, 1);
+
+    // With nothing left out, the type decides nothing, so it is not counted.
+    let (saved, unknown) = sync_every_type(|_| {}).await;
+    assert_eq!(saved, all);
+    assert_eq!(unknown, 0);
+}
+
 fn modified_secs(path: &Path) -> i64 {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     i64::try_from(

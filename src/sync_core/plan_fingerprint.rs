@@ -30,8 +30,9 @@ use crate::types::{EditedNaming, FileMatchPolicy, LivePhotoMode, LivePhotoMovFil
 
 /// Bumped when the planner's placement rules change, so the next cycle
 /// re-plans every asset under the new rules. 2: a photo in an unselected
-/// album gets its unfiled copy (#1150).
-const PLAN_RULES: u32 = 2;
+/// album gets its unfiled copy (#1150). 3: GIF, TIFF and other images no
+/// longer count as videos (#1406).
+const PLAN_RULES: u32 = 3;
 
 impl CoreConfig {
     /// Changes to any of these, or to [`PLAN_RULES`], re-plan every asset.

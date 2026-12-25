@@ -595,6 +595,10 @@ pub(crate) fn generate_fingerprint_filename(asset_id: &str, asset_type: &str) ->
     // Fallback-only mappings must not rewrite provider-supplied names.
     let ext = match asset_type {
         "public.mpeg-4" => "mp4",
+        "com.compuserve.gif" => "gif",
+        "public.tiff" => "tif",
+        "public.avif" => "avif",
+        "com.microsoft.bmp" => "bmp",
         _ => item_type_extension(asset_type),
     };
     let mut result = String::with_capacity(12 + 1 + ext.len());
@@ -957,6 +961,16 @@ mod tests {
         assert_eq!(sanitize_path_component(""), "_");
         assert_eq!(sanitize_path_component("..."), "_");
         assert_eq!(sanitize_path_component("   "), "_");
+    }
+
+    #[test]
+    fn a_photo_without_a_name_gets_its_types_extension() {
+        for (item_type, name) in [
+            ("com.compuserve.gif", "b5d4045c3f46.gif"),
+            ("public.tiff", "b5d4045c3f46.tif"),
+        ] {
+            assert_eq!(generate_fingerprint_filename("ABC", item_type), name);
+        }
     }
 
     #[test]

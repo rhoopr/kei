@@ -62,6 +62,9 @@ pub(crate) struct PlanStats {
     /// Planned photos that iCloud sent without a capture date. Their copies
     /// go to `unknown-date` folders and get no capture date written.
     pub(crate) undated: u64,
+    /// Planned items kei cannot tell are photos or videos, while the
+    /// settings leave out one or the other. They are saved.
+    pub(crate) unknown_type: u64,
     /// Files found at a planned name that more than one photo could own,
     /// since the photos share the name and size. No photo adopts them.
     pub(crate) contested: u64,
@@ -84,6 +87,7 @@ impl PlanStats {
         self.unmatched += other.unmatched;
         self.deferred += other.deferred;
         self.undated += other.undated;
+        self.unknown_type += other.unknown_type;
         self.contested += other.contested;
     }
 }
@@ -118,10 +122,14 @@ enum Step<'a> {
 }
 
 /// One asset's planned copies.
+#[derive(Default)]
 struct Planned {
     wanted: Vec<WantedFile>,
     /// iCloud sent no capture date, and the asset has copies.
     undated: bool,
+    /// kei cannot tell whether the asset is a photo or a video, the settings
+    /// leave out one or the other, and the asset has copies.
+    unknown_type: bool,
     /// Plan the asset again next cycle: a carried-over copy of the deleted
     /// photo may still be kept once its album's name is known.
     again: bool,
@@ -283,6 +291,7 @@ impl Walk<'_> {
                 {
                     Some(planned) => {
                         stats.undated += u64::from(planned.undated);
+                        stats.unknown_type += u64::from(planned.unknown_type);
                         stats.unmatched += u64::from(unmatched);
                         plans.push((asset.name, planned.wanted, planned.again));
                     }
@@ -425,11 +434,7 @@ async fn plan_asset(
     taken: &mut Taken,
     upgrading: bool,
 ) -> anyhow::Result<Option<Planned>> {
-    let nothing = Planned {
-        wanted: Vec::new(),
-        undated: false,
-        again: false,
-    };
+    let nothing = Planned::default();
     if asset.sparse {
         return Ok(Some(nothing));
     }
@@ -600,8 +605,11 @@ async fn plan_asset(
             });
         }
     }
+    let has_copies = wanted.iter().any(|file| !file.kept);
+    let media = config.paths.media;
     Ok(Some(Planned {
-        undated: photo.created().is_none() && wanted.iter().any(|file| !file.kept),
+        undated: photo.created().is_none() && has_copies,
+        unknown_type: photo.item_type().is_none() && !(media.photos && media.videos) && has_copies,
         wanted,
         again,
     }))

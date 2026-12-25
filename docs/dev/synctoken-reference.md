@@ -524,6 +524,10 @@ The `itemType` field on CPLMaster contains a UTI string. Known values:
 - `public.jpeg` - JPEG
 - `public.png` - PNG
 - `org.webmproject.webp` - WebP
+- `com.compuserve.gif` - GIF
+- `public.tiff` - TIFF
+- `public.avif` - AVIF
+- `com.microsoft.bmp` - BMP
 - `com.adobe.raw-image` - Adobe DNG
 - `com.canon.cr2-raw-image`, `com.canon.crw-raw-image`, `com.canon.cr3-raw-image` - Canon RAW
 - `com.sony.arw-raw-image` - Sony RAW
@@ -535,6 +539,12 @@ The `itemType` field on CPLMaster contains a UTI string. Known values:
 
 **Videos:**
 - `com.apple.quicktime-movie` - QuickTime MOV
+- `public.mpeg-4`, `com.apple.m4v-video` - MP4, M4V
+- `public.mpeg` - MPEG
+- `public.avi` - AVI
+- `public.3gpp`, `public.3gpp2` - 3GP, 3G2
+
+Any other type ending in `raw-image` is an image too. For a type not listed here, kei goes by the filename's extension, then by the resource variants: `resOriginalVidCompl` means a Live Photo, any other `resVid` variant a video. If that does not settle it either, `[filters].exclude` never leaves the item out.
 
 ## CPLAsset Fields
 

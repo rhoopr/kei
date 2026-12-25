@@ -76,7 +76,7 @@ impl ManifestRow {
                 .and_then(|photo| photo.filename().map(str::to_owned)),
             media_type: photo
                 .as_ref()
-                .map(|photo| media_type(&file.rendition, photo)),
+                .and_then(|photo| media_type(&file.rendition, photo)),
             download_checksum: source_sha,
             album_name,
             albums: Some(albums),
@@ -129,8 +129,12 @@ impl ManifestRow {
 }
 
 /// The v0.26 media type of one rendition: a Live Photo's video part is
-/// `live_photo_video`, its still `live_photo_image`.
-fn media_type(rendition: &str, photo: &crate::icloud::photos::asset::PhotoAsset) -> &'static str {
+/// `live_photo_video`, its still `live_photo_image`. `None` when kei cannot
+/// tell whether the item is a photo or a video.
+fn media_type(
+    rendition: &str,
+    photo: &crate::icloud::photos::asset::PhotoAsset,
+) -> Option<&'static str> {
     let live_part = matches!(
         AssetVersionSize::from_str(rendition),
         Some(
@@ -140,13 +144,12 @@ fn media_type(rendition: &str, photo: &crate::icloud::photos::asset::PhotoAsset)
                 | AssetVersionSize::LiveAdjusted
         )
     );
-    let image = photo.item_type() == Some(AssetItemType::Image);
-    match (live_part, image) {
-        (true, true) => "live_photo_video",
-        (_, false) => "video",
-        (false, true) if photo.is_live_photo() => "live_photo_image",
-        (false, true) => "photo",
-    }
+    Some(match (photo.item_type()?, live_part) {
+        (AssetItemType::Movie, _) => "video",
+        (AssetItemType::Image, true) => "live_photo_video",
+        (AssetItemType::Image, false) if photo.is_live_photo() => "live_photo_image",
+        (AssetItemType::Image, false) => "photo",
+    })
 }
 
 /// Album names by the keys copy rows carry.
@@ -739,9 +742,9 @@ mod tests {
             csv.lines().skip(1).collect::<Vec<_>>(),
             [
                 "PrimarySync,A1,original,2023/a1.jpg,,3,,saved,true,false,,,,2023-11-14T22:13:20Z,2023-11-15T22:13:20.5Z,,,,,[]",
-                // The master has no file type, so it is a video, as sync
-                // reads it.
-                "PrimarySync,A2,original,2023/a2.jpg,,3,,saved,true,false,,,,,,,,video,,[]",
+                // The master has neither a type nor a filename, so kei cannot
+                // tell whether it is a photo or a video.
+                "PrimarySync,A2,original,2023/a2.jpg,,3,,saved,true,false,,,,,,,,,,[]",
                 "PrimarySync,M1,original,2023/old.jpg,,3,,carried_over,true,false,,,,,,,,,,",
             ]
         );
