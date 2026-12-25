@@ -215,13 +215,13 @@ async fn sign_in_after_rejected_saved_session(
     let server = wiremock::MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/setup/ws/1/validate"))
-        .respond_with(ResponseTemplate::new(refusal).set_body_string(r#"{"error":1}"#))
+        .respond_with(ResponseTemplate::new(refusal).set_body_string("refused"))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/setup/ws/1/accountLogin"))
         .and(body_string_contains("stale-token"))
-        .respond_with(ResponseTemplate::new(refusal).set_body_string(r#"{"error":1}"#))
+        .respond_with(ResponseTemplate::new(refusal).set_body_string("refused"))
         .with_priority(1)
         .mount(&server)
         .await;
@@ -386,6 +386,11 @@ async fn a_password_sign_in_says_once_why_the_saved_session_is_not_used() {
             421,
             "iCloud again sent the sign-in to the wrong server (HTTP 421); signing in with your \
              password instead",
+        ),
+        // A success status with a body kei cannot read: iCloud refused nothing.
+        (
+            200,
+            "Could not check the saved session with iCloud; signing in with your password",
         ),
     ] {
         let (capture, _guard) = crate::test_helpers::TracingCapture::install();

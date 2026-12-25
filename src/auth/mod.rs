@@ -808,9 +808,18 @@ async fn use_saved_session(
                 }
             }
             if password_follows {
-                tracing::info!(
-                    "iCloud no longer accepts the saved session; signing in with your password"
-                );
+                if matches!(e.failure(), SignInFailure::Auth(_)) {
+                    tracing::info!(
+                        "iCloud no longer accepts the saved session; signing in with your password"
+                    );
+                } else {
+                    // No reply, or one kei cannot read, is not a refusal.
+                    tracing::warn!(
+                        error = %e,
+                        "Could not check the saved session with iCloud; signing in with your \
+                         password"
+                    );
+                }
             }
             Ok(SavedSession::Refused)
         }

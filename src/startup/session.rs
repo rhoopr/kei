@@ -191,7 +191,7 @@ async fn reauthenticate(
     }
     tracing::warn!(
         %error,
-        "Could not sign in with the saved session; signing in with your password instead"
+        "Could not sign in to iCloud; trying once more without the saved session"
     );
 
     auth::strip_session_routing_state(
