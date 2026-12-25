@@ -516,10 +516,11 @@ async fn sync_every_type(tweak: fn(&mut CoreConfig)) -> (Vec<String>, u64) {
         ("M4", "NEW.XYZ", "com.example.new-type"),
         ("M5", "CLIP.MP4", "public.mpeg-4"),
     ] {
-        let mut master = h.master(id, filename, filename.as_bytes()).await;
-        master["fields"]["itemType"] = json!({"value": item_type});
-        master["fields"]["resOriginalFileType"] = json!({"value": item_type});
-        h.push(master);
+        let item_type = json!({"value": item_type});
+        h.push(with_fields(
+            h.master(id, filename, filename.as_bytes()).await,
+            json!({"itemType": item_type, "resOriginalFileType": item_type}),
+        ));
         let name = id.replace('M', "A");
         h.push(if id == "M2" {
             edited_asset(&h, &name, id, &jpeg("edit")).await
@@ -538,7 +539,8 @@ async fn sync_every_type(tweak: fn(&mut CoreConfig)) -> (Vec<String>, u64) {
 /// is left out.
 #[tokio::test]
 async fn leaving_out_videos_or_photos_leaves_out_only_what_is_known_to_be_one() {
-    let photos = [
+    let all = [
+        "2023/CLIP.MP4",
         "2023/FUNNY.GIF",
         "2023/FUNNY_edited.JPG",
         "2023/NEW.XYZ",
@@ -546,7 +548,7 @@ async fn leaving_out_videos_or_photos_leaves_out_only_what_is_known_to_be_one() 
         "2023/SCAN.TIF",
     ];
     let (saved, unknown) = sync_every_type(|config| config.paths.media.videos = false).await;
-    assert_eq!(saved, photos);
+    assert_eq!(saved, all[1..]);
     assert_eq!(unknown, 1);
 
     let (saved, unknown) = sync_every_type(|config| config.paths.media.photos = false).await;
@@ -554,9 +556,8 @@ async fn leaving_out_videos_or_photos_leaves_out_only_what_is_known_to_be_one() 
     assert_eq!(unknown, 1);
 
     // With nothing left out, the type decides nothing, so it is not counted.
-    let (mut saved, unknown) = sync_every_type(|_| {}).await;
-    saved.retain(|name| name != "2023/CLIP.MP4");
-    assert_eq!(saved, photos);
+    let (saved, unknown) = sync_every_type(|_| {}).await;
+    assert_eq!(saved, all);
     assert_eq!(unknown, 0);
 }
 

@@ -98,7 +98,8 @@ rendition of one photo in one album folder, or its unfiled copy.
   usually `null` for a file kei found already in the download folder instead
   of downloading it.
 - `media_type` is `photo`, `video`, `live_photo_image` (the still of a Live
-  Photo) or `live_photo_video` (its video).
+  Photo) or `live_photo_video` (its video). It is `null` when kei cannot tell
+  whether the item is a photo or a video.
 - `album_name` is the name of the album or smart folder the copy is in, or
   `null` for the unfiled copy.
 - `albums` lists the names of every album the photo is in, including albums

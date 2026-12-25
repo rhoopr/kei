@@ -122,6 +122,7 @@ enum Step<'a> {
 }
 
 /// One asset's planned copies.
+#[derive(Default)]
 struct Planned {
     wanted: Vec<WantedFile>,
     /// iCloud sent no capture date, and the asset has copies.
@@ -433,12 +434,7 @@ async fn plan_asset(
     taken: &mut Taken,
     upgrading: bool,
 ) -> anyhow::Result<Option<Planned>> {
-    let nothing = Planned {
-        wanted: Vec::new(),
-        undated: false,
-        unknown_type: false,
-        again: false,
-    };
+    let nothing = Planned::default();
     if asset.sparse {
         return Ok(Some(nothing));
     }

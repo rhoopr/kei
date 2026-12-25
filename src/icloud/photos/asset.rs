@@ -134,26 +134,24 @@ pub(crate) fn f64_to_millis_datetime(ms: f64) -> Option<Timestamp> {
     crate::dates::from_unix_millis_f64(ms)
 }
 
-/// Determine asset type from the `itemType` `CloudKit` field, falling back to
-/// file extension heuristics. Defaults to Movie for unknown types because
-/// videos are more likely to have non-standard UTI strings.
 /// Whether the original is a photo or a video, by iCloud's type or else by
 /// the filename's extension. `None` when kei knows neither, so nothing that
 /// leaves out photos or videos may leave it out (#1406).
 fn resolve_item_type(fields: &Value, filename: Option<&str>) -> Option<AssetItemType> {
-    if let Some(known) = fields
+    let by_type = fields
         .get("itemType")
         .and_then(|f| f.get("value"))
         .and_then(Value::as_str)
-        .and_then(item_type_from_str)
-    {
-        return Some(known);
+        .and_then(item_type_from_str);
+    if by_type.is_some() {
+        return by_type;
     }
     let extension = std::path::Path::new(filename?).extension()?.to_str()?;
     match extension.to_ascii_lowercase().as_str() {
         "heic" | "heif" | "avif" | "jpg" | "jpeg" | "png" | "webp" | "gif" | "tif" | "tiff"
-        | "bmp" | "dng" => Some(AssetItemType::Image),
-        "mov" | "mp4" | "m4v" | "mpg" | "mpeg" | "avi" | "3gp" | "3g2" => {
+        | "bmp" | "dng" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "raf" | "rw2" | "orf"
+        | "pef" => Some(AssetItemType::Image),
+        "mov" | "mp4" | "m4v" | "mpg" | "mpeg" | "avi" | "3gp" | "3g2" | "mts" | "m2ts" => {
             Some(AssetItemType::Movie)
         }
         _ => None,
@@ -554,6 +552,7 @@ mod tests {
             ("IMG_0001.JPG", image),
             ("photo.GIF", image),
             ("scan.tif", image),
+            ("raw.NEF", image),
             ("clip.MOV", movie),
             ("clip.mp4", movie),
             ("photo.xyz", None),
