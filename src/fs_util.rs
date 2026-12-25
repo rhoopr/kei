@@ -817,8 +817,8 @@ fn confined_cstring(value: &std::ffi::OsStr) -> std::io::Result<std::ffi::CStrin
 pub(crate) fn open_windows_directory(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ,
     };
 
     let file = std::fs::OpenOptions::new()
@@ -826,12 +826,12 @@ pub(crate) fn open_windows_directory(path: &Path) -> std::io::Result<std::fs::Fi
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    let attributes = windows_file_attributes(&file)?;
-    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
+    // Symlinks and junctions are not directories here. A OneDrive folder is
+    // one, although it is a reparse point too.
+    if !file.metadata()?.file_type().is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotADirectory,
-            format!("{} is not a non-reparse directory", path.display()),
+            format!("{} is a link, or not a folder", path.display()),
         ));
     }
     Ok(file)

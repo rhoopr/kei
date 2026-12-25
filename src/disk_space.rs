@@ -8,7 +8,8 @@ use crate::{config, fs_util};
 
 /// Query available disk space on the filesystem containing `path`.
 ///
-/// Returns `None` if the statvfs call fails (e.g. path doesn't exist yet).
+/// Returns `None` if the statvfs call fails (e.g. path doesn't exist yet), or
+/// if the filesystem gives no size at all, as some network and FUSE mounts do.
 #[cfg(unix)]
 pub(crate) fn available_disk_space(path: &Path) -> Option<u64> {
     use std::ffi::CString;
@@ -32,7 +33,7 @@ pub(crate) fn available_disk_space(path: &Path) -> Option<u64> {
     if unsafe { libc::statvfs(c_path.as_ptr(), &raw mut stat) } != 0 {
         return None;
     }
-    Some(widen(stat.f_bavail) * widen(stat.f_frsize))
+    (stat.f_blocks != 0).then(|| widen(stat.f_bavail) * widen(stat.f_frsize))
 }
 
 #[cfg(windows)]

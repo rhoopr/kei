@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Burst frames nobody picked and merged duplicates were saved whenever iCloud reported it was indexing. They now wait, and `kei verify` lists the ones saved earlier as files you can remove ([#1372](https://github.com/rhoopr/kei/issues/1372)).
 - A two-digit year in `--skip-created-before` or `--skip-created-after`, such as `25-01-02`, was read as the year 0025. kei now asks for the full year.
 - The backup is no longer reported as complete while photos wait for details from iCloud, or after kei skipped items it could not read. `backup_reasons` in the report can now be `waiting` or `skipped_records`.
+- One item iCloud sends in a form kei cannot read no longer stops every sync of its library. kei skips it and saves the rest.
 
 #### Saving files
 
@@ -72,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows, kei stops if the drive holding the download folder goes away during a sync, instead of saving photos to the drive underneath.
 - kei stops before syncing to a filesystem that does not reliably refuse to replace files, as some FUSE and SMB servers do not.
 - A file kei found in your download folder no longer fails on every sync when iCloud has a newer version. kei keeps the file; run `kei import-existing` to let kei update it.
+- kei no longer says the disk is full on a network share that does not report its size.
 - If kei stops right after saving a new version of a photo, a power cut during the next sync can no longer undo it.
 - After a power cut or an unplugged drive, a resumed download could save a video or photo with a damaged part. kei now downloads the last part of the unfinished file again.
 - Two copies of kei saving to the same folder could mix their downloads of one photo into a damaged file. They no longer do.

@@ -519,15 +519,21 @@ pub(crate) fn current_asset(master: Record, asset: &Record) -> PhotoAsset {
 /// record is not a deletion: nothing it named is changed locally. Returns
 /// the observations, the names of the records skipped and the names of the
 /// records read.
-fn observe_page(records: Vec<Record>) -> (Vec<Observation>, Vec<String>, Vec<String>) {
+fn observe_page(records: Vec<Value>) -> (Vec<Observation>, Vec<String>, Vec<String>) {
     let mut observations = Vec::with_capacity(records.len());
     let mut skipped = Vec::new();
     let mut read = Vec::with_capacity(records.len());
     for record in records {
         // The type is not an identifier; the record name stays out of logs.
-        let record_type = record.record_type.clone();
-        let name = record.record_name.clone();
-        match observe(record) {
+        let text = |key| {
+            let value = record.get(key).and_then(Value::as_str);
+            value.unwrap_or_default().to_owned()
+        };
+        let (record_type, name) = (text("recordType"), text("recordName"));
+        match serde_json::from_value(record)
+            .map_err(anyhow::Error::from)
+            .and_then(observe)
+        {
             Ok(Some(observation)) => {
                 observations.push(observation);
                 read.push(name);
@@ -772,11 +778,13 @@ mod tests {
     #[test]
     fn a_malformed_record_is_skipped_and_the_rest_of_the_page_kept() {
         let (observations, skipped, read) = observe_page(vec![
-            record(json!({"recordName": "R", "recordType": "CPLContainerRelation", "fields": {}})),
-            record(json!({"recordName": "", "recordType": "CPLMaster", "fields": {}})),
-            record(json!({"recordName": "M1", "recordType": "CPLMaster", "fields": {}})),
+            json!({"recordName": "R", "recordType": "CPLContainerRelation", "fields": {}}),
+            json!({"recordName": "", "recordType": "CPLMaster", "fields": {}}),
+            json!({"recordName": "D", "recordType": "CPLMaster", "deleted": "no"}),
+            json!({"recordName": null, "recordType": "CPLMaster", "fields": {}}),
+            json!({"recordName": "M1", "recordType": "CPLMaster", "fields": {}}),
         ]);
-        assert_eq!(skipped, ["R", ""]);
+        assert_eq!(skipped, ["R", "", "D", ""]);
         assert_eq!(read, ["M1"]);
         assert!(matches!(
             observations.as_slice(),

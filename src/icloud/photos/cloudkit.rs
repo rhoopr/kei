@@ -72,8 +72,10 @@ pub(crate) struct ChangesZoneResult {
     pub sync_token: String,
     #[serde(default)]
     pub more_coming: bool,
+    /// Records as sent. Each is read as a [`Record`] on its own, so one kei
+    /// cannot read does not hold up the page.
     #[serde(default)]
-    pub records: Vec<Record>,
+    pub records: Vec<Value>,
     #[serde(default)]
     pub server_error_code: Option<String>,
     #[serde(default)]
@@ -181,7 +183,7 @@ mod tests {
         assert_eq!(zone.sync_token, "zt-new");
         assert!(!zone.more_coming);
         assert_eq!(zone.records.len(), 2);
-        assert_eq!(zone.records[0].record_name, "R1");
+        assert_eq!(zone.records[0]["recordName"], "R1");
         assert!(zone.server_error_code.is_none());
         assert!(zone.reason.is_none());
     }
