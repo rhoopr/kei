@@ -1596,13 +1596,8 @@ mod exif_selection_tests {
 
             let (after, new) = read_exif();
             assert_eq!(
-                new.datetime_original.as_deref(),
-                Some("2024:06:15 10:00:00"),
-                "{name}"
-            );
-            assert_eq!(
-                new.offset_time_original.as_deref(),
-                Some("+11:00"),
+                present_capture(&probe_exif(&path).unwrap()),
+                Some(("2024:06:15 10:00:00".into(), "+11:00".into())),
                 "{name}"
             );
             assert_eq!(new.subseconds_original, subseconds, "{name}");
@@ -1627,7 +1622,6 @@ mod exif_selection_tests {
             probe.heif_exif_rejected,
             Some(crate::download::metadata::probe::RejectedHeifExif {
                 has_capture_date: true,
-                repairable: true,
                 has_location: false,
             })
         );

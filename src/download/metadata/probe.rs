@@ -48,9 +48,6 @@ pub(in crate::download) enum HeifNativeCaptureTime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::download) struct RejectedHeifExif {
     pub(in crate::download) has_capture_date: bool,
-    /// The EXIF has a capture time and time zone that capture repair can
-    /// replace in place.
-    pub(in crate::download) repairable: bool,
     pub(in crate::download) has_location: bool,
 }
 
@@ -127,6 +124,32 @@ impl ExifProbe {
                 ))
             }
         }
+    }
+
+    /// Whether capture repair can replace the time in this photo's EXIF. When
+    /// little_exif rejects the EXIF, kei plans the repair only when the EXIF
+    /// has room for everything it writes, so the photo's other metadata is
+    /// not held up by a repair that cannot succeed.
+    pub(in crate::download) fn capture_repair_possible(
+        &self,
+        created_local: &LocalTime,
+        expected_offset: &str,
+    ) -> bool {
+        #[cfg(feature = "xmp")]
+        let has_subseconds = matches!(
+            self.native_heif_capture_time,
+            HeifNativeCaptureTime::Present {
+                subseconds_original: Some(_),
+                ..
+            }
+        );
+        #[cfg(not(feature = "xmp"))]
+        let has_subseconds = false;
+        self.heif_exif_rejected.is_none()
+            || ((created_local.subsec_millis() == 0 || has_subseconds)
+                && self
+                    .native_heif_capture_time_repair_required(created_local, expected_offset)
+                    .is_ok())
     }
 }
 
@@ -361,39 +384,31 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
             return Ok(probe);
         }
     }
-    match layout.tiff(&mut source) {
-        Ok(Some(tiff)) => match super::exif_bounds::decode_native(&tiff, FileExtension::TIFF) {
-            Ok(metadata) => {
-                let exif_probe = probe_from_native_metadata(&metadata);
-                merge_probe(&mut probe, exif_probe);
-            }
-            Err(error) => {
-                // The metadata pass says at INFO what this leaves out, and only
-                // when the photo's settings would have written it (#1352).
-                tracing::debug!(target: "kei::download::metadata", path = %path.display(), error = %super::LittleExifReason(&error), "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
-                // kei's own reader got this far, so it read the capture time.
-                // So far `probe` holds only what the XMP and that reader found.
-                let (native_date, repairable) = match &probe.native_heif_capture_time {
-                    HeifNativeCaptureTime::Present {
-                        datetime_original: Some(_),
-                        offset_time_original,
-                        ..
-                    } => (true, offset_time_original.is_some()),
-                    _ => (false, false),
-                };
-                probe.heif_exif_rejected = Some(RejectedHeifExif {
-                    has_capture_date: native_date || probe.datetime_original.is_some(),
-                    repairable,
-                    has_location: probe.has_gps,
-                });
-                withhold_heif_additions(&mut probe);
-            }
-        },
-        Ok(None) => {}
-        Err(error @ heif::HeifError::MetadataLimit { .. }) => return Err(error.into()),
+    let Some(tiff) = layout.tiff(&mut source)? else {
+        return Ok(probe);
+    };
+    match super::exif_bounds::decode_native(&tiff, FileExtension::TIFF) {
+        Ok(metadata) => {
+            let exif_probe = probe_from_native_metadata(&metadata);
+            merge_probe(&mut probe, exif_probe);
+        }
         Err(error) => {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
-            probe.native_heif_capture_time = HeifNativeCaptureTime::Unreadable;
+            // The metadata pass says at INFO what this leaves out, and only
+            // when the photo's settings would have written it (#1352).
+            tracing::debug!(target: "kei::download::metadata", path = %path.display(), error = %super::LittleExifReason(&error), "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
+            // kei's own reader got this far, so it read the capture time.
+            // So far `probe` holds only what the XMP and that reader found.
+            let native_date = matches!(
+                probe.native_heif_capture_time,
+                HeifNativeCaptureTime::Present {
+                    datetime_original: Some(_),
+                    ..
+                }
+            );
+            probe.heif_exif_rejected = Some(RejectedHeifExif {
+                has_capture_date: native_date || probe.datetime_original.is_some(),
+                has_location: probe.has_gps,
+            });
             withhold_heif_additions(&mut probe);
         }
     }

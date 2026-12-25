@@ -364,11 +364,7 @@ impl FileLayout {
         let Some(id) = self.exif_item_id()? else {
             return Ok(None);
         };
-        let mut payload = self.item_payload(
-            source,
-            id,
-            "native Exif item for TIFF parsing and alias validation",
-        )?;
+        let mut payload = self.item_payload(source, id, "EXIF metadata")?;
         let offset = u32::from_be_bytes(
             payload
                 .get(..4)

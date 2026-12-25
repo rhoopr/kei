@@ -348,7 +348,6 @@ fn heif_exif_little_exif_rejects_is_repaired_when_it_has_a_time_and_zone() {
     let rejected = |zone: Option<&str>| crate::download::metadata::ExifProbe {
         heif_exif_rejected: Some(RejectedHeifExif {
             has_capture_date: true,
-            repairable: zone.is_some(),
             has_location: false,
         }),
         ..probe(HeifNativeCaptureTime::Present {
@@ -361,6 +360,22 @@ fn heif_exif_little_exif_rejects_is_repaired_when_it_has_a_time_and_zone() {
     assert!(write.require_native_heif_capture_time);
     assert!(write.datetime.is_some());
     assert_eq!(write.rating, Some(5));
+
+    // The EXIF has no room for the milliseconds iCloud gives.
+    let millis = crate::dates::LocalTime::new(
+        "2019-05-04T10:02:01.250+11:00".parse().unwrap(),
+        crate::dates::capture_offset(39_600).unwrap(),
+    );
+    let write = plan_metadata_write_with_repair(
+        flags,
+        &payload,
+        Some(&millis),
+        CaptureTimestampRepair::ReplaceWithCaptureLocal,
+        &rejected(Some("+03:00")),
+    );
+    assert!(!write.require_native_heif_capture_time);
+    assert!(write.datetime.is_none());
+    assert_eq!(write.rating, Some(5), "other fields are still written");
 
     let write = plan(rejected(None));
     assert!(!write.require_native_heif_capture_time);

@@ -150,8 +150,8 @@ Inspect metadata failures, not only downloaded/failed counts. This safe writer
 prevents the old corruption path; it does not detect or restore every historically
 damaged container. Capture-timestamp repair is not general HEIF repair. In a photo
 with a malformed EXIF field, it fixes the capture time only when the EXIF also has a
-time zone. Otherwise that time stays as it is and kei still writes the photo's other
-metadata.
+time zone, and a place for fractions of a second when iCloud gives them. Otherwise
+that time stays as it is and kei still writes the photo's other metadata.
 
 ## What kei changes in existing metadata
 

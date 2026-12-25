@@ -197,10 +197,10 @@ pub(super) fn plan_metadata_write_with_repair(
         let repair = matches!(
             capture_timestamp_repair,
             CaptureTimestampRepair::ReplaceWithCaptureLocal
-        ) && probe
-            .heif_exif_rejected
-            .is_none_or(|found| found.repairable);
-        write.require_native_heif_capture_time = repair && offset_time_original.is_some();
+        ) && offset_time_original
+            .as_deref()
+            .is_some_and(|offset| probe.capture_repair_possible(created_local, offset));
+        write.require_native_heif_capture_time = repair;
         let replace_existing = repair
             && offset_time_original
                 .as_deref()

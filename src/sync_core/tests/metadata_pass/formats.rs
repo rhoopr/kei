@@ -366,13 +366,8 @@ async fn heic_exif_little_exif_rejects_gets_capture_repair_and_the_rest() {
         )
     };
     let capture_time = |h: &Harness| {
-        let mut file = std::fs::File::open(h.photos().join("2023/IMG_0001.HEIC")).unwrap();
-        let len = file.metadata().unwrap().len();
-        let time = crate::download::heif::FileLayout::read(&mut file, len)
-            .unwrap()
-            .capture_time(&mut file)
-            .unwrap()
-            .unwrap();
+        let (mut file, layout) = saved_heic(h);
+        let time = layout.capture_time(&mut file).unwrap().unwrap();
         (
             time.datetime_original.unwrap(),
             time.offset_time_original.unwrap(),
@@ -525,12 +520,17 @@ async fn heic_exif_little_exif_rejects_with_no_capture_time_is_left_as_downloade
     assert_eq!(snapshot(&h.photos()), before);
 }
 
-/// The XMP packet in the saved `2023/IMG_0001.HEIC`, read with kei's
-/// own HEIF reader.
-fn heic_xmp(h: &Harness) -> xmp_toolkit::XmpMeta {
+/// The saved `2023/IMG_0001.HEIC`, opened with kei's own HEIF reader.
+fn saved_heic(h: &Harness) -> (std::fs::File, crate::download::heif::FileLayout) {
     let mut file = std::fs::File::open(h.photos().join("2023/IMG_0001.HEIC")).unwrap();
     let len = file.metadata().unwrap().len();
     let layout = crate::download::heif::FileLayout::read(&mut file, len).unwrap();
+    (file, layout)
+}
+
+/// The XMP packet in the saved `2023/IMG_0001.HEIC`.
+fn heic_xmp(h: &Harness) -> xmp_toolkit::XmpMeta {
+    let (mut file, layout) = saved_heic(h);
     String::from_utf8(layout.xmp(&mut file).unwrap().unwrap())
         .unwrap()
         .parse::<xmp_toolkit::XmpMeta>()

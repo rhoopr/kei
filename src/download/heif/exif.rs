@@ -12,7 +12,6 @@ enum TiffEndian {
 #[derive(Clone, Copy)]
 struct TiffEntry {
     start: usize,
-    tag: u16,
     field_type: u16,
     count: u32,
     value_or_offset: u32,
@@ -42,53 +41,31 @@ fn tiff_u32_at(bytes: &[u8], offset: usize, endian: TiffEndian) -> Result<u32, H
     })
 }
 
-fn read_tiff_ifd(
-    tiff: &[u8],
-    ifd_offset: usize,
-    endian: TiffEndian,
-) -> Result<Vec<TiffEntry>, HeifError> {
-    let count = usize::from(tiff_u16_at(tiff, ifd_offset, endian)?);
-    let entries_start = ifd_offset
-        .checked_add(2)
-        .ok_or_else(|| invalid_layout("TIFF IFD offset overflows"))?;
-    count
-        .checked_mul(12)
-        .and_then(|length| entries_start.checked_add(length))
-        .and_then(|end| end.checked_add(4))
-        .filter(|end| *end <= tiff.len())
-        .ok_or_else(|| invalid_layout("TIFF IFD is truncated"))?;
-    let mut entries = Vec::with_capacity(count);
-    for index in 0..count {
-        let start = index
-            .checked_mul(12)
-            .and_then(|offset| entries_start.checked_add(offset))
-            .ok_or_else(|| invalid_layout("TIFF entry offset overflows"))?;
-        entries.push(TiffEntry {
-            start,
-            tag: tiff_u16_at(tiff, start, endian)?,
-            field_type: tiff_u16_at(tiff, start + 2, endian)?,
-            count: tiff_u32_at(tiff, start + 4, endian)?,
-            value_or_offset: tiff_u32_at(tiff, start + 8, endian)?,
-        });
-    }
-    Ok(entries)
-}
-
 fn find_tiff_entry(
     tiff: &[u8],
     ifd_offset: usize,
     tag: u16,
     endian: TiffEndian,
 ) -> Result<Option<TiffEntry>, HeifError> {
+    let count = usize::from(tiff_u16_at(tiff, ifd_offset, endian)?);
     let mut found = None;
-    for entry in read_tiff_ifd(tiff, ifd_offset, endian)? {
-        if entry.tag != tag {
+    for index in 0..count {
+        let start = index
+            .checked_mul(12)
+            .and_then(|offset| ifd_offset.checked_add(2)?.checked_add(offset))
+            .ok_or_else(|| invalid_layout("TIFF entry offset overflows"))?;
+        if tiff_u16_at(tiff, start, endian)? != tag {
             continue;
         }
-        if found.is_some() {
+        let entry = TiffEntry {
+            start,
+            field_type: tiff_u16_at(tiff, start + 2, endian)?,
+            count: tiff_u32_at(tiff, start + 4, endian)?,
+            value_or_offset: tiff_u32_at(tiff, start + 8, endian)?,
+        };
+        if found.replace(entry).is_some() {
             return Err(invalid_layout("TIFF contains duplicate metadata tags"));
         }
-        found = Some(entry);
     }
     Ok(found)
 }
@@ -254,7 +231,8 @@ mod tests {
     use super::super::oracle::exif_tiff_bytes;
     use super::super::stream::FileLayout;
     use super::super::test_support::{
-        HeicSpec, ItemSpec, build_heic, capture_exif_payload, heic_with_exif_items, ref_box,
+        HeicSpec, ItemSpec, build_heic, exif_payload_with_duplicate_datetime, heic_with_exif_items,
+        ref_box,
     };
     use std::io::Cursor;
 
@@ -286,7 +264,7 @@ mod tests {
 
     #[test]
     fn extract_exif_capture_time_rejects_duplicate_native_tags() {
-        let exif = capture_exif_payload(true);
+        let exif = exif_payload_with_duplicate_datetime();
         let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
 
         assert!(

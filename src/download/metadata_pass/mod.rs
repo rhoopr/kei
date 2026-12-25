@@ -423,13 +423,37 @@ fn plan_embed_blocking(
     }
     let mut write =
         plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
+    // Set only when a capture date is known.
+    if write.require_native_heif_capture_time
+        && let Some(created_local) = created_local
+    {
+        let Some(expected_offset) = repair_offset else {
+            return Outcome::Failed;
+        };
+        match probe.native_heif_capture_time_repair_required(created_local, &expected_offset) {
+            Ok(Some(_)) => {
+                write.datetime = Some(created_local.exif_date_time());
+                let millis = created_local.subsec_millis();
+                write.datetime_subseconds = (millis != 0).then(|| format!("{millis:03}"));
+                write.offset_time_original = Some(expected_offset);
+                write.clear_datetime_offsets = probe.has_any_datetime_offset();
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                tracing::warn!(path = %path.display(), reason, "Could not safely fix the capture time in this HEIC photo; kei leaves the file as it is");
+                return Outcome::Failed;
+            }
+        }
+    }
     if let Some(found) = probe.heif_exif_rejected {
         // #1352: one line for what an unreadable HEIC EXIF block leaves out,
         // and none when the settings or the photo would not have had it
         // written anyway.
         let dated = flags.contains(MetadataFlags::CAPTURE_DATE) && created_local.is_some();
-        let repair_skipped =
-            repair_requested && dated && found.has_capture_date && !found.repairable;
+        let repair_skipped = repair_requested
+            && dated
+            && found.has_capture_date
+            && !write.require_native_heif_capture_time;
         let left_out = [
             ("capture date", dated && !found.has_capture_date),
             (
@@ -460,28 +484,6 @@ fn plan_embed_blocking(
                 "kei still writes the other metadata"
             };
             tracing::info!(path = %path.display(), "{what}: kei cannot read its EXIF metadata. {next}; no action is needed");
-        }
-    }
-    // Set only when a capture date is known.
-    if write.require_native_heif_capture_time
-        && let Some(created_local) = created_local
-    {
-        let Some(expected_offset) = repair_offset else {
-            return Outcome::Failed;
-        };
-        match probe.native_heif_capture_time_repair_required(created_local, &expected_offset) {
-            Ok(Some(_)) => {
-                write.datetime = Some(created_local.exif_date_time());
-                let millis = created_local.subsec_millis();
-                write.datetime_subseconds = (millis != 0).then(|| format!("{millis:03}"));
-                write.offset_time_original = Some(expected_offset);
-                write.clear_datetime_offsets = probe.has_any_datetime_offset();
-            }
-            Ok(None) => {}
-            Err(reason) => {
-                tracing::warn!(path = %path.display(), reason, "Could not safely fix the capture time in this HEIC photo; kei leaves the file as it is");
-                return Outcome::Failed;
-            }
         }
     }
     crate::support::observe_metadata(
