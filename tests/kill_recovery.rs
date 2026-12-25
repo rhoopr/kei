@@ -870,7 +870,7 @@ async fn a_watching_sync_stopped_during_a_cycle_does_not_say_it_waits() {
     tokio::task::spawn_blocking(move || {
         let log = fixture.data.join("watch.stderr");
         let read_log = || std::fs::read_to_string(&log).unwrap();
-        // The cycle cannot end before kei has seen the signal.
+        // Held until kei exits, so only the stop can end the cycle.
         let gate = fixture.fake.media_gate.lock().unwrap();
         let mut child = fixture
             .command_for(&["sync"])
@@ -900,18 +900,15 @@ async fn a_watching_sync_stopped_during_a_cycle_does_not_say_it_waits() {
         // SAFETY: `kill` only sends a signal to the child this test spawned.
         let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
         assert_eq!(sent, 0);
-        wait_until("kei did not see the signal", &|_| {
-            read_log().contains("Stopping.")
-        });
-        drop(gate);
         wait_until("kei did not stop", &|exited| exited);
+        drop(gate);
 
         let status = child.wait().unwrap();
         let log = read_log();
         assert_eq!(status.code(), Some(0), "{log}");
         assert!(log.contains("Library synced"), "{log}");
         assert!(!log.contains("Waiting before next cycle"), "{log}");
-        assert!(log.contains("kei stopped."), "{log}");
+        assert!(log.contains("kei stopped, as requested"), "{log}");
         assert!(fixture.rows().iter().any(|row| row.state == "pending"));
     })
     .await

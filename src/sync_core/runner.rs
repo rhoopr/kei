@@ -161,7 +161,7 @@ async fn close_before_letting_go(state: super::State) {
     if let Err(error) = state.close().await {
         tracing::warn!(
             error = %format!("{error:#}"),
-            "Could not tidy up the state database before waiting, usually because another kei command has it open. Nothing is lost; kei opens it again for the next sync"
+            "Could not tidy up the state database, usually because another kei command has it open. Nothing is lost; kei opens it again for the next sync"
         );
     }
 }

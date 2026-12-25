@@ -67,7 +67,7 @@ pub(crate) fn stop_requested() -> bool {
 /// for a one-shot run. A token cancelled without a signal counts as SIGINT.
 pub(crate) fn stop_result(watch: bool) -> anyhow::Result<()> {
     if watch {
-        tracing::info!("kei stopped. The next run picks up where this one left off");
+        tracing::info!("kei stopped, as requested");
         return Ok(());
     }
     let signal = match STOP_SIGNAL.load(Ordering::SeqCst) {
