@@ -1308,8 +1308,12 @@ mod tests {
             }
             let file = create_private(&path).unwrap();
             let metadata = file.metadata().unwrap();
-            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
             assert_eq!(metadata.len(), 0);
+            assert_eq!(
+                metadata.permissions().mode() & 0o777,
+                0o600,
+                "the filesystem did not keep mode 600"
+            );
         }
     }
 
