@@ -87,14 +87,6 @@ impl MediaSelection {
         }
     }
 
-    pub(crate) const fn skip_videos(self) -> bool {
-        !self.videos
-    }
-
-    pub(crate) const fn skip_photos(self) -> bool {
-        !self.photos
-    }
-
     pub(crate) const fn is_all(self) -> bool {
         self.photos && self.videos && self.live_photos
     }

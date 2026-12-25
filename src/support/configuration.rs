@@ -5,7 +5,8 @@
 //! project the config file through the same resolvers without building a
 //! `Config`: the export runs before startup configuration construction.
 //! Album, folder and library names, paths and templates are counted or
-//! reduced to flags, never copied.
+//! reduced to flags, never copied: every field is a number, a flag or one of
+//! a fixed set of words. Do not add a field that can hold a user's text.
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -224,96 +225,21 @@ impl Shape {
     }
 
     pub(super) fn to_value(&self) -> Value {
-        revalidate(&serde_json::to_value(self).unwrap_or(Value::Null))
+        serde_json::to_value(self).unwrap_or(Value::Null)
     }
 }
 
-/// Keys whose values are numbers, booleans or null.
-const SCALARS: &[&str] = &[
-    "threads",
-    "watch_interval_secs",
-    "date_filter_present",
-    "report_configured",
-    "notification_configured",
-    "xmp_feature",
-    "album_selectors",
-    "album_exclusions",
-    "smart_folder_selectors",
-    "smart_folder_exclusions",
-    "sensitive_folders",
-    "library_selectors",
-    "library_exclusions",
-    "primary_library",
-    "shared_libraries",
-    "unfiled",
-    "keep_unicode_in_filenames",
-    "metadata_embed_fields",
-    "metadata_sidecar_fields",
-    "config_explicit",
-    "config_version",
-    "data_dir_from_environment",
-    "username_from_environment",
-    "data_dir_configured",
-    "password_command_configured",
-    "password_file_configured",
-    "server_configured",
-    "folder_template_custom",
-    "album_template_custom",
-    "smart_template_custom",
-];
-
-/// Keys whose values are one of a closed set of labels.
-const LABELS: &[(&str, &[&str])] = &[
-    ("album_mode", &["none", "all", "named"]),
-    ("smart_folder_mode", &["none", "all", "named"]),
-    (
-        "live_photo_mode",
-        &["both", "image-only", "video-only", "skip"],
-    ),
-    ("live_photo_mov_filename_policy", &["suffix", "original"]),
-    ("edited_naming", &["suffix", "primary"]),
-    (
-        "file_match_policy",
-        &["name-size-dedup-with-suffix", "name-id7"],
-    ),
-];
-
-const MEDIA: &[&str] = &["photos", "videos", "live-photos"];
-
-/// Apply the configuration allowlist to a value, such as a record saved by an
-/// earlier release. Keys outside it, and values outside their closed sets, are
-/// dropped.
-pub(super) fn revalidate(value: &Value) -> Value {
-    let mut out = Map::new();
-    for key in SCALARS {
-        if let Some(v) = value.get(*key).filter(|v| super::privacy::scalar(v)) {
-            out.insert((*key).into(), v.clone());
-        }
+/// The settings this release records. The file view has every one of them.
+pub(super) fn recorded() -> Map<String, Value> {
+    match Shape::from_file(None, false).to_value() {
+        Value::Object(settings) => settings,
+        _ => Map::new(),
     }
-    for (key, allowed) in LABELS {
-        if let Some(label) = value
-            .get(*key)
-            .and_then(Value::as_str)
-            .filter(|v| allowed.contains(v))
-        {
-            out.insert((*key).into(), label.into());
-        }
-    }
-    if let Some(media) = value.get("media").and_then(Value::as_array) {
-        let kinds: Vec<Value> = MEDIA
-            .iter()
-            .filter(|kind| media.iter().any(|v| v.as_str() == Some(**kind)))
-            .map(|kind| Value::from(*kind))
-            .collect();
-        out.insert("media".into(), Value::Array(kinds));
-    }
-    Value::Object(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LABELS, MEDIA, SCALARS, Shape, revalidate};
-    use serde_json::json;
+    use super::{Shape, recorded};
 
     fn config(
         toml: &str,
@@ -366,82 +292,13 @@ mod tests {
             for (key, value) in run {
                 assert_eq!(file.get(key), Some(value), "{key} in {input:?}");
             }
+            // Reading saved history keeps every setting either view records.
+            assert_eq!(
+                file.keys().collect::<Vec<_>>(),
+                recorded().keys().collect::<Vec<_>>()
+            );
             assert!(!format!("{run:?}{file:?}").contains("PRIVATE"));
         }
-    }
-
-    #[test]
-    fn every_emitted_key_is_allowlisted_and_survives_revalidation() {
-        let (config, toml, _dir) = config("[notifications]\nscript=\"/PRIVATE/hook\"");
-        let run = serde_json::to_value(Shape::from_config(&config)).unwrap();
-        let file = serde_json::to_value(Shape::from_file(Some(&toml), false)).unwrap();
-        for value in [run, file] {
-            for key in value.as_object().unwrap().keys() {
-                assert!(
-                    SCALARS.contains(&key.as_str())
-                        || LABELS.iter().any(|(k, _)| k == key)
-                        || key == "media",
-                    "{key} is not allowlisted"
-                );
-            }
-            assert_eq!(revalidate(&value), value);
-        }
-    }
-
-    #[test]
-    fn every_enum_label_is_in_its_closed_set() {
-        use crate::types::{
-            EditedNaming, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy,
-        };
-        let labels = |key: &str| LABELS.iter().find(|(k, _)| *k == key).unwrap().1;
-        let check = |key: &str, value: serde_json::Value| {
-            assert!(
-                labels(key).contains(&value.as_str().unwrap()),
-                "{key}: {value}"
-            );
-        };
-        for v in [
-            LivePhotoMode::Both,
-            LivePhotoMode::ImageOnly,
-            LivePhotoMode::VideoOnly,
-            LivePhotoMode::Skip,
-        ] {
-            check("live_photo_mode", json!(v));
-        }
-        for v in [
-            LivePhotoMovFilenamePolicy::Suffix,
-            LivePhotoMovFilenamePolicy::Original,
-        ] {
-            check("live_photo_mov_filename_policy", json!(v));
-        }
-        for v in [EditedNaming::Suffix, EditedNaming::Primary] {
-            check("edited_naming", json!(v));
-        }
-        for v in [
-            FileMatchPolicy::NameSizeDedupWithSuffix,
-            FileMatchPolicy::NameId7,
-        ] {
-            check("file_match_policy", json!(v));
-        }
-        for v in crate::config::MediaSelection::all().to_kinds() {
-            assert!(MEDIA.contains(&json!(v).as_str().unwrap()));
-        }
-    }
-
-    #[test]
-    fn retired_and_private_settings_are_dropped_from_saved_records() {
-        let saved = json!({
-            "threads": 2, "per_asset": 0, "strict": false, "recent_limit_present": false,
-            "legacy_preservation_allow_hardlinks": false, "reconcile_every_n_cycles": null,
-            "resolution": "original", "raw_policy": "as-is", "set_exif_gps": true,
-            "file_match_policy": "PRIVATE_POLICY", "album_mode": "named",
-            "download_dir": "/PRIVATE/path", "albums": ["PRIVATE_ALBUM"],
-            "media": ["photos", "PRIVATE_KIND", "live_photos"],
-        });
-        assert_eq!(
-            revalidate(&saved),
-            json!({"threads": 2, "album_mode": "named", "media": ["photos"]})
-        );
     }
 
     #[test]

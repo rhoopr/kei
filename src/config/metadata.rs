@@ -214,33 +214,6 @@ impl MetadataConfig {
         }
         Ok(())
     }
-
-    /// The pre-v0.30 switches that describe this output, for report and support
-    /// fields that keep their existing names. Exact for output translated
-    /// from switches.
-    pub(crate) fn switches(self) -> MetadataSwitches {
-        let all = self.embed | self.sidecar;
-        MetadataSwitches {
-            set_exif_datetime: self.embed.contains(MetadataFields::CAPTURE_DATE),
-            set_exif_orientation: self.embed.contains(MetadataFields::ORIENTATION),
-            set_exif_rating: self.embed.contains(MetadataFields::RATING),
-            set_exif_gps: self.embed.contains(MetadataFields::LOCATION),
-            set_exif_description: self.embed.contains(MetadataFields::DESCRIPTION),
-            embed_xmp: self
-                .embed
-                .intersects(MetadataFields::TITLE | MetadataFields::KEYWORDS),
-            xmp_sidecar: !self.sidecar.is_empty(),
-            include_albums: all.contains(MetadataFields::ALBUMS),
-            include_people: all.contains(MetadataFields::PEOPLE),
-        }
-    }
-
-    /// Whether these lists are exactly what some set of pre-v0.30 switches
-    /// wrote.
-    #[cfg(test)]
-    pub(crate) fn has_switch_form(self) -> bool {
-        Self::from_switches(self.switches()) == self
-    }
 }
 
 #[cfg(test)]
@@ -302,12 +275,6 @@ mod tests {
             assert!(
                 !config.sidecar.contains(MetadataFields::LOCATION) || switches.xmp_sidecar,
                 "location reaches a sidecar only through xmp_sidecar"
-            );
-            assert!(config.has_switch_form(), "{switches:?}");
-            assert_eq!(
-                MetadataConfig::from_switches(config.switches()),
-                config,
-                "{switches:?}"
             );
         }
     }

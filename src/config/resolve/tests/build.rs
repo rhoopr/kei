@@ -111,7 +111,11 @@ fn test_build_all_defaults_no_toml_exhaustive() {
     // Download
     assert_eq!(cfg.download.folder_structure, "%Y/%m/%d");
     assert_eq!(cfg.download.threads_num, 10);
-    assert!(!cfg.metadata.switches().set_exif_datetime);
+    assert!(
+        !cfg.metadata
+            .embed
+            .contains(crate::config::MetadataFields::CAPTURE_DATE)
+    );
     assert!(!cfg.download.no_progress_bar);
     // Filters
     assert_eq!(
@@ -123,8 +127,8 @@ fn test_build_all_defaults_no_toml_exhaustive() {
         cfg.filters.selection.unfiled,
         "v0.13 default: unfiled = true"
     );
-    assert!(!cfg.filters.media.skip_videos());
-    assert!(!cfg.filters.media.skip_photos());
+    assert!(cfg.filters.media.videos);
+    assert!(cfg.filters.media.photos);
     assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Both);
     assert!(cfg.filters.skip_created_before.is_none());
     assert!(cfg.filters.skip_created_after.is_none());
@@ -198,10 +202,14 @@ fn test_build_all_boolean_flags_from_toml() {
         Some(&toml),
     )
     .unwrap();
-    assert!(cfg.metadata.switches().set_exif_datetime);
+    assert!(
+        cfg.metadata
+            .embed
+            .contains(crate::config::MetadataFields::CAPTURE_DATE)
+    );
     assert!(cfg.download.no_progress_bar);
-    assert!(cfg.filters.media.skip_videos());
-    assert!(!cfg.filters.media.skip_photos());
+    assert!(!cfg.filters.media.videos);
+    assert!(cfg.filters.media.photos);
     assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Skip);
     assert!(cfg.photos.keep_unicode_in_filenames);
     assert!(cfg.watch.notify_systemd);
@@ -256,14 +264,18 @@ fn test_build_full_toml_all_sections() {
     assert_eq!(cfg.download.directory, PathBuf::from("/full/photos"));
     assert_eq!(cfg.download.folder_structure, "%Y");
     assert_eq!(cfg.download.threads_num, 2);
-    assert!(cfg.metadata.switches().set_exif_datetime);
+    assert!(
+        cfg.metadata
+            .embed
+            .contains(crate::config::MetadataFields::CAPTURE_DATE)
+    );
     assert!(cfg.download.no_progress_bar);
     assert_eq!(
         cfg.filters.selection.libraries.to_raw(),
         vec!["SharedSync-FULL".to_string()]
     );
     assert_album_raw(&cfg, &["Album1"]);
-    assert!(cfg.filters.media.skip_videos());
+    assert!(!cfg.filters.media.videos);
     assert!(matches!(
         cfg.photos.live_photo_mov_filename_policy,
         LivePhotoMovFilenamePolicy::Original

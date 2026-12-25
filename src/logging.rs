@@ -5,135 +5,43 @@ use std::sync::Arc;
 
 use crate::config::TomlConfig;
 use crate::password::{ExposeSecret, SecretString};
-use crate::{cli, personality, support, types};
+use crate::{cli, personality, types};
 
-/// A writer wrapper that redacts a password string from log output.
+/// Replaces the iCloud password with `********` in each log event.
 ///
-/// Wraps any `io::Write` implementor and replaces occurrences of the
-/// configured password with `********`, including secrets split across
-/// adjacent `write()` calls.
+/// The `fmt` layer formats an event into one string and writes it with one
+/// `write_all` call, so the password is never split over two writes.
 struct RedactingWriter<W: std::io::Write> {
     inner: W,
     password: Arc<std::sync::Mutex<Option<SecretString>>>,
-    pending: Vec<u8>,
     progress: Arc<LogProgress>,
 }
 
 impl<W: std::io::Write> std::io::Write for RedactingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let password = self.current_password();
-
-        // Fast path: short-circuit before allocating a `String`. Under
-        // trace-level logging the redaction path runs on every event,
-        // and `String::from_utf8_lossy` per event dominates the heap churn.
-        let Some(pw) = password.as_deref() else {
-            self.flush_pending_without_redaction()?;
-            self.write_inner(buf)?;
-            return Ok(buf.len());
+        let redacted = {
+            let password = self
+                .password
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Most events do not hold the password, so copy only those that do.
+            password.as_ref().and_then(|password| {
+                let password = password.expose_secret();
+                let text = String::from_utf8_lossy(buf);
+                text.contains(password)
+                    .then(|| text.replace(password, "********"))
+            })
         };
-        let pw_bytes = pw.as_bytes();
-        if pw_bytes.is_empty() || buf.len() < pw_bytes.len() {
-            self.pending.extend_from_slice(buf);
-            self.flush_redacted_pending(pw_bytes, false)?;
-            return Ok(buf.len());
-        }
-        self.pending.extend_from_slice(buf);
-        self.flush_redacted_pending(pw_bytes, false)?;
+        let output = redacted.as_ref().map_or(buf, |text| text.as_bytes());
+        self.inner.write_all(output)?;
+        self.progress
+            .queued
+            .fetch_add(output.len() as u64, std::sync::atomic::Ordering::AcqRel);
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        let password = self.current_password();
-        if let Some(pw) = password.as_deref() {
-            self.flush_redacted_pending(pw.as_bytes(), true)?;
-        } else {
-            self.flush_pending_without_redaction()?;
-        }
         self.inner.flush()
-    }
-}
-
-impl<W: std::io::Write> RedactingWriter<W> {
-    fn write_inner(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.inner.write_all(bytes)?;
-        self.progress
-            .queued
-            .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::AcqRel);
-        Ok(())
-    }
-
-    fn current_password(&self) -> Option<String> {
-        self.password
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|pw| pw.expose_secret().to_string())
-    }
-
-    fn flush_pending_without_redaction(&mut self) -> std::io::Result<()> {
-        if !self.pending.is_empty() {
-            let pending = std::mem::take(&mut self.pending);
-            self.write_inner(&pending)?;
-        }
-        Ok(())
-    }
-
-    fn flush_redacted_pending(&mut self, pw_bytes: &[u8], flush_all: bool) -> std::io::Result<()> {
-        if pw_bytes.is_empty() {
-            return self.flush_pending_without_redaction();
-        }
-
-        let hold_back = if flush_all {
-            0
-        } else {
-            pw_bytes.len().saturating_sub(1)
-        };
-        let mut emit_cutoff = self.pending.len().saturating_sub(hold_back);
-        if emit_cutoff == 0 {
-            return Ok(());
-        }
-
-        let mut output = Vec::with_capacity(emit_cutoff);
-        let mut consumed = 0usize;
-        let mut search_from = 0usize;
-        while let Some(search) = self.pending.get(search_from..) {
-            let Some(pos) = search
-                .windows(pw_bytes.len())
-                .position(|candidate| candidate == pw_bytes)
-            else {
-                break;
-            };
-            let match_start = search_from + pos;
-            let match_end = match_start + pw_bytes.len();
-            if match_start >= emit_cutoff {
-                break;
-            }
-            if match_end > emit_cutoff {
-                emit_cutoff = match_start;
-                break;
-            }
-            if let Some(prefix) = self.pending.get(consumed..match_start) {
-                output.extend_from_slice(prefix);
-            }
-            output.extend_from_slice(b"********");
-            consumed = match_end;
-            search_from = match_end;
-        }
-
-        if let Some(rest) = self.pending.get(consumed..emit_cutoff) {
-            output.extend_from_slice(rest);
-        }
-        if !output.is_empty() {
-            self.write_inner(&output)?;
-        }
-        self.pending.drain(..emit_cutoff);
-        Ok(())
-    }
-}
-
-impl<W: std::io::Write> Drop for RedactingWriter<W> {
-    fn drop(&mut self) {
-        let _ = <Self as std::io::Write>::flush(self);
     }
 }
 
@@ -215,7 +123,6 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RedactingMakeWriter {
         RedactingWriter {
             inner: self.inner.clone(),
             password: Arc::clone(&self.password),
-            pending: Vec::new(),
             progress: Arc::clone(&self.progress),
         }
     }
@@ -351,7 +258,6 @@ pub(super) fn resolve_startup_output(
 pub(super) fn initialize_logging(
     output: &StartupOutput,
     make_writer: impl for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
-    recorder: Option<support::history::Recorder>,
 ) {
     use tracing_subscriber::Layer;
     use tracing_subscriber::layer::SubscriberExt;
@@ -359,7 +265,6 @@ pub(super) fn initialize_logging(
     let env_filter = personality::tracing::env_filter(&output.default_filter);
     if output.personality_mode.is_friendly() {
         tracing_subscriber::registry()
-            .with(recorder)
             .with(
                 tracing_subscriber::fmt::layer()
                     .with_writer(make_writer)
@@ -372,7 +277,6 @@ pub(super) fn initialize_logging(
             .init();
     } else {
         tracing_subscriber::registry()
-            .with(recorder)
             .with(
                 tracing_subscriber::fmt::layer()
                     .with_writer(make_writer)

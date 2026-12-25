@@ -116,7 +116,13 @@ fn orientation_is_an_independent_explicit_opt_in() {
             Some(&input),
         )
         .unwrap();
-        assert_eq!(config.metadata.switches().set_exif_orientation, expected);
+        assert_eq!(
+            config
+                .metadata
+                .embed
+                .contains(crate::config::MetadataFields::ORIENTATION),
+            expected
+        );
     }
     let config = Config::build(
         &default_globals(),
@@ -125,5 +131,10 @@ fn orientation_is_an_independent_explicit_opt_in() {
         None,
     )
     .unwrap();
-    assert!(!config.metadata.switches().set_exif_orientation);
+    assert!(
+        !config
+            .metadata
+            .embed
+            .contains(crate::config::MetadataFields::ORIENTATION)
+    );
 }
