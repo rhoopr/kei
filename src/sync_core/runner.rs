@@ -130,15 +130,22 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         // is closed first, with everything recorded, and opened again once
         // the lock is back, so no record goes to a file that was replaced.
         close_before_letting_go(state).await;
-        if let Err(error) = run.session.read().await.release_lock() {
-            tracing::warn!(error = %error, "Could not release the session lock before waiting");
+        // A stop during the cycle does not start a wait.
+        if !run.shutdown.is_cancelled() {
+            if let Err(error) = run.session.read().await.release_lock() {
+                tracing::warn!(error = %error, "Could not release the session lock before waiting");
+            }
+            run.systemd
+                .notify_status(&format!("Waiting {interval} seconds..."));
+            tracing::info!(interval_secs = interval, "Waiting before next cycle");
+            tokio::select! {
+                () = run.shutdown.cancelled() => {}
+                () = tokio::time::sleep(Duration::from_secs(interval)) => {}
+            }
         }
-        run.systemd
-            .notify_status(&format!("Waiting {interval} seconds..."));
-        tracing::info!(interval_secs = interval, "Waiting before next cycle");
-        tokio::select! {
-            () = run.shutdown.cancelled() => return Ok(()),
-            () = tokio::time::sleep(Duration::from_secs(interval)) => {}
+        if run.shutdown.is_cancelled() {
+            tracing::info!("kei stopped. The next run continues from what this one saved");
+            return Ok(());
         }
         if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
             return Ok(());

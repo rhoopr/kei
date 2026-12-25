@@ -857,3 +857,61 @@ async fn contract_download_folder_must_hold_saved_copies_killed_after_recording_
     .await
     .unwrap();
 }
+
+/// #1297: a watch-mode sync told to stop during a cycle ended its log with
+/// "Waiting before next cycle", as if it were still running.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_watching_sync_stopped_during_a_cycle_does_not_say_it_waits() {
+    let fixture = two_photos().await;
+    let mut config = std::fs::read_to_string(&fixture.config).unwrap();
+    config.push_str("[watch]\ninterval = 60\n[server]\nbind = \"127.0.0.1\"\nport = 0\n");
+    std::fs::write(&fixture.config, config).unwrap();
+    tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let log = fixture.data.join("watch.stderr");
+        let read_log = || std::fs::read_to_string(&log).unwrap();
+        let wait_until = |what: &str, done: &mut dyn FnMut() -> bool| {
+            while !done() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{what}:\n{}",
+                    read_log()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // The cycle cannot end before kei has seen the signal.
+        let gate = fixture.fake.media_gate.lock().unwrap();
+        let mut child = fixture
+            .command_for(&["sync"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        wait_until("no download started", &mut || {
+            fixture.requests().contains_key("media")
+        });
+        // SAFETY: `kill` only sends a signal to the child this test spawned.
+        let sent = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        assert_eq!(sent, 0);
+        wait_until("kei did not see the signal", &mut || {
+            read_log().contains("Stopping.")
+        });
+        drop(gate);
+        let mut status = None;
+        wait_until("kei did not stop", &mut || {
+            status = child.try_wait().unwrap();
+            status.is_some()
+        });
+
+        let log = read_log();
+        assert_eq!(status.unwrap().code(), Some(0), "{log}");
+        assert!(log.contains("Library synced"), "{log}");
+        assert!(!log.contains("Waiting before next cycle"), "{log}");
+        assert!(log.contains("kei stopped."), "{log}");
+        assert!(fixture.rows().iter().any(|row| row.state == "pending"));
+    })
+    .await
+    .unwrap();
+}
