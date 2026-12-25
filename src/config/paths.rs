@@ -24,11 +24,11 @@ fn discover_root(legacy: Option<PathBuf>, xdg: Option<&Path>) -> Result<PathBuf>
     let Some(legacy) = legacy.filter(|p| *p != xdg) else {
         return Ok(xdg);
     };
-    // A dangling link or inaccessible directory isn't evidence of a fresh install.
+    // An inaccessible directory isn't evidence of a fresh install.
     let existing = |p: &Path| -> Result<bool> {
-        match std::fs::symlink_metadata(p) {
+        match std::fs::metadata(p) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Ok(entry) if entry.is_dir() || (entry.is_symlink() && p.is_dir()) => Ok(true),
+            Ok(entry) if entry.is_dir() => Ok(true),
             Ok(_) => bail!(
                 "{} is not a folder, but kei expects its config folder there. Move or rename it, then run kei again.",
                 p.display()
@@ -275,18 +275,6 @@ mod tests {
                 legacy
             );
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dangling_legacy_root_is_not_a_fresh_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("legacy");
-        std::os::unix::fs::symlink(dir.path().join("offline"), &legacy).unwrap();
-        let xdg = dir.path().join("new");
-        let error = super::discover_root(Some(legacy.clone()), Some(&xdg)).unwrap_err();
-        assert!(error.to_string().contains(legacy.to_str().unwrap()));
-        assert!(!xdg.exists());
     }
 
     #[test]

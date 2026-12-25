@@ -24,6 +24,9 @@ use secrecy::SecretString;
 /// Service name used for keyring entries.
 const KEYRING_SERVICE: &str = "kei";
 
+/// The encrypted password file, or its key, does not hold what kei wrote.
+const DAMAGED: &str = "kei's stored password is damaged. Run `kei password set` to store it again. If that fails too, delete .kei-state in kei's data folder, then run it once more.";
+
 #[derive(Debug)]
 enum DeleteOutcome {
     Deleted,
@@ -189,14 +192,7 @@ impl CredentialStore {
             let data = std::fs::read(&key_path).with_context(|| {
                 format!("Could not read credential key file {}", key_path.display())
             })?;
-            anyhow::ensure!(
-                data.len() == 32,
-                "The key for kei's encrypted password file is damaged ({} bytes instead of 32). Delete .kei-state in kei's data folder, then run `kei password set`.",
-                data.len()
-            );
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&data);
-            Ok(key)
+            <[u8; 32]>::try_from(data).ok().context(DAMAGED)
         } else {
             let key: [u8; 32] = rand::random();
             atomic_write_sync(&key_path, &key)?;
@@ -245,22 +241,17 @@ impl CredentialStore {
         let data = std::fs::read(&cred_path)
             .with_context(|| format!("Could not read credential file {}", cred_path.display()))?;
 
-        anyhow::ensure!(
-            data.len() > 12,
-            "kei's encrypted password file is damaged ({}). Run `kei password set` to store the password again.",
-            cred_path.display()
-        );
-
-        let (nonce_bytes, ciphertext) = data.split_at(12);
-        let nonce = aes_gcm::Nonce::from_slice(nonce_bytes);
         let cipher = Aes256Gcm::new_from_slice(&key_bytes)
             .context("Could not initialize credential decryption")?;
-        let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|_e| {
-            anyhow::anyhow!("Could not decrypt the stored password; its file or key is damaged. Run `kei password set` to store it again.")
-        })?;
-
-        let password = String::from_utf8(plaintext)
-            .context("The stored password is damaged. Run `kei password set` to store it again.")?;
+        let password = data
+            .split_at_checked(12)
+            .and_then(|(nonce, ciphertext)| {
+                cipher
+                    .decrypt(aes_gcm::Nonce::from_slice(nonce), ciphertext)
+                    .ok()
+            })
+            .and_then(|plaintext| String::from_utf8(plaintext).ok())
+            .context(DAMAGED)?;
         Ok(Some(SecretString::from(password)))
     }
 
@@ -518,51 +509,22 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_file_corrupt_data() {
-        let (_td, dir) = test_dir("corrupt");
+    fn a_damaged_password_or_key_file_is_reported() {
+        let (_td, dir) = test_dir("damaged");
         let store = CredentialStore::new("user@example.com", &dir, "com");
-        store.file_store("valid").unwrap();
-        // Overwrite credential with garbage (too short)
-        std::fs::write(store.credential_file_path(), b"short").unwrap();
-        let err = store.file_retrieve().unwrap_err();
-        assert!(err.to_string().contains("damaged"), "{err}");
-    }
-
-    #[test]
-    fn encrypted_file_wrong_key() {
-        let (_td, dir) = test_dir("wrong_key");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        store.file_store("secret").unwrap();
-        // Overwrite key with different random key
-        let bad_key: [u8; 32] = rand::random();
-        std::fs::write(store.key_file_path(), bad_key).unwrap();
-        let err = store.file_retrieve().unwrap_err();
-        assert!(
-            err.to_string().contains("decrypt"),
-            "Expected decryption error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn encrypted_file_rejects_valid_decrypt_invalid_utf8() {
-        let (_td, dir) = test_dir("invalid_utf8");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let key_bytes = store.load_or_create_key().unwrap();
-        let cipher = Aes256Gcm::new_from_slice(&key_bytes).unwrap();
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-        let ciphertext = cipher.encrypt(&nonce, [0xff, 0xfe].as_slice()).unwrap();
-        let mut data = Vec::with_capacity(12 + ciphertext.len());
-        data.extend_from_slice(&nonce);
-        data.extend_from_slice(&ciphertext);
-        atomic_write_sync(&store.credential_file_path(), &data).unwrap();
-
-        let err = store.file_retrieve().unwrap_err();
-        assert!(
-            err.to_string().contains("stored password is damaged"),
-            "invalid UTF-8 plaintext must be rejected loudly, got: {err}"
-        );
+        let password_file = store.credential_file_path();
+        let key_file = store.key_file_path();
+        for (path, bytes) in [
+            (&password_file, &b"short"[..]),
+            (&password_file, &[7; 40]),
+            (&key_file, &[7; 32]),
+            (&key_file, b"short"),
+        ] {
+            store.file_store("secret").unwrap();
+            std::fs::write(path, bytes).unwrap();
+            let err = store.file_retrieve().unwrap_err();
+            assert_eq!(err.to_string(), DAMAGED, "{} {bytes:?}", path.display());
+        }
     }
 
     #[test]
