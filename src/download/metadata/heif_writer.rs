@@ -377,6 +377,84 @@ mod tests {
         fs::remove_file(&path).ok();
     }
 
+    /// The end of a Samsung motion photo at `offset`: the video, then
+    /// Samsung's own data, which gives the video's place in the file.
+    fn samsung_trailer(offset: usize) -> Vec<u8> {
+        let video = b"the whole video as an MP4";
+        let mut record = b"\0\0\x30\x0a\x10\0\0\0MotionPhoto_Datampv2".to_vec();
+        record.extend(u32::try_from(offset + 8).unwrap().to_be_bytes());
+        record.extend(u32::try_from(video.len()).unwrap().to_be_bytes());
+        let length = u32::try_from(record.len()).unwrap().to_le_bytes();
+        let mut table = b"SEFH\x6b\0\0\0\x01\0\0\0\0\0\x30\x0a".to_vec();
+        table.extend([length, length].concat());
+        table.extend(u32::try_from(table.len()).unwrap().to_le_bytes());
+        table.extend(b"SEFT");
+        let mut trailer = Vec::new();
+        for (kind, body) in [(b"mpvd", &video[..]), (b"sefd", &[record, table].concat())] {
+            trailer.extend(u32::try_from(body.len() + 8).unwrap().to_be_bytes());
+            trailer.extend(kind);
+            trailer.extend(body);
+        }
+        trailer
+    }
+
+    /// Phones find a motion photo's video by counting back from the end of
+    /// the file, or by its place in Samsung's data. The first write adds the
+    /// metadata, the second needs more room than the first, and both ways
+    /// still work.
+    #[test]
+    fn apply_metadata_keeps_a_motion_photo_video_last() {
+        let dir = test_tmp_dir("meta_heic_tests");
+        let path = fresh_heic(&dir, "motion.heic");
+        let mut source = fs::read(&path).unwrap();
+        source.extend(samsung_trailer(source.len()));
+        fs::write(&path, &source).unwrap();
+        for title in ["Vacation".to_owned(), "Beach ".repeat(2000)] {
+            apply_metadata_with_default_suffix(
+                &path,
+                &MetadataWrite {
+                    title: Some(title.clone()),
+                    ..MetadataWrite::default()
+                },
+            )
+            .expect("motion photo metadata write");
+            let rewritten = fs::read(&path).unwrap();
+            let end = rewritten.len() - samsung_trailer(0).len();
+            assert_eq!(rewritten[end..], samsung_trailer(end));
+            assert_eq!(
+                read_heif_meta(&rewritten)
+                    .localized_text(xmp_ns::DC, "title", None, "x-default")
+                    .unwrap()
+                    .0
+                    .value,
+                title
+            );
+            assert_eq!(find_mdat_bytes(&source), find_mdat_bytes(&rewritten));
+        }
+        fs::remove_file(&path).ok();
+    }
+
+    /// Data after the video is not a layout phones write, so nothing is added.
+    #[test]
+    fn apply_metadata_refuses_a_video_that_is_not_last() {
+        let dir = test_tmp_dir("meta_heic_tests");
+        let path = fresh_heic(&dir, "motion-not-last.heic");
+        let mut source = fs::read(&path).unwrap();
+        source.extend(samsung_trailer(source.len()));
+        source.extend(b"\0\0\0\x08free");
+        fs::write(&path, &source).unwrap();
+        apply_metadata_with_default_suffix(
+            &path,
+            &MetadataWrite {
+                rating: Some(3),
+                ..MetadataWrite::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(fs::read(&path).unwrap(), source);
+        fs::remove_file(&path).ok();
+    }
+
     #[test]
     fn apply_metadata_heic_gps_roundtrips() {
         let dir = test_tmp_dir("meta_heic_tests");
