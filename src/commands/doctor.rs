@@ -121,7 +121,7 @@ pub(crate) async fn run_doctor(
 
     let report = DoctorReport {
         version: env!("CARGO_PKG_VERSION"),
-        install_method: detect_install_method(),
+        install_method: crate::support::install_method().unwrap_or("unknown"),
         config_path: config_path.display().to_string(),
         data_dir: cookie_dir.display().to_string(),
         report_path: report_path.as_ref().map(|p| p.display().to_string()),
@@ -449,23 +449,6 @@ fn check_json_file(name: &'static str, path: &Path) -> DoctorCheck {
 fn state_db_path(username: &str, cookie_dir: &Path, realm: &str) -> Option<PathBuf> {
     let sanitized = crate::account::namespace(username, realm);
     (!username.is_empty()).then(|| cookie_dir.join(format!("{sanitized}.db")))
-}
-
-fn detect_install_method() -> &'static str {
-    if Path::new("/.dockerenv").exists() || std::env::var_os("KEI_CONTAINER").is_some() {
-        return "docker";
-    }
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_default();
-    if exe.contains("/Cellar/") || exe.contains("/Homebrew/") {
-        "homebrew"
-    } else if exe.contains("/.cargo/bin/") {
-        "cargo"
-    } else {
-        "unknown"
-    }
 }
 
 fn print_human(report: &DoctorReport) {

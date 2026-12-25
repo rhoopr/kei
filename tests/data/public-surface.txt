@@ -291,15 +291,9 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
   "options": {
     "download_dir": "/photos",
     "folder_structure": "{:%Y/%m/%d}",
-    "resolution": "original",
     "live_photo_mode": "both",
-    "live_resolution": "original",
-    "edited": false,
     "edited_naming": "primary",
-    "alternative": false,
-    "raw_policy": "as-is",
     "file_match_policy": "name-size-dedup-with-suffix",
-    "force_resolution": false,
     "albums": [
       "Favorites"
     ],
@@ -309,17 +303,6 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
       "videos",
       "live-photos"
     ],
-    "skip_videos": false,
-    "skip_photos": false,
-    "set_exif_datetime": true,
-    "set_exif_orientation": false,
-    "set_exif_rating": false,
-    "set_exif_gps": false,
-    "set_exif_description": false,
-    "embed_xmp": false,
-    "xmp_sidecar": false,
-    "include_albums": false,
-    "include_people": false,
     "metadata_embed": [
       "capture-date",
       "orientation",

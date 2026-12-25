@@ -1,5 +1,5 @@
-//! Bounded support evidence, independent of logging filters and backup policy.
-use std::io::{Read, Write};
+//! Support evidence from recent runs, independent of logging filters and backup policy.
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, OnceLock,
@@ -10,27 +10,17 @@ use std::sync::{
 use fs4::fs_std::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tracing::field::{Field, Visit};
-use tracing_subscriber::Layer;
 
 use super::privacy;
 
-pub(super) const MAX_BYTES: u64 = 512 * 1024;
 pub(super) const MAX_CYCLES: usize = 16;
-pub(super) const MAX_GROUPS: usize = 128;
 const QUEUE: usize = 256;
-// Per-item successes are sampled so late failures and terminal summaries retain
-// room even when a cycle processes thousands of distinct item aliases.
-const MAX_DETAIL_GROUPS: usize = 64;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct History {
-    #[serde(skip)]
-    active_generation: Option<u64>,
     pub schema_version: u32,
     pub cycles_evicted: u64,
     pub queue_dropped: u64,
-    pub groups_omitted: u64,
     pub previous_history_unavailable: bool,
     pub cycles: Vec<Cycle>,
 }
@@ -49,13 +39,6 @@ pub(super) struct Cycle {
     pub configuration: Value,
     pub stats: Value,
     pub diagnostics: Vec<Diagnostic>,
-    /// None identifies history written before observation accounting existed.
-    #[serde(default)]
-    pub observations_total: Option<u64>,
-    #[serde(default)]
-    pub observations_shown: Option<u64>,
-    #[serde(default)]
-    pub observations_omitted: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,139 +50,60 @@ pub(super) struct Diagnostic {
     pub last_at: String,
 }
 
+/// The history saved at `path`, and whether it could be read.
 pub(super) fn read(path: &Path) -> (History, &'static str) {
-    let Ok(file) = std::fs::File::open(path) else {
-        return (History::default(), "unavailable");
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (History::default(), "unavailable");
+        }
+        Err(_) => return (History::default(), "unreadable"),
     };
-    let mut bytes = Vec::new();
-    if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_BYTES {
-        return (History::default(), "truncated_or_unreadable");
-    }
-    let Ok(mut history) = serde_json::from_slice::<History>(&bytes) else {
-        return (History::default(), "invalid_or_interrupted");
-    };
-    if history.schema_version != 1 {
-        return (History::default(), "unsupported_schema");
-    }
-    // Re-apply the contract to untrusted files. Never export an arbitrary field,
-    // label or timestamp merely because a previous writer saved it. The build
-    // version is kept as saved: only kei writes it, from its own package version.
-    let original_cycles = history.cycles.len();
-    history.cycles.retain(|cycle| {
-        uuid::Uuid::parse_str(&cycle.id).is_ok()
-            && utc(&cycle.started_at).is_some()
-            && cycle.completed_at.as_ref().is_none_or(|v| utc(v).is_some())
-    });
-    history.previous_history_unavailable |= history.cycles.len() != original_cycles;
-    for cycle in &mut history.cycles {
-        cycle.started_at = utc(&cycle.started_at).unwrap_or_default();
-        cycle.completed_at = cycle.completed_at.as_deref().and_then(utc);
-        if !privacy::cycle_outcome(&cycle.outcome) {
-            cycle.outcome = "unknown".into();
-        }
-        if cycle
-            .build_revision
-            .as_ref()
-            .is_some_and(|v| v.len() != 40 || !v.bytes().all(|c| c.is_ascii_hexdigit()))
-        {
-            cycle.build_revision = None;
-        }
-        cycle.configuration = super::configuration::revalidate(&cycle.configuration);
-        cycle.stats = privacy::stats(&cycle.stats);
-        let original_observations = cycle
-            .diagnostics
-            .iter()
-            .fold(0_u64, |n, d| n.saturating_add(d.observations));
-        // A kind no current producer writes, such as one an earlier release
-        // recorded, is dropped here. Its observations count only against this
-        // record's `observations_omitted`, so the omission rotates out with the
-        // record instead of staying in the history-wide `groups_omitted`.
-        cycle.diagnostics.retain(|d| privacy::known_kind(&d.kind));
-        let current_groups = cycle.diagnostics.len();
-        cycle
-            .diagnostics
-            .retain(|d| utc(&d.first_at).is_some() && utc(&d.last_at).is_some());
-        history.groups_omitted = history.groups_omitted.saturating_add(
-            u64::try_from(current_groups - cycle.diagnostics.len()).unwrap_or(u64::MAX),
-        );
-        for d in &mut cycle.diagnostics {
-            d.fields = privacy::diagnostic(&d.kind, &d.fields).unwrap_or_default();
-            d.first_at = utc(&d.first_at).unwrap_or_default();
-            d.last_at = utc(&d.last_at).unwrap_or_default();
-        }
-        if cycle.diagnostics.len() > MAX_GROUPS {
-            history.groups_omitted = history.groups_omitted.saturating_add(
-                u64::try_from(cycle.diagnostics.len() - MAX_GROUPS).unwrap_or(u64::MAX),
-            );
-            cycle.diagnostics.truncate(MAX_GROUPS);
-        }
-        let shown = cycle
-            .diagnostics
-            .iter()
-            .fold(0_u64, |n, d| n.saturating_add(d.observations));
-        cycle.observations_shown = cycle.observations_shown.map(|_| shown);
-        cycle.observations_omitted = cycle
-            .observations_omitted
-            .map(|n| n.saturating_add(original_observations.saturating_sub(shown)));
-        if let (Some(shown), Some(omitted)) = (cycle.observations_shown, cycle.observations_omitted)
-        {
-            cycle.observations_total = cycle
-                .observations_total
-                .map(|_| shown.saturating_add(omitted));
-        }
-    }
-    trim(&mut history);
-    (history, "available")
-}
-
-fn utc(value: &str) -> Option<String> {
-    value
-        .parse::<crate::dates::Timestamp>()
+    let Some(mut history) = serde_json::from_slice::<History>(&bytes)
         .ok()
-        .map(|instant| instant.to_string())
+        .filter(|history| history.schema_version == 1)
+    else {
+        return (History::default(), "unreadable");
+    };
+    // An earlier release may have saved settings, counts and kinds of evidence
+    // this one does not export. Keep only the fields this release writes.
+    let settings = super::configuration::recorded();
+    for cycle in &mut history.cycles {
+        if let Some(saved) = cycle.configuration.as_object_mut() {
+            saved.retain(|key, _| settings.contains_key(key));
+        }
+        cycle.stats = privacy::stats(&cycle.stats);
+        cycle.diagnostics.retain_mut(|d| {
+            let fields = privacy::diagnostic(&d.kind, &d.fields);
+            let known = fields.is_some();
+            d.fields = fields.unwrap_or_default();
+            known
+        });
+    }
+    (history, "available")
 }
 
 fn now() -> String {
     crate::dates::now().to_string()
 }
 
-fn trim(history: &mut History) {
-    while history.cycles.len() > MAX_CYCLES {
-        history.cycles.remove(0);
-        history.cycles_evicted = history.cycles_evicted.saturating_add(1);
-    }
-}
-
 enum Message {
-    Tagged(u64, Box<Message>),
     Start(Value),
     Begin(Value),
     Complete(Value, &'static str),
-    #[cfg(test)]
-    Observe(&'static str, Map<String, Value>),
-    Event(String, Map<String, Value>),
+    Event(&'static str, Map<String, Value>),
     Stop,
 }
 
 #[derive(Clone)]
-pub(crate) struct Recorder {
+struct Recorder {
     sender: mpsc::SyncSender<Message>,
-    generation: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
 }
 
 impl Recorder {
-    fn tagged(&self, message: Message) -> Message {
-        let generation = if matches!(message, Message::Start(_) | Message::Begin(_)) {
-            self.generation.fetch_add(1, Ordering::SeqCst) + 1
-        } else {
-            self.generation.load(Ordering::SeqCst)
-        };
-        Message::Tagged(generation, Box::new(message))
-    }
-
     fn send(&self, message: Message) {
-        if self.sender.try_send(self.tagged(message)).is_err() {
+        if self.sender.try_send(message).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -209,9 +113,7 @@ static ACTIVE: OnceLock<Recorder> = OnceLock::new();
 
 pub(crate) fn begin(configuration: Value) {
     if let Some(recorder) = ACTIVE.get() {
-        recorder.send(Message::Begin(super::configuration::revalidate(
-            &configuration,
-        )));
+        recorder.send(Message::Begin(configuration));
     }
 }
 
@@ -223,15 +125,18 @@ pub(crate) fn complete(stats: &crate::download::SyncStats, outcome: &'static str
     }
 }
 
+/// Hand evidence to the history worker without waiting for it. Only the fields
+/// the contract of `kind` names reach the worker and the debug log.
 pub(crate) fn observe(kind: &'static str, fields: Value) {
-    if let Some(fields) = fields
+    let Some(fields) = fields
         .as_object()
         .and_then(|v| privacy::diagnostic(kind, v))
-    {
-        // One production bridge lets typed owners and provider tracing share the
-        // same allowlist and enables disposable production-path fixture capture.
-        let fields = Value::Object(fields);
-        tracing::debug!(diagnostic = kind, support_fields = %fields);
+    else {
+        return;
+    };
+    tracing::debug!(diagnostic = kind, support_fields = %serde_json::Value::Object(fields.clone()));
+    if let Some(recorder) = ACTIVE.get() {
+        recorder.send(Message::Event(kind, fields));
     }
 }
 
@@ -245,21 +150,24 @@ impl Guard {
         // A blocking queue handoff joins the writer after every accepted event.
         // File work and joining never block Tokio's executor threads.
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = self
-                .recorder
-                .sender
-                .send(self.recorder.tagged(Message::Stop));
+            let _ = self.recorder.sender.send(Message::Stop);
             let _ = self.worker.join();
         })
         .await;
     }
 }
 
-pub(crate) fn start(path: PathBuf, configuration: Value) -> Option<(Recorder, Guard)> {
+/// Record this process's evidence in the history at `path`.
+pub(super) fn activate(path: PathBuf, configuration: Value) -> Option<Guard> {
+    let guard = start(path, configuration)?;
+    let _ = ACTIVE.set(guard.recorder.clone());
+    Some(guard)
+}
+
+fn start(path: PathBuf, configuration: Value) -> Option<Guard> {
     let (sender, receiver) = mpsc::sync_channel(QUEUE);
     let recorder = Recorder {
         sender,
-        generation: Arc::new(AtomicU64::new(0)),
         dropped: Arc::new(AtomicU64::new(0)),
     };
     let dropped = Arc::clone(&recorder.dropped);
@@ -313,7 +221,7 @@ pub(crate) fn start(path: PathBuf, configuration: Value) -> Option<(Recorder, Gu
                         .queue_dropped
                         .saturating_add(dropped.swap(0, Ordering::Relaxed));
                     // Coalesce optional file I/O, without backpressure on backup work.
-                    let _ = save(&path, &mut history);
+                    let _ = save(&path, &history);
                     dirty = false;
                     last_save = std::time::Instant::now();
                 }
@@ -323,26 +231,12 @@ pub(crate) fn start(path: PathBuf, configuration: Value) -> Option<(Recorder, Gu
             }
         })
         .ok()?;
-    let _ = ACTIVE.set(recorder.clone());
-    recorder.send(Message::Start(super::configuration::revalidate(
-        &configuration,
-    )));
-    Some((recorder.clone(), Guard { recorder, worker }))
+    recorder.send(Message::Start(configuration));
+    Some(Guard { recorder, worker })
 }
 
 fn apply(history: &mut History, message: Message) -> bool {
     match message {
-        Message::Tagged(generation, message) => {
-            if matches!(*message, Message::Start(_) | Message::Begin(_)) {
-                history.active_generation = Some(generation);
-            } else if history.active_generation != Some(generation) {
-                // Losing a Begin omits that cycle rather than attributing its
-                // events or completion to the previous (possibly completed) one.
-                history.queue_dropped = history.queue_dropped.saturating_add(1);
-                return matches!(*message, Message::Stop);
-            }
-            return apply(history, *message);
-        }
         Message::Start(configuration) => begin_record(history, configuration, false),
         Message::Begin(configuration) => begin_record(history, configuration, true),
         Message::Complete(stats, outcome) => {
@@ -354,9 +248,7 @@ fn apply(history: &mut History, message: Message) -> bool {
                 cycle.stats = stats;
             }
         }
-        #[cfg(test)]
-        Message::Observe(kind, fields) => add(history, kind, fields),
-        Message::Event(kind, fields) => add(history, &kind, fields),
+        Message::Event(kind, fields) => add(history, kind, fields),
         Message::Stop => {
             if let Some(cycle) = history.cycles.last_mut()
                 && cycle.completed_at.is_none()
@@ -405,22 +297,10 @@ fn begin_record(history: &mut History, configuration: Value, complete_startup: b
         configuration,
         stats: Value::Object(Map::new()),
         diagnostics: Vec::new(),
-        observations_total: Some(0),
-        observations_shown: Some(0),
-        observations_omitted: Some(0),
     });
-    trim(history);
-}
-
-// This is a retention policy only: it does not change ownership or checkpoint
-// decisions. Startup summaries and failures can displace sampled detail.
-fn priority(kind: &str, fields: &Map<String, Value>) -> u8 {
-    if kind == "support_startup_v1" {
-        2
-    } else if kind == "support_metadata_v1" && fields.get("verified") != Some(&Value::Bool(false)) {
-        0
-    } else {
-        1
+    while history.cycles.len() > MAX_CYCLES {
+        history.cycles.remove(0);
+        history.cycles_evicted = history.cycles_evicted.saturating_add(1);
     }
 }
 
@@ -428,7 +308,6 @@ fn add(history: &mut History, kind: &str, fields: Map<String, Value>) {
     let Some(cycle) = history.cycles.last_mut() else {
         return;
     };
-    cycle.observations_total = cycle.observations_total.map(|n| n.saturating_add(1));
     let time = now();
     if let Some(existing) = cycle
         .diagnostics
@@ -437,42 +316,7 @@ fn add(history: &mut History, kind: &str, fields: Map<String, Value>) {
     {
         existing.observations = existing.observations.saturating_add(1);
         existing.last_at = time;
-        cycle.observations_shown = cycle.observations_shown.map(|n| n.saturating_add(1));
         return;
-    }
-    let incoming = priority(kind, &fields);
-    let detail_full = incoming == 0
-        && cycle
-            .diagnostics
-            .iter()
-            .filter(|d| priority(&d.kind, &d.fields) == 0)
-            .count()
-            >= MAX_DETAIL_GROUPS;
-    if detail_full {
-        history.groups_omitted = history.groups_omitted.saturating_add(1);
-        cycle.observations_omitted = cycle.observations_omitted.map(|n| n.saturating_add(1));
-        return;
-    }
-    if cycle.diagnostics.len() >= MAX_GROUPS {
-        // Lowest priority first, oldest first within a priority. A new terminal
-        // summary always survives; a failure can replace older failure/detail.
-        let victim = cycle
-            .diagnostics
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| priority(&d.kind, &d.fields) <= incoming)
-            .min_by_key(|(_, d)| priority(&d.kind, &d.fields))
-            .map(|(i, _)| i);
-        history.groups_omitted = history.groups_omitted.saturating_add(1);
-        let Some(index) = victim else {
-            cycle.observations_omitted = cycle.observations_omitted.map(|n| n.saturating_add(1));
-            return;
-        };
-        let removed = cycle.diagnostics.remove(index).observations;
-        cycle.observations_shown = cycle.observations_shown.map(|n| n.saturating_sub(removed));
-        cycle.observations_omitted = cycle
-            .observations_omitted
-            .map(|n| n.saturating_add(removed));
     }
     cycle.diagnostics.push(Diagnostic {
         kind: kind.into(),
@@ -481,7 +325,6 @@ fn add(history: &mut History, kind: &str, fields: Map<String, Value>) {
         first_at: time.clone(),
         last_at: time,
     });
-    cycle.observations_shown = cycle.observations_shown.map(|n| n.saturating_add(1));
 }
 
 fn private_options() -> std::fs::OpenOptions {
@@ -495,34 +338,20 @@ fn private_options() -> std::fs::OpenOptions {
     options
 }
 
-fn save(path: &Path, history: &mut History) -> std::io::Result<()> {
-    let mut bytes = serde_json::to_vec(history)?;
-    while bytes.len() as u64 > MAX_BYTES && history.cycles.len() > 1 {
-        history.cycles.remove(0);
-        history.cycles_evicted = history.cycles_evicted.saturating_add(1);
-        bytes = serde_json::to_vec(history)?;
-    }
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(std::io::Error::other("support history size limit"));
-    }
+fn save(path: &Path, history: &History) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(history)?;
     let temporary = path.with_extension("support-tmp");
-    // One owned staging name bounds interrupted writes across restarts. Removing
-    // the entry cannot follow a symlink; create_new rejects replacement races.
-    match std::fs::symlink_metadata(&temporary) {
-        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
-            std::fs::remove_file(&temporary)?;
-        }
-        Ok(_) => return Err(std::io::Error::other("support staging path unavailable")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    // A run that stopped while saving can leave its temporary file behind.
+    if let Err(error) = std::fs::remove_file(&temporary)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(error);
     }
     let mut file = private_options().create_new(true).open(&temporary)?;
     let result = (|| {
         file.write_all(&bytes)?;
         file.sync_all()?;
         drop(file);
-        // Staging is already in the same directory. A failed rename must never
-        // invoke a copying fallback or follow an unowned predictable sibling.
         std::fs::rename(&temporary, path)?;
         crate::fs_util::fsync_parent_dir(path)
     })();
@@ -532,102 +361,5 @@ fn save(path: &Path, history: &mut History) -> std::io::Result<()> {
     result
 }
 
-// Fields are collected for the event's diagnostic kind, then reduced to its
-// contract before anything leaves the layer. Messages, IDs, paths, tokens,
-// provider strings, responses and arbitrary errors never pass that contract.
-#[derive(Default)]
-struct Visitor {
-    kind: Option<String>,
-    fields: Map<String, Value>,
-}
-impl Visit for Visitor {
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "diagnostic" {
-            if privacy::known_kind(value) {
-                self.kind = Some(value.into());
-            }
-        } else {
-            self.fields.insert(field.name().into(), value.into());
-        }
-    }
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        self.fields.insert(field.name().into(), value.into());
-    }
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.fields.insert(field.name().into(), value.into());
-    }
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.fields.insert(field.name().into(), value.into());
-    }
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        if let Some(n) = serde_json::Number::from_f64(value) {
-            self.fields.insert(field.name().into(), Value::Number(n));
-        }
-    }
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "support_fields" {
-            let rendered = format!("{value:?}");
-            if rendered.len() <= 64 * 1024
-                && let Ok(Value::Object(fields)) = serde_json::from_str(&rendered)
-            {
-                // The selected diagnostic contract is applied again on_event.
-                self.fields.extend(fields);
-            }
-        }
-        // Other debug values can carry arbitrary private data.
-    }
-}
-impl<S: tracing::Subscriber> Layer<S> for Recorder {
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        _context: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        if !event
-            .metadata()
-            .fields()
-            .iter()
-            .any(|f| f.name() == "diagnostic")
-        {
-            return;
-        }
-        let mut visitor = Visitor::default();
-        event.record(&mut visitor);
-        if let Some(kind) = visitor.kind
-            && let Some(fields) = privacy::diagnostic(&kind, &visitor.fields)
-        {
-            self.send(Message::Event(kind, fields));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;
-
-/// Production tracing bridge exercised by disposable provider fixtures.
-#[cfg(test)]
-pub(crate) fn test_layer() -> (Recorder, impl Fn() -> Vec<Value>) {
-    let (sender, receiver) = mpsc::sync_channel(QUEUE);
-    let recorder = Recorder {
-        sender,
-        generation: Arc::new(AtomicU64::new(0)),
-        dropped: Arc::new(AtomicU64::new(0)),
-    };
-    (recorder, move || {
-        receiver
-            .try_iter()
-            .filter_map(|message| match message {
-                Message::Tagged(_, message) => match *message {
-                    Message::Event(kind, fields) => {
-                        Some(serde_json::json!({"kind":kind,"fields":fields}))
-                    }
-                    _ => None,
-                },
-                Message::Event(kind, fields) => {
-                    Some(serde_json::json!({"kind":kind,"fields":fields}))
-                }
-                _ => None,
-            })
-            .collect()
-    })
-}

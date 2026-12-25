@@ -2,7 +2,7 @@ use super::privacy;
 use serde_json::json;
 
 #[test]
-fn malicious_reports_configurations_and_errors_are_allowlisted() {
+fn malicious_reports_and_errors_are_allowlisted() {
     let malicious = json!({
         "username": "private-apple-id", "password": "private-password", "token": "private-token", "cookie": "private-cookie",
         "download_dir": "/private/path", "albums": ["private-album"], "library": "private-zone", "checksum": "private-checksum",
@@ -13,15 +13,27 @@ fn malicious_reports_configurations_and_errors_are_allowlisted() {
         "primary_layout": {"bound_families": 4, "private": "private-id"},
     });
     let stats = privacy::stats(&malicious);
-    let configuration = super::configuration::revalidate(&malicious);
     assert_eq!(stats, json!({"bytes_downloaded": 123}));
-    assert_eq!(configuration, json!({"threads": 2}));
     let error = anyhow::anyhow!(
         "https://private-url /private-path password=private-token AppleID=private-apple-id"
     );
     let fields = super::classify_support_error("download", &error);
     assert_eq!(fields["class"], "other");
     assert!(!fields.to_string().contains("private"));
+}
+
+/// The debug line an event leaves holds only what the history records.
+#[tracing_test::traced_test]
+#[test]
+fn the_debug_line_shows_only_allowlisted_fields() {
+    super::observe(
+        "support_task_error_v1",
+        json!({"operation": "download", "class": "io", "stage": "PRIVATE", "path": "/PRIVATE/path"}),
+    );
+    super::observe("exact_lookup_rejection_v1", json!({"reason": "PRIVATE"}));
+    assert!(logs_contain(r#"{"class":"io","operation":"download"}"#));
+    assert!(!logs_contain("PRIVATE"));
+    assert!(!logs_contain("exact_lookup_rejection_v1"));
 }
 
 /// One observation shaped like each current producer's, with every field it writes.
@@ -289,27 +301,4 @@ fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
         super::classify_support_error("startup", &session)["class"],
         "authentication"
     );
-}
-
-#[test]
-fn producer_observations_cross_the_production_tracing_bridge() {
-    use tracing_subscriber::layer::SubscriberExt;
-    let (layer, drain) = super::history::test_layer();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-        for (kind, fields) in producer_observations() {
-            let mut fields = fields;
-            fields["path"] = json!("/PRIVATE/path");
-            super::observe(kind, fields);
-        }
-        super::observe(
-            "exact_lookup_rejection_v1",
-            json!({"reason": "owner_unqualified"}),
-        );
-    });
-    let evidence = drain();
-    let expected: Vec<_> = producer_observations()
-        .into_iter()
-        .map(|(kind, fields)| json!({"kind": kind, "fields": fields}))
-        .collect();
-    assert_eq!(evidence, expected);
 }

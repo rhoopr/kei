@@ -143,7 +143,7 @@ fn support_export_is_readonly_with_old_schema_and_malicious_inputs() {
     let text = String::from_utf8(bytes).unwrap();
     assert!(!text.contains("private-"), "{text}");
     let bundle: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(bundle["schema_version"], 2);
+    assert_eq!(bundle["schema_version"], 3);
     assert_eq!(bundle["privacy_contract"], "allowlist_v2");
     // A previous release's file waits for the next sync to upgrade it.
     assert_eq!(bundle["state"]["status"], "upgrade_pending");
@@ -360,6 +360,10 @@ fn support_history_survives_a_real_process_restart_without_new_sync() {
             .iter()
             .any(|c| c["stats"]["bytes_downloaded"] == 4096)
     );
+    // `RUST_LOG=error` hides the debug line, not the evidence.
+    let started = &records[0]["diagnostics"][0];
+    assert_eq!(started["kind"], "support_startup_v1", "{text}");
+    assert_eq!(started["fields"]["outcome"], "starting");
     assert_eq!(bundle["history"]["status"], "available");
 }
 
@@ -464,12 +468,6 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
             "outcome":"partial_failure","build_version":"0.25.1","configuration":{},"stats":{},"diagnostics":diagnostics,
         })
     };
-    let counted = |mut cycle: Value, observations: u64| {
-        cycle["observations_total"] = json!(observations);
-        cycle["observations_shown"] = json!(observations);
-        cycle["observations_omitted"] = json!(0);
-        cycle
-    };
     let new_inventory = |owner: &str, owner_type: &str| {
         diagnostic(
             "legacy_inventory_failure_v2",
@@ -480,38 +478,35 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
             }),
         )
     };
-    let current = counted(
-        cycle(vec![
-            new_inventory("private_default", "string"),
-            new_inventory("other_string", "string"),
-            new_inventory("null", "null"),
-            new_inventory("malformed", "number"),
-            diagnostic(
-                "support_discovery_v1",
-                json!({"phase":"primary_discovery","database":"private","zone_class":"primary","listing_validated":true,
+    let current = cycle(vec![
+        new_inventory("private_default", "string"),
+        new_inventory("other_string", "string"),
+        new_inventory("null", "null"),
+        new_inventory("malformed", "number"),
+        diagnostic(
+            "support_discovery_v1",
+            json!({"phase":"primary_discovery","database":"private","zone_class":"primary","listing_validated":true,
             "primary_eligibility":"eligible","owner":"private_default","owner_type":"string","qualification_published":false}),
-            ),
-            diagnostic(
-                "support_discovery_v1",
-                json!({"phase":"selected_qualified_indexing","database":"private","zone_class":"other",
+        ),
+        diagnostic(
+            "support_discovery_v1",
+            json!({"phase":"selected_qualified_indexing","database":"private","zone_class":"other",
             "owner":"private_default","owner_type":"string","selected_indexing":true,"qualification_published":true}),
-            ),
-            diagnostic(
-                "support_discovery_v1",
-                json!({"phase":"primary_publication","database":"private","zone_class":"primary",
+        ),
+        diagnostic(
+            "support_discovery_v1",
+            json!({"phase":"primary_publication","database":"private","zone_class":"primary",
             "owner":"private_default","owner_type":"string","selected_indexing":true,"qualification_published":true}),
-            ),
-            diagnostic(
-                "support_missing_reference_v1",
-                json!({
+        ),
+        diagnostic(
+            "support_missing_reference_v1",
+            json!({
             "record_history":"replacement", "prior_reference":"present", "sparse_marker":"true",
             "linkage":"partial_fields", "lookup_outcome":"live_reference", "lookup_family":"candidate",
             "lookup_scope":"matched", "lookup_shape":"live_reference",
             "raw_reference":"PRIVATE_REFERENCE_CANARY"}),
-            ),
-        ]),
-        8,
-    );
+        ),
+    ]);
     let old = cycle(vec![
         diagnostic(
             "legacy_inventory_failure_v2",
@@ -558,7 +553,6 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
         .success();
     assert_eq!(snapshot(&data), before);
     let bytes = std::fs::read(output).unwrap();
-    assert!(bytes.len() <= 2 * 1024 * 1024);
     let text = std::str::from_utf8(&bytes).unwrap();
     for private in ["PRIVATE_", "123456789", username, path.to_str().unwrap()] {
         assert!(!text.contains(private), "{text}");
@@ -567,20 +561,15 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
     assert_eq!(bundle["history"]["status"], "available");
     let cycles = bundle["history"]["data"]["cycles"].as_array().unwrap();
     // Inventory and missing-reference records have no current producer. They
-    // are dropped at load. These records predate observation accounting, so
-    // their null totals already mark the export partial.
+    // are dropped at load.
     for cycle in cycles {
         for event in cycle["diagnostics"].as_array().unwrap() {
             assert_eq!(event["kind"], "support_discovery_v1", "{event}");
         }
     }
-    assert_eq!(bundle["history"]["data"]["groups_omitted"], 0);
     assert_eq!(bundle["summary"]["partial"], true);
     let events = cycles[0]["diagnostics"].as_array().unwrap();
     assert_eq!(events.len(), 3);
-    // The five dropped observations count against their own record.
-    assert_eq!(cycles[0]["observations_omitted"], 5);
-    assert_eq!(cycles[0]["observations_total"], 8);
     assert_eq!(events[0]["fields"]["primary_eligibility"], "eligible");
     assert_eq!(events[1]["fields"]["zone_class"], "other");
     assert_eq!(events[2]["fields"]["phase"], "primary_publication");
@@ -598,7 +587,6 @@ fn support_export_keeps_owner_categories_and_drops_retired_kinds() {
     // `other` is an owner category no current release writes.
     assert!(old.get("owner").is_none());
     assert_eq!(old["selected_indexing"], true);
-    assert_eq!(cycles[1]["observations_total"], Value::Null);
     assert_eq!(
         cycles[2]["diagnostics"][0]["fields"],
         json!({"listing_validated":true})

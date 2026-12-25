@@ -75,7 +75,7 @@ them separately.
 
 ## What the file contains
 
-The version 2 export includes only fields kei allows, in these sections:
+The version 3 export includes only fields kei allows, in these sections:
 
 - The exact build: revision, version, platform, features and how kei was
   installed. A missing Docker image digest is shown as unavailable.
@@ -113,9 +113,11 @@ No credentials, cookies, tokens, Apple IDs, iCloud IDs, album names, private
 paths, checksums, iCloud URLs, responses or free-form error text are exported.
 
 Version 2 dropped several kinds of records and counters that earlier releases
-wrote, and the settings that no longer exist. Records an earlier release saved
-are left out of the export and counted in that record's `observations_omitted`,
-so the export reports partial evidence until those records rotate out.
+wrote, and the settings that no longer exist. Records of those kinds that an
+earlier release saved are left out of the export. Version 3 dropped the size
+limits on the history and their fields: `groups_omitted`,
+`max_groups_per_record`, `max_bytes`, `observations_total`,
+`observations_shown` and `observations_omitted`.
 
 ## Limits and partial evidence
 
@@ -126,29 +128,24 @@ can create the history file before it checks your settings, so a settings
 error is still recorded. A failed settings check creates no saved session or
 state file. The export command creates only the file you ask for.
 
-The history keeps at most 16 records, 128 groups per record and 512 KiB.
-Metadata details, other than failed checks, are sampled at 64 groups per
-record. Newer failures can replace older details and failures, and start and
-stop records are kept first. Each new record reports `observations_total`,
-`observations_shown` and `observations_omitted`; these count events, not
-photos. Older records without these counts show null. Dropped groups are always
-counted, so a sample never looks complete when it is not.
+The history keeps the last 16 records and counts the older ones it removed in
+`cycles_evicted`. Repeated identical events are grouped, and `observations`
+counts events, not photos.
 
-At most 256 events wait to be saved. Events kei cannot tie to their sync are
-left out rather than added to an earlier one. Repeated identical events are
-grouped, and overflow and rotation are counted. kei saves the history at most
-every 500 ms, and saves what it holds when it stops normally. If the process is
-killed, events not yet saved are lost. A save that is cut off leaves the
-previous history readable. Only one kei process writes the history at a time.
+At most 256 events wait to be saved. Events that do not fit are left out and
+counted in `queue_dropped`. kei saves the history at most every 500 ms, and
+saves what it holds when it stops normally. If the process is killed, events not
+yet saved are lost. A save that is cut off leaves the previous history readable.
+Only one kei process writes the history at a time.
 
-The export reads at most 1 MiB of config, 32 KiB of health and 512 KiB of
-history, and writes at most 2 MiB. The state totals count every row. Counts
-cover the account or sync they belong to, and event counts can overlap.
+The state totals count every row. Counts cover the account or sync they belong
+to, and event counts can overlap.
 
 The export reads the state file without changing it. If a sync is running, or
 stopped without closing the file cleanly, the export reports the state as
 unavailable instead of reading half-written data. Stop the sync cleanly and try
-again; no new sync is needed. A state file that is missing, unreadable, from an
+again; no new sync is needed. If a sync starts while the export counts, the
+totals can be slightly off. A state file that is missing, unreadable, from an
 older release or for another Apple ID is reported as such and never upgraded.
 
 A record marked unfinished means kei did not save the end of that run. It does

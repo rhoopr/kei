@@ -24,15 +24,17 @@ pub(crate) fn support_summary(directory: &Path, username: &str, realm: &str) -> 
     }
     // Immutable reads create no journal or shared memory and cannot see a
     // WAL, so a non-empty WAL or journal means the snapshot would be stale.
-    let journal = companion(&path, "-journal");
-    let wal = companion(&path, "-wal");
-    if non_empty(&journal) {
+    if non_empty(&companion(&path, "-journal")) {
         return json!({"status": "active_journal_snapshot_unavailable"});
     }
-    if non_empty(&wal) {
-        return live_wal();
+    if non_empty(&companion(&path, "-wal")) {
+        return json!({
+            "status": "live_wal_snapshot_unavailable",
+            "wal_present": true,
+            "snapshot": "not_collected",
+            "next_action": "stop_the_sync_process_cleanly_then_export_again_without_a_new_sync",
+        });
     }
-    let before = stamp(&path);
     let Ok(mut uri) = url::Url::from_file_path(&path) else {
         return json!({"status": "unavailable"});
     };
@@ -55,7 +57,7 @@ pub(crate) fn support_summary(directory: &Path, username: &str, realm: &str) -> 
         return json!({"status": "account_owner_unavailable_or_mismatched", "migration_performed": false});
     }
     let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).ok();
-    let summary = json!({
+    json!({
         "status": "available",
         "schema_version": count("PRAGMA user_version"),
         "copies_saved": count("SELECT COUNT(*) FROM files WHERE wanted = 1 AND state = 'done'"),
@@ -67,24 +69,6 @@ pub(crate) fn support_summary(directory: &Path, username: &str, realm: &str) -> 
         "zones_listed": count("SELECT COUNT(*) FROM zones WHERE listed = 1"),
         "carried_over": count("SELECT COUNT(*) FROM imported"),
         "previous_state_present": legacy.exists(),
-    });
-    drop(conn);
-    // A writer that appeared during the read makes the snapshot unreliable.
-    if stamp(&path) != before || non_empty(&journal) {
-        return json!({"status": "concurrent_change_snapshot_unavailable"});
-    }
-    if non_empty(&wal) {
-        return live_wal();
-    }
-    summary
-}
-
-fn live_wal() -> Value {
-    json!({
-        "status": "live_wal_snapshot_unavailable",
-        "wal_present": true,
-        "snapshot": "not_collected",
-        "next_action": "stop_the_sync_process_cleanly_then_export_again_without_a_new_sync",
     })
 }
 
@@ -96,16 +80,4 @@ fn companion(path: &Path, suffix: &str) -> PathBuf {
 
 fn non_empty(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
-}
-
-fn stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    #[cfg(unix)]
-    let identity = {
-        use std::os::unix::fs::MetadataExt;
-        meta.ino()
-    };
-    #[cfg(not(unix))]
-    let identity = 0;
-    Some((meta.len(), meta.modified().ok(), identity))
 }
