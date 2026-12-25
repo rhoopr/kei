@@ -660,14 +660,13 @@ fn zz_bad_credentials_fails() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // Apple answers an account that does not exist with its code -20283, which
-    // an old saved session can cause too, so kei does not call the password
-    // wrong. It names a wrong password with -20101, or refuses the sign-in
-    // with a bare HTTP 401.
+    // Which code Apple gives an account that does not exist varies (-20283
+    // and -900007 have been seen), so any of its codes counts. They are
+    // negative; an outage or a rate limit prints `(HTTP 503)` and still fails.
     let rejected = match output.status.code() {
-        Some(4) => stderr.contains("needs your attention (-20101)"),
+        Some(4) => stderr.contains("needs your attention (-"),
         Some(3) => {
-            stderr.contains("Apple sign-in failed (-20283)")
+            stderr.contains("Apple sign-in failed (-")
                 || stderr.contains("Apple rejected the Apple ID or password.")
         }
         _ => false,
