@@ -237,7 +237,7 @@ sub_out=$(docker run --rm \
     -v "$work/sub-photos:/photos" \
     "$image" status --downloaded 2>&1)
 printf '%s\n' "$sub_out" | tail -5
-grep -q "No state database found" <<<"$sub_out"
+grep -q "No sync yet" <<<"$sub_out"
 
 sub_owner=$(stat -c %u "$work/sub-config" 2>/dev/null || echo "")
 expected_sub_owner=$(host_ids "$test_puid" "$test_pgid" | cut -d: -f1)
