@@ -8,7 +8,6 @@
 //! bytes the copy's row recorded. Anything else stays where it is.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -45,15 +44,6 @@ fn exists(path: &Path) -> std::io::Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-fn modified_matches(path: &Path, modified: Option<SystemTime>) -> bool {
-    modified.is_none_or(|time| {
-        std::fs::symlink_metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
-            == Some(time)
-    })
 }
 
 fn sync(target: &ConfinedPath) -> Result<()> {
@@ -134,22 +124,17 @@ pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
 }
 
 /// Replace `entries.target` with `entries.part` while the target holds
-/// `expected` (and, with `modified`, carries that time). With
-/// `expected_replacement`, the file installed must still hold those bytes.
+/// `expected`. With `expected_replacement`, the file installed must still
+/// hold those bytes.
 /// Every move goes through the entries' open folders, and the aside name
 /// through the target's. Same error types as the swap.
 pub(super) fn replace(
     entries: &Entries,
     expected: ExistingFileFingerprint,
     expected_replacement: Option<ExistingFileFingerprint>,
-    modified: Option<SystemTime>,
     read_only: ReadOnlyTarget,
 ) -> Result<()> {
     let (part, target) = (entries.part.path(), entries.target.path());
-    anyhow::ensure!(
-        part != target,
-        "The new file must differ from the one it replaces"
-    );
     refuse_if_blocked(target)?;
     let (part_entry, target_entry) = (&entries.part, &entries.target);
     let aside_entry = target_entry.sibling(&aside_path(target)?)?;
@@ -160,8 +145,7 @@ pub(super) fn replace(
 
     // The rename moved whatever was at the path, so these are the bytes
     // that would be lost.
-    let unchanged = fingerprint_regular_file_blocking(&aside).ok() == Some(expected)
-        && modified_matches(&aside, modified);
+    let unchanged = fingerprint_regular_file_blocking(&aside).ok() == Some(expected);
     // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
     // Checked on the file moved aside: the copy may have become read-only
     // after the caller's last look.

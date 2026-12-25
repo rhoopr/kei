@@ -175,12 +175,3 @@ fn staging_identity_preserves_non_utf8_destination_names() {
         temp_download_path(&b, "AAAA", ".part").unwrap()
     );
 }
-
-#[cfg(any(target_os = "macos", windows))]
-#[test]
-fn staging_identity_coordinates_case_equivalent_destinations() {
-    let dir = TempDir::new().unwrap();
-    let a = temp_download_path(&dir.path().join("A.jpg"), "AAAA", ".part").unwrap();
-    let b = temp_download_path(&dir.path().join("a.JPG"), "AAAA", ".part").unwrap();
-    assert_eq!(a.file_name(), b.file_name());
-}

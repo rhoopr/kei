@@ -242,12 +242,12 @@ pub(crate) async fn reserve_embed_temp(
     root: &Path,
     path: &Path,
 ) -> anyhow::Result<crate::fs_util::ConfinedPath> {
-    use crate::fs_util::{ConfinedPath, ConfinedRoot, linked_folder_context};
+    use crate::fs_util::{ConfinedPath, linked_folder_context};
 
     let (root, path) = (root.to_path_buf(), path.to_path_buf());
     let suffix = settings.temp_suffix.clone();
     tokio::task::spawn_blocking(move || {
-        let copy = ConfinedPath::open(&root, &path, ConfinedRoot::Trusted).map_err(|error| {
+        let copy = ConfinedPath::open(&root, &path).map_err(|error| {
             linked_folder_context(error, &root, &path, "write metadata into files")
         })?;
         let temp = super::metadata::free_embed_temp_path(&path, &suffix)?;

@@ -98,6 +98,7 @@ fn embed_temp_path(path: &Path, temp_suffix: &str, sequence: u64) -> PathBuf {
 #[derive(Debug, Clone, Copy)]
 pub(in crate::download) enum EmbedTemp<'a> {
     /// The next free `kei-metadata-<pid>-<n><suffix>` beside the media.
+    #[cfg(test)]
     Unique(&'a str),
     /// Exactly this path beside the media, from [`free_embed_temp_path`]. The
     /// metadata pass records it before the file is created, and opens it
@@ -106,6 +107,7 @@ pub(in crate::download) enum EmbedTemp<'a> {
     Reserved(&'a crate::fs_util::ConfinedPath),
 }
 
+#[cfg(test)]
 impl<'a> From<&'a str> for EmbedTemp<'a> {
     fn from(suffix: &'a str) -> Self {
         Self::Unique(suffix)
@@ -143,7 +145,16 @@ pub(super) fn create_embed_temp(
     temp: EmbedTemp<'_>,
 ) -> Result<(std::fs::File, PathBuf)> {
     match temp {
-        EmbedTemp::Unique(temp_suffix) => create_unique_embed_temp(path, temp_suffix),
+        #[cfg(test)]
+        EmbedTemp::Unique(temp_suffix) => {
+            let candidate = free_embed_temp_path(path, temp_suffix)?;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&candidate)?;
+            Ok((file, candidate))
+        }
         EmbedTemp::Reserved(reserved) => {
             // The reserved path is absolute; a relative download folder
             // leaves `path` relative, so compare both resolved.
@@ -168,63 +179,19 @@ pub(super) fn create_embed_temp(
     }
 }
 
-fn create_unique_embed_temp(path: &Path, temp_suffix: &str) -> Result<(std::fs::File, PathBuf)> {
-    create_unique_embed_temp_with_sequence(path, temp_suffix, || {
-        EMBED_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    })
-}
-
-fn create_unique_embed_temp_with_sequence(
-    path: &Path,
-    temp_suffix: &str,
-    mut next_sequence: impl FnMut() -> u64,
-) -> Result<(std::fs::File, PathBuf)> {
-    loop {
-        let candidate = embed_temp_path(path, temp_suffix, next_sequence());
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((file, candidate)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "Could not create a temporary file beside {} to update its metadata",
-                        path.display()
-                    )
-                });
-            }
-        }
-    }
-}
-
 /// Remove the tmp file on drop unless disarmed. Protects metadata temp files
 /// against panics or writer failures; no orphan sweep matches this suffix.
 #[derive(Debug)]
 pub(super) struct TmpGuard {
     path: PathBuf,
     armed: bool,
-    cleanup_permissions: Option<std::fs::Permissions>,
 }
 
 impl TmpGuard {
-    #[cfg(feature = "xmp")]
     pub(super) fn new(path: &Path) -> Self {
         Self {
             path: path.to_path_buf(),
             armed: true,
-            cleanup_permissions: None,
-        }
-    }
-
-    pub(super) fn with_cleanup_permissions(path: &Path, permissions: std::fs::Permissions) -> Self {
-        Self {
-            path: path.to_path_buf(),
-            armed: true,
-            cleanup_permissions: Some(permissions),
         }
     }
 
@@ -236,17 +203,6 @@ impl TmpGuard {
 impl Drop for TmpGuard {
     fn drop(&mut self) {
         if self.armed {
-            if self.path.exists()
-                && let Some(permissions) = self.cleanup_permissions.take()
-                && let Err(error) = std::fs::set_permissions(&self.path, permissions)
-            {
-                tracing::warn!(target: "kei::download::metadata",
-                    path = %self.path.display(),
-                    %error,
-                    "Could not remove a temporary metadata file, so kei leaves it in place. It is safe to delete while kei is not running"
-                );
-                return;
-            }
             crate::fs_util::log_remove(&self.path);
         }
     }
@@ -257,7 +213,6 @@ pub(in crate::download) struct PreparedMetadataFile {
     pub(super) guard: TmpGuard,
     pub(super) expected_input: crate::download::file::ExistingFileFingerprint,
     pub(super) expected_output: crate::download::file::ExistingFileFingerprint,
-    pub(super) required_mtime: Option<std::time::SystemTime>,
     /// The temporary file's identity, read from the writer's own handle to
     /// the file whose bytes `expected_output` names; `None` where the
     /// filesystem gives none.
@@ -304,16 +259,7 @@ impl PreparedMetadataFile {
         self,
         final_path: &Path,
     ) -> Result<crate::download::file::ExistingFileFingerprint> {
-        let modified = self.required_mtime;
-        self.publish_with(final_path, move |temp, target, input, output| {
-            if let Some(modified) = modified {
-                crate::download::file::publish_file_if_unchanged_at_mtime_blocking(
-                    temp, target, input, output, modified,
-                )
-            } else {
-                publish_prepared_embed(temp, target, input, output)
-            }
-        })
+        self.publish_with(final_path, publish_prepared_embed)
     }
 
     /// Install over `final_path` through `temp`, the entry the prepared file
@@ -325,8 +271,7 @@ impl PreparedMetadataFile {
         temp: &crate::fs_util::ConfinedPath,
         final_path: &Path,
     ) -> Result<crate::download::file::ExistingFileFingerprint> {
-        let modified = self.required_mtime;
-        self.publish_with(final_path, move |temp_path, target, input, output| {
+        self.publish_with(final_path, |temp_path, target, input, output| {
             anyhow::ensure!(
                 temp.path() == temp_path,
                 "The metadata update for {} was not prepared at {}",
@@ -334,9 +279,7 @@ impl PreparedMetadataFile {
                 temp.path().display()
             );
             // CONTRACT: METADATA_EMBED_REWRITE_REQUIRES_STABLE_INPUT
-            crate::download::file::publish_entry_if_unchanged_blocking(
-                temp, target, input, output, modified,
-            )
+            crate::download::file::publish_entry_if_unchanged_blocking(temp, target, input, output)
         })
     }
 
@@ -354,7 +297,6 @@ impl PreparedMetadataFile {
             guard,
             expected_input,
             expected_output,
-            required_mtime: _,
             embedded_fields: _,
             temp_identity: _,
         } = self;
@@ -412,12 +354,7 @@ mod tests {
     }
 
     fn reserve(path: &std::path::Path) -> crate::fs_util::ConfinedPath {
-        crate::fs_util::ConfinedPath::open(
-            path.parent().unwrap(),
-            path,
-            crate::fs_util::ConfinedRoot::Exact,
-        )
-        .unwrap()
+        crate::fs_util::ConfinedPath::open(path.parent().unwrap(), path).unwrap()
     }
 
     #[test]

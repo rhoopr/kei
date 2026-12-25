@@ -168,16 +168,7 @@ fn prepare_sidecar_write(
 ) -> Result<Option<PreparedSidecar>> {
     ensure_initialized();
 
-    let Some(name) = media_path.file_name() else {
-        if write.is_empty() {
-            return Ok(None);
-        }
-        anyhow::bail!(
-            "Cannot write an XMP sidecar because the media path has no filename: {}",
-            media_path.display()
-        );
-    };
-    let mut sidecar_name = name.to_os_string();
+    let mut sidecar_name = media_path.file_name().unwrap_or_default().to_os_string();
     sidecar_name.push(".xmp");
     let sidecar_path = media_path.with_file_name(&sidecar_name);
     // Nothing records a sidecar's bytes, so a file a stopped replacement
@@ -186,11 +177,8 @@ fn prepare_sidecar_write(
     // Seed the packet with any existing sidecar content so user-authored
     // ratings / keywords / develop settings from another tool survive.
     // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-    let existing = ReconciledSidecarSnapshot::read(crate::fs_util::ConfinedPath::open(
-        root,
-        &sidecar_path,
-        crate::fs_util::ConfinedRoot::Trusted,
-    )?)?;
+    let existing =
+        ReconciledSidecarSnapshot::read(crate::fs_util::ConfinedPath::open(root, &sidecar_path)?)?;
     let mut meta = match &existing {
         Some(snapshot) => {
             let existing = std::str::from_utf8(&snapshot.bytes).with_context(|| {

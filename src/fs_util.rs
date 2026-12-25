@@ -224,30 +224,14 @@ fn openat_owned(
 }
 
 #[cfg(unix)]
-fn open_unix_root(path: &Path, root: ConfinedRoot) -> std::io::Result<std::os::fd::OwnedFd> {
+fn open_unix_root(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let flags = match root {
-        ConfinedRoot::Exact => libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        ConfinedRoot::Trusted => libc::O_DIRECTORY | libc::O_CLOEXEC,
-    };
     Ok(std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(flags)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
         .open(path)?
         .into())
-}
-
-/// How a [`ConfinedPath`] treats its root. Every folder between the root
-/// and the file must be a real folder, never a link, either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConfinedRoot {
-    /// The root itself must not be a link.
-    Exact,
-    /// The root may be a link, as a configured download folder may be. On
-    /// Windows the root and its ancestors are still refused when they are
-    /// reparse points, as with `Exact`.
-    Trusted,
 }
 
 #[derive(Clone, Copy)]
@@ -261,8 +245,6 @@ enum ConfinedAccess {
 pub(crate) struct ConfinedPath {
     #[cfg(unix)]
     root: PathBuf,
-    #[cfg(unix)]
-    root_mode: ConfinedRoot,
     path: PathBuf,
     #[cfg(unix)]
     parent_components: Vec<std::ffi::OsString>,
@@ -278,9 +260,11 @@ pub(crate) struct ConfinedPath {
 
 impl ConfinedPath {
     /// Open `path` below `root`, walking every folder between them without
-    /// following links. Callers below the download folder pass it as `root`
-    /// with [`ConfinedRoot::Trusted`].
-    pub(crate) fn open(root: &Path, path: &Path, root_mode: ConfinedRoot) -> std::io::Result<Self> {
+    /// following links. Callers below the download folder pass it as `root`.
+    /// The root itself may be a link, as a configured download folder may
+    /// be. On Windows the root and its ancestors are refused when they are
+    /// reparse points.
+    pub(crate) fn open(root: &Path, path: &Path) -> std::io::Result<Self> {
         let root = absolute_confined_path(root)?;
         let path = absolute_confined_path(path)?;
         let relative = path.strip_prefix(&root).map_err(|error| {
@@ -305,7 +289,7 @@ impl ConfinedPath {
                 format!("{} does not name a file beneath the root", path.display()),
             )
         })?;
-        Self::open_platform(root, path, components, name, root_mode)
+        Self::open_platform(root, path, components, name)
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -338,8 +322,6 @@ impl ConfinedPath {
         Ok(Self {
             #[cfg(unix)]
             root: self.root.clone(),
-            #[cfg(unix)]
-            root_mode: self.root_mode,
             path,
             #[cfg(unix)]
             parent_components: self.parent_components.clone(),
@@ -400,7 +382,7 @@ impl ConfinedPath {
                     format!("{} does not name a file", path.display()),
                 )
             })?;
-            Self::open(folder, &path, ConfinedRoot::Trusted)
+            Self::open(folder, &path)
         }
         #[cfg(windows)]
         {
@@ -709,7 +691,7 @@ impl ConfinedPath {
         {
             use std::os::fd::AsRawFd;
 
-            let mut current = open_unix_root(&self.root, self.root_mode)?;
+            let mut current = open_unix_root(&self.root)?;
             for component in &self.parent_components {
                 let component = confined_cstring(component)?;
                 current = openat_owned(
@@ -740,11 +722,10 @@ impl ConfinedPath {
         path: PathBuf,
         parent_components: Vec<std::ffi::OsString>,
         name: std::ffi::OsString,
-        root_mode: ConfinedRoot,
     ) -> std::io::Result<Self> {
         use std::os::fd::AsRawFd;
 
-        let mut parent_dir = open_unix_root(&root, root_mode)?;
+        let mut parent_dir = open_unix_root(&root)?;
         for component in &parent_components {
             let component = confined_cstring(component)?;
             parent_dir = openat_owned(
@@ -758,7 +739,6 @@ impl ConfinedPath {
         let parent_identity = file_identity(&parent_file)?;
         Ok(Self {
             root,
-            root_mode,
             path,
             parent_components,
             parent_dir,
@@ -773,7 +753,6 @@ impl ConfinedPath {
         path: PathBuf,
         parent_components: Vec<std::ffi::OsString>,
         _name: std::ffi::OsString,
-        _root_mode: ConfinedRoot,
     ) -> std::io::Result<Self> {
         let mut directory_handles = open_windows_directory_chain(&root)?;
         let mut parent_path = root.clone();
@@ -951,7 +930,7 @@ pub(crate) fn absolute_lexical(path: &Path) -> std::io::Result<std::path::PathBu
 
 /// Remove `path`, treating `NotFound` as success and logging any other
 /// error at `warn!`. Use this in cleanup paths (`.part` cleanup, corrupt
-/// session-file deletion, EXDEV unwind) where a previous `let _ =` was
+/// session-file deletion) where a previous `let _ =` was
 /// silently dropping errors that violated the "no silent failures"
 /// invariant.
 ///
@@ -1420,7 +1399,7 @@ fn create_dir_below_with(
     // On Unix each folder is created and opened in its parent's open
     // handle, so no folder is looked up by path after it was checked.
     #[cfg(unix)]
-    let mut parent = std::fs::File::from(open_unix_root(root, ConfinedRoot::Trusted)?);
+    let mut parent = std::fs::File::from(open_unix_root(root)?);
     let mut folder = root.to_path_buf();
     for part in relative.components() {
         folder.push(part);
@@ -1639,19 +1618,7 @@ pub(crate) fn filesystem_type(path: &Path) -> Option<String> {
 /// later line wins a tie, since a later mount covers an earlier one.
 #[cfg(target_os = "linux")]
 pub(crate) fn linux_mount(path: &Path) -> Option<(String, bool)> {
-    use std::io::Read;
-    const LIMIT: usize = 256 * 1024;
-    let mut text = String::new();
-    std::fs::File::open("/proc/self/mountinfo")
-        .ok()?
-        .take(LIMIT as u64 + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    // A cut-off table could name the wrong mount.
-    if text.len() > LIMIT {
-        return None;
-    }
-    linux_mount_in(&text, path)
+    linux_mount_in(&std::fs::read_to_string("/proc/self/mountinfo").ok()?, path)
 }
 
 #[cfg(target_os = "linux")]
@@ -1724,78 +1691,18 @@ fn macos_filesystem_type(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&name).into_owned())
 }
 
-/// Install `src` at `dst` atomically.
-///
-/// Prefers `rename` (atomic on the same device); on EXDEV, copies to a
-/// sibling of `dst` on the destination device and renames that sibling
-/// into place so a mid-copy crash can't expose a half-written `dst`.
+/// Install `src` at `dst` in one rename. Both are in the same folder, so the
+/// rename never crosses filesystems.
 ///
 /// `src`'s data is fsynced before the rename and `dst`'s parent directory
 /// is fsynced after, so a power loss between the rename returning and the
 /// kernel committing data + directory blocks can't leave `dst` pointing
-/// at an uninitialised file or vanish on the next mount.
+/// at an uninitialised file or vanish on the next mount. When `src` cannot
+/// be installed, it is removed.
 pub(crate) fn atomic_install(src: &Path, dst: &Path) -> std::io::Result<()> {
-    atomic_install_with(src, dst, |s, d| std::fs::rename(s, d))
-}
-
-/// fsync `path` if it exists. Treats NotFound as a no-op so callers don't
-/// have to special-case the EXDEV path (where the original src was already
-/// consumed by a copy).
-///
-/// Unix-only. On Windows `std::fs::File::open` returns a read-only handle
-/// and `FlushFileBuffers` requires write access, so the natural
-/// implementation here returns `ERROR_ACCESS_DENIED`. NTFS journals
-/// metadata anyway, so the data-blocks-vs-rename ordering risk this
-/// guards on Linux doesn't manifest the same way; treat the Windows path
-/// as a no-op rather than carry a fragile reopen-with-write workaround.
-fn fsync_file(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        match std::fs::File::open(path) {
-            Ok(f) => f.sync_all(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
-    }
-}
-
-/// Test hook: like [`atomic_install`] but accepts an injectable `rename` so
-/// tests can force the EXDEV fallback without needing a real cross-device
-/// setup. Only the initial `src -> dst` rename is injected; the fallback's
-/// `sibling -> dst` rename is plain `std::fs::rename` (same-device, can't
-/// fail with EXDEV).
-fn atomic_install_with<R>(src: &Path, dst: &Path, rename: R) -> std::io::Result<()>
-where
-    R: FnOnce(&Path, &Path) -> std::io::Result<()>,
-{
-    fsync_file(src)?;
-    if let Err(rename_err) = rename(src, dst) {
-        let ext = dst.extension().and_then(|e| e.to_str()).unwrap_or("tmp");
-        let dst_sibling = dst.with_extension(format!("{ext}.kei-xdev-tmp-{}", std::process::id()));
-        if let Err(copy_err) = std::fs::copy(src, &dst_sibling) {
-            let _ = std::fs::remove_file(src);
-            tracing::warn!(
-                src = %src.display(),
-                dst = %dst.display(),
-                rename_err = %rename_err,
-                copy_err = %copy_err,
-                "Could not move a finished file into place, even by copying it"
-            );
-            return Err(rename_err);
-        }
-        // Fsync the sibling we just copied before renaming it into place.
-        fsync_file(&dst_sibling)?;
-        if let Err(final_err) = std::fs::rename(&dst_sibling, dst) {
-            let _ = std::fs::remove_file(&dst_sibling);
-            let _ = std::fs::remove_file(src);
-            return Err(final_err);
-        }
+    if let Err(error) = fsync_file(src).and_then(|()| std::fs::rename(src, dst)) {
         let _ = std::fs::remove_file(src);
+        return Err(error);
     }
     if let Err(e) = fsync_parent_dir(dst) {
         tracing::warn!(
@@ -1806,6 +1713,26 @@ where
         return Err(e);
     }
     Ok(())
+}
+
+/// fsync `path`.
+///
+/// Unix-only. On Windows `std::fs::File::open` returns a read-only handle
+/// and `FlushFileBuffers` requires write access, so the natural
+/// implementation here returns `ERROR_ACCESS_DENIED`. NTFS journals
+/// metadata anyway, so the data-blocks-vs-rename ordering risk this
+/// guards on Linux doesn't manifest the same way; treat the Windows path
+/// as a no-op rather than carry a fragile reopen-with-write workaround.
+fn fsync_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(path)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2073,14 +2000,12 @@ mod tests {
         let linked = root.path().join("linked");
         symlink(outside.path(), &linked).unwrap();
 
-        for mode in [ConfinedRoot::Exact, ConfinedRoot::Trusted] {
-            for destination in [linked.join("file.jpg"), linked.join("Trip/file.jpg")] {
-                assert!(
-                    ConfinedPath::open(root.path(), &destination, mode).is_err(),
-                    "{mode:?} {}",
-                    destination.display()
-                );
-            }
+        for destination in [linked.join("file.jpg"), linked.join("Trip/file.jpg")] {
+            assert!(
+                ConfinedPath::open(root.path(), &destination).is_err(),
+                "{}",
+                destination.display()
+            );
         }
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
     }
@@ -2105,9 +2030,9 @@ mod tests {
         let copy = photos.join("IMG.JPG");
         let linked = photos.join("Albums/Trip/IMG.JPG");
 
-        let confined = ConfinedPath::open(&photos, &copy, ConfinedRoot::Trusted).unwrap();
+        let confined = ConfinedPath::open(&photos, &copy).unwrap();
         assert!(confined.open_regular().is_ok());
-        assert!(ConfinedPath::open(&photos, &linked, ConfinedRoot::Trusted).is_err());
+        assert!(ConfinedPath::open(&photos, &linked).is_err());
     }
 
     /// On Windows a download folder that is a junction, or that is below
@@ -2124,8 +2049,7 @@ mod tests {
         std::fs::write(real.join("IMG.JPG"), b"copy").unwrap();
         std::fs::write(real.join("photos/IMG.JPG"), b"copy").unwrap();
         // The same folders, reached without a link, open.
-        let confined =
-            ConfinedPath::open(&real, &real.join("IMG.JPG"), ConfinedRoot::Trusted).unwrap();
+        let confined = ConfinedPath::open(&real, &real.join("IMG.JPG")).unwrap();
         assert!(confined.open_regular().is_ok());
 
         let linked = base.path().join("linked");
@@ -2133,7 +2057,7 @@ mod tests {
         for photos in [linked.clone(), linked.join("photos")] {
             let copy = photos.join("IMG.JPG");
             assert!(
-                ConfinedPath::open(&photos, &copy, ConfinedRoot::Trusted).is_err(),
+                ConfinedPath::open(&photos, &copy).is_err(),
                 "{}",
                 photos.display()
             );
@@ -2158,9 +2082,9 @@ mod tests {
         let copy = photos.join("IMG.JPG");
         let linked = photos.join("Albums/Trip/IMG.JPG");
 
-        let confined = ConfinedPath::open(&photos, &copy, ConfinedRoot::Trusted).unwrap();
+        let confined = ConfinedPath::open(&photos, &copy).unwrap();
         assert!(confined.open_regular().is_ok());
-        assert!(ConfinedPath::open(&photos, &linked, ConfinedRoot::Trusted).is_err());
+        assert!(ConfinedPath::open(&photos, &linked).is_err());
         for target in [photos.join("Albums"), photos.join("Albums/Trip/2023")] {
             let error = create_dir_below(&photos, &target, None).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
@@ -2187,8 +2111,7 @@ mod tests {
         symlink(&real, &photos).unwrap();
         let destination = photos.join("2023/file.jpg");
 
-        assert!(ConfinedPath::open(&photos, &destination, ConfinedRoot::Exact).is_err());
-        let confined = ConfinedPath::open(&photos, &destination, ConfinedRoot::Trusted).unwrap();
+        let confined = ConfinedPath::open(&photos, &destination).unwrap();
         let file = confined.create_new_regular().unwrap();
         confined
             .validate_identity(file_identity(&file).unwrap())
@@ -2207,7 +2130,7 @@ mod tests {
         let retained = root.path().join("retained");
         std::fs::create_dir(&parent).unwrap();
         let destination = parent.join("file.jpg");
-        let confined = ConfinedPath::open(root.path(), &destination, ConfinedRoot::Exact).unwrap();
+        let confined = ConfinedPath::open(root.path(), &destination).unwrap();
 
         std::fs::rename(&parent, &retained).unwrap();
         symlink(outside.path(), &parent).unwrap();
@@ -2227,15 +2150,6 @@ mod tests {
 
         assert!(!src.exists(), "src must be consumed by the rename");
         assert_eq!(std::fs::read(&dst).unwrap(), b"hello");
-
-        for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            assert!(
-                !name.contains("kei-xdev-tmp"),
-                "unexpected sidecar tmp {name}"
-            );
-        }
     }
 
     #[test]
@@ -2250,42 +2164,6 @@ mod tests {
         std::fs::write(&dst, b"old").unwrap();
         assert!(atomic_install(&src, &dst).is_err());
         assert_eq!(std::fs::read(&dst).unwrap(), b"old");
-    }
-
-    /// Forces the rename to fail with a cross-device error, exercising the
-    /// copy-to-sibling-then-rename fallback end-to-end. After the fallback,
-    /// `dst` must contain the source bytes, `src` is removed, and no
-    /// `.kei-xdev-tmp-*` file remains.
-    #[test]
-    fn exdev_fallback_installs_dst_atomically() {
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("src.tmp");
-        let dst = dir.path().join("dst.json");
-        std::fs::write(&src, b"xdev-payload").unwrap();
-
-        let force_exdev = |_s: &Path, _d: &Path| -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::CrossesDevices,
-                "simulated EXDEV",
-            ))
-        };
-
-        atomic_install_with(&src, &dst, force_exdev).expect("EXDEV fallback should succeed");
-
-        assert!(
-            !src.exists(),
-            "src must be removed after successful fallback"
-        );
-        assert_eq!(std::fs::read(&dst).unwrap(), b"xdev-payload");
-
-        for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            assert!(
-                !name.contains("kei-xdev-tmp"),
-                "EXDEV fallback must clean up its sibling tmp: {name}"
-            );
-        }
     }
 
     /// The new name only outlasts a power loss once the folder is synced, so
@@ -2303,30 +2181,20 @@ mod tests {
         assert_eq!(error.to_string(), "injected folder sync failure");
     }
 
-    /// If the initial rename fails and the cross-device copy also fails
-    /// (e.g. dst parent is read-only), `src` is removed and the original
-    /// rename error is returned; `dst` is never created.
+    /// A failed install removes `src` and leaves `dst` alone.
     #[test]
-    fn exdev_fallback_with_copy_failure_surfaces_rename_err() {
+    fn a_failed_install_removes_src() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src.tmp");
-        let nonexistent_parent = dir.path().join("no_such_dir");
-        let dst = nonexistent_parent.join("dst.json");
+        let dst = dir.path().join("dst.json");
         std::fs::write(&src, b"payload").unwrap();
+        // A folder that holds something cannot be renamed over.
+        std::fs::create_dir(&dst).unwrap();
+        std::fs::write(dst.join("kept"), b"kept").unwrap();
 
-        let force_exdev = |_s: &Path, _d: &Path| -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::CrossesDevices,
-                "simulated EXDEV",
-            ))
-        };
+        assert!(atomic_install(&src, &dst).is_err());
 
-        let err = atomic_install_with(&src, &dst, force_exdev).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::CrossesDevices);
-        assert!(!dst.exists(), "dst must not be created when fallback fails");
-        assert!(
-            !src.exists(),
-            "src must be cleaned up even when fallback fails"
-        );
+        assert!(!src.exists(), "src must be removed on failure");
+        assert!(dst.join("kept").exists());
     }
 }

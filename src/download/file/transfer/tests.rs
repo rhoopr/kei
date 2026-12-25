@@ -177,8 +177,8 @@ impl FetchCase {
             &self.retry,
             SUFFIX,
             DownloadOpts {
-                root: Some(&self.root),
-                expected_size: Some(self.size),
+                root: &self.root,
+                expected_size: self.size,
             },
             limits,
         )
@@ -199,8 +199,8 @@ impl FetchCase {
             &self.url,
             &self.path,
             &part,
-            Some(&self.root),
-            Some(self.size),
+            &self.root,
+            self.size,
             DownloadLimits {
                 bandwidth_limiter: bandwidth,
                 shutdown_token: cancel,

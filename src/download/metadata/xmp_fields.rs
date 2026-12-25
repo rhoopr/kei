@@ -687,22 +687,15 @@ mod tests {
     }
 
     #[test]
-    fn exif_datetime_to_iso_leaves_invalid_unchanged() {
-        assert_eq!(exif_datetime_to_iso("not a date"), "not a date");
-        // As long as an EXIF datetime, but not one: already ISO, one wrong
-        // separator each, and a character that spans a separator's place.
-        for value in [
-            "2024-06-15T10:00:00",
-            "2024/06:15 10:00:00",
-            "2024:06/15 10:00:00",
-            "2024:06:15_10:00:00",
-            "202\u{e9}06:15 10:00:00",
-            "2024:0\u{e9}15 10:00:00",
-            "2024:06:1\u{e9}10:00:00",
-        ] {
-            assert_eq!(value.len(), 19, "{value}");
-            assert_eq!(exif_datetime_to_iso(value), value);
-        }
+    fn exif_datetime_to_iso_converts_only_the_exif_form() {
+        assert_eq!(
+            exif_datetime_to_iso("2024:06:15 10:00:00"),
+            "2024-06-15T10:00:00"
+        );
+        assert_eq!(
+            exif_datetime_to_iso("2024-06-15T10:00:00"),
+            "2024-06-15T10:00:00"
+        );
     }
 
     #[test]

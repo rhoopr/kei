@@ -139,30 +139,12 @@ pub(crate) use xmp_writer::native_exif_unreadable;
 pub(crate) use xmp_writer::{ToolkitWriteHook, after_toolkit_write, take_after_toolkit_write};
 
 /// EXIF stores datetimes as `"YYYY:MM:DD HH:MM:SS"`; XMP wants ISO 8601
-/// `"YYYY-MM-DDTHH:MM:SS"`. Best-effort conversion — on malformed input we
-/// return the original so XMP Toolkit can reject it with a clear error.
-#[allow(
-    clippy::indexing_slicing,
-    reason = "indices 4, 7, 10 are provably in-bounds under the `bytes.len() == 19` guard"
-)]
+/// `"YYYY-MM-DDTHH:MM:SS"`. A value that already is ISO 8601 stays as it is.
 #[cfg(feature = "xmp")]
 fn exif_datetime_to_iso(s: &str) -> String {
-    let bytes = s.as_bytes();
-    if bytes.len() == 19 && bytes[4] == b':' && bytes[7] == b':' && bytes[10] == b' ' {
-        let mut out = s.to_owned();
-        // SAFETY: `out` is a freshly-owned String with no aliases. The length
-        // check above proves indices 4, 7, 10 are in-bounds, and the
-        // replacement bytes are all valid 7-bit ASCII, so UTF-8
-        // well-formedness is preserved.
-        unsafe {
-            let b = out.as_bytes_mut();
-            b[4] = b'-';
-            b[7] = b'-';
-            b[10] = b'T';
-        }
-        out
-    } else {
-        s.to_owned()
+    match s.split_once(' ') {
+        Some((date, time)) => format!("{}T{time}", date.replace(':', "-")),
+        None => s.to_owned(),
     }
 }
 

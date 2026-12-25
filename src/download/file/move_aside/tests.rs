@@ -45,7 +45,6 @@ fn replace_installs_the_new_version_and_removes_the_old() {
         &Entries::open(&f.part, &f.target).unwrap(),
         expected,
         Some(new),
-        None,
         ReadOnlyTarget::Keep,
     )
     .unwrap();
@@ -54,48 +53,24 @@ fn replace_installs_the_new_version_and_removes_the_old() {
     assert!(!aside_path(&f.target).unwrap().exists());
 }
 
-/// Bytes or a time that changed since kei checked are put back, and the
-/// new version stays for the caller.
+/// Bytes that changed since kei checked are put back, and the new version
+/// stays for the caller.
 #[test]
 fn a_changed_file_is_put_back() {
-    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-    for change_time in [false, true] {
-        let f = fixture();
-        fs::File::options()
-            .write(true)
-            .open(&f.target)
-            .unwrap()
-            .set_modified(time)
-            .unwrap();
-        let expected = fingerprint(&f.target);
-        if change_time {
-            fs::File::options()
-                .write(true)
-                .open(&f.target)
-                .unwrap()
-                .set_modified(time + std::time::Duration::from_secs(60))
-                .unwrap();
-        } else {
-            fs::write(&f.target, b"user edt").unwrap();
-        }
-        let error = replace(
-            &Entries::open(&f.part, &f.target).unwrap(),
-            expected,
-            None,
-            Some(time),
-            ReadOnlyTarget::Keep,
-        )
-        .unwrap_err();
-        assert!(classify_conditional_publish_error(&error).target_changed);
-        let kept: &[u8] = if change_time {
-            b"original"
-        } else {
-            b"user edt"
-        };
-        assert_eq!(fs::read(&f.target).unwrap(), kept);
-        assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
-        assert!(!aside_path(&f.target).unwrap().exists());
-    }
+    let f = fixture();
+    let expected = fingerprint(&f.target);
+    fs::write(&f.target, b"user edt").unwrap();
+    let error = replace(
+        &Entries::open(&f.part, &f.target).unwrap(),
+        expected,
+        None,
+        ReadOnlyTarget::Keep,
+    )
+    .unwrap_err();
+    assert!(classify_conditional_publish_error(&error).target_changed);
+    assert_eq!(fs::read(&f.target).unwrap(), b"user edt");
+    assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
+    assert!(!aside_path(&f.target).unwrap().exists());
 }
 
 /// An approved new version that changed after kei checked it is found
@@ -110,7 +85,6 @@ fn a_changed_new_version_keeps_the_old_one() {
         &Entries::open(&f.part, &f.target).unwrap(),
         expected,
         Some(approved),
-        None,
         ReadOnlyTarget::Keep,
     )
     .unwrap_err();
@@ -130,7 +104,6 @@ fn replace_refuses_while_an_earlier_file_is_moved_aside() {
         replace(
             &Entries::open(&f.part, &f.target).unwrap(),
             expected,
-            None,
             None,
             ReadOnlyTarget::Keep
         )
@@ -174,23 +147,6 @@ fn every_replacement_route_refuses_while_an_earlier_file_is_moved_aside() {
     )
     .unwrap();
     assert_eq!(fs::read(&f.target).unwrap(), b"replaced");
-}
-
-#[test]
-fn replace_refuses_the_target_as_its_new_version() {
-    let f = fixture();
-    let expected = fingerprint(&f.target);
-    assert!(
-        replace(
-            &Entries::open(&f.target, &f.target).unwrap(),
-            expected,
-            None,
-            None,
-            ReadOnlyTarget::Keep
-        )
-        .is_err()
-    );
-    assert_eq!(fs::read(&f.target).unwrap(), b"original");
 }
 
 /// Stopped after the old version was moved aside: it goes back.

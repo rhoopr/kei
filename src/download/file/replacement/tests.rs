@@ -7,8 +7,7 @@ use super::finish_windows_repair_exchange_blocking;
 #[cfg(windows)]
 use super::repair_backup_path;
 use super::{
-    FinalPublication, classify_conditional_publish_error,
-    publish_file_if_unchanged_at_mtime_blocking, restore_repair_target_if_unchanged_with,
+    FinalPublication, classify_conditional_publish_error, restore_repair_target_if_unchanged_with,
 };
 
 fn local_copy_with_mtime(
@@ -58,31 +57,6 @@ async fn local_policy_publication_rejects_byte_races() {
     assert_eq!(
         std::fs::metadata(&target).unwrap().modified().unwrap(),
         modified
-    );
-    assert_eq!(std::fs::read(&part).unwrap(), b"cloud bytes");
-}
-
-#[test]
-fn mtime_bound_publication_rejects_mtime_races() {
-    let dir = TempDir::new().unwrap();
-    let (target, part, modified) = local_copy_with_mtime(&dir);
-    let fingerprint = fingerprint_regular_file_blocking(&target).unwrap();
-    let replacement = fingerprint_regular_file_blocking(&part).unwrap();
-    let touched = modified + std::time::Duration::from_secs(60);
-    set_mtime(&target, touched);
-    let error = publish_file_if_unchanged_at_mtime_blocking(
-        &part,
-        &target,
-        fingerprint,
-        replacement,
-        modified,
-    )
-    .unwrap_err();
-    assert!(classify_conditional_publish_error(&error).target_changed);
-    assert_eq!(std::fs::read(&target).unwrap(), b"local bytes");
-    assert_eq!(
-        std::fs::metadata(&target).unwrap().modified().unwrap(),
-        touched
     );
     assert_eq!(std::fs::read(&part).unwrap(), b"cloud bytes");
 }
@@ -363,7 +337,6 @@ fn a_copy_read_only_when_moved_aside_is_put_back() {
         &super::Entries::open(&part, &target).unwrap(),
         fingerprint_regular_file_blocking(&target).unwrap(),
         Some(fingerprint_regular_file_blocking(&part).unwrap()),
-        None,
         super::ReadOnlyTarget::Keep,
     )
     .unwrap_err();
@@ -382,7 +355,6 @@ fn a_read_only_sidecar_is_still_replaced() {
         &target,
         fingerprint_regular_file_blocking(&target).unwrap(),
         super::NewBytes::Unmeasured,
-        None,
         super::ReadOnlyTarget::Replace,
     )
     .unwrap();

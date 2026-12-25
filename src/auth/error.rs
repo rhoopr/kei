@@ -193,13 +193,12 @@ impl AuthError {
 
     /// Build a `ServiceError` with an enriched message for well-known Apple error codes.
     pub(crate) fn service_error(code: &str, raw_message: &str) -> Self {
-        let upper = code.to_ascii_uppercase();
-        let message = if upper == "ZONE_NOT_FOUND" || upper == "AUTHENTICATION_FAILED" {
+        let message = if matches!(code, "ZONE_NOT_FOUND" | "AUTHENTICATION_FAILED") {
             format!(
                 "{raw_message}. Your iCloud account may not be fully set up — \
                  please sign in at https://icloud.com to complete setup."
             )
-        } else if upper == "ACCESS_DENIED" {
+        } else if code == "ACCESS_DENIED" {
             format!("{raw_message}. Please wait a few minutes then try again.")
         } else {
             raw_message.to_string()
@@ -567,45 +566,15 @@ mod tests {
     }
 
     #[test]
-    fn service_error_enrichment_is_case_insensitive() {
-        let lowercase = AuthError::service_error("zone_not_found", "Zone not found");
-        assert!(
-            lowercase.to_string().contains("icloud.com"),
-            "lowercase code should still trigger enrichment"
-        );
-
-        let mixed = AuthError::service_error("Zone_Not_Found", "Zone not found");
-        assert!(
-            mixed.to_string().contains("icloud.com"),
-            "mixed-case code should still trigger enrichment"
-        );
-
-        let lowercase_auth = AuthError::service_error("authentication_failed", "Auth failed");
-        assert!(
-            lowercase_auth.to_string().contains("set up"),
-            "lowercase authentication_failed should enrich"
-        );
-
-        let lowercase_denied = AuthError::service_error("access_denied", "Denied");
-        assert!(
-            lowercase_denied.to_string().contains("wait a few minutes"),
-            "lowercase access_denied should enrich"
-        );
-    }
-
-    #[test]
-    fn service_error_enrichment_requires_exact_code_no_whitespace() {
-        let trailing_space = AuthError::service_error("ZONE_NOT_FOUND ", "Zone not found");
-        assert!(
-            !trailing_space.to_string().contains("icloud.com"),
-            "trailing space should not trigger enrichment (exact match after uppercasing)"
-        );
-
-        let prefixed = AuthError::service_error("X_ZONE_NOT_FOUND", "Zone not found");
-        assert!(
-            !prefixed.to_string().contains("icloud.com"),
-            "prefixed code should not trigger enrichment"
-        );
+    fn service_error_explains_known_codes() {
+        for (code, hint) in [
+            ("ZONE_NOT_FOUND", "icloud.com"),
+            ("AUTHENTICATION_FAILED", "set up"),
+            ("ACCESS_DENIED", "wait a few minutes"),
+        ] {
+            let text = AuthError::service_error(code, "Refused").to_string();
+            assert!(text.contains(hint), "{code}: {text}");
+        }
     }
 
     #[test]

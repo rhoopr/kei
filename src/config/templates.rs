@@ -51,7 +51,6 @@ pub(crate) fn check_unfiled_template(template: &str) -> anyhow::Result<()> {
 ///   for `{smart-folder}` and `[download].folder_structure_smart_folders`.
 ///   The opposite token in either category template, or *any* category token
 ///   in the unfiled template, bails with a pointer to the right key.
-/// - Single occurrence of every token ({album}, {smart-folder}, {library}).
 /// - `{library}`, when present, must be the leading path segment.
 /// - When `{library}` and the category token coexist, the category token
 ///   must immediately follow `{library}` (i.e. the second segment).
@@ -67,20 +66,12 @@ pub(super) fn validate_template_tokens(
     let key = kind.config_key();
     let category = kind.category_token();
 
-    if let Err(unsupported) = crate::dates::template::check(stripped) {
-        let code = &unsupported.code;
-        match unsupported.replacement {
-            Some(replacement) => anyhow::bail!(
-                "{key} uses the date code `{code}`, which kei no longer supports. \
-                 Write `{replacement}` instead; it gives the same folder names. \
-                 Template: \"{folder_structure}\""
-            ),
-            None => anyhow::bail!(
-                "{key} uses `{code}`, which is not a date code kei supports. \
-                 See \"Date codes\" in the configuration docs for the codes you can use. \
-                 Write `%%` for a literal percent sign. Template: \"{folder_structure}\""
-            ),
-        }
+    if let Err(code) = crate::dates::template::check(stripped) {
+        anyhow::bail!(
+            "{key} uses `{code}`, which is not a date code kei supports. \
+             See \"Date codes\" in the configuration docs for the codes you can use. \
+             Write `%%` for a literal percent sign. Template: \"{folder_structure}\""
+        );
     }
 
     // Reject category tokens that don't belong here.
@@ -94,18 +85,6 @@ pub(super) fn validate_template_tokens(
         if stripped.contains(token) {
             anyhow::bail!(
                 "`{token}` cannot be used in {key}. Move it to {owner}. Template: \"{folder_structure}\""
-            );
-        }
-    }
-
-    // Single-occurrence checks for every token allowed in this kind.
-    // `{library}` is always allowed; the category token is only allowed in
-    // its owner kind.
-    for token in [Some(TOKEN_LIBRARY), category].into_iter().flatten() {
-        let count = stripped.matches(token).count();
-        if count > 1 {
-            anyhow::bail!(
-                "`{token}` can appear only once in {key}. Found {count} in \"{folder_structure}\"."
             );
         }
     }
@@ -138,14 +117,15 @@ mod tests {
     use super::{TemplateKind, validate_template_tokens};
 
     #[test]
-    fn date_codes_that_change_folder_names_are_rejected_with_a_replacement() {
+    fn date_codes_that_change_folder_names_are_rejected() {
         let err = validate_template_tokens("{:%x}", TemplateKind::Unfiled).unwrap_err();
         let text = err.to_string();
         assert!(
-            text.contains("[download].folder_structure uses the date code `%x`"),
+            text.contains(
+                "[download].folder_structure uses `%x`, which is not a date code kei supports"
+            ),
             "{text}"
         );
-        assert!(text.contains("Write `%m/%d/%y` instead"), "{text}");
 
         let err = validate_template_tokens("{album}/%s", TemplateKind::Albums).unwrap_err();
         let text = err.to_string();
@@ -220,7 +200,7 @@ mod tests {
     fn validate_template_tokens_names_config_keys_not_flags() {
         let cases = [
             ("%Y/{library}", TemplateKind::Unfiled),
-            ("{album}/{album}", TemplateKind::Albums),
+            ("%Y/{album}", TemplateKind::Albums),
             ("%Y/{smart-folder}", TemplateKind::SmartFolders),
             ("{album}", TemplateKind::Unfiled),
         ];
@@ -231,15 +211,6 @@ mod tests {
             assert!(msg.contains(kind.config_key()), "{template}: {msg}");
             assert!(!msg.contains("--"), "{template}: {msg}");
         }
-    }
-    #[test]
-    fn validate_template_tokens_rejects_duplicate_tokens() {
-        let err = validate_template_tokens("{library}/{library}/{album}", TemplateKind::Albums)
-            .unwrap_err();
-        assert!(err.to_string().contains("can appear only once"), "{err}");
-
-        let err = validate_template_tokens("{album}/{album}", TemplateKind::Albums).unwrap_err();
-        assert!(err.to_string().contains("can appear only once"), "{err}");
     }
     #[test]
     fn validate_template_tokens_rejects_category_after_extra_segments() {

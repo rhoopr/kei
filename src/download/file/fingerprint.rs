@@ -67,9 +67,7 @@ pub(in crate::download) fn fingerprint_open_file_snapshot_blocking(
         if n == 0 {
             break;
         }
-        size = size
-            .checked_add(n as u64)
-            .with_context(|| format!("{} is too large to check", path.display()))?;
+        size += n as u64;
         if prefix_len < prefix.len() {
             let copy_len = (prefix.len() - prefix_len).min(n);
             #[allow(

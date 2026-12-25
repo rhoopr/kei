@@ -11,23 +11,12 @@ fn destination_digest(path: &Path) -> anyhow::Result<Sha256> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        let bytes = path.as_os_str().as_bytes();
-        #[cfg(target_os = "macos")]
-        hash.update(bytes.to_ascii_lowercase());
-        #[cfg(not(target_os = "macos"))]
-        hash.update(bytes);
+        hash.update(path.as_os_str().as_bytes());
     }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         for unit in path.as_os_str().encode_wide() {
-            // Match the filesystem owner's ASCII case normalization without
-            // converting through a lossy Unicode string.
-            let unit = if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
-                unit + u16::from(b'a' - b'A')
-            } else {
-                unit
-            };
             hash.update(unit.to_le_bytes());
         }
     }

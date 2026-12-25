@@ -59,27 +59,27 @@ pub(super) fn rejecting_content_type_reason(content_type: &str) -> Option<&'stat
 pub(super) fn validate_resume_size(
     resume_offset: u64,
     content_length: Option<u64>,
-    expected_size: Option<u64>,
+    expected_size: u64,
     path_str: &str,
 ) -> Result<(), DownloadError> {
     // If we resumed and the server advertises a Content-Length that doesn't
     // reconcile with the API-reported size, the resource on the server has
     // likely been rotated since we wrote the .part. Discard and restart
     // cleanly rather than appending new bytes to a stale prefix.
-    if let (Some(cl), Some(expected)) = (content_length, expected_size) {
+    if let Some(cl) = content_length {
         let server_total = resume_offset.saturating_add(cl);
-        if server_total != expected {
+        if server_total != expected_size {
             tracing::warn!(target: "kei::download::file",
                 path = %path_str,
                 resume_offset,
                 server_remaining = cl,
                 server_total,
-                expected,
+                expected = expected_size,
                 "The partial download no longer matches the file's size in iCloud; downloading it again from the start"
             );
             return Err(DownloadError::ContentLengthMismatch {
                 path: path_str.into(),
-                expected,
+                expected: expected_size,
                 received: server_total,
             });
         }
@@ -92,7 +92,7 @@ pub(super) fn validate_download_lengths(
     bytes_written: u64,
     effective_offset: u64,
     content_length: Option<u64>,
-    expected_size: Option<u64>,
+    expected_size: u64,
     path_str: &str,
 ) -> Result<(), DownloadError> {
     // Verify the server sent the number of bytes it promised.
@@ -108,27 +108,14 @@ pub(super) fn validate_download_lengths(
         }
     }
 
-    // Verify total bytes written matches the API-reported size (if known).
+    // Verify total bytes written matches the API-reported size.
     // Catches truncation when the CDN omits Content-Length (chunked transfer).
-    if let Some(expected) = expected_size
-        && bytes_written != expected
-    {
+    if bytes_written != expected_size {
         return Err(DownloadError::ContentLengthMismatch {
             path: path_str.into(),
-            expected,
+            expected: expected_size,
             received: bytes_written,
         });
-    }
-
-    // Defense-in-depth: log when neither size indicator is available.
-    // Post-download checksum verification catches actual corruption,
-    // but this warning helps diagnose transfer anomalies.
-    if expected_size.is_none() && content_length.is_none() {
-        tracing::warn!(target: "kei::download::file",
-            path = %path_str,
-            bytes_written,
-            "iCloud did not say how large this file is, so kei cannot check that the download is complete"
-        );
     }
 
     Ok(())

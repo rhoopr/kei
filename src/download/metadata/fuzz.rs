@@ -25,7 +25,7 @@ use super::xmp_fields::{
 };
 use super::xmp_writer::prepare_metadata_xmp_toolkit;
 use crate::download::heif::FileLayout;
-use crate::fs_util::{ConfinedPath, ConfinedRoot};
+use crate::fs_util::ConfinedPath;
 use crate::photo_metadata::EmbeddedMetadataFields;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ fn rewrite_embedded(
     let temp = dir.join(format!("{EMBED_TEMP_PREFIX}fuzz.kei-tmp"));
     fs::write(&source, input).expect("write the fuzz input");
     let approved = fingerprint_bytes(input).expect("fingerprint the fuzz input");
-    let reserved = ConfinedPath::open(&dir, &source, ConfinedRoot::Trusted)
+    let reserved = ConfinedPath::open(&dir, &source)
         .and_then(|copy| copy.sibling(&temp))
         .expect("open the scratch folder");
     let result = prepare_metadata_xmp_toolkit(

@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::Context;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
-use crate::fs_util::{ConfinedPath, ConfinedRoot, FileIdentity, file_identity};
+use crate::fs_util::{ConfinedPath, FileIdentity, file_identity};
 
 /// What [`remove_recorded_temp_blocking`] found at a recorded path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub(super) fn remove_checked(
     expected_identity: Option<FileIdentity>,
 ) -> anyhow::Result<RecordedTemp> {
     // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-    let confined = match ConfinedPath::open(root, path, ConfinedRoot::Trusted) {
+    let confined = match ConfinedPath::open(root, path) {
         Ok(confined) => confined,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(RecordedTemp::Missing);

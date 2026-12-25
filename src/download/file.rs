@@ -52,8 +52,6 @@ pub(super) use replacement::publish_entry_if_unchanged_blocking;
 #[cfg(feature = "xmp")]
 pub(super) use replacement::publish_file_if_unchanged;
 #[cfg(test)]
-pub(super) use replacement::publish_file_if_unchanged_at_mtime_blocking;
-#[cfg(test)]
 pub(super) use replacement::publish_file_if_unchanged_blocking;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use replacement::{refuse_swaps_for_tests, swap_path_for_tests};

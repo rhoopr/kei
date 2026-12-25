@@ -325,35 +325,19 @@ async fn handle_healthz(State(handle): State<MetricsHandle>) -> impl IntoRespons
                 }
                 _ => false,
             };
-            match serde_json::to_string_pretty(h) {
-                Ok(json) => {
-                    let status = if consecutive_failures >= UNHEALTHY_CONSECUTIVE_FAILURES || stale
-                    {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    } else {
-                        StatusCode::OK
-                    };
-                    (
-                        status,
-                        [(
-                            header::CONTENT_TYPE,
-                            HeaderValue::from_static("application/json"),
-                        )],
-                        json,
-                    )
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "Failed to serialize health status for /healthz");
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        [(
-                            header::CONTENT_TYPE,
-                            HeaderValue::from_static("application/json"),
-                        )],
-                        r#"{"error":"serialization failed"}"#.to_string(),
-                    )
-                }
-            }
+            let status = if consecutive_failures >= UNHEALTHY_CONSECUTIVE_FAILURES || stale {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::OK
+            };
+            (
+                status,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                )],
+                serde_json::to_string_pretty(h).unwrap_or_default(),
+            )
         }
         None => (
             StatusCode::OK,
