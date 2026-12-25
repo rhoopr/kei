@@ -1,6 +1,6 @@
 use crate::output::println;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::Path;
 
 use anyhow::Context;
 
@@ -8,7 +8,6 @@ use crate::cli;
 use crate::config;
 use crate::download;
 use crate::download::paths::path_key;
-use crate::fs_util;
 use crate::sync_core::state::FileState;
 
 use super::{LISTING_CAP, print_truncation_tail};
@@ -31,25 +30,17 @@ pub(crate) async fn run_verify(
     let files = state.list_files(&[]).await?;
     let imported = state.list_imported().await?;
 
-    // Paths whose file kei still keeps for a copy, by path key. A copy the
-    // selection no longer wants may share its key with one of them; on a
-    // filesystem that treats the two paths as one file, it is that copy's
-    // file and is never listed for removal (#1229).
-    let mut owners: HashMap<String, Vec<String>> = HashMap::new();
-    for file in &files {
-        if owns_its_file(file) {
-            owners
-                .entry(path_key(&file.path))
-                .or_default()
-                .push(file.path.clone());
-        }
-    }
-    for copy in &imported {
-        owners
-            .entry(path_key(&copy.path))
-            .or_default()
-            .push(copy.path.clone());
-    }
+    // Path keys of the files kei still keeps for a copy. Two paths that
+    // differ by case or Unicode form share a key: they are one file on most
+    // Mac and Windows disks and two on Linux. A copy the selection no longer
+    // wants whose key is here may be a kept copy's file, so it is never
+    // listed for removal (#1229).
+    let kept: HashSet<String> = files
+        .iter()
+        .filter(|file| owns_its_file(file))
+        .map(|file| path_key(&file.path))
+        .chain(imported.iter().map(|copy| path_key(&copy.path)))
+        .collect();
 
     // A copy kept as it was for a hold is a saved file too, not a locally
     // modified one (#1048).
@@ -115,15 +106,9 @@ pub(crate) async fn run_verify(
             // A copy the selection no longer wants is not part of the
             // backup, so nothing found for it fails the check (#1229). A
             // file still there is listed for the user to remove, unless it
-            // is, or may be, the file of a copy kei keeps.
+            // may be the file of a copy kei keeps.
             LocalPathState::File if !target.modified && !target.selected => {
-                let others: Vec<PathBuf> = owners
-                    .get(&path_key(&target.path))
-                    .into_iter()
-                    .flatten()
-                    .map(|other| directory.join(other))
-                    .collect();
-                if !others.is_empty() && may_be_same_file(path.clone(), others).await {
+                if kept.contains(&path_key(&target.path)) {
                     unselected.shared += 1;
                 } else {
                     unselected.on_disk.push(path.display().to_string());
@@ -304,27 +289,6 @@ fn owns_its_file(file: &crate::sync_core::state::ListedFile) -> bool {
         || file.state == FileState::Adopt.as_str()
 }
 
-/// Whether `path` is, or may be, the same file as one of `others`: two paths
-/// that differ by case or Unicode form are one file on most Mac and Windows
-/// disks and two on Linux. A file that cannot be identified counts as the
-/// same, so it is never listed for removal.
-async fn may_be_same_file(path: PathBuf, others: Vec<PathBuf>) -> bool {
-    tokio::task::spawn_blocking(move || {
-        let identity = |path: &Path| {
-            fs_util::open_regular_for_reading(path).and_then(|file| fs_util::file_identity(&file))
-        };
-        let Ok(this) = identity(&path) else {
-            return true;
-        };
-        others.iter().any(|other| match identity(other) {
-            Ok(that) => that == this,
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-        })
-    })
-    .await
-    .unwrap_or(true)
-}
-
 /// Copies the selection no longer wants, by what the check found. They are
 /// not part of the backup, so none of them fails the check. Locally
 /// modified ones are checked with the other locally modified copies.
@@ -333,7 +297,7 @@ struct Unselected {
     total: usize,
     /// Files still at their path, listed for the user to remove.
     on_disk: Vec<String>,
-    /// Files that are, or may be, the file of a copy kei keeps; not listed,
+    /// Files that may be the file of a copy kei keeps; not listed,
     /// since removing one may remove that copy.
     shared: usize,
     removed: usize,
@@ -351,7 +315,7 @@ impl Unselected {
         ];
         if self.shared > 0 {
             parts.push(format!(
-                "{} not listed because they are or may be the file of a copy kei keeps",
+                "{} not listed because they may be the file of a copy kei keeps",
                 self.shared
             ));
         }

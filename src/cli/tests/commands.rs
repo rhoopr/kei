@@ -26,30 +26,6 @@ fn migrate_state_requires_explicit_source_and_ownership_confirmation() {
     }
 }
 
-/// `import-existing --recent` parses with any value, or none, so the
-/// command can give its one "no longer supported" error, and stays out
-/// of `--help`.
-#[test]
-fn import_recent_parses_any_value_and_is_hidden() {
-    for args in [
-        vec!["kei", "import-existing", "--recent", "100"],
-        vec!["kei", "import-existing", "--recent", "30d"],
-        vec!["kei", "import-existing", "--recent", "0"],
-        vec!["kei", "import-existing", "--recent", "-5"],
-        vec!["kei", "import-existing", "--recent"],
-    ] {
-        let cli = Cli::try_parse_from(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
-        let Command::ImportExisting(import) = cli.command else {
-            panic!("expected import-existing for {args:?}");
-        };
-        assert!(import.recent.is_some(), "{args:?}");
-    }
-    let help = Cli::try_parse_from(["kei", "import-existing", "--help"])
-        .unwrap_err()
-        .to_string();
-    assert!(!help.contains("--recent"), "{help}");
-}
-
 // ── Explicit subcommand required ──────────────────────────────
 
 #[test]
@@ -60,24 +36,6 @@ fn test_no_subcommand_requires_command() {
         err.kind(),
         clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
     );
-}
-
-// ── import-existing ───────────────────────────────────────────
-
-#[test]
-fn import_existing_force_empty_env_var_parses_to_true() {
-    let _guard = scrub_auth_env();
-    unsafe {
-        std::env::set_var("KEI_FORCE_EMPTY", "true");
-    }
-    let cli = Cli::try_parse_from(["kei", "import-existing"]).unwrap();
-    unsafe {
-        std::env::remove_var("KEI_FORCE_EMPTY");
-    }
-    match cli.command {
-        Command::ImportExisting(args) => assert!(args.force_empty),
-        _ => panic!("Expected ImportExisting command"),
-    }
 }
 
 /// `--library` accepts the v0.13 `!name` exclusion sentinel.

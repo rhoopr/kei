@@ -315,25 +315,14 @@ fn verify_never_fails_on_locally_modified_copies() {
 /// A copy the selection no longer wants is not part of the backup: whether
 /// its file is still there, removed, unreadable or changed, `kei verify`
 /// passes. Files still on disk are listed so the user can remove them,
-/// except one that is the file of a copy kei keeps: a selected copy in any
-/// state or a locally modified one. A path that differs only by case from
-/// such a copy's is listed where the disk keeps it a separate file, as on
-/// Linux, and not where it is the same file, as on most Mac and Windows
-/// disks (#1229).
+/// except one that may be the file of a copy kei keeps: a selected copy in
+/// any state or a locally modified one. A path that differs only by case from
+/// such a copy's is the same file on most Mac and Windows disks, so it is not
+/// listed on any (#1229).
 #[test]
 fn verify_lists_unselected_copies_and_never_fails_on_them() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(root.join("probe"), b"").unwrap();
-    let case_sensitive = !root.join("PROBE").exists();
-    std::fs::remove_file(root.join("probe")).unwrap();
-    // A second path for one file: a hard link where the disk keeps the two
-    // spellings apart, and already the same file where it does not.
-    let alias = |path: &str, other: &str| {
-        if case_sensitive {
-            std::fs::hard_link(root.join(path), root.join(other)).unwrap();
-        }
-    };
     let state = core_state(root);
     std::fs::write(root.join("kept.jpg"), b"kept").unwrap();
     add_file(&state, "kept.jpg", "done", Some(&sha256_hex(b"kept")), None);
@@ -348,8 +337,9 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         Some(&sha256_hex(b"dir!")),
         None,
     );
-    // A path that differs only by case from a selected copy's: a separate
-    // file on a case-sensitive disk, that copy's file on any other.
+    // Paths that differ only by case from the path of a copy kei keeps, each
+    // with the same bytes there, since most Mac and Windows disks have one
+    // file for both. First a selected copy's.
     std::fs::write(root.join("SHARED.JPG"), b"mine").unwrap();
     add_file(
         &state,
@@ -358,22 +348,19 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         Some(&sha256_hex(b"mine")),
         None,
     );
-    if case_sensitive {
-        std::fs::write(root.join("shared.jpg"), b"same").unwrap();
-    }
+    std::fs::write(root.join("shared.jpg"), b"mine").unwrap();
     add_file(
         &state,
         "shared.jpg",
         "done",
-        Some(&sha256_hex(b"same")),
+        Some(&sha256_hex(b"mine")),
         None,
     );
-    // One file under two spellings: a selected copy still owed, and a
-    // locally modified copy no longer selected, each with a copy no longer
-    // selected at the other spelling.
+    // Then a selected copy still owed, and a locally modified copy no longer
+    // selected.
     std::fs::write(root.join("owed.jpg"), b"owed").unwrap();
     add_file(&state, "owed.jpg", "pending", None, None);
-    alias("owed.jpg", "OWED.JPG");
+    std::fs::write(root.join("OWED.JPG"), b"owed").unwrap();
     add_file(&state, "OWED.JPG", "done", Some(&sha256_hex(b"owed")), None);
     std::fs::write(root.join("edited.jpg"), b"mine").unwrap();
     add_file(
@@ -383,7 +370,7 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         Some(&sha256_hex(b"kei!")),
         None,
     );
-    alias("edited.jpg", "EDITED.JPG");
+    std::fs::write(root.join("EDITED.JPG"), b"mine").unwrap();
     add_file(
         &state,
         "EDITED.JPG",
@@ -401,11 +388,6 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         )
         .unwrap();
 
-    let (kept_back, listed_names): (usize, &[&str]) = if case_sensitive {
-        (2, &["dup.jpg", "shared.jpg"])
-    } else {
-        (3, &["dup.jpg"])
-    };
     for args in [&["verify"][..], &["verify", "--checksums"]] {
         let out = stdout(&mut kei(root, args));
         assert!(
@@ -413,11 +395,11 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
             "{out}"
         );
         assert!(
-            out.contains(&format!(
+            out.contains(
                 "No longer selected:             7 (not part of the backup: 4 still on disk, 1 \
-                 removed, {kept_back} not listed because they are or may be the file of a copy \
-                 kei keeps, 1 unreadable, 1 locally modified, counted on that line)"
-            )),
+                 removed, 3 not listed because they may be the file of a copy kei keeps, 1 \
+                 unreadable, 1 locally modified, counted on that line)"
+            ),
             "{out}"
         );
         assert!(out.contains("Missing:                        0"), "{out}");
@@ -438,7 +420,7 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
                 path.file_name().unwrap().to_string_lossy().into_owned()
             })
             .collect();
-        assert_eq!(listed, listed_names, "{out}");
+        assert_eq!(listed, ["dup.jpg"], "{out}");
     }
     let out = stdout(&mut kei(root, &["verify", "--checksums"]));
     assert!(out.contains("Checksum verified:              2"), "{out}");
@@ -930,7 +912,7 @@ fn commands_finish_when_nobody_reads_their_output() {
     // A failure keeps its own status when its message cannot be printed.
     assert_eq!(run(&["no-such-command"], "stderr"), Some(2));
     assert_eq!(
-        run(&["import-existing", "--recent", "5"], "stderr"),
+        run(&["reconcile", "--inspect-path", "absent.jpg"], "stderr"),
         Some(1)
     );
 }

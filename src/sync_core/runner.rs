@@ -179,9 +179,6 @@ async fn publish(
         Ok(count) => count,
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "Could not count the photos in the state database; this sync reports 0 photos seen");
-            if let Some(metrics) = run.metrics {
-                metrics.record_db_summary_failure();
-            }
             0
         }
     };

@@ -126,13 +126,6 @@ pub struct SyncArgs {
     /// and "capture-date" in [metadata].embed.
     #[arg(long, requires = "refresh_metadata")]
     pub repair_capture_timestamps: bool,
-
-    /// Retired: use reconcile --inspect-path and --confirm-damage for each damaged file.
-    #[arg(
-        long,
-        conflicts_with_all = ["dry_run", "only_print_filenames", "refresh_metadata"]
-    )]
-    pub repair_truncated: bool,
 }
 
 /// Runtime-friendly output toggles.
@@ -196,12 +189,6 @@ pub struct DoctorArgs {
     /// Whether startup captured a direct sync password before scrubbing the environment.
     #[arg(skip)]
     pub(crate) has_env_password: bool,
-    /// Retired: the sync engine no longer tracks missing parent references.
-    /// Hidden from help; still accepted so it can be refused with that
-    /// explanation, and so the Docker entrypoint still treats it as read-only.
-    #[arg(long, hide = true)]
-    pub missing_reference_inventory: bool,
-
     /// Emit a redacted JSON diagnostics report
     #[arg(long)]
     pub json: bool,
@@ -249,17 +236,6 @@ pub struct ImportArgs {
     #[arg(long = "library", value_parser = non_empty_string)]
     pub libraries: Vec<String>,
 
-    /// Retired. Accepted with any value, or none, only so that
-    /// `import-existing` can say it is no longer supported.
-    #[arg(
-        long,
-        hide = true,
-        num_args = 0..=1,
-        default_missing_value = "",
-        allow_negative_numbers = true
-    )]
-    pub recent: Option<String>,
-
     /// Show which files would be adopted, without changing anything
     ///
     /// Use it to check that your folder and filename settings match the files
@@ -270,14 +246,6 @@ pub struct ImportArgs {
     /// Hide the progress bar
     #[arg(long)]
     pub no_progress_bar: bool,
-
-    /// Continue when iCloud lists no photos in the selected libraries.
-    ///
-    /// Without this flag, import-existing stops when iCloud lists no photos
-    /// and kei has no record of any, because that is often a temporary iCloud
-    /// or sign-in problem. Set it if the libraries really are empty.
-    #[arg(long, env = "KEI_FORCE_EMPTY")]
-    pub force_empty: bool,
 }
 
 /// Arguments for the verify command.

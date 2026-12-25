@@ -59,7 +59,7 @@ With both set, the container does this each time it starts a kei command:
 1. Changes the owner of every file and folder under `/config` and `/photos` that isn't already owned by `PUID:PGID`. It doesn't follow links out of these folders. On a large library this scan takes a while, because it checks every file. If a folder is read-only, it logs a warning and carries on.
 2. Runs kei as `PUID:PGID`.
 
-To leave `/photos` ownership alone, set `KEI_CHOWN_PHOTOS: "0"` and make sure the `PUID` user can write there yourself. `/config` is still changed. `kei support-export` skips both folders.
+To leave `/photos` ownership alone, set `KEI_CHOWN_PHOTOS: "0"` and make sure the `PUID` user can write there yourself. `/config` is still changed.
 
 The container stops with an error if only one of `PUID` and `PGID` is set, if either isn't a number, or if `KEI_CHOWN_PHOTOS` is not `0` or `1`.
 
@@ -86,7 +86,7 @@ kei uses the container's time zone to date photos that iCloud sends without one,
 
 Don't put your password in `ICLOUD_PASSWORD`. kei still reads it, but anyone who can run `docker inspect` on the host can read it; see [Passwords](#passwords).
 
-Settings from before v0.20, such as `KEI_DOWNLOAD_DIR` or `KEI_WATCH_WITH_INTERVAL`, are no longer read. If one of them is set and `/config/config.toml` doesn't exist, the container stops before syncing and says to move the settings into the config file. See [Removed settings](removed-settings.md).
+Settings from before v0.20, such as `KEI_DOWNLOAD_DIR` or `KEI_WATCH_WITH_INTERVAL`, are no longer read. If one of them is set and `/config/config.toml` doesn't exist, kei stops before syncing and names it, so you can move the setting into the config file. See [Removed settings](removed-settings.md).
 
 ## Run kei commands
 
