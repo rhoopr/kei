@@ -81,6 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 These apply when `[metadata].embed` is set.
 
 - When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
+- `--repair-capture-timestamps` skipped HDR photos taken on an iPhone, and HEIC photos with a malformed EXIF field even when it had a time zone to replace. To fix them, run `kei sync --refresh-metadata --repair-capture-timestamps` again.
 - kei now keeps a photo as it was if writing metadata would change anything else in the file, or if it cannot read the result back. The sidecar is still written.
 - Writing metadata into a HEIC motion photo from a Samsung or Pixel phone could stop apps from finding its video, which is still in the file. To repair a photo that is still in iCloud, move the file to another folder, run `kei reconcile`, then sync.
 - HEIC photos from Samsung phones can now get metadata. Before, kei refused many of them.

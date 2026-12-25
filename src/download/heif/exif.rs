@@ -1,7 +1,6 @@
 //! Native Exif extraction and in-place TIFF capture timestamp repair.
 
 use super::{ExifCaptureTime, HeifError, invalid_layout};
-use std::collections::HashSet;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -13,7 +12,6 @@ enum TiffEndian {
 #[derive(Clone, Copy)]
 struct TiffEntry {
     start: usize,
-    tag: u16,
     field_type: u16,
     count: u32,
     value_or_offset: u32,
@@ -43,286 +41,33 @@ fn tiff_u32_at(bytes: &[u8], offset: usize, endian: TiffEndian) -> Result<u32, H
     })
 }
 
-fn read_tiff_ifd(
-    tiff: &[u8],
-    ifd_offset: usize,
-    endian: TiffEndian,
-) -> Result<(Range<usize>, Vec<TiffEntry>, Option<usize>), HeifError> {
-    let count = usize::from(tiff_u16_at(tiff, ifd_offset, endian)?);
-    let entries_start = ifd_offset
-        .checked_add(2)
-        .ok_or_else(|| invalid_layout("TIFF IFD offset overflows"))?;
-    let next_ifd_pos = count
-        .checked_mul(12)
-        .and_then(|length| entries_start.checked_add(length))
-        .filter(|end| end.saturating_add(4) <= tiff.len())
-        .ok_or_else(|| invalid_layout("TIFF IFD is truncated"))?;
-    let structure_end = next_ifd_pos
-        .checked_add(4)
-        .filter(|end| *end <= tiff.len())
-        .ok_or_else(|| invalid_layout("TIFF IFD is truncated"))?;
-    let mut entries = Vec::with_capacity(count);
-    for index in 0..count {
-        let start = index
-            .checked_mul(12)
-            .and_then(|offset| entries_start.checked_add(offset))
-            .ok_or_else(|| invalid_layout("TIFF entry offset overflows"))?;
-        entries.push(TiffEntry {
-            start,
-            tag: tiff_u16_at(tiff, start, endian)?,
-            field_type: tiff_u16_at(tiff, start + 2, endian)?,
-            count: tiff_u32_at(tiff, start + 4, endian)?,
-            value_or_offset: tiff_u32_at(tiff, start + 8, endian)?,
-        });
-    }
-    let next_ifd = usize::try_from(tiff_u32_at(tiff, next_ifd_pos, endian)?)
-        .map_err(|_| invalid_layout("TIFF next-IFD offset is too large"))?;
-    Ok((
-        ifd_offset..structure_end,
-        entries,
-        (next_ifd != 0).then_some(next_ifd),
-    ))
-}
-
 fn find_tiff_entry(
     tiff: &[u8],
     ifd_offset: usize,
     tag: u16,
     endian: TiffEndian,
 ) -> Result<Option<TiffEntry>, HeifError> {
-    let (_, entries, _) = read_tiff_ifd(tiff, ifd_offset, endian)?;
-    find_tiff_entry_in(&entries, tag)
-}
-
-fn find_tiff_entry_in(entries: &[TiffEntry], tag: u16) -> Result<Option<TiffEntry>, HeifError> {
+    let count = usize::from(tiff_u16_at(tiff, ifd_offset, endian)?);
     let mut found = None;
-    for entry in entries.iter().copied() {
-        if entry.tag != tag {
+    for index in 0..count {
+        let start = index
+            .checked_mul(12)
+            .and_then(|offset| ifd_offset.checked_add(2)?.checked_add(offset))
+            .ok_or_else(|| invalid_layout("TIFF entry offset overflows"))?;
+        if tiff_u16_at(tiff, start, endian)? != tag {
             continue;
         }
-        if found.is_some() {
+        let entry = TiffEntry {
+            start,
+            field_type: tiff_u16_at(tiff, start + 2, endian)?,
+            count: tiff_u32_at(tiff, start + 4, endian)?,
+            value_or_offset: tiff_u32_at(tiff, start + 8, endian)?,
+        };
+        if found.replace(entry).is_some() {
             return Err(invalid_layout("TIFF contains duplicate metadata tags"));
         }
-        found = Some(entry);
     }
     Ok(found)
-}
-
-fn tiff_entry_data_range(tiff: &[u8], entry: TiffEntry) -> Result<Option<Range<usize>>, HeifError> {
-    let width = match entry.field_type {
-        1 | 2 | 6 | 7 => 1usize,
-        3 | 8 => 2,
-        4 | 9 | 11 | 13 => 4,
-        5 | 10 | 12 => 8,
-        _ => return Err(invalid_layout("TIFF entry has an unsupported field type")),
-    };
-    let length = usize::try_from(entry.count)
-        .ok()
-        .and_then(|count| count.checked_mul(width))
-        .ok_or_else(|| invalid_layout("TIFF entry payload is too large"))?;
-    if length <= 4 {
-        return Ok(None);
-    }
-    let start = usize::try_from(entry.value_or_offset)
-        .map_err(|_| invalid_layout("TIFF entry payload offset is too large"))?;
-    let end = start
-        .checked_add(length)
-        .filter(|end| *end <= tiff.len())
-        .ok_or_else(|| invalid_layout("TIFF entry payload is truncated"))?;
-    Ok(Some(start..end))
-}
-
-fn tiff_unsigned_values(
-    tiff: &[u8],
-    entry: TiffEntry,
-    endian: TiffEndian,
-) -> Result<Vec<u64>, HeifError> {
-    let width = match entry.field_type {
-        3 => 2usize,
-        4 => 4,
-        _ => {
-            return Err(invalid_layout(
-                "TIFF image-data offset or length has an unsupported type",
-            ));
-        }
-    };
-    let count = usize::try_from(entry.count)
-        .map_err(|_| invalid_layout("TIFF image-data value count is too large"))?;
-    let length = count
-        .checked_mul(width)
-        .ok_or_else(|| invalid_layout("TIFF image-data values are too large"))?;
-    let start = if length <= 4 {
-        entry
-            .start
-            .checked_add(8)
-            .ok_or_else(|| invalid_layout("TIFF inline value offset overflows"))?
-    } else {
-        usize::try_from(entry.value_or_offset)
-            .map_err(|_| invalid_layout("TIFF image-data value offset is too large"))?
-    };
-    start
-        .checked_add(length)
-        .filter(|end| *end <= tiff.len())
-        .ok_or_else(|| invalid_layout("TIFF image-data values are truncated"))?;
-    let mut values = Vec::with_capacity(count);
-    for index in 0..count {
-        let position = index
-            .checked_mul(width)
-            .and_then(|offset| start.checked_add(offset))
-            .ok_or_else(|| invalid_layout("TIFF image-data value offset overflows"))?;
-        values.push(match width {
-            2 => u64::from(tiff_u16_at(tiff, position, endian)?),
-            4 => u64::from(tiff_u32_at(tiff, position, endian)?),
-            _ => {
-                return Err(invalid_layout("TIFF image-data value width is unsupported"));
-            }
-        });
-    }
-    Ok(values)
-}
-
-fn tiff_referenced_data_ranges(
-    tiff: &[u8],
-    entries: &[TiffEntry],
-    endian: TiffEndian,
-    offset_tag: u16,
-    length_tag: u16,
-) -> Result<Vec<Range<usize>>, HeifError> {
-    let offset_entry = find_tiff_entry_in(entries, offset_tag)?;
-    let length_entry = find_tiff_entry_in(entries, length_tag)?;
-    let (Some(offset_entry), Some(length_entry)) = (offset_entry, length_entry) else {
-        if offset_entry.is_some() || length_entry.is_some() {
-            return Err(invalid_layout(
-                "TIFF image-data offset and length tags are incomplete",
-            ));
-        }
-        return Ok(Vec::new());
-    };
-    let offsets = tiff_unsigned_values(tiff, offset_entry, endian)?;
-    let lengths = tiff_unsigned_values(tiff, length_entry, endian)?;
-    if offsets.len() != lengths.len() {
-        return Err(invalid_layout(
-            "TIFF image-data offset and length counts differ",
-        ));
-    }
-    offsets
-        .into_iter()
-        .zip(lengths)
-        .filter(|(_, length)| *length != 0)
-        .map(|(offset, length)| {
-            let start = usize::try_from(offset)
-                .map_err(|_| invalid_layout("TIFF image-data offset is too large"))?;
-            let length = usize::try_from(length)
-                .map_err(|_| invalid_layout("TIFF image-data length is too large"))?;
-            let end = start
-                .checked_add(length)
-                .filter(|end| *end <= tiff.len())
-                .ok_or_else(|| invalid_layout("TIFF image-data range is truncated"))?;
-            Ok(start..end)
-        })
-        .collect()
-}
-
-fn ranges_overlap(left: &Range<usize>, right: &Range<usize>) -> bool {
-    left.start < right.end && right.start < left.end
-}
-
-fn validate_tiff_patch_ranges(
-    tiff: &[u8],
-    endian: TiffEndian,
-    ifd0_offset: usize,
-    targets: &[(TiffEntry, Range<usize>)],
-) -> Result<(), HeifError> {
-    for (index, (_, target)) in targets.iter().enumerate() {
-        if targets
-            .iter()
-            .skip(index + 1)
-            .any(|(_, other)| ranges_overlap(target, other))
-        {
-            return Err(invalid_layout("HEIF Exif datetime fields overlap"));
-        }
-    }
-
-    let target_entries = targets
-        .iter()
-        .map(|(entry, _)| entry.start)
-        .collect::<HashSet<_>>();
-    let mut pending = vec![ifd0_offset];
-    let mut visited = HashSet::new();
-    let mut protected = Vec::new();
-    protected.push(0..8);
-    while let Some(ifd_offset) = pending.pop() {
-        if !visited.insert(ifd_offset) {
-            continue;
-        }
-        if visited.len() > 64 {
-            return Err(invalid_layout("TIFF contains too many linked IFDs"));
-        }
-        let (structure, entries, next_ifd) = read_tiff_ifd(tiff, ifd_offset, endian)?;
-        // Only a target entry's own inline value may change within its IFD.
-        let mut start = structure.start;
-        for entry in &entries {
-            if entry.count <= 4
-                && let Some((_, range)) = targets
-                    .iter()
-                    .find(|(target, _)| target.start == entry.start)
-            {
-                protected.push(start..range.start);
-                start = range.end;
-            }
-        }
-        protected.push(start..structure.end);
-        for (offset_tag, length_tag) in [(0x0111, 0x0117), (0x0144, 0x0145), (0x0201, 0x0202)] {
-            protected.extend(tiff_referenced_data_ranges(
-                tiff, &entries, endian, offset_tag, length_tag,
-            )?);
-        }
-        if let Some(next_ifd) = next_ifd {
-            pending.push(next_ifd);
-        }
-        for entry in entries {
-            if matches!(entry.tag, 0x8769 | 0x8825 | 0xA005)
-                && entry.field_type == 4
-                && entry.count == 1
-                && let Ok(offset) = usize::try_from(entry.value_or_offset)
-            {
-                pending.push(offset);
-            }
-            if entry.tag == 0x014A && entry.field_type == 4 {
-                if entry.count == 1 {
-                    if let Ok(offset) = usize::try_from(entry.value_or_offset) {
-                        pending.push(offset);
-                    }
-                } else if let Some(range) = tiff_entry_data_range(tiff, entry)? {
-                    let mut position = range.start;
-                    for _ in 0..entry.count {
-                        let offset = usize::try_from(tiff_u32_at(tiff, position, endian)?)
-                            .map_err(|_| invalid_layout("TIFF SubIFD offset is too large"))?;
-                        pending.push(offset);
-                        position = position
-                            .checked_add(4)
-                            .ok_or_else(|| invalid_layout("TIFF SubIFD offset overflows"))?;
-                    }
-                }
-            }
-            if !target_entries.contains(&entry.start)
-                && let Some(range) = tiff_entry_data_range(tiff, entry)?
-            {
-                protected.push(range);
-            }
-        }
-    }
-
-    if targets.iter().any(|(_, target)| {
-        protected
-            .iter()
-            .any(|protected| ranges_overlap(target, protected))
-    }) {
-        return Err(invalid_layout(
-            "HEIF Exif datetime storage overlaps other TIFF data",
-        ));
-    }
-    Ok(())
 }
 
 fn tiff_ascii_range(tiff: &[u8], entry: TiffEntry) -> Result<Range<usize>, HeifError> {
@@ -349,7 +94,7 @@ fn tiff_ascii_range(tiff: &[u8], entry: TiffEntry) -> Result<Range<usize>, HeifE
     Ok(start..end)
 }
 
-fn tiff_capture_ifd_offsets(tiff: &[u8]) -> Result<(TiffEndian, usize, Option<usize>), HeifError> {
+fn tiff_exif_ifd(tiff: &[u8]) -> Result<(TiffEndian, Option<usize>), HeifError> {
     let endian = match tiff.get(..2) {
         Some(b"II") => TiffEndian::Little,
         Some(b"MM") => TiffEndian::Big,
@@ -361,14 +106,14 @@ fn tiff_capture_ifd_offsets(tiff: &[u8]) -> Result<(TiffEndian, usize, Option<us
     let ifd0_offset = usize::try_from(tiff_u32_at(tiff, 4, endian)?)
         .map_err(|_| invalid_layout("HEIF Exif IFD0 offset is too large"))?;
     let Some(exif_pointer) = find_tiff_entry(tiff, ifd0_offset, 0x8769, endian)? else {
-        return Ok((endian, ifd0_offset, None));
+        return Ok((endian, None));
     };
     if exif_pointer.field_type != 4 || exif_pointer.count != 1 {
         return Err(invalid_layout("HEIF Exif IFD pointer is invalid"));
     }
     let exif_ifd_offset = usize::try_from(exif_pointer.value_or_offset)
         .map_err(|_| invalid_layout("HEIF Exif IFD offset is too large"))?;
-    Ok((endian, ifd0_offset, Some(exif_ifd_offset)))
+    Ok((endian, Some(exif_ifd_offset)))
 }
 
 fn tiff_ascii_value(tiff: &[u8], entry: TiffEntry) -> Result<String, HeifError> {
@@ -385,7 +130,7 @@ fn tiff_ascii_value(tiff: &[u8], entry: TiffEntry) -> Result<String, HeifError> 
 }
 
 pub(super) fn extract_tiff_capture_time(tiff: &[u8]) -> Result<ExifCaptureTime, HeifError> {
-    let (endian, _, exif_ifd_offset) = tiff_capture_ifd_offsets(tiff)?;
+    let (endian, exif_ifd_offset) = tiff_exif_ifd(tiff)?;
     let Some(exif_ifd_offset) = exif_ifd_offset else {
         return Ok(ExifCaptureTime {
             datetime_original: None,
@@ -448,7 +193,7 @@ pub(super) fn rewrite_tiff_capture_time(
             "replacement HEIF Exif capture time is invalid",
         ));
     }
-    let (endian, ifd0_offset, exif_ifd_offset) = tiff_capture_ifd_offsets(tiff)?;
+    let (endian, exif_ifd_offset) = tiff_exif_ifd(tiff)?;
     let Some(exif_ifd_offset) = exif_ifd_offset else {
         return Ok(false);
     };
@@ -461,22 +206,14 @@ pub(super) fn rewrite_tiff_capture_time(
     let datetime_original_range = tiff_ascii_range(tiff, datetime_original)?;
     let offset_time_original_range = tiff_ascii_range(tiff, offset_time_original)?;
 
-    let mut targets = vec![
-        (datetime_original, datetime_original_range.clone()),
-        (offset_time_original, offset_time_original_range.clone()),
-    ];
-    let subsecond_entry = find_tiff_entry(tiff, exif_ifd_offset, 0x9291, endian)?;
-    let subsecond_range = subsecond_entry
+    let subsecond_range = find_tiff_entry(tiff, exif_ifd_offset, 0x9291, endian)?
         .map(|entry| tiff_ascii_range(tiff, entry))
         .transpose()?;
-    if let (Some(entry), Some(range)) = (subsecond_entry, &subsecond_range) {
-        targets.push((entry, range.clone()));
-    } else if subseconds.is_some() {
+    if subsecond_range.is_none() && subseconds.is_some() {
         return Err(invalid_layout(
             "HEIF Exif timestamp has no writable paired subseconds",
         ));
     }
-    validate_tiff_patch_ranges(tiff, endian, ifd0_offset, &targets)?;
 
     replace_tiff_ascii(tiff, datetime_original_range, datetime)?;
     replace_tiff_ascii(tiff, offset_time_original_range, offset)?;
@@ -494,8 +231,8 @@ mod tests {
     use super::super::oracle::exif_tiff_bytes;
     use super::super::stream::FileLayout;
     use super::super::test_support::{
-        HeicSpec, ItemSpec, build_heic, capture_exif_payload,
-        capture_exif_payload_with_thumbnail_alias, heic_with_exif_items, ref_box,
+        HeicSpec, ItemSpec, build_heic, exif_payload_with_duplicate_datetime, heic_with_exif_items,
+        ref_box,
     };
     use std::io::Cursor;
 
@@ -527,7 +264,7 @@ mod tests {
 
     #[test]
     fn extract_exif_capture_time_rejects_duplicate_native_tags() {
-        let exif = capture_exif_payload(true);
+        let exif = exif_payload_with_duplicate_datetime();
         let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
 
         assert!(
@@ -537,21 +274,6 @@ mod tests {
                     if reason.contains("duplicate metadata tags")
             ),
             "duplicate native timestamps must be ambiguous"
-        );
-    }
-
-    #[test]
-    fn rewrite_exif_capture_time_rejects_aliased_tiff_storage() {
-        let exif = capture_exif_payload_with_thumbnail_alias();
-        let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
-
-        assert!(
-            matches!(
-                rewrite_exif_capture_time(&input, "2024:06:15 10:00:00", "+11:00", None),
-                Err(HeifError::InvalidLayout { reason })
-                    if reason.contains("overlaps other TIFF data")
-            ),
-            "native timestamp storage shared with another tag must not be patched"
         );
     }
 
@@ -635,7 +357,7 @@ mod tests {
             assert_eq!(capture.subseconds_original.as_deref(), fraction);
             assert_eq!(output.len(), input.len());
             let tiff = extract_exif_tiff_bytes(input).unwrap().unwrap();
-            let (endian, _, ifd) = super::tiff_capture_ifd_offsets(&tiff).unwrap();
+            let (endian, ifd) = super::tiff_exif_ifd(&tiff).unwrap();
             let entry = super::find_tiff_entry(&tiff, ifd.unwrap(), 0x9291, endian)
                 .unwrap()
                 .unwrap();
@@ -684,42 +406,6 @@ mod tests {
                 "{why}: {result:?}"
             );
         }
-    }
-
-    #[test]
-    fn rewrite_exif_capture_time_rejects_aliased_inline_subseconds() {
-        use little_exif::{exif_tag::ExifTag, filetype::FileExtension, metadata::Metadata};
-
-        let mut metadata = Metadata::new();
-        metadata.set_tag(ExifTag::DateTimeOriginal("2023:09:03 09:28:14".into()));
-        metadata.set_tag(ExifTag::OffsetTimeOriginal("+03:00".into()));
-        metadata.set_tag(ExifTag::SubSecTimeOriginal("307".into()));
-        metadata.set_tag(ExifTag::ImageDescription("other metadata".into()));
-        let exif = metadata.as_u8_vec(FileExtension::HEIF).unwrap();
-        let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
-        let mut tiff = extract_exif_tiff_bytes(&input).unwrap().unwrap();
-        let (endian, ifd0, exif_ifd) = super::tiff_capture_ifd_offsets(&tiff).unwrap();
-        let fraction = super::find_tiff_entry(&tiff, exif_ifd.unwrap(), 0x9291, endian)
-            .unwrap()
-            .unwrap();
-        let range = super::tiff_ascii_range(&tiff, fraction).unwrap();
-        assert_eq!(range.len(), 4);
-        let description = super::find_tiff_entry(&tiff, ifd0, 0x010E, endian)
-            .unwrap()
-            .unwrap();
-        let offset = u32::try_from(range.start).unwrap();
-        let encoded = match endian {
-            super::TiffEndian::Little => offset.to_le_bytes(),
-            super::TiffEndian::Big => offset.to_be_bytes(),
-        };
-        tiff[description.start + 8..description.start + 12].copy_from_slice(&encoded);
-        let mut exif = vec![0; 4];
-        exif.extend_from_slice(&tiff);
-        let input = heic_with_exif_items(&[(2, &exif)], vec![ref_box(b"cdsc", 2, &[1])]);
-        assert!(matches!(
-            rewrite_exif_capture_time(&input, "2024:06:15 10:00:00", "+11:00", Some("629")),
-            Err(HeifError::InvalidLayout { reason }) if reason.contains("overlaps other TIFF data")
-        ));
     }
 
     #[test]

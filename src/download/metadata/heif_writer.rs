@@ -8,7 +8,6 @@ use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
 use crate::download::heif;
 use anyhow::{Context, Result};
-use little_exif::filetype::FileExtension;
 use std::path::Path;
 use xmp_toolkit::XmpMeta;
 
@@ -145,29 +144,6 @@ pub(super) fn prepare_metadata_heif<'a>(
                 )
             })?;
         if capture.is_some() {
-            let native_tiff = rewritten
-                .tiff(&mut file)
-                .with_context(|| {
-                    format!(
-                        "Could not read the EXIF metadata in the updated copy of {}",
-                        path.display()
-                    )
-                })?
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "The updated copy of {} lost its EXIF metadata",
-                        path.display()
-                    )
-                })?;
-            super::exif_bounds::decode_native(&native_tiff, FileExtension::TIFF).with_context(
-                || {
-                    format!(
-                        "Could not read the EXIF metadata in the updated copy of {}",
-                        path.display()
-                    )
-                },
-            )?;
-            drop(native_tiff);
             let native_probe = rewritten
                 .capture_time(&mut file)?
                 .ok_or_else(|| anyhow::anyhow!("Rewritten HEIC lost its native capture time"))?;
@@ -1658,6 +1634,60 @@ mod exif_selection_tests {
         assert!(heap.largest_allocation < 1024 * 1024, "{heap:?}");
     }
 
+    /// An iPhone HDR photo's EXIF also describes the photo's HDR
+    /// version, and #1352: little_exif rejects some photos' EXIF. Both are
+    /// repaired, and only the date and time zone change in the EXIF.
+    #[test]
+    fn capture_repair_fixes_hdr_photos_and_exif_little_exif_rejects() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            (
+                "hdr.heic",
+                include_bytes!("../../../tests/data/media/icloud-still.heic").to_vec(),
+            ),
+            ("short-scene-type.heic", heif::heic_with_short_scene_type()),
+        ] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let read_exif = || {
+                let mut file = std::fs::File::open(&path).unwrap();
+                let len = file.metadata().unwrap().len();
+                let layout = heif::FileLayout::read(&mut file, len).unwrap();
+                let time = layout.capture_time(&mut file).unwrap().unwrap();
+                (layout.tiff(&mut file).unwrap().unwrap(), time)
+            };
+            let (before, old) = read_exif();
+            let subseconds = old.subseconds_original.map(|_| "123".to_owned());
+
+            prepare_metadata_heif(
+                &path,
+                &MetadataWrite {
+                    datetime_subseconds: subseconds.clone(),
+                    ..capture_repair()
+                },
+                ".meta-tmp",
+                fingerprint(&path),
+            )
+            .unwrap()
+            .publish(&path)
+            .unwrap();
+
+            let (after, new) = read_exif();
+            assert_eq!(
+                present_capture(&probe_exif(&path).unwrap()),
+                Some(("2024:06:15 10:00:00".into(), "+11:00".into())),
+                "{name}"
+            );
+            assert_eq!(new.subseconds_original, subseconds, "{name}");
+            assert_eq!(before.len(), after.len(), "{name}");
+            let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+            assert!(
+                changed <= 19 + 6 + 3,
+                "{name}: {changed} EXIF bytes changed"
+            );
+        }
+    }
+
     /// #1352: the probe tells EXIF only little_exif rejects, whose capture
     /// time kei's own reader still finds, from EXIF kei cannot read at all.
     #[test]
@@ -1667,7 +1697,7 @@ mod exif_selection_tests {
         std::fs::write(&path, heif::heic_with_short_scene_type()).unwrap();
         let probe = probe_exif(&path).unwrap();
         assert_eq!(
-            probe.heif_exif_rejected_by_little_exif(),
+            probe.heif_exif_rejected,
             Some(crate::download::metadata::probe::RejectedHeifExif {
                 has_capture_date: true,
                 has_location: false,

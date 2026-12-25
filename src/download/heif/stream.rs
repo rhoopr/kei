@@ -443,11 +443,7 @@ impl FileLayout {
         let Some(id) = self.exif_item_id()? else {
             return Ok(None);
         };
-        let mut payload = self.item_payload(
-            source,
-            id,
-            "native Exif item for TIFF parsing and alias validation",
-        )?;
+        let mut payload = self.item_payload(source, id, "EXIF metadata")?;
         let offset = u32::from_be_bytes(
             payload
                 .get(..4)
@@ -520,7 +516,6 @@ impl FileLayout {
         offset: &str,
         subseconds: Option<&str>,
     ) -> Result<Patch, HeifError> {
-        super::relationships::validate_capture_repair_item_ownership(&self.control_bytes)?;
         let id = self
             .exif_item_id()?
             .ok_or_else(|| invalid_layout("HEIF file has no native Exif item"))?;
