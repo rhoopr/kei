@@ -323,20 +323,15 @@ fn copy_and_bind_legacy(
         });
     }
     let before: i64 = input.pragma_query_value(None, "data_version", |row| row.get(0))?;
+    // SQLite takes the empty private file as a new database.
+    crate::fs_util::create_private(stage).map_err(|source| StateError::TempPath {
+        path: stage.to_path_buf(),
+        source,
+    })?;
     let mut output = Connection::open(stage).map_err(|error| StateError::Open {
         path: stage.to_path_buf(),
         source: error,
     })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(stage, std::fs::Permissions::from_mode(0o600)).map_err(
-            |source| StateError::TempPath {
-                path: stage.to_path_buf(),
-                source,
-            },
-        )?;
-    }
     #[cfg(all(test, target_os = "linux"))]
     crate::test_helpers::process_death_point("account-adoption-stage-open");
     // One bounded backup step returns Busy/Locked instead of waiting

@@ -88,43 +88,18 @@ pub(super) fn write_lock_generation(file: &std::fs::File, generation: u64) -> Re
     Ok(())
 }
 
-/// Atomically write `data` to `path` via a temp file + rename.
+/// Atomically write `data` to `path`, readable only by its owner on Unix.
 ///
-/// Sets 0o600 permissions on Unix before renaming, so the file is never
-/// world-readable even momentarily. The temp file is fsynced before the
-/// rename and the parent directory is fsynced afterwards (Unix only) so
-/// a power loss between the rename returning and the kernel committing
-/// data + directory blocks can't leave `path` pointing at uninitialised
-/// content or vanish on the next mount.
+/// The temp file is fsynced before the rename and the parent directory is
+/// fsynced afterwards (Unix only) so a power loss between the rename
+/// returning and the kernel committing data + directory blocks can't leave
+/// `path` pointing at uninitialised content or vanish on the next mount.
 pub(super) async fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .await
-            .with_context(|| format!("Could not open temporary file {}", tmp.display()))?;
-        f.write_all(data)
-            .await
-            .with_context(|| format!("Could not write temporary file {}", tmp.display()))?;
-        f.sync_all()
-            .await
-            .with_context(|| format!("Could not save temporary file {} to disk", tmp.display()))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
-    }
-    fs::rename(&tmp, path)
+    let (target, data) = (path.to_owned(), data.to_owned());
+    crate::fs_util::run_blocking(move || crate::fs_util::write_private(&target, &data))
         .await
-        .with_context(|| format!("Could not rename {} to {}", tmp.display(), path.display()))?;
+        .flatten()
+        .with_context(|| format!("Could not save {}", path.display()))?;
     crate::fs_util::fsync_parent_dir_async_best_effort(path).await;
     Ok(())
 }
