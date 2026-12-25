@@ -157,8 +157,6 @@ fn check_block(block: &[u8]) -> Option<Refusal> {
         big_endian,
         offsets: HashSet::new(),
         directories: HashSet::new(),
-        // A well-formed block reads each of its bytes about once.
-        budget: tiff.len().saturating_mul(4).saturating_add(64 * 1024),
     };
     let mut next = walk.u32_at(4)?;
     let mut number = 0_u32;
@@ -180,8 +178,6 @@ struct Walk<'a> {
     /// The group and generic number of every directory little_exif keeps:
     /// it panics on a repeat.
     directories: HashSet<(Group, u32)>,
-    /// Bytes little_exif may still copy out of the block.
-    budget: usize,
 }
 
 impl Walk<'_> {
@@ -213,16 +209,12 @@ impl Walk<'_> {
         })
     }
 
-    /// Account for `bytes` that little_exif allocates and copies.
-    fn spend(&mut self, bytes: u32) -> Result<(), Refusal> {
-        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
-        if bytes > self.tiff.len() {
+    /// Refuse a value of more `bytes` than the file holds: little_exif would
+    /// allocate them all.
+    fn check_size(&self, bytes: u32) -> Result<(), Refusal> {
+        if usize::try_from(bytes).unwrap_or(usize::MAX) > self.tiff.len() {
             return Err("an EXIF value claims more bytes than the file holds");
         }
-        self.budget = self
-            .budget
-            .checked_sub(bytes)
-            .ok_or("the EXIF directories read the same bytes many times over")?;
         Ok(())
     }
 
@@ -246,8 +238,6 @@ impl Walk<'_> {
         if entries_end + 4 > self.tiff.len() {
             return Ok(Step::Fails);
         }
-        // The directory itself is copied entry by entry.
-        self.spend(u32::try_from(entries_end + 4 - start).unwrap_or(u32::MAX))?;
         let (mut strip_offsets, mut strip_lengths) = (None, None);
         let (mut thumbnail_offsets, mut thumbnail_lengths) = (None, None);
         for entry in (start + 2..entries_end).step_by(12) {
@@ -270,7 +260,7 @@ impl Walk<'_> {
             };
             let value = if byte_count > 4 {
                 // little_exif allocates the value before it reads it.
-                self.spend(byte_count)?;
+                self.check_size(byte_count)?;
                 let at = self.u32_at(entry + 8).map_or(usize::MAX, |at| at as usize);
                 let Some(value) = self.tiff.get(at..at.saturating_add(byte_count as usize)) else {
                     return Ok(Step::Fails);
@@ -326,13 +316,13 @@ impl Walk<'_> {
         // block.
         if let (Some(offsets), Some(lengths)) = (strip_offsets, strip_lengths) {
             for length in lengths.into_iter().take(offsets.len()) {
-                self.spend(length)?;
+                self.check_size(length)?;
             }
         }
         if let (Some(offsets), Some(lengths)) = (thumbnail_offsets, thumbnail_lengths)
             && let ([_], [length]) = (&offsets[..], &lengths[..])
         {
-            self.spend(*length)?;
+            self.check_size(*length)?;
         }
         if !self.directories.insert((group, number)) {
             return Err("an EXIF directory names the same sub-directory twice");
@@ -412,28 +402,6 @@ mod tests {
         assert_eq!(
             check_block(&bytes),
             Some("an EXIF directory names the same sub-directory twice")
-        );
-    }
-
-    #[test]
-    fn strips_that_read_the_file_many_times_over_are_refused() {
-        // 8 strips, each the whole 32 KiB file, with their offsets after
-        // the directory at 38 and their lengths after those.
-        const STRIPS: u32 = 8;
-        const LENGTH: u32 = 32 * 1024;
-        let mut tail = vec![0; LENGTH as usize - 38];
-        for strip in 0..STRIPS as usize {
-            let at = 32 + strip * 4;
-            tail[at..at + 4].copy_from_slice(&LENGTH.to_le_bytes());
-        }
-        let bytes = tiff(
-            &[entry(0x0111, 4, STRIPS, 38), entry(0x0117, 4, STRIPS, 70)],
-            &tail,
-        );
-        assert_eq!(bytes.len(), LENGTH as usize);
-        assert_eq!(
-            check_block(&bytes),
-            Some("the EXIF directories read the same bytes many times over")
         );
     }
 

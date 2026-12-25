@@ -464,6 +464,7 @@ impl Drop for HeifMetadataAdmission {
     }
 }
 
+#[cfg(any(feature = "xmp", test))]
 pub(super) fn fingerprint_open_file(
     file: &mut std::fs::File,
     path: &Path,
@@ -486,17 +487,13 @@ pub(super) fn copy_fingerprinted(
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
-    let regular = |again: &str| -> Result<std::fs::Metadata> {
-        let metadata = std::fs::symlink_metadata(source)
-            .with_context(|| format!("Could not check {}{again}", source.display()))?;
-        anyhow::ensure!(
-            metadata.file_type().is_file(),
-            "{} is not a file (it may be a folder or a link)",
-            source.display()
-        );
-        Ok(metadata)
-    };
-    let metadata = regular("")?;
+    let metadata = std::fs::symlink_metadata(source)
+        .with_context(|| format!("Could not check {}", source.display()))?;
+    anyhow::ensure!(
+        metadata.file_type().is_file(),
+        "{} is not a file (it may be a folder or a link)",
+        source.display()
+    );
     let mut input = crate::fs_util::open_regular_for_reading(source)
         .with_context(|| format!("Could not open {} to update its metadata", source.display()))?;
     let mut sha256 = Sha256::new();
@@ -516,7 +513,6 @@ pub(super) fn copy_fingerprinted(
         })?;
         size += read as u64;
     }
-    regular(" again")?;
     #[cfg(test)]
     crate::download::file::full_reads::record(source);
     Ok((

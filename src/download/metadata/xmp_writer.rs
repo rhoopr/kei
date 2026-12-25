@@ -133,15 +133,6 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             path.display()
         )));
     }
-    // Nor does it add a location or caption kei could never remove later.
-    // The metadata pass leaves these out already; this covers other callers.
-    let without_location = (native_unreadable && adds_native_companions(write)).then(|| {
-        let mut write = write.clone();
-        write.clear_location();
-        write.description = None;
-        write
-    });
-    let write = without_location.as_ref().unwrap_or(write);
     let result: Result<(
         crate::photo_metadata::EmbeddedMetadataFields,
         crate::photo_metadata::EmbeddedMetadataFields,
@@ -229,10 +220,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
                 Err(error) if super::is_missing_native_metadata(&error) => {
                     little_exif::metadata::Metadata::new()
                 }
-                Err(error) => {
-                    let reason = super::LittleExifReason(&error).to_string();
-                    return Err(std::io::Error::new(error.kind(), reason).into());
-                }
+                Err(error) => return Err(error.into()),
             };
             let mut removed = false;
             for ((tag, prior), actual) in original
@@ -480,7 +468,7 @@ fn native_gps(path: &Path) -> Result<Option<NativeCompanions>> {
         Err(error) => {
             tracing::debug!(target: "kei::download::metadata",
                 path = %path.display(),
-                error = %super::LittleExifReason(&error),
+                %error,
                 "little_exif cannot read this file's EXIF block; kei writes XMP only and claims no native EXIF values"
             );
             return Ok(Some(NativeCompanions::Unreadable));
@@ -962,24 +950,6 @@ mod tests {
             },
             "PNG rewrite changed non-XMP chunk bytes",
         );
-    }
-
-    #[test]
-    fn apply_metadata_rating_clamps_above_5() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "rating_clamp.jpg");
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                rating: Some(99),
-                ..MetadataWrite::default()
-            },
-        )
-        .unwrap();
-        let meta = read_meta(&path);
-        let rating = meta.property_i32(xmp_ns::XMP, "Rating").unwrap();
-        assert_eq!(rating.value, 5);
-        fs::remove_file(&path).ok();
     }
 
     /// The XMP latitude and longitude in signed degrees, from `D,M.mH`.
@@ -1612,11 +1582,9 @@ mod tests {
 
     /// #1352: little_exif rejects a JPEG whose EXIF stores `SceneType` as a
     /// SHORT. kei still writes its XMP and keeps the camera's own capture
-    /// date and the odd tag. It adds no location or caption, which the
-    /// toolkit would also put into the EXIF block kei cannot edit, and
-    /// claims no native values.
+    /// date and the odd tag, and claims no native values.
     #[test]
-    fn unreadable_native_exif_gets_xmp_without_location_or_caption() {
+    fn unreadable_native_exif_still_gets_xmp() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scene.jpg");
         let original = crate::test_helpers::jpeg_with_short_scene_type();
@@ -1633,34 +1601,22 @@ mod tests {
             &path,
             &MetadataWrite {
                 rating: Some(4),
-                gps: Some(GpsCoords {
-                    latitude: 37.5,
-                    longitude: -122.25,
-                    altitude: None,
-                }),
-                description: Some("Beach day".into()),
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
             current_fingerprint(&path),
         )
         .unwrap();
-        let owned = (*prepared.embedded_fields).clone();
-        assert_eq!(owned.gps, <[Option<String>; 6]>::default());
-        assert_eq!(owned.native_gps, <[Option<String>; 6]>::default());
-        assert_eq!(owned.native_description, None);
-        assert_eq!(owned.description, None);
+        assert_eq!(
+            prepared.embedded_fields.native_gps,
+            <[Option<String>; 6]>::default()
+        );
+        assert_eq!(prepared.embedded_fields.native_description, None);
         prepared.publish(&path).unwrap();
 
         let meta = read_meta(&path);
         assert_eq!(meta.property(xmp_ns::XMP, "Rating").unwrap().value, "4");
-        assert!(meta.property(xmp_ns::EXIF, "GPSLatitude").is_none());
-        assert!(
-            meta.localized_text(xmp_ns::DC, "description", None, "x-default")
-                .is_none()
-        );
         let probe = probe_exif(&path).unwrap();
-        assert!(!probe.has_gps);
         assert_eq!(
             probe.datetime_original.as_deref(),
             Some("2019-05-04T03:02:01"),

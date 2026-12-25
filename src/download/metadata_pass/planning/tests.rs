@@ -128,19 +128,9 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         // Capture-local wall clock, but claiming a different zone.
         "2024-06-15T10:00:00.629+10:00".to_string(),
         created_local.render("%Y-%m-%dT%H:%M:%S+05:00").unwrap(),
-        // Shortened forms that do not hold the seconds.
-        "2024-06-15T10:00+11:00".to_string(),
-        "2024-06-15T10".to_string(),
-        "20240615T100000+1100".to_string(),
     ] {
         let probe = crate::download::metadata::ExifProbe {
             datetime_original: Some(existing.clone()),
-            #[cfg(feature = "xmp")]
-            native_heif_capture_time: crate::download::metadata::HeifNativeCaptureTime::Present {
-                datetime_original: Some(existing.clone()),
-                subseconds_original: Some("629".into()),
-                offset_time_original: Some("+11:00".into()),
-            },
             ..crate::download::metadata::ExifProbe::default()
         };
         let write = plan_metadata_write(flags, &payload, Some(&created_local), &probe);
@@ -148,12 +138,6 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         assert!(
             write.offset_time_original.is_none(),
             "offset must not join the unverified timestamp {existing:?}"
-        );
-        #[cfg(feature = "xmp")]
-        assert_eq!(
-            probe.native_heif_capture_time_repair_required(&created_local, "+11:00"),
-            Ok(Some(true)),
-            "{existing}"
         );
     }
 }
@@ -236,12 +220,6 @@ fn plan_metadata_write_accepts_iso_timestamps_from_the_xmp_probe() {
     ] {
         let probe = crate::download::metadata::ExifProbe {
             datetime_original: Some(existing.clone()),
-            #[cfg(feature = "xmp")]
-            native_heif_capture_time: crate::download::metadata::HeifNativeCaptureTime::Present {
-                datetime_original: Some(existing.clone()),
-                subseconds_original: Some("629".into()),
-                offset_time_original: Some("+11:00".into()),
-            },
             ..crate::download::metadata::ExifProbe::default()
         };
         let write = plan_metadata_write(
@@ -256,20 +234,6 @@ fn plan_metadata_write_accepts_iso_timestamps_from_the_xmp_probe() {
             Some("+11:00"),
             "capture-local timestamp {existing:?} must accept its offset"
         );
-        #[cfg(feature = "xmp")]
-        assert_eq!(
-            probe.native_heif_capture_time_repair_required(&created_local, "+11:00"),
-            Ok(Some(false)),
-            "{existing}"
-        );
-        #[cfg(feature = "xmp")]
-        if existing == "2024-06-15T10:00:00.629+11:00" {
-            assert_eq!(
-                probe.native_heif_capture_time_repair_required(&created_local, "+10:00"),
-                Ok(Some(true)),
-                "the native offset must still match"
-            );
-        }
     }
 }
 

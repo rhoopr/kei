@@ -18,7 +18,6 @@ use std::path::Path;
 pub(super) const XMP_UUID: [u8; 16] = [
     0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac,
 ];
-const BOX_BUDGET: usize = 100_000;
 const MAX_DEPTH: usize = 32;
 const COMPARE_BUFFER_BYTES: usize = 64 * 1024;
 
@@ -82,9 +81,7 @@ fn read_box(file: &mut File, offset: u64, end: u64) -> Result<MovieBox> {
 /// movie, so the layout check refuses it instead of skipping it.
 fn is_movie(file: &mut File, len: u64) -> Result<bool> {
     let mut offset = 0;
-    let mut budget = BOX_BUDGET;
-    while offset < len && budget > 0 {
-        budget -= 1;
+    while offset < len {
         let Ok(movie_box) = read_box(file, offset, len) else {
             if offset == 0 && len >= 8 {
                 file.seek(SeekFrom::Start(0))?;
@@ -158,8 +155,7 @@ pub(super) fn validate_movie_metadata_layout(path: &Path) -> Result<()> {
     if !is_movie(&mut file, end)? {
         return Ok(());
     }
-    let mut budget = BOX_BUDGET;
-    validate_movie_boxes(&mut file, 0, end, None, 0, &mut budget)
+    validate_movie_boxes(&mut file, 0, end, None, 0)
 }
 
 fn validate_movie_boxes(
@@ -168,7 +164,6 @@ fn validate_movie_boxes(
     end: u64,
     parent: Option<&[u8; 4]>,
     depth: usize,
-    budget: &mut usize,
 ) -> Result<()> {
     ensure!(
         depth <= MAX_DEPTH,
@@ -178,11 +173,6 @@ fn validate_movie_boxes(
         if udta_terminator(file, offset, end, parent)? {
             return Ok(());
         }
-        ensure!(
-            *budget > 0,
-            "This video has too many parts for kei to check safely (too many MP4/MOV boxes)"
-        );
-        *budget -= 1;
         let movie_box = read_box(file, offset, end)?;
         let kind = &movie_box.kind;
         let mut children = movie_box.body;
@@ -204,7 +194,7 @@ fn validate_movie_boxes(
             if kind == b"meta" {
                 children += meta_prefix_len(file, movie_box, parent)?;
             }
-            validate_movie_boxes(file, children, movie_box.end, Some(kind), depth + 1, budget)?;
+            validate_movie_boxes(file, children, movie_box.end, Some(kind), depth + 1)?;
         }
         offset = movie_box.end;
     }
@@ -236,18 +226,12 @@ fn children(
     mut offset: u64,
     end: u64,
     parent: Option<&[u8; 4]>,
-    budget: &mut usize,
 ) -> Result<Vec<MovieBox>> {
     let mut boxes = Vec::new();
     while offset < end {
         if udta_terminator(file, offset, end, parent)? {
             break;
         }
-        ensure!(
-            *budget > 0,
-            "This video has too many parts for kei to check safely (too many MP4/MOV boxes)"
-        );
-        *budget -= 1;
         let movie_box = read_box(file, offset, end)?;
         offset = movie_box.end;
         boxes.push(movie_box);
@@ -297,10 +281,8 @@ pub(super) fn validate_movie_rewrite_preserves_media(
         )
     })?;
     let after_len = after.metadata()?.len();
-    let mut before_budget = BOX_BUDGET;
-    let mut after_budget = BOX_BUDGET;
-    let old_top = children(&mut before, 0, before_len, None, &mut before_budget)?;
-    let new_top = children(&mut after, 0, after_len, None, &mut after_budget)?;
+    let old_top = children(&mut before, 0, before_len, None)?;
+    let new_top = children(&mut after, 0, after_len, None)?;
 
     let old = split_top_level(&mut before, &old_top)?;
     let new = split_top_level(&mut after, &new_top)?;
@@ -322,22 +304,10 @@ pub(super) fn validate_movie_rewrite_preserves_media(
         );
     };
     let mut buffers = CompareBuffers::new();
-    let old_moov = children(
-        &mut before,
-        old_moov.body,
-        old_moov.end,
-        Some(b"moov"),
-        &mut before_budget,
-    )?;
-    let new_moov = children(
-        &mut after,
-        new_moov.body,
-        new_moov.end,
-        Some(b"moov"),
-        &mut after_budget,
-    )?;
-    let old_moov = split_movie(&mut before, &old_moov, &mut before_budget)?;
-    let new_moov = split_movie(&mut after, &new_moov, &mut after_budget)?;
+    let old_moov = children(&mut before, old_moov.body, old_moov.end, Some(b"moov"))?;
+    let new_moov = children(&mut after, new_moov.body, new_moov.end, Some(b"moov"))?;
+    let old_moov = split_movie(&mut before, &old_moov)?;
+    let new_moov = split_movie(&mut after, &new_moov)?;
     require_same_boxes(
         &mut buffers,
         &mut before,
@@ -402,7 +372,7 @@ fn is_toolkit_user_data(kind: &[u8; 4]) -> bool {
     matches!(kind, b"XMP_" | b"Cr8r" | b"cprt") || is_padding(kind)
 }
 
-fn split_movie(file: &mut File, boxes: &[MovieBox], budget: &mut usize) -> Result<MovieChildren> {
+fn split_movie(file: &mut File, boxes: &[MovieBox]) -> Result<MovieChildren> {
     let mut split = MovieChildren {
         user_data: Vec::new(),
         protected: Vec::new(),
@@ -410,7 +380,7 @@ fn split_movie(file: &mut File, boxes: &[MovieBox], budget: &mut usize) -> Resul
     for movie_box in boxes {
         match &movie_box.kind {
             b"udta" => {
-                for child in children(file, movie_box.body, movie_box.end, Some(b"udta"), budget)? {
+                for child in children(file, movie_box.body, movie_box.end, Some(b"udta"))? {
                     if !is_toolkit_user_data(&child.kind) {
                         split.user_data.push(child);
                     }

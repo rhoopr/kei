@@ -12,12 +12,6 @@
 
 use anyhow::{Context, Result};
 
-/// Segments before the first scan, and IFDs in a TIFF chain, past which a
-/// file is refused rather than walked.
-const MAX_PARTS: usize = 65_536;
-/// Entries one TIFF IFD may hold.
-const MAX_IFD_ENTRIES: usize = 4_096;
-
 /// Check that `rewritten` is `source` with only metadata changed, when
 /// `source` is a JPEG or TIFF. Other formats are left to their own checks.
 pub(super) fn validate_rewrite(source: &[u8], rewritten: &[u8]) -> Result<()> {
@@ -72,10 +66,6 @@ fn parse_jpeg(bytes: &[u8]) -> Result<JpegLayout<'_>> {
     let mut segments = Vec::new();
     let mut at = 2_usize;
     loop {
-        anyhow::ensure!(
-            segments.len() < MAX_PARTS,
-            "it has more than {MAX_PARTS} segments before its image data"
-        );
         anyhow::ensure!(
             bytes.get(at) == Some(&0xFF),
             "a segment at byte {at} does not start with a marker"
@@ -282,20 +272,12 @@ fn parse_ifd_chain<'a>(
     ifds: &mut Vec<Vec<Entry<'a>>>,
 ) -> Result<()> {
     while next != 0 {
-        anyhow::ensure!(
-            ifds.len() < MAX_PARTS,
-            "it has more than {MAX_PARTS} images"
-        );
         anyhow::ensure!(seen.insert(next), "its image list loops");
         let at = usize::try_from(next)?;
         let count = usize::from(
             endian
                 .u16(bytes, at)
                 .context("an image directory is past the end of the file")?,
-        );
-        anyhow::ensure!(
-            count <= MAX_IFD_ENTRIES,
-            "an image directory has {count} entries"
         );
         let mut entries = Vec::with_capacity(count);
         for index in 0..count {

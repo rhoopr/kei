@@ -4,8 +4,6 @@
 //! unmaintained. Most code uses jiff directly. This module holds the few rules
 //! that keep existing libraries where they are:
 //!
-//! - Apple's capture offset is used only within ±86 399 seconds, the range
-//!   kei has always used. jiff itself allows ±93 599.
 //! - Unix seconds round down, so a photo from before 1970 keeps the file time
 //!   it always got. jiff's `as_second` rounds toward zero.
 //! - Folder templates may use only the date codes jiff renders the same way
@@ -18,9 +16,6 @@ use std::time::SystemTime;
 pub(crate) use jiff::Timestamp;
 pub(crate) use jiff::civil::Date;
 pub(crate) use jiff::tz::Offset;
-
-/// Widest capture offset kei uses, in seconds: one second short of a day.
-const WIDEST_OFFSET_SECONDS: i32 = 86_399;
 
 /// The current time.
 pub(crate) fn now() -> Timestamp {
@@ -50,18 +45,12 @@ pub(crate) fn now_unix_millis() -> i64 {
 
 /// The instant `millis` milliseconds after the Unix epoch, as iCloud sends
 /// capture and deletion dates. A fraction of a millisecond is dropped toward
-/// zero. `None` for NaN, values outside `i64`, and instants outside the years
-/// -9999 to 9999.
+/// zero. `None` outside the years -9999 to 9999.
 pub(crate) fn from_unix_millis_f64(millis: f64) -> Option<Timestamp> {
     #[allow(
-        clippy::cast_precision_loss,
-        reason = "range check is conservative; precision loss at the i64 extremes only affects values jiff rejects anyway"
+        clippy::cast_possible_truncation,
+        reason = "a value past the i64 limits stops at the limit, which jiff refuses"
     )]
-    let in_range = (i64::MIN as f64..=i64::MAX as f64).contains(&millis);
-    if !in_range {
-        return None;
-    }
-    #[allow(clippy::cast_possible_truncation, reason = "bounds checked above")]
     let millis = millis as i64;
     Timestamp::from_millisecond(millis).ok()
 }
@@ -73,9 +62,6 @@ pub(crate) fn from_system_time(time: SystemTime) -> Option<Timestamp> {
 
 /// Apple's capture offset in seconds east of UTC, when kei can use it.
 pub(crate) fn capture_offset(seconds: i32) -> Option<Offset> {
-    if !(-WIDEST_OFFSET_SECONDS..=WIDEST_OFFSET_SECONDS).contains(&seconds) {
-        return None;
-    }
     Offset::from_seconds(seconds).ok()
 }
 
@@ -161,12 +147,12 @@ impl LocalTime {
         self.civil().strftime("%Y:%m:%d %H:%M:%S").to_string()
     }
 
-    /// `YYYY-MM-DDTHH:MM:SS` with any fraction of a second in 3, 6 or 9
-    /// digits, the XMP date form kei has always written.
+    /// `YYYY-MM-DDTHH:MM:SS` with any milliseconds in 3 digits, the XMP date
+    /// form kei has always written.
     #[cfg(any(feature = "xmp", test))]
     pub(crate) fn xmp_date_time(&self) -> String {
         let mut text = self.civil().strftime("%Y-%m-%dT%H:%M:%S").to_string();
-        push_fraction(&mut text, self.subsec_nanos());
+        push_millis(&mut text, self.subsec_millis());
         text
     }
 
@@ -175,13 +161,8 @@ impl LocalTime {
     /// metadata pass hashes this text to tell whether a photo's metadata
     /// changed, so a different form would rewrite metadata that did not.
     pub(crate) fn to_rfc3339(self) -> String {
-        let civil = self.civil();
-        let mut text = if (0..=9999).contains(&civil.year()) {
-            civil.strftime("%Y-%m-%dT%H:%M:%S").to_string()
-        } else {
-            format!("{:+05}{}", civil.year(), civil.strftime("-%m-%dT%H:%M:%S"))
-        };
-        push_fraction(&mut text, self.subsec_nanos());
+        let mut text = self.civil().strftime("%Y-%m-%dT%H:%M:%S").to_string();
+        push_millis(&mut text, self.subsec_millis());
         // Offset seconds round to the nearest minute.
         let seconds = self.offset.seconds();
         let minutes = (seconds.unsigned_abs() + 30) / 60;
@@ -191,19 +172,12 @@ impl LocalTime {
     }
 }
 
-/// A fraction of a second as chrono wrote it: nothing for a whole second,
-/// otherwise 3, 6 or 9 digits.
-fn push_fraction(text: &mut String, nanos: u32) {
-    let fraction = if nanos == 0 {
-        String::new()
-    } else if nanos.is_multiple_of(1_000_000) {
-        format!(".{:03}", nanos / 1_000_000)
-    } else if nanos.is_multiple_of(1_000) {
-        format!(".{:06}", nanos / 1_000)
-    } else {
-        format!(".{nanos:09}")
-    };
-    text.push_str(&fraction);
+/// Milliseconds as chrono wrote them: nothing for a whole second, otherwise 3
+/// digits. iCloud sends whole milliseconds, so there is never a finer part.
+fn push_millis(text: &mut String, millis: u32) {
+    if millis != 0 {
+        text.push_str(&format!(".{millis:03}"));
+    }
 }
 
 impl std::fmt::Display for LocalTime {

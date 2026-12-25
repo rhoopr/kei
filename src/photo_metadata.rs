@@ -160,16 +160,9 @@ mod tests {
         let created_at: Timestamp = "2025-02-01T02:00:00Z".parse().unwrap();
         let expected_host_local = LocalTime::in_host_zone(created_at);
 
-        // No offset, an offset far outside a day, and the first offset past
-        // a day (which jiff could hold but kei has never used) all fall back
-        // to this computer's time zone.
-        for timezone_offset in [
-            None,
-            Some(i32::MAX),
-            Some(86_400),
-            Some(-86_400),
-            Some(93_599),
-        ] {
+        // No offset and an impossible one fall back to this computer's time
+        // zone.
+        for timezone_offset in [None, Some(i32::MAX)] {
             let metadata = AssetMetadata {
                 timezone_offset,
                 ..AssetMetadata::default()
@@ -179,7 +172,7 @@ mod tests {
             assert_eq!(resolved.offset(), expected_host_local.offset());
         }
 
-        for seconds in [50_400, 86_399, -86_399] {
+        for seconds in [50_400, -43_200] {
             let offset = Offset::from_seconds(seconds).unwrap();
             let metadata = AssetMetadata {
                 timezone_offset: Some(seconds),
