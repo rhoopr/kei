@@ -22,7 +22,7 @@ mod work;
 
 #[cfg(test)]
 pub(crate) use self::carried_over::LeftoverRecord;
-pub(crate) use self::carried_over::{ImportedCopy, Leftover, LeftoverLink, SavedCopy};
+pub(crate) use self::carried_over::{ImportedCopy, Leftover, SavedCopy};
 pub(crate) use self::metadata::{MetadataBacklog, MetadataRow};
 pub(crate) use self::observations::PageRecords;
 pub(crate) use self::observations::{AlbumRow, BURST_KEPT, BURST_KEY, DirtyAsset, DirtyPart};
@@ -35,6 +35,8 @@ pub(crate) use self::reports::{
 pub(crate) use self::work::{Granted, HeldCopies, Hold};
 
 pub(crate) const SCHEMA_VERSION: i64 = 7;
+/// The schema v0.30.0-beta.4 wrote, the first release with this state format.
+const OLDEST_SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS kv (
@@ -169,7 +171,6 @@ CREATE TABLE IF NOT EXISTS imported (
     may_replace INTEGER NOT NULL DEFAULT 1,
     path_key TEXT NOT NULL DEFAULT ''
 ) STRICT;
-DROP INDEX IF EXISTS imported_by_asset;
 CREATE INDEX IF NOT EXISTS imported_by_identity ON imported (master, rendition);
 -- Added without a schema bump: older builds open the file and ignore it.
 CREATE TABLE IF NOT EXISTS leftovers (

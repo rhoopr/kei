@@ -557,7 +557,6 @@ async fn cycle(
         // Every zone's ordinary photos first: a merged duplicate or burst
         // frame is left out only while another saved record, possibly in
         // another library, holds its photo.
-        let mut planned_every_zone = true;
         let mut ready = vec![false; libraries.len()];
         for ((library, zone_report), ready) in libraries
             .iter()
@@ -566,7 +565,6 @@ async fn cycle(
         {
             let zone = library.zone_name();
             if !smart_folders_read(state, zone, config).await? {
-                planned_every_zone = false;
                 // Placing a photo before its queried folder is known would
                 // file it as unfiled, and that copy would stay.
                 tracing::warn!(
@@ -603,7 +601,6 @@ async fn cycle(
                 Err(error) => {
                     // Planning waits for a new session rather than save
                     // copies the library view would have left out.
-                    planned_every_zone = false;
                     report.session_expired = true;
                     tracing::warn!(zone, error = %format!("{error:#}"), "iCloud refused the session while kei was reading the library; kei signs in again and repeats the sync");
                     continue;
@@ -620,18 +617,6 @@ async fn cycle(
             fold_wait::after_plan(state, zone, stats.deferred, now()).await?;
             zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
-        }
-        // Only `main` builds between #1159 and #1174 left such leftovers. One
-        // may belong to a deleted photo in any zone: plan every zone first.
-        if planned_every_zone {
-            let zones: Vec<String> = libraries
-                .iter()
-                .map(|library| library.zone_name().to_owned())
-                .collect();
-            let linked = plan::link_leftovers(state, &zones, config).await?;
-            for zone_report in &mut report.zones {
-                zone_report.plan.linked = linked.get(&zone_report.zone).copied().unwrap_or(0);
-            }
         }
     }
 
