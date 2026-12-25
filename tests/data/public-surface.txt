@@ -16,16 +16,13 @@ kei config show
 kei doctor
   --json
   --live
-  --missing-reference-inventory [hidden]
 kei import-existing
   --dry-run
-  --force-empty [env: KEI_FORCE_EMPTY]
   --library <LIBRARIES> [repeatable]
   --no-progress-bar
   --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
   --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
-  --recent <RECENT> [hidden]
 kei list
   --library <LIBRARIES> [repeatable] [env: KEI_LIBRARY]
   --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
@@ -84,7 +81,6 @@ kei service run
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
   --refresh-metadata
   --repair-capture-timestamps
-  --repair-truncated
   --save-password
   --skip-created-after <SKIP_CREATED_AFTER>
   --skip-created-before <SKIP_CREATED_BEFORE>
@@ -106,7 +102,6 @@ kei sync
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
   --refresh-metadata
   --repair-capture-timestamps
-  --repair-truncated
   --save-password
   --skip-created-after <SKIP_CREATED_AFTER>
   --skip-created-before <SKIP_CREATED_BEFORE>
@@ -219,8 +214,6 @@ TYPE kei_db_assets_size_bytes gauge
   kei_db_assets_size_bytes{status="saved"}
 TYPE kei_db_last_sync_assets_seen gauge
   kei_db_last_sync_assets_seen
-TYPE kei_db_summary_read_failures counter
-  kei_db_summary_read_failures_total
 
 == kei manifest: CSV, then JSON ==
 library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at,filename,download_checksum,media_type,album_name,albums

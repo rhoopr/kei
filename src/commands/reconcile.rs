@@ -154,18 +154,6 @@ pub(crate) async fn inspect(
         confirmed == token,
         "The file does not match that fingerprint, so the damage was not confirmed. The file may have changed, or the fingerprint was mistyped. Run `kei reconcile --inspect-path PATH` again and use the fingerprint it prints."
     );
-    // A locally modified copy that holds its recorded bytes again needs no
-    // confirmation: the next sync takes it back (#1308). A copy kei did not
-    // write, or one no longer selected, is not taken back that way, so it
-    // goes on to the checks below.
-    anyhow::ensure!(
-        row.state != crate::sync_core::state::FileState::Modified
-            || row.held
-            || !row.may_replace
-            || !row.wanted
-            || row.sha256.as_deref() != Some(sha256.as_str()),
-        "The file holds what kei saved again, so it is not damaged. The next sync keeps it up to date. Nothing was changed."
-    );
     // A copy kei did not write may match its recorded bytes: confirming it
     // is how the user lets kei replace it (#1048).
     anyhow::ensure!(
@@ -250,16 +238,13 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("not damaged"), "{error:#}");
 
-        // #1308: a locally modified copy restored to its recorded bytes needs
-        // no confirmation; the next sync takes it back.
+        // #1308: neither does a locally modified copy restored to its
+        // recorded bytes; the next sync takes it back.
         state.mark_modified(row.id).await.unwrap();
         let error = inspect(&state, &photos, &path, Some(&token))
             .await
             .unwrap_err();
-        assert!(
-            format!("{error:#}").contains("next sync keeps it up to date"),
-            "{error:#}"
-        );
+        assert!(format!("{error:#}").contains("not damaged"), "{error:#}");
         let row = state.file_at("a.jpg").await.unwrap().unwrap();
         assert_eq!(row.state, crate::sync_core::state::FileState::Modified);
 

@@ -17,7 +17,6 @@ fn repair_help_explains_one_shot_scope_and_datetime_requirement() {
                 .count(),
             1
         );
-        assert!(help.contains("reconcile --inspect-path and --confirm-damage"));
         assert!(help.contains("\"capture-date\" in [metadata].embed"));
     }
 }

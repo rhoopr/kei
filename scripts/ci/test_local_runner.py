@@ -61,7 +61,7 @@ class LocalRunnerTests(unittest.TestCase):
                    "KEI_TEST_SCRATCH_DIR": str(Path(directory) / "shell"),
                    "KEI_FULL_TEST_TMPDIR": str(Path(directory) / "tmp"),
                    "KEI_TEST_ROOT": str(Path(directory) / "root"),
-                   "KEI_RELEASE_LOCAL_AUTHORIZED": "0", "KEI_FULL_TEST_CROSS_ZONE_ALBUM": "",
+                   "KEI_RELEASE_LOCAL_AUTHORIZED": "0",
                    # The run replaces a window set by the caller with the last 14 days.
                    "KEI_LIVE_SKIP_CREATED_BEFORE": "2025-01-02", "KEI_LIVE_SKIP_CREATED_AFTER": "2025-01-03"}
             env.pop("KEI_DOCKER_IMAGE", None)

@@ -10,7 +10,7 @@
 
 ## Test plan
 
-<!-- List exact commands and focused scenario slices. For each unusual case checked, say how a user reaches it. -->
+<!-- List exact commands and focused tests. For each unusual case checked, say how a user reaches it. -->
 
 ## Regression proof
 

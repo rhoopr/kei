@@ -378,61 +378,43 @@ fn removed_service_command_message(argv: &[OsString], err: &clap::Error) -> Opti
     ))
 }
 
-/// Classify the Docker launch before any volume ownership initialization.
-/// Clap still consumes option values, so a value named `support-export` cannot
-/// masquerade as the command. Partial export arguments must also avoid repair.
-/// The commands removed in v0.30.0 only print guidance, so they never repair
-/// volumes either.
-#[must_use]
-pub(crate) fn is_early_read_only_invocation<I, T>(itr: I) -> bool
-where
-    I: IntoIterator<Item = T>,
-    T: Into<OsString> + Clone,
-{
-    fn query_command(command: clap::Command) -> clap::Command {
-        command
-            .disable_help_flag(true)
-            .disable_version_flag(true)
-            .disable_help_subcommand(true)
-            .arg(
-                clap::Arg::new("entrypoint_help")
-                    .long("help")
-                    .short('h')
-                    .action(clap::ArgAction::SetTrue),
-            )
-            .arg(
-                clap::Arg::new("entrypoint_version")
-                    .long("version")
-                    .short('V')
-                    .action(clap::ArgAction::SetTrue),
-            )
-            .mut_args(|argument| argument.env(None::<&str>))
-            .mut_subcommands(query_command)
+/// Guidance for flags that kei accepted only to refuse until v0.31, and for
+/// `import-existing --force-empty`, removed with them.
+///
+/// It replaces clap's message, which suggests a flag with a similar name: for
+/// `--repair-truncated` that is `--repair-capture-timestamps`, which rewrites
+/// photos.
+fn removed_flag_message(argv: &[OsString], err: &clap::Error) -> Option<String> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    if err.kind() != ErrorKind::UnknownArgument {
+        return None;
     }
-    // Derive help from the same tree rather than guessing from tokens or
-    // rendering help. Discard captured env bindings so invalid configuration
-    // or credential environment cannot alter this argv decision.
-    let argv: Vec<OsString> = itr.into_iter().map(Into::into).collect();
-    let command = query_command(<Cli as clap::CommandFactory>::command());
-    let help = clap::Command::new("help").subcommands(command.get_subcommands().cloned());
-    let command = command.subcommand(help);
-    if let Err(err) = command.clone().try_get_matches_from(&argv)
-        && removed_service_command_message(&argv, &err).is_some()
-    {
-        return true;
-    }
-    command
-        .ignore_errors(true)
-        .try_get_matches_from(&argv)
-        .is_ok_and(|matches| {
-            matches.subcommand_name() == Some("support-export")
-                || matches
-                    .subcommand_matches("doctor")
-                    .is_some_and(|doctor| doctor.get_flag("missing_reference_inventory"))
-                || matches
-                    .subcommand_matches("help")
-                    .is_some_and(|help| help.subcommand_name() == Some("support-export"))
-        })
+    let Some(ContextValue::String(flag)) = err.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    let (guidance, url) = match (command_context_from_argv(argv)?, flag.as_str()) {
+        ("sync" | "service", "--repair-truncated") => (
+            "kei cannot tell damage from your own edits. For each damaged file, run `kei reconcile --inspect-path PATH`, then run it again with `--confirm-damage` and the fingerprint it printed. The next `kei sync` downloads the file again.",
+            crate::upgrade_hints::DAMAGED_COPY_URL,
+        ),
+        ("doctor", "--missing-reference-inventory") => (
+            "kei no longer keeps the records it listed. Run `kei doctor` without it.",
+            crate::upgrade_hints::REMOVED_SETTINGS_URL,
+        ),
+        ("import-existing", "--recent") => (
+            "`kei import-existing` checks the whole selected library. Run it without `--recent`.",
+            crate::upgrade_hints::REMOVED_SETTINGS_URL,
+        ),
+        ("import-existing", "--force-empty") => (
+            "Run `kei import-existing` without it. If the library really is empty, there is nothing to import; run `kei sync` instead.",
+            crate::upgrade_hints::REMOVED_SETTINGS_URL,
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        "error: `{flag}` is no longer supported. Nothing was changed.\n\n{guidance}\n\nSee {url}\n"
+    ))
 }
 
 /// Parse CLI arguments and render migration hints for removed sync flags.
@@ -446,7 +428,9 @@ where
     let matches = cmd
         .try_get_matches_from(&argv)
         .map_err(|err| ParseCliError {
-            rendered: if let Some(message) = removed_service_command_message(&argv, &err) {
+            rendered: if let Some(message) = removed_service_command_message(&argv, &err)
+                .or_else(|| removed_flag_message(&argv, &err))
+            {
                 message
             } else if should_append_removed_sync_surface_hint(&argv, &err) {
                 with_removed_sync_surface_hint(err.to_string(), command_context_from_argv(&argv))
@@ -519,64 +503,3 @@ impl Command {
     reason = "env var ops in tests are sequenced under a mutex — splitting/documenting adds noise"
 )]
 mod tests;
-
-#[cfg(test)]
-mod read_only_entrypoint_tests {
-    #[test]
-    fn missing_reference_inventory_query_handles_partial_and_help_arguments() {
-        for arguments in [
-            vec![
-                "kei",
-                "doctor",
-                "--live",
-                "--json",
-                "--missing-reference-inventory",
-            ],
-            vec!["kei", "doctor", "--missing-reference-inventory"],
-            vec!["kei", "doctor", "--missing-reference-inventory", "--help"],
-            vec!["kei", "doctor", "--help", "--missing-reference-inventory"],
-        ] {
-            assert!(super::is_early_read_only_invocation(arguments));
-        }
-        for arguments in [
-            vec!["kei", "doctor", "--live", "--json"],
-            vec!["kei", "--config", "doctor", "status"],
-            vec!["kei", "sync"],
-        ] {
-            assert!(!super::is_early_read_only_invocation(arguments));
-        }
-    }
-
-    #[test]
-    fn removed_service_commands_skip_volume_repair() {
-        for arguments in [
-            vec!["kei", "install"],
-            vec!["kei", "install", "--user", "--dry-run"],
-            vec!["kei", "install", "--system"],
-            vec!["kei", "install", "--help"],
-            vec!["kei", "--config", "/config/config.toml", "install"],
-            vec!["kei", "uninstall"],
-            vec!["kei", "uninstall", "--purge"],
-            vec!["kei", "service", "status"],
-            vec!["kei", "--log-level", "debug", "service", "status"],
-        ] {
-            assert!(
-                super::is_early_read_only_invocation(arguments.clone()),
-                "{arguments:?}"
-            );
-        }
-        for arguments in [
-            vec!["kei", "service", "run"],
-            vec!["kei", "service", "run", "--config", "/config/config.toml"],
-            vec!["kei", "--config", "install", "sync"],
-            vec!["kei", "service", "install"],
-            vec!["kei", "instal"],
-            vec!["kei", "status"],
-        ] {
-            assert!(
-                !super::is_early_read_only_invocation(arguments.clone()),
-                "{arguments:?}"
-            );
-        }
-    }
-}

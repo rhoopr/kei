@@ -6,8 +6,7 @@
 # path for kei's, a throwaway task name, a first start a day ahead, and no
 # Start-ScheduledTask, so Task Scheduler never runs the task. Each of those
 # lines must appear in the block exactly once; when the guide changes one,
-# update it here too. scripts/ci/test_task_scheduler.py pins the marker and
-# these lines on Linux. Runs in Windows PowerShell 5.1 and PowerShell 7.
+# update it here too. Runs in Windows PowerShell 5.1 and PowerShell 7.
 
 param(
     [string]$Guide = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'docs\background-sync.md')

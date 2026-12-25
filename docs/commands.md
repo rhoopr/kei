@@ -282,13 +282,12 @@ kei import-existing
 |---|---|
 | `--dry-run` | Show how many files would be adopted, without changing the state database. Use it to check that your folder and filename settings match the files. |
 | `--library <NAME>` | Library to import; repeat for more. Takes `primary`, `shared`, `all`, a name from `kei list libraries`, or `!name`. Replaces `[filters].libraries` for this run. |
-| `--force-empty` | Continue when iCloud lists no photos and kei has no record of any. Without it, kei stops, because an empty listing is often a temporary iCloud or sign-in problem. Same as `KEI_FORCE_EMPTY`. |
 | `--no-progress-bar` | Hide the progress bar. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for the sign-in. |
 
-`[download].directory` must be set and must exist. Use the same config for the import and later syncs. A file with the wrong name, folder or size is left alone and counted as unmatched, and the next sync may download another copy. Running the import also lets kei update files that an earlier sync found in place; see [copies that need you](backup-maintenance.md#copies-that-need-you). [Migrating from icloudpd](migration-from-icloudpd.md) walks through matching an existing archive.
+`[download].directory` must be set and must exist. Use the same config for the import and later syncs. A file with the wrong name, folder or size is left alone and counted as unmatched, and the next sync may download another copy. When iCloud lists no photos and kei has no record of any, the import stops, because that is often a temporary iCloud or sign-in problem. Running the import also lets kei update files that an earlier sync found in place; see [copies that need you](backup-maintenance.md#copies-that-need-you). [Migrating from icloudpd](migration-from-icloudpd.md) walks through matching an existing archive.
 
-What it changes: the state database and the saved session. It does not change, move or delete your files. `--strict` and `--recent` are no longer accepted.
+What it changes: the state database and the saved session. It does not change, move or delete your files. `--strict`, `--recent` and `--force-empty` are no longer accepted.
 
 ## verify
 

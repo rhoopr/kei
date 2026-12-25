@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - The sync report no longer lists settings kei does not have. These fields are gone from `options`: `resolution`, `live_resolution`, `edited`, `alternative`, `raw_policy`, `force_resolution`, `skip_videos`, `skip_photos`, `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums` and `include_people`. Scripts can read `media`, `metadata_embed` and `metadata_sidecar` instead.
+- `kei import-existing --force-empty`, `KEI_FORCE_EMPTY` and three flags kei already refused: `--repair-truncated`, `kei import-existing --recent` and `kei doctor --missing-reference-inventory`. Remove them from scripts: kei stops with an error that says what to use instead. See [Removed settings](docs/removed-settings.md#v031).
+- The metric `kei_db_summary_read_failures_total`. kei logs a warning when it cannot read its record.
 
 ### Fixed
 

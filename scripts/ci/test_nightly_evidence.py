@@ -1,7 +1,6 @@
-"""An exact successful attempt can replace work; an absent or skipped test cannot."""
+"""Only a passed nightly fuzz job from the last week counts for a release."""
 
 import subprocess
-import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,39 +21,6 @@ def record(workflow, event):
 
 
 class EvidenceTests(unittest.TestCase):
-    def exercise(self, *, change=None, job_change=None, step_conclusion="success",
-                 missing=False, api_failure=False, current="11", total=1):
-        run = record("nightly.yml", "schedule") | (change or {})
-        job = {**SUCCESS, "name": evidence.OPTIMIZED_JOB, "run_id": 10,
-               "run_attempt": 2, "head_sha": SHA, "steps": [
-                   {**SUCCESS, "name": evidence.OPTIMIZED_STEP, "conclusion": step_conclusion},
-               ]} | (job_change or {})
-
-        def read(path):
-            if api_failure:
-                raise subprocess.CalledProcessError(1, "gh")
-            if path == f"repos/{REPO}/actions/workflows/nightly.yml/runs?branch=main&head_sha={SHA}&status=success&per_page=7":
-                return {"workflow_runs": [] if missing else [run]}
-            self.assertEqual(path, f"repos/{REPO}/actions/runs/10/attempts/2/jobs?per_page=100")
-            return {"jobs": [job], "total_count": total}
-
-        with patch.object(evidence, "api", side_effect=read), tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "output"
-            evidence.plan_optimized(REPO, SHA, current, output)
-            return output.read_text().strip()
-
-    def test_only_real_optimized_evidence_can_skip_execution(self):
-        self.assertEqual(self.exercise(), "run=false")
-        self.assertEqual(self.exercise(change={"event": "workflow_dispatch"}), "run=false")
-        for case in [{"missing": True}, {"api_failure": True}, {"current": "10"}, {"total": 101},
-                     {"change": {"path": ".github/workflows/pr.yml"}}, {"change": {"head_sha": "b" * 40}},
-                     {"change": {"repository": {"full_name": "other/repo"}}}, {"change": {"event": "pull_request"}},
-                     {"change": {"conclusion": "failure"}}, {"job_change": {"run_id": 11}},
-                     {"job_change": {"run_attempt": 1}}, {"job_change": {"conclusion": "skipped"}},
-                     {"job_change": {"steps": []}}, {"step_conclusion": "skipped"}, {"step_conclusion": "failure"}]:
-            with self.subTest(case=case):
-                self.assertEqual(self.exercise(**case), "run=true")
-
     def fuzz(self, *runs, jobs=None, total=None):
         """recent_fuzz over the given runs; each run's fuzz job passed unless `jobs` says otherwise."""
         def read(path):
@@ -102,11 +68,7 @@ class EvidenceTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "Could not read nightly fuzz results"):
             evidence.require_recent_fuzz(REPO, NOW)
 
-    def test_workflow_executes_the_evidence_bound_step_without_proof(self):
+    def test_the_nightly_workflow_has_the_job_and_step_the_check_reads(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml").read_text()
-        self.assertIn(f"    name: {evidence.OPTIMIZED_JOB}\n", workflow)
-        self.assertIn(f"      - name: {evidence.OPTIMIZED_STEP}\n"
-                      "        if: steps.evidence.outputs.run != 'false'\n"
-                      "        run: cargo test --locked --release --all-features --lib", workflow)
         self.assertIn(f"    name: {evidence.FUZZ_JOB}\n", workflow)
         self.assertIn(f"      - name: {evidence.FUZZ_STEP}\n        run: bash scripts/ci/seeded-fuzz.sh\n", workflow)
