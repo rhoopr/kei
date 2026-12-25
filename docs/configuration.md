@@ -350,9 +350,7 @@ Templates can use these codes:
 | `%p`, `%P` | AM or PM, upper and lower case | `PM`, `pm` |
 | `%F`, `%D` | `%Y-%m-%d`, `%m/%d/%y` | `2024-03-05`, `03/05/24` |
 | `%R`, `%T`, `%X` | `%H:%M`, `%H:%M:%S`, `%H:%M:%S` | `14:30`, `14:30:05` |
-| `%::z` | Offset from UTC | `+01:00:00` |
-| `%.3f`, `%.6f`, `%.9f`, `%3f`, `%6f`, `%9f` | Fraction of a second | `.120`, `120` |
-| `%t`, `%n`, `%%` | Tab, new line, `%` | |
+| `%%` | `%` | |
 
 Add `-` to a number code to drop its padding (`%-m` gives `3`), `_` to pad with spaces, or `0` to pad with zeros.
 

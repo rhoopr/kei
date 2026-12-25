@@ -122,28 +122,41 @@ fn test_requires_2fa_challenged_and_trusted() {
     assert!(check_requires_2fa(&resp));
 }
 
-#[tokio::test]
-async fn send_2fa_push_rejects_unsupported_domain_before_password_lookup() {
-    let cookies = tempfile::tempdir().expect("tempdir");
-    let called = Arc::new(AtomicBool::new(false));
-    let called_for_provider = Arc::clone(&called);
-    let provider: crate::password::PasswordProvider = Arc::new(move || {
-        called_for_provider.store(true, Ordering::SeqCst);
-        Some(SecretString::from("should-not-be-read"))
-    });
-
-    let err = send_2fa_push(cookies.path(), "user@example.com", &provider, "unsupported")
-        .await
-        .expect_err("unsupported domain should fail before SRP");
-
-    assert!(
-        err.to_string().contains("Unsupported iCloud domain"),
-        "unexpected error: {err:#}"
-    );
-    assert!(
-        !called.load(Ordering::SeqCst),
-        "password provider must not run when endpoint resolution fails"
-    );
+/// A reply with an error or an open two-factor challenge never counts as
+/// signed in, and a security-key challenge is recognized.
+#[test]
+fn sample_replies_are_read_as_errors_two_factor_and_security_keys() {
+    for (body, error, two_factor, security_key) in [
+        (
+            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}, "hsaTrustedBrowser": true}"#,
+            false,
+            false,
+            false,
+        ),
+        (
+            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}}"#,
+            false,
+            true,
+            false,
+        ),
+        (
+            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}, "hsaChallengeRequired": true, "hsaTrustedBrowser": true}"#,
+            false,
+            true,
+            false,
+        ),
+        (r#"{"hasError": true}"#, true, false, false),
+        (r#"{"service_errors": [{}]}"#, true, false, false),
+        (r#"{"fsaChallenge": {}}"#, false, false, true),
+        (r#"{"keyNames": ["key"]}"#, false, false, true),
+        ("[]", false, false, false),
+    ] {
+        let login: AccountLoginResponse = serde_json::from_str(body).unwrap();
+        let challenge: TwoFactorChallenge = serde_json::from_str(body).unwrap();
+        assert_eq!(login.check_errors().is_err(), error, "{body}");
+        assert_eq!(check_requires_2fa(&login), two_factor, "{body}");
+        assert_eq!(challenge.requires_fido(), security_key, "{body}");
+    }
 }
 
 #[tokio::test]

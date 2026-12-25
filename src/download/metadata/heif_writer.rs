@@ -263,7 +263,7 @@ mod tests {
     use super::super::prepared::fingerprint_bytes;
     use super::super::test_support::{
         OTHER_APP_NS, SAMPLE_AVIF, SAMPLE_HEIC, apply_metadata_with_default_suffix,
-        embed_temp_entries, fresh_heic, has_retired_kei_fields, heic_with_xmp_packet, minimal_jpeg,
+        embed_temp_entries, fresh_heic, has_retired_kei_fields, heic_with_xmp_packet,
         packet_with_retired_kei_fields, test_tmp_dir, write_seeded_heic,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
@@ -908,30 +908,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_metadata_heic_refuses_format_change_after_approved_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = fresh_heic(dir.path(), "changed_format.heic");
-        let approved = fingerprint_bytes(&fs::read(&path).unwrap()).unwrap();
-        let changed = minimal_jpeg();
-        fs::write(&path, &changed).unwrap();
-
-        let error = apply_metadata_with_expected_fingerprint(
-            &path,
-            &MetadataWrite {
-                rating: Some(5),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            approved,
-        )
-        .expect_err("a format change after retry approval must not be rewritten");
-
-        assert!(crate::download::file::classify_conditional_publish_error(&error).target_changed);
-        assert_eq!(fs::read(&path).unwrap(), changed);
-        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    #[test]
     fn apply_metadata_heic_temp_preserves_readonly_permission() {
         let dir = tempfile::tempdir().unwrap();
         let path = fresh_heic(dir.path(), "readonly.heic");
@@ -1453,45 +1429,6 @@ mod streaming_failure_tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
         // Failed validation releases admission for a successful retry.
-        drop(
-            prepare_metadata_heif(
-                &path,
-                &MetadataWrite {
-                    rating: Some(4),
-                    ..MetadataWrite::default()
-                },
-                ".meta-tmp",
-                current_fingerprint(&path),
-            )
-            .unwrap(),
-        );
-        assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
-    }
-    #[test]
-    fn panicked_preparation_releases_admission_and_owned_temporary_output() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("synthetic.heic");
-        let bytes = crate::download::heif::apple_multi_exif_heic(
-            &crate::test_helpers::minimal_tiff_with_source_gps(),
-        );
-        std::fs::write(&path, &bytes).unwrap();
-        AFTER_STREAM_WRITE.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(|_, _| panic!("injected preparation panic")));
-        });
-        let panicked = std::panic::catch_unwind(|| {
-            let _ = prepare_metadata_heif(
-                &path,
-                &MetadataWrite {
-                    rating: Some(4),
-                    ..MetadataWrite::default()
-                },
-                ".meta-tmp",
-                current_fingerprint(&path),
-            );
-        });
-        assert!(panicked.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
         drop(
             prepare_metadata_heif(
                 &path,

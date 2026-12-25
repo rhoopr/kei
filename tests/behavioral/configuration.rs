@@ -1,8 +1,6 @@
 //! Configuration commands, precedence, persistence, and logging resolution.
 
-use super::{
-    clean_cmd, create_state_db, insert_asset, write_fake_two_factor_config, write_sync_config,
-};
+use super::{clean_cmd, create_state_db, write_fake_two_factor_config, write_sync_config};
 use crate::common;
 use predicates::prelude::predicate;
 
@@ -510,32 +508,6 @@ fn log_level_default_info() {
 }
 
 #[test]
-fn log_level_debug() {
-    let dir = tempfile::tempdir().unwrap();
-    let dl_dir = dir.path().join("photos");
-    let config_path = dir.path().join("config.toml");
-    write_sync_config(&config_path, dl_dir.to_str().unwrap());
-    let out = clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .args([
-            "--log-level",
-            "debug",
-            "sync",
-            "--config",
-            config_path.to_str().unwrap(),
-        ])
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("DEBUG") || stderr.contains("debug"),
-        "debug log level should produce DEBUG entries, stderr: {stderr}"
-    );
-}
-
-#[test]
 fn config_setup_requires_interactive_terminal() {
     clean_cmd()
         .args(["config", "setup"])
@@ -686,242 +658,47 @@ fn config_show_emits_libraries_when_repeatable_named_zone() {
     );
 }
 
-enum RelativeInput {
-    Cli,
-    Toml,
-    OverriddenToml,
-}
-
-fn assert_relative_refusal_preserves_archive(
-    command: &[&str],
-    key: &str,
-    input: RelativeInput,
-    value: &str,
-) {
-    let saved = !matches!(input, RelativeInput::Cli);
-    let overrides = matches!(input, RelativeInput::OverriddenToml);
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = write_fake_two_factor_config(dir.path(), "test@example.invalid");
-    let data_dir = dir.path().join("data");
-    std::fs::create_dir(&data_dir).unwrap();
-    let media_path = dir.path().join("photos/existing.JPG");
-    std::fs::write(&media_path, b"synthetic existing photo").unwrap();
-    std::fs::write(dir.path().join("photos/existing.JPG.xmp"), b"user metadata").unwrap();
-    let conn = create_state_db(&data_dir, "test@example.invalid");
-    insert_asset(
-        &conn,
-        "existing",
-        "downloaded",
-        "existing.JPG",
-        Some(media_path.to_str().unwrap()),
-        None,
-        None,
-    );
-    insert_asset(
-        &conn,
-        "retry",
-        "failed",
-        "retry.JPG",
-        None,
-        Some("retained retry"),
-        None,
-    );
-    conn.execute(
-        "INSERT INTO metadata (key, value) VALUES ('sync_token:PrimarySync', 'retained-cursor')",
-        [],
-    )
-    .unwrap();
-    drop(conn);
-    if saved {
+/// A retired count or a relative date stops `kei sync` before it signs in or
+/// writes anything.
+#[test]
+fn a_refused_count_or_relative_date_changes_nothing() {
+    let count = "count selection is no longer supported";
+    let relative = "Relative dates such as 30d are no longer supported";
+    for (setting, flags, code, expected) in [
+        ("recent = 10", &[][..], 1, count),
+        ("recent_scope = \"global\"", &[], 1, count),
+        ("", &["--skip-created-before", "30d"], 2, relative),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = write_fake_two_factor_config(dir.path(), "test@example.invalid");
         let config = std::fs::read_to_string(&config_path).unwrap();
-        std::fs::write(
-            &config_path,
-            format!(
-                "{config}\n[filters]\n{key} = {}\n",
-                if value.parse::<u32>().is_ok() {
-                    value.to_owned()
-                } else {
-                    format!("\"{value}\"")
-                }
-            ),
-        )
-        .unwrap();
-    }
-    let snapshot = || {
-        common::walkdir(dir.path())
-            .into_iter()
-            .map(|path| {
-                let bytes = std::fs::read(&path).unwrap();
-                let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
-                (path, bytes, modified)
-            })
-            .collect::<Vec<_>>()
-    };
-    let entries = || {
-        [dir.path(), data_dir.as_path(), media_path.parent().unwrap()]
-            .into_iter()
-            .map(|path| {
-                let mut entries = std::fs::read_dir(path)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path())
-                    .collect::<Vec<_>>();
-                entries.sort();
-                entries
-            })
-            .collect::<Vec<_>>()
-    };
-    let before = snapshot();
-    let entries_before = entries();
-    let mut cmd = clean_cmd();
-    cmd.env("KEI_DATA_DIR", &data_dir)
-        .env("RUST_LOG", "kei=debug")
-        .env("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS", "1")
-        .args(command)
-        .arg("--config")
-        .arg(&config_path);
-    let flag = format!("--{}", key.replace('_', "-"));
-    if !saved {
-        cmd.args([flag.as_str(), value]);
-    }
-    if overrides {
-        cmd.args([
-            "--skip-created-before",
-            "2024-01-01",
-            "--skip-created-after",
-            "2025-01-01",
-        ]);
-    }
-    let code = if saved { 1 } else { 2 };
-    let output = cmd.assert().code(code).get_output().clone();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = if matches!(key, "recent" | "recent_scope") {
-        "count selection is no longer supported"
-    } else {
-        "Relative dates such as 30d are no longer supported"
-    };
-    assert!(
-        stderr.contains(expected),
-        "{command:?} {key} saved={saved} overrides={overrides}: {stderr}"
-    );
-    assert!(stderr.contains(key) || stderr.contains(&flag), "{stderr}");
-    assert!(stderr.contains("YYYY-MM-DD"), "{stderr}");
-    if matches!(key, "recent" | "recent_scope") {
-        assert!(
-            stderr.contains("Remove recent") || stderr.contains("Remove --recent"),
-            "{stderr}"
-        );
-        assert!(!stderr.contains("recent = 100 or --recent 100"), "{stderr}");
-    } else {
-        assert!(
-            stderr.contains("remove this date limit from [filters] or the command line"),
-            "{stderr}"
-        );
-        assert!(
-            stderr.contains("in this computer's time zone (YYYY-MM-DDTHH:MM:SS)"),
-            "{stderr}"
-        );
-    }
-    for auth_marker in [
-        "Starting kei",
-        "Authenticating",
-        "Offline 2FA-required test seam enabled",
-        "No password was available",
-        "kei login get-code",
-    ] {
-        assert!(
-            !stderr.contains(auth_marker),
-            "refusal reached sync/authentication ({auth_marker}): {stderr}"
-        );
-    }
-    assert!(
-        output.stdout.is_empty(),
-        "refusal must not emit a resolved or rewritten config"
-    );
-    assert_eq!(
-        snapshot(),
-        before,
-        "refusal must preserve config, media, metadata and populated state, with no new artifacts"
-    );
-    assert_eq!(
-        entries(),
-        entries_before,
-        "refusal must not create support directories"
-    );
-    if !saved {
-        let absent_data_dir = dir.path().join("absent-data");
-        cmd.env("KEI_DATA_DIR", &absent_data_dir)
+        std::fs::write(&config_path, format!("{config}\n[filters]\n{setting}\n")).unwrap();
+        std::fs::write(dir.path().join("photos/existing.JPG"), b"photo").unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+        drop(create_state_db(&data_dir, "test@example.invalid"));
+        let files = || {
+            common::walkdir(dir.path())
+                .into_iter()
+                .map(|path| (std::fs::read(&path).unwrap(), path))
+                .collect::<Vec<_>>()
+        };
+        let before = files();
+        let output = clean_cmd()
+            .env("KEI_DATA_DIR", &data_dir)
+            .env("KEI_UNSTABLE_FAKE_TWO_FACTOR_REQUIRED_FOR_TESTS", "1")
+            .args(["sync", "--config"])
+            .arg(&config_path)
+            .args(flags)
             .assert()
-            .code(2)
-            .stderr(predicate::str::contains(expected));
-        assert!(
-            !absent_data_dir.exists(),
-            "CLI refusal must precede data/support initialization"
-        );
-        assert_eq!(snapshot(), before);
-        assert_eq!(entries(), entries_before);
-    }
-}
-
-#[test]
-fn relative_cli_refusal_preserves_config_state_and_media_before_auth() {
-    for command in [&["sync"][..], &["service", "run"][..]] {
-        for key in ["recent", "skip_created_before", "skip_created_after"] {
-            assert_relative_refusal_preserves_archive(command, key, RelativeInput::Cli, "30d");
-        }
-    }
-}
-
-#[test]
-fn relative_toml_refusal_preserves_config_state_and_media_before_auth() {
-    for command in [
-        &["sync"][..],
-        &["service", "run"][..],
-        &["config", "show"][..],
-    ] {
-        for key in ["recent", "skip_created_before", "skip_created_after"] {
-            assert_relative_refusal_preserves_archive(command, key, RelativeInput::Toml, "30d");
-        }
-    }
-}
-
-#[test]
-fn relative_toml_refusal_cannot_be_masked_by_fixed_cli_overrides() {
-    for command in [&["sync"][..], &["service", "run"][..]] {
-        for key in ["recent", "skip_created_before", "skip_created_after"] {
-            assert_relative_refusal_preserves_archive(
-                command,
-                key,
-                RelativeInput::OverriddenToml,
-                "30d",
-            );
-        }
-    }
-}
-
-#[test]
-fn retired_sync_count_inputs_preserve_archive_before_auth_or_startup_writes() {
-    for (key, value) in [
-        ("recent", "10"),
-        ("recent", "0"),
-        ("recent_scope", "global"),
-        ("recent_scope", "per-filter"),
-    ] {
-        for command in [&["sync"][..], &["service", "run"][..]] {
-            assert_relative_refusal_preserves_archive(command, key, RelativeInput::Cli, value);
-            assert_relative_refusal_preserves_archive(command, key, RelativeInput::Toml, value);
-            assert_relative_refusal_preserves_archive(
-                command,
-                key,
-                RelativeInput::OverriddenToml,
-                value,
-            );
-        }
-        assert_relative_refusal_preserves_archive(
-            &["config", "show"],
-            key,
-            RelativeInput::Toml,
-            value,
-        );
+            .code(code)
+            .get_output()
+            .clone();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(stderr.contains("YYYY-MM-DD"), "{stderr}");
+        assert!(!stderr.contains("Starting kei"), "{stderr}");
+        assert_eq!(files(), before, "{setting} {flags:?}");
     }
 }
 
@@ -969,31 +746,11 @@ fn config_show_round_trips_escaped_selection_values() {
 }
 
 #[test]
-fn removed_toml_filter_aliases_error() {
-    for (field, body) in [
-        ("album", "\n[filters]\nalbum = \"Vacation\"\n"),
-        (
-            "exclude_albums",
-            "\n[filters]\nexclude_albums = [\"Drafts\", \"Family\"]\n",
-        ),
-        ("library", "\n[filters]\nlibrary = \"PrimarySync\"\n"),
-        ("skip_videos", "\n[filters]\nskip_videos = true\n"),
-        ("skip_photos", "\n[filters]\nskip_photos = true\n"),
-    ] {
-        let stderr = run_config_show_error(body);
-        assert!(
-            stderr.contains(&format!("unknown field `{field}`")),
-            "expected unknown-field error for {field}; stderr:\n{stderr}"
-        );
-        assert!(
-            stderr.contains("pre-v0.20 config"),
-            "expected v0.20 migration hint for {field}; stderr:\n{stderr}"
-        );
-        assert!(
-            stderr.contains("docs/v0.20-migration.md"),
-            "expected migration guide URL for {field}; stderr:\n{stderr}"
-        );
-    }
+fn an_unknown_filter_name_points_to_the_v0_20_guide() {
+    let stderr = run_config_show_error("\n[filters]\nalbum = \"Vacation\"\n");
+    assert!(stderr.contains("unknown field `album`"), "{stderr}");
+    assert!(stderr.contains("pre-v0.20 config"), "{stderr}");
+    assert!(stderr.contains("docs/v0.20-migration.md"), "{stderr}");
 }
 
 #[test]

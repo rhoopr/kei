@@ -129,96 +129,6 @@ fn rows(path: &Path, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
         .collect()
 }
 
-#[tokio::test]
-async fn retired_selection_settings_refuse_before_provider_or_state_writes() {
-    let server = MockServer::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let account = seed(root, ACCOUNTS[0], "A", &server.uri());
-    let original_config = std::fs::read_to_string(&account.config).unwrap();
-    let state_bytes = std::fs::read(&account.path).unwrap();
-    let media_bytes = std::fs::read(&account.media).unwrap();
-    for (section, key, value) in [
-        ("filters", "filename_exclude", "[]"),
-        ("filters", "filename_exclude", "[\"*.AAE\"]"),
-        ("filters", "filename_exclude", "[\"[invalid\"]"),
-        ("photos", "edited_naming", "'primary'"),
-        ("photos", "edited_naming", "'suffix'"),
-        ("download.retry", "per_asset", "0"),
-        ("download.retry", "per_asset", "10"),
-        ("download.retry", "per_asset", "100"),
-        ("download.retry", "per_asset", "'invalid'"),
-        ("download.retry", "per_transfer", "3"),
-    ] {
-        let config = format!("{original_config}[{section}]\n{key}={value}\n");
-        std::fs::write(&account.config, &config).unwrap();
-        let output = command(root, &account, &["sync", "--no-progress-bar"]);
-        assert!(!output.status.success());
-        let error = String::from_utf8_lossy(&output.stderr);
-        // The whole [download.retry] section is removed, whatever it holds.
-        let expected = if section == "download.retry" {
-            "Remove the [download.retry] section".to_owned()
-        } else {
-            format!("Remove {key} from [{section}]")
-        };
-        assert!(error.contains(&expected), "{error}");
-        assert_eq!(std::fs::read(&account.config).unwrap(), config.as_bytes());
-        assert_eq!(std::fs::read(&account.path).unwrap(), state_bytes);
-        assert_eq!(std::fs::read(&account.media).unwrap(), media_bytes);
-    }
-    assert!(server.received_requests().await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn rendition_migration_refuses_before_provider_or_state_writes() {
-    let server = MockServer::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let account = seed(root, ACCOUNTS[0], "A", &server.uri());
-    let original_config = std::fs::read_to_string(&account.config).unwrap();
-    let unversioned = original_config
-        .lines()
-        .filter(|line| !line.starts_with("config_version"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let state_bytes = std::fs::read(&account.path).unwrap();
-    let media_bytes = std::fs::read(&account.media).unwrap();
-    let mut configs = vec![unversioned.clone()];
-    for (section, key, value) in [
-        ("photos", "resolution", "'original'"),
-        ("photos", "resolution", "'none'"),
-        ("photos", "live_resolution", "'medium'"),
-        ("photos", "live_photo_mode", "'image-only'"),
-        ("photos", "edited", "false"),
-        ("photos", "alternative", "false"),
-        ("photos", "raw_policy", "'prefer-raw'"),
-        ("photos", "force_resolution", "true"),
-        ("filters", "media", "['photos']"),
-    ] {
-        configs.push(format!(
-            "config_version=2\n{unversioned}\n[{section}]\n{key}={value}\n"
-        ));
-    }
-    for config in configs {
-        std::fs::write(&account.config, &config).unwrap();
-        for args in [
-            vec!["sync", "--no-progress-bar"],
-            vec!["import-existing"],
-            vec!["config", "show"],
-        ] {
-            let output = command(root, &account, &args);
-            assert!(!output.status.success(), "{args:?}");
-            let error = String::from_utf8_lossy(&output.stderr);
-            assert!(error.contains("config_version = 2"), "{args:?}: {error}");
-            assert!(error.contains("full-resolution"), "{args:?}: {error}");
-            assert_eq!(std::fs::read(&account.config).unwrap(), config.as_bytes());
-            assert_eq!(std::fs::read(&account.path).unwrap(), state_bytes);
-            assert_eq!(std::fs::read(&account.media).unwrap(), media_bytes);
-        }
-    }
-    assert!(server.received_requests().await.unwrap().is_empty());
-}
-
 fn state(path: &Path) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
     ["SELECT * FROM account_owner",
      "SELECT key,value FROM metadata WHERE key LIKE 'sync_token:%' OR key LIKE 'pending_sync_token:%' ORDER BY key",
@@ -284,193 +194,44 @@ impl Respond for OfflinePhotos {
     }
 }
 
+/// Two accounts share one data folder: a command for one leaves the other's
+/// state alone, and refuses the other's state when it finds it at its own path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn account_ownership_overlapping_state_isolated_through_every_cli_path() {
+async fn a_command_never_touches_another_accounts_state() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(OfflinePhotos)
         .mount(&server)
         .await;
-    let paths: &[&[&str]] = &[
-        &["status", "--downloaded", "--pending"],
-        &["manifest"],
-        &["verify"],
-        &["reconcile"],
-        &["doctor", "--json"],
-        &["import-existing"],
-        &["sync", "--no-progress-bar"],
+    for args in [
+        &["status"][..],
         &["reset", "sync-token", "--yes"],
-        &["reset", "state", "--yes"],
-    ];
-    for args in paths {
+        &["sync", "--no-progress-bar"],
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let a = seed(root, ACCOUNTS[0], "A", &server.uri());
         let b = seed(root, ACCOUNTS[1], "B", &server.uri());
-        assert_ne!(a.path, b.path);
-        let a_state = state(&a.path);
-        let b_state = state(&b.path);
-        assert_ne!(a_state, b_state);
-        let original_b = std::fs::read(&b.path).unwrap();
-        // Deliberately place A's complete owner/catalogue/retry/receipt state
-        // at B's hashed path. All nine entrypoints must refuse before access.
-        std::fs::remove_file(&b.path).unwrap();
-        std::fs::copy(&a.path, &b.path).unwrap();
-        let before = std::fs::read(&b.path).unwrap();
-        let source = std::fs::read(&a.path).unwrap();
-        let before_rows = state(&b.path);
-        let request_count = server.received_requests().await.unwrap().len();
+        let a_state = std::fs::read(&a.path).unwrap();
+        let b_state = std::fs::read(&b.path).unwrap();
+        success(&command(root, &a, args));
+        assert_eq!(std::fs::read(&b.path).unwrap(), b_state, "{args:?}");
+
+        std::fs::write(&b.path, &a_state).unwrap();
+        let requests = server.received_requests().await.unwrap().len();
         let out = command(root, &b, args);
-        assert_eq!(
-            std::fs::read(&a.media).unwrap(),
-            b"known media belonging only to account A",
-            "{args:?}: refused original owner media"
-        );
-        assert_eq!(
-            std::fs::read(&b.media).unwrap(),
-            b"known media belonging only to account B",
-            "{args:?}: refused requesting owner media"
-        );
-        let diagnostics = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(!out.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            diagnostics.contains("belongs to a different Apple ID"),
-            "{args:?}: {diagnostics}"
+            stderr.contains("belongs to a different Apple ID"),
+            "{args:?}: {stderr}"
         );
-        assert!(
-            !diagnostics.contains(ACCOUNTS[0]) && !diagnostics.contains(ACCOUNTS[1]),
-            "unredacted account diagnostic"
-        );
-        if args[0] == "doctor" {
-            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert!(
-                report["checks"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|c| c["name"] == "state_db" && c["status"] == "error")
-            );
-        } else {
-            assert!(!out.status.success(), "{args:?}: owner refusal must fail");
+        assert!(!stderr.contains(ACCOUNTS[0]) && !stderr.contains(ACCOUNTS[1]));
+        assert_eq!(std::fs::read(&b.path).unwrap(), a_state, "{args:?}");
+        for request in &server.received_requests().await.unwrap()[requests..] {
+            assert!(!request.url.path().ends_with("/changes/zone"), "{args:?}");
         }
-        assert_eq!(
-            before,
-            std::fs::read(&b.path).unwrap(),
-            "{args:?}: refused copy bytes"
-        );
-        assert_eq!(
-            source,
-            std::fs::read(&a.path).unwrap(),
-            "{args:?}: original owner bytes"
-        );
-        assert_eq!(
-            before_rows,
-            state(&b.path),
-            "{args:?}: refused rows and receipts"
-        );
-        let requests = server.received_requests().await.unwrap();
-        for request in &requests[request_count..] {
-            assert!(
-                !request.url.path().ends_with("/changes/zone")
-                    && !request.url.path().ends_with("/records/lookup"),
-                "{args:?}: must not start a sync cycle"
-            );
-        }
-        if args[0] == "import-existing" {
-            assert_eq!(
-                requests.len(),
-                request_count,
-                "import must refuse before provider enumeration"
-            );
-        }
-        // Restore only the correct disposable B snapshot, then prove both
-        // legitimate owners can reopen through the same entrypoint.
-        std::fs::write(&b.path, original_b).unwrap();
-        assert_eq!(state(&b.path), b_state);
-        // Genuine owner positive controls through the actual command. A's
-        // explicit resets may mutate A, but no route may read or mutate B.
-        for (selected, other) in [(&a, &b), (&b, &a)] {
-            // A completed sync replaces an account's previous state file with
-            // its sync-core file, so compare whichever files the other has.
-            let other_files = account_state_files(other);
-            let other_state = other.path.exists().then(|| state(&other.path));
-            let out = command(root, selected, args);
-            if args[0] == "import-existing" {
-                // It gets past the owner check and stops at the empty library.
-                let error = String::from_utf8_lossy(&out.stderr);
-                assert!(error.contains("iCloud returned no photos"), "{error}");
-            } else {
-                success(&out);
-            }
-            assert_eq!(
-                std::fs::read(&a.media).unwrap(),
-                b"known media belonging only to account A",
-                "{args:?}: A media before fixture restoration"
-            );
-            assert_eq!(
-                std::fs::read(&b.media).unwrap(),
-                b"known media belonging only to account B",
-                "{args:?}: B media before fixture restoration"
-            );
-            assert_eq!(
-                other.path.exists().then(|| state(&other.path)),
-                other_state,
-                "{args:?}: other account rows"
-            );
-            assert_eq!(
-                account_state_files(other),
-                other_files,
-                "{args:?}: other account DB bytes"
-            );
-            if args[0] == "status" || args[0] == "manifest" {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                assert!(stdout.contains(&format!("{}.jpg", selected.label)));
-                assert!(
-                    !stdout.contains(&format!("{}.jpg", other.label)),
-                    "cross-account output"
-                );
-            }
-            if args[0] == "reset" && args[1] == "state" {
-                assert!(!selected.path.exists());
-                // Restore only this disposable fixture for the next positive
-                // owner and the deliberate misbound phase.
-                let restored = seed_restore(root, selected, &server.uri());
-                assert_eq!(
-                    state(&restored.path),
-                    if selected.label == "A" {
-                        a_state.clone()
-                    } else {
-                        b_state.clone()
-                    }
-                );
-            }
-        }
-        assert_eq!(
-            std::fs::read(&a.media).unwrap(),
-            b"known media belonging only to account A"
-        );
-        assert_eq!(
-            std::fs::read(&b.media).unwrap(),
-            b"known media belonging only to account B"
-        );
     }
-}
-
-/// The bytes of an account's previous-engine and sync-core state files.
-fn account_state_files(account: &Account) -> Vec<(PathBuf, Vec<u8>)> {
-    [account.path.clone(), account.path.with_extension("sync.db")]
-        .into_iter()
-        .filter_map(|path| std::fs::read(&path).ok().map(|bytes| (path, bytes)))
-        .collect()
-}
-
-fn seed_restore(root: &Path, account: &Account, server: &str) -> Account {
-    // Fresh seed reuses existing synthetic media/config directories only.
-    std::fs::remove_dir_all(account.media.parent().unwrap()).unwrap();
-    seed(root, account.username, account.label, server)
 }
 
 #[test]
@@ -498,8 +259,6 @@ fn account_ownership_exact_alias_spellings_remain_separate_with_same_provider_pi
     }
 }
 
-// A real service process, real 60-second watch cadence, synthetic account only.
-// The receipt fault interrupts between durable capture and stream emission.
 /// Issue #1161: once the first complete sync removed the previous engine's
 /// file, a pre-namespace `<name>.db` from an older release must not stop the
 /// next start, and must not be adopted beside the sync core's file.

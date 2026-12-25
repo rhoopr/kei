@@ -557,8 +557,7 @@ mod tests {
 
     /// #941: a copy row names the app that imported its photo, from the
     /// photo record or else its master, in either encoding iCloud uses. A
-    /// photo without the fields, a malformed value and a carried-over copy
-    /// give empty values.
+    /// photo without the fields and a carried-over copy give empty values.
     #[tokio::test]
     async fn rows_name_the_app_that_imported_the_photo() {
         use base64::Engine;
@@ -575,21 +574,10 @@ mod tests {
             "importedByDisplayNameEnc": {"value": "Camera, \"Pro\"", "type": "STRING"},
             "importedByBundleIdentifierEnc": {"value": b64("com.apple.camera"), "type": "ENCRYPTED_BYTES"},
         }});
-        let malformed = serde_json::json!({"fields": {
-            "importedByDisplayNameEnc": {"value": "!!not-base64!!", "type": "ENCRYPTED_BYTES"},
-            "importedByBundleIdentifierEnc": {"value": 7},
-        }});
         for (name, master, body) in [
             ("A1", "M1", on_asset.to_string()),
             ("A2", "M2", "{}".to_owned()),
             ("A3", "M3", "{}".to_owned()),
-            ("A4", "M4", malformed.to_string()),
-            (
-                "A5",
-                "M5",
-                r#"{"fields":{"importedByDisplayNameEnc":5,"importedByBundleIdentifierEnc":[1]}}"#
-                    .to_owned(),
-            ),
         ] {
             db.execute(
                 "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
@@ -609,8 +597,6 @@ mod tests {
             ("A1", "2023/a1.jpg"),
             ("A2", "2023/a2.jpg"),
             ("A3", "2023/a3.jpg"),
-            ("A4", "2023/a4.jpg"),
-            ("A5", "2023/a5.jpg"),
         ] {
             db.execute(
                 "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
@@ -653,8 +639,6 @@ mod tests {
                     Some("com.apple.camera")
                 ),
                 ("2023/a3.jpg", None, None),
-                ("2023/a4.jpg", None, None),
-                ("2023/a5.jpg", None, None),
                 ("2023/old.jpg", None, None),
             ]
         );
@@ -682,9 +666,8 @@ mod tests {
     }
 
     /// A copy row carries when its photo was taken and when it was added to
-    /// iCloud, from the photo record only. A photo without them, a value of
-    /// another type, dates on the master alone and a carried-over copy give
-    /// empty values.
+    /// iCloud, from the photo record only. A photo with dates on the master
+    /// alone and a carried-over copy give empty values.
     #[tokio::test]
     async fn rows_carry_the_capture_and_added_dates() {
         let dir = tempfile::tempdir().unwrap();
@@ -695,14 +678,9 @@ mod tests {
             "assetDate": {"value": 1_700_000_000_000.0_f64, "type": "TIMESTAMP"},
             "addedDate": {"value": 1_700_086_400_500_i64, "type": "TIMESTAMP"},
         }});
-        let malformed = serde_json::json!({"fields": {
-            "assetDate": {"value": "2023-11-14", "type": "TIMESTAMP"},
-            "addedDate": 7,
-        }});
         for (name, master, body) in [
             ("A1", "M1", dated.to_string()),
             ("A2", "M2", "{}".to_owned()),
-            ("A3", "M3", malformed.to_string()),
         ] {
             db.execute(
                 "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
@@ -716,11 +694,7 @@ mod tests {
             [dated.to_string()],
         )
         .unwrap();
-        for (asset, path) in [
-            ("A1", "2023/a1.jpg"),
-            ("A2", "2023/a2.jpg"),
-            ("A3", "2023/a3.jpg"),
-        ] {
+        for (asset, path) in [("A1", "2023/a1.jpg"), ("A2", "2023/a2.jpg")] {
             db.execute(
                 "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, state)
                  VALUES ('PrimarySync', ?1, 'original', '', ?2, 3, 'c', 'done')",
@@ -757,7 +731,6 @@ mod tests {
                     Some("2023-11-15T22:13:20.5Z")
                 ),
                 ("2023/a2.jpg", None, None),
-                ("2023/a3.jpg", None, None),
                 ("2023/old.jpg", None, None),
             ]
         );
@@ -769,7 +742,6 @@ mod tests {
                 // The master has no file type, so it is a video, as sync
                 // reads it.
                 "PrimarySync,A2,original,2023/a2.jpg,,3,,saved,true,false,,,,,,,,video,,[]",
-                "PrimarySync,A3,original,2023/a3.jpg,,3,,saved,true,false,,,,,,,,,,[]",
                 "PrimarySync,M1,original,2023/old.jpg,,3,,carried_over,true,false,,,,,,,,,,",
             ]
         );

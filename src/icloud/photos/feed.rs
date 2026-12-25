@@ -1085,22 +1085,19 @@ mod tests {
         assert_eq!(index.0.most_in_flight.load(SeqCst), 1);
     }
 
-    /// How a stub session answers a request to `url`.
-    type Answer = fn(&str) -> Result<Value, PhotosRequestError>;
-
-    /// A session that answers every request the same way.
+    /// A session that answers every request by calling this.
     #[derive(Clone)]
-    struct Answering(Answer);
+    struct Answering(fn() -> Result<Value, PhotosRequestError>);
 
     #[async_trait::async_trait]
     impl super::super::PhotosSession for Answering {
         async fn post(
             &self,
-            url: &str,
+            _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
         ) -> Result<Value, PhotosRequestError> {
-            (self.0)(url)
+            (self.0)()
         }
 
         fn clone_box(&self) -> Box<dyn super::super::PhotosSession> {
@@ -1108,56 +1105,24 @@ mod tests {
         }
     }
 
-    fn http(url: &str, status: u16) -> PhotosRequestError {
+    fn http(status: u16) -> PhotosRequestError {
         PhotosRequestError::Status(super::super::session::HttpStatusError {
             status,
-            url: url.to_owned(),
+            url: "https://example.com".to_owned(),
             retry_after: None,
             body: None,
         })
     }
 
-    fn icloud(error: crate::icloud::error::ICloudError) -> PhotosRequestError {
-        PhotosRequestError::Other(error.into())
-    }
-
-    /// Every way iCloud refuses the session, as a request's error.
-    const REFUSALS: [(&str, Answer); 5] = [
-        ("HTTP 401", |url| Err(http(url, 401))),
-        ("HTTP 403", |url| Err(http(url, 403))),
-        ("HTTP 421", |url| Err(http(url, 421))),
-        ("session expired", |_| {
-            Err(icloud(crate::icloud::error::ICloudError::SessionExpired {
-                status: 401,
-            }))
-        }),
-        ("misdirected request", |_| {
-            Err(icloud(
-                crate::icloud::error::ICloudError::MisdirectedRequest,
-            ))
-        }),
-    ];
-
-    /// Failures that are not a refusal of the session.
-    const NOT_REFUSALS: [(&str, Answer); 3] = [
-        ("HTTP 400", |url| Err(http(url, 400))),
-        ("HTTP 404", |url| Err(http(url, 404))),
-        ("other", |_| {
-            Err(PhotosRequestError::Other(anyhow::anyhow!(
-                "something else failed"
-            )))
-        }),
-    ];
-
-    async fn page_error(answer: Answer) -> FeedError {
+    async fn page_error(answer: fn() -> Result<Value, PhotosRequestError>) -> FeedError {
         PhotoLibrary::new_stub(Box::new(Answering(answer)))
             .feed_page(Some("saved-position"))
             .await
             .unwrap_err()
     }
 
-    /// The match a caller like the sync core's `observe` writes.
-    fn by_match(error: FeedError) -> anyhow::Error {
+    /// The match the sync core's `observe` writes.
+    fn converted(error: FeedError) -> anyhow::Error {
         match error {
             FeedError::Request(error) => error.into(),
             FeedError::Other(error) => error,
@@ -1165,87 +1130,31 @@ mod tests {
         }
     }
 
-    fn by_question_mark(error: FeedError) -> anyhow::Result<()> {
-        Err(error)?;
-        Ok(())
-    }
-
-    /// One way a `FeedError` becomes an `anyhow::Error`.
-    type Route = fn(FeedError) -> anyhow::Error;
-
-    /// Each way a `FeedError` becomes an `anyhow::Error`.
-    const ROUTES: [(&str, Route); 5] = [
-        ("match", by_match),
-        ("?", |error| by_question_mark(error).unwrap_err()),
-        (".into()", Into::into),
-        (".context()", |error| {
-            Err::<(), _>(error)
-                .context("Could not read iCloud changes")
-                .unwrap_err()
-        }),
-        ("anyhow .context()", |error| {
-            anyhow::Error::from(error).context("Could not read iCloud changes")
-        }),
-    ];
-
     #[tokio::test]
-    async fn a_refused_feed_page_is_a_session_error_however_it_is_converted() {
+    async fn only_a_refused_feed_page_is_a_session_error() {
         use super::super::session::is_session_error;
-        for (refusal, answer) in REFUSALS {
-            assert!(
-                matches!(page_error(answer).await, FeedError::Request(_)),
-                "{refusal}: the refusal stays typed"
-            );
-            for (route, convert) in ROUTES {
-                let error = convert(page_error(answer).await);
-                assert!(is_session_error(&error), "{refusal} through {route}");
-            }
-        }
-        for (failure, answer) in NOT_REFUSALS {
-            for (route, convert) in ROUTES {
-                let error = convert(page_error(answer).await);
-                assert!(!is_session_error(&error), "{failure} through {route}");
-            }
-        }
+        let refused = page_error(|| Err(http(401))).await;
+        assert!(
+            matches!(refused, FeedError::Request(_)),
+            "the refusal stays typed"
+        );
+        assert!(is_session_error(&converted(refused)));
+        let failed = page_error(|| Err(http(404))).await;
+        assert!(!is_session_error(&converted(failed)));
     }
 
-    /// The text is the same through every route as through the match,
-    /// which converts the request's own error directly, as before.
-    #[tokio::test]
-    async fn a_failed_feed_page_reads_the_same_however_it_is_converted() {
-        let answers: [Answer; 2] = [
-            |url| Err(http(url, 401)),
-            |_| {
-                Err(PhotosRequestError::Other(
-                    anyhow::anyhow!("the cause").context("what failed"),
-                ))
-            },
-        ];
-        for answer in answers {
-            let expected = by_match(page_error(answer).await);
-            // The routes that keep the error as it is; `.context()` adds text.
-            let plain = ROUTES
-                .into_iter()
-                .filter(|(route, _)| matches!(*route, "?" | ".into()"));
-            for (route, convert) in plain {
-                let error = convert(page_error(answer).await);
-                assert_eq!(format!("{error}"), format!("{expected}"), "{route}");
-                assert_eq!(format!("{error:#}"), format!("{expected:#}"), "{route}");
-            }
-        }
-    }
-
-    /// A rejected position is reported as before and is not a refusal.
+    /// A rejected position is reported with iCloud's reason and is not a
+    /// refusal.
     #[tokio::test]
     async fn a_rejected_position_is_not_a_session_error() {
         use super::super::session::is_session_error;
-        let answer: Answer = |_| {
+        let error = page_error(|| {
             Ok(json!({"zones": [{
                 "zoneID": {"zoneName": "PrimarySync"},
                 "serverErrorCode": "BAD_REQUEST", "reason": "Unknown sync continuation type"
             }]}))
-        };
-        let error = page_error(answer).await;
+        })
+        .await;
         let FeedError::PositionRejected(reason) = &error else {
             panic!("expected a rejected position, got {error:?}");
         };
@@ -1253,10 +1162,9 @@ mod tests {
             reason,
             "iCloud rejected the saved sync position: Unknown sync continuation type"
         );
-        for (route, convert) in ROUTES {
-            let error = convert(page_error(answer).await);
-            assert!(!is_session_error(&error), "{route}");
-            assert!(format!("{error:#}").contains(reason.as_str()), "{route}");
-        }
+        let shown = reason.clone();
+        let error = converted(error);
+        assert!(!is_session_error(&error));
+        assert_eq!(format!("{error:#}"), shown);
     }
 }

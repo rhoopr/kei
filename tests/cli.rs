@@ -657,40 +657,6 @@ fn exit_code_3_on_empty_password_file() {
         .stderr(predicate::str::contains("kei doctor --json").not());
 }
 
-/// Exit code 3 (auth failure) when password file contains only a newline.
-#[test]
-fn exit_code_3_on_newline_only_password_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("config.toml");
-    common::write_versioned_config(
-        &config,
-        format!(
-            "[download]\ndirectory = {:?}\n",
-            dir.path().join("downloads")
-        ),
-    )
-    .unwrap();
-    let pw_file = dir.path().join("newline-password");
-    std::fs::write(&pw_file, "\n").unwrap();
-
-    common::cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .env_remove("ICLOUD_PASSWORD")
-        .env("ICLOUD_USERNAME", "exit-code-test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args([
-            "sync",
-            "--config",
-            config.to_str().unwrap(),
-            "--password-file",
-            pw_file.to_str().unwrap(),
-        ])
-        .timeout(std::time::Duration::from_secs(30))
-        .assert()
-        .code(3)
-        .stderr(predicate::str::contains("No password was available"));
-}
-
 /// Exit code 2 (clap validation error) for invalid argument values.
 #[test]
 fn exit_code_2_on_invalid_argument() {

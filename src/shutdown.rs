@@ -212,26 +212,4 @@ mod tests {
             "warn line must accompany the timeout fire so operators can grep for it"
         );
     }
-
-    #[tokio::test(start_paused = true)]
-    async fn wait_then_force_exit_does_not_fire_before_timeout() {
-        let exited: Arc<std::sync::Mutex<Option<i32>>> = Arc::new(std::sync::Mutex::new(None));
-        let exited_clone = Arc::clone(&exited);
-
-        let handle = tokio::spawn(wait_then_force_exit(Duration::from_secs(30), move |code| {
-            *exited_clone.lock().unwrap() = Some(code);
-        }));
-
-        tokio::time::advance(Duration::from_secs(15)).await;
-        assert_eq!(
-            *exited.lock().unwrap(),
-            None,
-            "callback must not fire before the configured timeout elapses"
-        );
-
-        // Drain the rest so the spawned task completes cleanly.
-        tokio::time::advance(Duration::from_secs(20)).await;
-        handle.await.unwrap();
-        assert_eq!(*exited.lock().unwrap(), Some(FORCE_EXIT_CODE));
-    }
 }

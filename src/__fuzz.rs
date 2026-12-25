@@ -1,68 +1,5 @@
 use serde_json::Value;
 
-/// Try every CloudKit response struct on the same byte slice. Each call
-/// is `serde_json::from_slice::<T>(data)` with the result discarded.
-pub fn cloudkit_try_all(data: &[u8]) {
-    use crate::icloud::photos::cloudkit::{
-        ChangesZoneResponse, ChangesZoneResult, QueryResponse, Record, ZoneId, ZoneListResponse,
-    };
-    let _ = serde_json::from_slice::<ZoneListResponse>(data);
-    let _ = serde_json::from_slice::<QueryResponse>(data);
-    let _ = serde_json::from_slice::<Record>(data);
-    let _ = serde_json::from_slice::<ChangesZoneResponse>(data);
-    let _ = serde_json::from_slice::<ChangesZoneResult>(data);
-    let _ = serde_json::from_slice::<ZoneId>(data);
-}
-
-/// Try every iCloud auth response struct on the same byte slice, and assert
-/// what the raw JSON says: a body with an error or an open two-factor
-/// challenge never counts as signed in, and a security-key challenge is seen.
-pub fn auth_responses_try_all(data: &[u8]) {
-    use crate::auth::responses::{AccountLoginResponse, SrpInitResponse, TwoFactorChallenge};
-    let _ = serde_json::from_slice::<SrpInitResponse>(data);
-    let raw = serde_json::from_slice::<Value>(data).unwrap_or_default();
-    let is_true = |value: &Value, name: &str| value.get(name) == Some(&Value::Bool(true));
-    let lists_any = |name: &str| {
-        raw.get(name)
-            .and_then(Value::as_array)
-            .is_some_and(|entries| !entries.is_empty())
-    };
-
-    if let Ok(login) = serde_json::from_slice::<AccountLoginResponse>(data) {
-        if is_true(&raw, "hasError")
-            || is_true(&raw, "has_error")
-            || lists_any("serviceErrors")
-            || lists_any("service_errors")
-        {
-            assert!(login.check_errors().is_err(), "an error body must fail");
-        }
-        let account = raw.get("dsInfo").unwrap_or(&Value::Null);
-        let two_factor = account.get("hsaVersion").and_then(Value::as_i64) == Some(2)
-            && is_true(account, "hasICloudQualifyingDevice");
-        if two_factor
-            && (is_true(&raw, "hsaChallengeRequired") || !is_true(&raw, "hsaTrustedBrowser"))
-        {
-            assert!(
-                crate::auth::fuzz_requires_2fa(&login),
-                "an open two-factor challenge must not count as signed in"
-            );
-        }
-    }
-    if let Ok(challenge) = serde_json::from_slice::<TwoFactorChallenge>(data)
-        && (raw
-            .get("fsaChallenge")
-            .is_some_and(|value| !value.is_null())
-            || lists_any("keyNames"))
-    {
-        assert!(challenge.requires_fido(), "a security key is asked for");
-    }
-}
-
-/// Parse a TOML config from arbitrary bytes; discards the typed result.
-pub fn parse_toml_config(s: &str) {
-    let _ = toml::from_str::<crate::config::TomlConfig>(s);
-}
-
 /// Run every `*Enc` decoder against a JSON value, both as the JSON shape
 /// path and as the bplist-via-base64 path. The fuzz harness handles the
 /// base64 wrapping itself; this function takes the prepared `Value`.
@@ -74,21 +11,6 @@ pub fn enc_decoders(fields: &Value) {
     let _ = enc::decode_location(fields, "locationEnc");
     let _ = enc::decode_location(fields, "locationV2Enc");
     let _ = enc::decode_location_with_fallback(fields);
-}
-
-/// Build a `PhotoAsset` from two CloudKit `Record` JSON values. Returns
-/// `()` on success / discard so the harness doesn't name internal types.
-/// Inputs that don't deserialize as a `Record` are skipped.
-pub fn photo_asset_from_record_json(master: Value, asset: Value) {
-    use crate::icloud::photos::asset::PhotoAsset;
-    use crate::icloud::photos::cloudkit::Record;
-    let Ok(master) = serde_json::from_value::<Record>(master) else {
-        return;
-    };
-    let Ok(asset) = serde_json::from_value::<Record>(asset) else {
-        return;
-    };
-    let _ = PhotoAsset::from_records(master, &asset);
 }
 
 /// Run the path-component sanitizers over an arbitrary `&str`. Splits
@@ -121,17 +43,6 @@ pub fn paths_sanitization(s: &str) {
     assert_eq!(separators(&expanded), separators(template), "{s:?}");
 }
 
-/// Read a HEIF file's metadata through the production layout reader: the
-/// control boxes, the primary image's XMP packet, its native Exif TIFF,
-/// and the capture time in that TIFF. Returns the XMP packet.
-pub fn heif_file_layout(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut source = std::io::Cursor::new(bytes);
-    let layout = crate::download::heif::FileLayout::read(&mut source, bytes.len() as u64).ok()?;
-    let _ = layout.tiff(&mut source);
-    let _ = layout.capture_time(&mut source);
-    layout.xmp(&mut source).ok().flatten()
-}
-
 /// Run kei's metadata probe on `bytes` as a HEIC file and assert that it
 /// reports the capture date, UTC offset and location of a readable XMP packet.
 #[cfg(feature = "xmp")]
@@ -142,11 +53,6 @@ pub fn heif_probe_reports_xmp(bytes: &[u8]) {
 /// Parse arbitrary bytes through the fixed-buffer TIFF GPS reader.
 pub fn tiff_source_gps(bytes: &[u8]) {
     crate::download::metadata::fuzz_tiff_source_gps(bytes);
-}
-
-/// Cheap content-sniff check for HEIC/HEIF/AVIF magic bytes.
-pub fn heif_is_heif_content(bytes: &[u8]) -> bool {
-    crate::download::heif::is_heif_content(bytes)
 }
 
 /// Drive the byte-preserving HEIC XMP writer over arbitrary bytes and
@@ -198,22 +104,10 @@ pub fn sidecar_merge_keeps_other_fields(bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    /// The fuzz checks hold for inputs that reach each of them, so
+    /// The path checks hold for inputs that reach each of them, so
     /// `cargo test` exercises the harness logic the nightly fuzz pass runs.
     #[test]
     fn fuzz_checks_hold_for_sample_text() {
-        for body in [
-            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}, "hsaTrustedBrowser": true}"#,
-            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}}"#,
-            r#"{"dsInfo": {"hsaVersion": 2, "hasICloudQualifyingDevice": true}, "hsaChallengeRequired": true, "hsaTrustedBrowser": true}"#,
-            r#"{"hasError": true}"#,
-            r#"{"service_errors": [{}]}"#,
-            r#"{"fsaChallenge": {}}"#,
-            r#"{"keyNames": ["key"]}"#,
-            "[]",
-        ] {
-            super::auth_responses_try_all(body.as_bytes());
-        }
         for text in [
             "",
             "..",

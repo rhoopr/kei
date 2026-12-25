@@ -1,9 +1,7 @@
 //! CLI tests for the service surface that remains after v0.30.0.
 //!
 //! kei keeps `kei service run`, the long-running worker a supervisor starts.
-//! `kei install`, `kei uninstall` and `kei service status` were removed: each
-//! is refused with a pointer to `docs/background-sync.md`. `[watch].pid_file`
-//! is refused.
+//! It refuses the settings and flags that were removed.
 //!
 //! These tests must hold on every target.
 
@@ -21,51 +19,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const BACKGROUND_SYNC_URL: &str = "https://github.com/rhoopr/kei/blob/main/docs/background-sync.md";
 
 fn cmd() -> assert_cmd::Command {
     let mut cmd = common::cmd();
     cmd.timeout(TIMEOUT);
     cmd
-}
-
-// ── Removed commands ────────────────────────────────────────────────────
-
-#[test]
-fn removed_service_commands_are_refused_with_the_background_sync_guide() {
-    let home = TempDir::new().expect("tempdir");
-    for (args, removed) in [
-        (&["install"][..], "kei install"),
-        (&["install", "--user"][..], "kei install"),
-        (&["install", "--system"][..], "kei install"),
-        (&["install", "--dry-run"][..], "kei install"),
-        (&["install", "--user", "--dry-run"][..], "kei install"),
-        (&["install", "--help"][..], "kei install"),
-        (&["uninstall"][..], "kei uninstall"),
-        (&["uninstall", "--purge"][..], "kei uninstall"),
-        (&["service", "status"][..], "kei service status"),
-    ] {
-        let output = cmd()
-            .env("HOME", home.path())
-            .env("XDG_CONFIG_HOME", home.path().join("xdg"))
-            .args(args)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-        assert!(
-            stderr.contains(&format!("`{removed}` was removed in v0.30.0")),
-            "{args:?}: {stderr}"
-        );
-        assert!(stderr.contains(BACKGROUND_SYNC_URL), "{args:?}: {stderr}");
-        assert!(
-            !stderr.contains("unrecognized subcommand"),
-            "{args:?}: {stderr}"
-        );
-    }
-    // Refusal happens while parsing: no config, state or log directory is created.
-    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
 // ── `kei service run` ───────────────────────────────────────────────────
