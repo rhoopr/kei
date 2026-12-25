@@ -6,7 +6,8 @@ use crate::download::paths;
 fn local_day_ms(folder: &str) -> f64 {
     let parts: Vec<u32> = folder.split('/').map(|s| s.parse().unwrap()).collect();
     let civil = jiff::civil::date(parts[0] as i16, parts[1] as i8, parts[2] as i8).at(18, 0, 0, 0);
-    crate::dates::instant_in(&jiff::tz::TimeZone::system(), civil)
+    jiff::tz::TimeZone::system()
+        .to_timestamp(civil)
         .unwrap()
         .as_millisecond() as f64
 }

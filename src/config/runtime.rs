@@ -159,55 +159,15 @@ impl CreatedDateFilter {
     /// True when the two bounds admit no asset at all, whatever capture
     /// offset it carries.
     ///
-    /// Bounds of the same form compare exactly. A capture date names a span of
-    /// instants rather than one, because the filter compares each asset's
-    /// capture-local date, so a mixed window is judged against the widest
-    /// capture offset kei accepts. Reporting a workable window as impossible would
-    /// be worse than staying quiet about a narrow contradictory one.
+    /// Only bounds of the same form compare. A date and a date with a time are
+    /// not compared: which instants fall on a capture date depends on each
+    /// asset's own offset.
     pub(crate) fn is_strictly_after(self, other: Self) -> bool {
         match (self, other) {
             (Self::Instant(before), Self::Instant(after)) => before > after,
             (Self::CaptureDate(before), Self::CaptureDate(after)) => before > after,
-            (Self::CaptureDate(before), Self::Instant(after)) => {
-                Self::earliest_instant_on(before) > after
-            }
-            (Self::Instant(before), Self::CaptureDate(after)) => {
-                Self::first_instant_after(after).is_some_and(|end| before >= end)
-            }
+            _ => false,
         }
-    }
-
-    /// Widest capture offset kei uses, in seconds. A capture-local calendar
-    /// day therefore spans this much beyond the UTC day on each side.
-    const WIDEST_OFFSET_SECONDS: i64 = crate::dates::WIDEST_OFFSET_SECONDS as i64;
-
-    /// Earliest instant an asset can carry and still fall on `date` in
-    /// capture-local time.
-    fn earliest_instant_on(date: Date) -> Timestamp {
-        Self::utc_midnight(date)
-            .and_then(|midnight| {
-                midnight
-                    .checked_sub(jiff::SignedDuration::from_secs(Self::WIDEST_OFFSET_SECONDS))
-                    .ok()
-            })
-            .unwrap_or(Timestamp::MIN)
-    }
-
-    /// Midnight UTC at the start of `date`. `None` only at the edge of the
-    /// representable calendar.
-    fn utc_midnight(date: Date) -> Option<Timestamp> {
-        jiff::tz::Offset::UTC
-            .to_timestamp(date.to_datetime(jiff::civil::Time::midnight()))
-            .ok()
-    }
-
-    /// First instant that can no longer fall on `date` in capture-local time.
-    /// `None` only at the end of the representable calendar, where declining
-    /// to warn is the safe answer.
-    fn first_instant_after(date: Date) -> Option<Timestamp> {
-        Self::utc_midnight(date.tomorrow().ok()?)?
-            .checked_add(jiff::SignedDuration::from_secs(Self::WIDEST_OFFSET_SECONDS))
-            .ok()
     }
 }
 
@@ -513,12 +473,10 @@ fn parse_created_date_filter_in(
     if let Ok(date) = jiff::civil::Date::strptime("%Y-%m-%d", s) {
         return Ok(CreatedDateFilter::CaptureDate(date));
     }
-    if let Ok(civil) = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s) {
-        return crate::dates::instant_in(zone, civil)
-            .map(CreatedDateFilter::Instant)
-            .ok_or_else(|| anyhow::anyhow!(
-                "'{s}' falls in an hour that this computer's clock skips or repeats for daylight saving time, so kei cannot tell which moment you mean. Use a time outside that hour, or a date like 2025-01-02."
-            ));
+    if let Ok(instant) = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s)
+        .and_then(|civil| zone.to_timestamp(civil))
+    {
+        return Ok(CreatedDateFilter::Instant(instant));
     }
     anyhow::bail!(
         "'{s}' is not a date kei understands. Use a fixed date like 2025-01-02, or a date and time in this computer's time zone like 2025-01-02T14:30:00, or remove this date limit."
@@ -542,32 +500,30 @@ mod tests {
             .unwrap()
     }
 
-    /// A time in an hour a daylight saving change skips or repeats is
-    /// refused with a message that says so, not one that asks for the format
-    /// the user already typed. The hour around it is accepted.
+    /// A date and time names the instant this computer's clock showed it, on
+    /// either side of a daylight saving change. A time in the hour the change
+    /// skips or repeats is accepted too, and may be an hour off.
     #[test]
-    fn a_time_in_a_skipped_or_repeated_hour_is_refused_as_a_daylight_saving_time() {
+    fn a_date_and_time_limit_is_read_in_the_local_time_zone() {
         let new_york = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
-        for text in [
-            "2025-03-09T02:00:00",
-            "2025-03-09T02:30:00",
-            "2025-11-02T01:30:00",
+        for (text, instant) in [
+            ("2025-01-02T14:30:00", "2025-01-02T19:30:00Z"),
+            ("2025-03-09T01:59:59", "2025-03-09T06:59:59Z"),
+            ("2025-03-09T03:00:00", "2025-03-09T07:00:00Z"),
+            ("2025-11-02T00:59:59", "2025-11-02T04:59:59Z"),
+            ("2025-11-02T02:00:00", "2025-11-02T07:00:00Z"),
         ] {
-            let error = parse_created_date_filter_in(text, &new_york)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("daylight saving time"), "{text}: {error}");
-            assert!(!error.contains("is not a date kei understands"), "{error}");
-        }
-        for text in [
-            "2025-03-09T01:59:59",
-            "2025-03-09T03:00:00",
-            "2025-11-02T02:00:00",
-        ] {
-            assert!(matches!(
+            assert_eq!(
                 parse_created_date_filter_in(text, &new_york).unwrap(),
-                CreatedDateFilter::Instant(_)
-            ));
+                CreatedDateFilter::Instant(instant.parse().unwrap()),
+                "{text}"
+            );
+        }
+        for text in ["2025-03-09T02:30:00", "2025-11-02T01:30:00"] {
+            assert!(
+                parse_created_date_filter_in(text, &new_york).is_ok(),
+                "{text}"
+            );
         }
     }
 
@@ -799,48 +755,22 @@ mod tests {
             Some(("unselected_shared_library", Some(12)))
         );
     }
+    /// Limits of the same form warn when they leave nothing. A date and a date
+    /// with a time are not compared.
     #[test]
-    fn contradictory_window_detection_spans_date_and_instant_bounds() {
+    fn only_limits_of_the_same_form_count_as_contradictory() {
         let june = CreatedDateFilter::CaptureDate(date(2025, 6, 1));
-        let january = CreatedDateFilter::Instant(utc_midnight(2025, 1, 1));
-
+        let january = CreatedDateFilter::CaptureDate(date(2025, 1, 1));
         assert!(!june.is_strictly_after(june), "one capture day is a window");
         assert!(june.is_strictly_after(january));
         assert!(!january.is_strictly_after(june));
 
-        // An asset sitting exactly on an instant bound satisfies both
-        // predicates, so equal instants are a window too.
-        assert!(!january.is_strictly_after(january));
+        let june_midnight = CreatedDateFilter::Instant(utc_midnight(2025, 6, 1));
+        let january_midnight = CreatedDateFilter::Instant(utc_midnight(2025, 1, 1));
+        assert!(!june_midnight.is_strictly_after(june_midnight));
+        assert!(june_midnight.is_strictly_after(january_midnight));
 
-        // A capture date spans the instants any offset can map onto it, so a
-        // mixed window under a day apart still admits assets. Reporting one of
-        // these as impossible would contradict what the filter actually does.
-        let capture_day = date(2025, 2, 1);
-        let instant_at = |year, month, day, hour| {
-            CreatedDateFilter::Instant(
-                jiff::tz::Offset::UTC
-                    .to_timestamp(date(year, month, day).at(hour, 0, 0, 0))
-                    .expect("valid time"),
-            )
-        };
-
-        // 2025-02-01T20:00Z is 2025-02-01 locally at UTC+00.
-        assert!(
-            !instant_at(2025, 2, 1, 20)
-                .is_strictly_after(CreatedDateFilter::CaptureDate(capture_day)),
-            "a same-day capture-local asset matches this window"
-        );
-        // 2025-01-31T20:00Z is 2025-02-01 locally at UTC+14.
-        assert!(
-            !CreatedDateFilter::CaptureDate(capture_day)
-                .is_strictly_after(instant_at(2025, 1, 31, 20)),
-            "an eastward offset pulls this asset onto the capture day"
-        );
-
-        // The diagnostic still fires once no offset can bridge the gap.
-        assert!(
-            instant_at(2025, 6, 1, 0)
-                .is_strictly_after(CreatedDateFilter::CaptureDate(date(2025, 1, 1)))
-        );
+        assert!(!june.is_strictly_after(january_midnight));
+        assert!(!june_midnight.is_strictly_after(january));
     }
 }
