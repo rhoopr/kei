@@ -209,7 +209,7 @@ pub(crate) fn local_download_path(
 }
 
 /// Maximum filename length in bytes for common filesystems (ext4, APFS, NTFS).
-const MAX_FILENAME_BYTES: usize = 255;
+pub(crate) const MAX_FILENAME_BYTES: usize = 255;
 
 #[expect(
     clippy::string_slice,

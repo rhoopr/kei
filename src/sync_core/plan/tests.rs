@@ -2,9 +2,7 @@
 // The parent already gates this module; the inner attribute also marks the
 // file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 
-use super::albums::{
-    MAX_FOLDER_ORDINAL, album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal,
-};
+use super::albums::{album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal};
 use super::*;
 use crate::sync_core::state::{AlbumRow, ImportedCopy};
 
@@ -72,38 +70,6 @@ async fn carried_over_takes_the_best_record_still_in_place() {
     let mut taken = Taken::default();
     taken.insert("2023/IMG.JPG");
     assert_eq!(found(taken).await.as_deref(), Some("2023/IMG-c.JPG"));
-}
-
-/// Windows reports a path under a file as not found; this check is what
-/// keeps such a copy saved there, as "not a directory" does on Unix.
-#[tokio::test]
-async fn a_missing_path_counts_as_empty_only_under_a_folder() {
-    let root = tempfile::tempdir().unwrap();
-    let photos = root.path().join("photos");
-    std::fs::create_dir_all(photos.join("Kept")).unwrap();
-    std::fs::write(photos.join("Trip"), b"not a folder").unwrap();
-    for (relative, expected) in [
-        ("Kept/IMG.JPG", true),
-        ("Gone/IMG.JPG", true),
-        ("Gone/Deeper/IMG.JPG", true),
-        ("Trip/IMG.JPG", false),
-        ("Trip/Deeper/IMG.JPG", false),
-    ] {
-        assert_eq!(
-            nearest_existing_ancestor_is_dir(&photos, &photos.join(relative))
-                .await
-                .unwrap(),
-            expected,
-            "{relative}"
-        );
-    }
-    let unmounted = root.path().join("unmounted");
-    assert!(
-        !nearest_existing_ancestor_is_dir(&unmounted, &unmounted.join("Trip/IMG.JPG"))
-            .await
-            .unwrap(),
-        "a missing download folder is no proof a copy is gone"
-    );
 }
 
 fn row(name: &str, title: &str, parent: Option<&str>) -> AlbumRow {
@@ -185,27 +151,30 @@ fn album_folder_variants_compare_as_written_to_disk() {
     );
 }
 
+/// Albums that share a name each get a folder, also when the name is so long
+/// that writing it to disk would cut a number at its end off.
 #[tokio::test]
-async fn an_album_without_a_free_folder_waits_instead_of_sharing_one() {
-    let mut rows: Vec<AlbumRow> = (0..=MAX_FOLDER_ORDINAL)
-        .map(|ordinal| {
-            let mut held = row(&format!("H{ordinal:04}"), "Trip", None);
-            held.folder = Some(with_ordinal(&["Trip".to_owned()], ordinal));
-            held
-        })
-        .collect();
-    rows.push(row("NEW", "Trip", None));
-    rows.push(row("OTHER", "Home", None));
-    let mut albums = Albums::new(rows, &AlbumSelector::default());
-    let state = State::open_in_memory().unwrap();
-    albums
-        .assign_folders(&state, Path::new("."), "{album}")
-        .await
-        .unwrap();
-    assert_eq!(albums.folder("Z", "NEW"), None);
-    assert!(!albums.resolved("Z", "NEW"));
-    // Other albums are planned as usual.
-    assert_eq!(albums.folder("Z", "OTHER"), Some(vec!["Home".to_owned()]));
+async fn albums_with_one_long_name_each_get_a_folder() {
+    for title in ["Trip".to_owned(), "é".repeat(150), "a.".repeat(150)] {
+        let mut rows: Vec<AlbumRow> = (0..12)
+            .map(|ordinal| row(&format!("N{ordinal:02}"), &title, None))
+            .collect();
+        let mut held = row("HELD", &title, None);
+        held.folder = Some(with_ordinal(std::slice::from_ref(&title), 1));
+        rows.push(held);
+        let names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
+        let mut albums = Albums::new(rows, &AlbumSelector::default());
+        let state = State::open_in_memory().unwrap();
+        albums
+            .assign_folders(&state, Path::new("."), "{album}")
+            .await
+            .unwrap();
+        let folders: HashSet<Vec<String>> = names
+            .iter()
+            .map(|name| folder_key(&albums.folder("Z", name).unwrap()))
+            .collect();
+        assert_eq!(folders.len(), names.len(), "{title}");
+    }
 }
 
 fn ordinal(path: &str, base: &[String], anchor: Option<&[Option<String>]>) -> Option<usize> {

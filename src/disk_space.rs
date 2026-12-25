@@ -95,9 +95,7 @@ const WRITE_PROBE_PREFIX: &str = ".kei_probe-";
 const WRITE_PROBE_SUFFIX: &str = ".kei-tmp";
 
 /// Create the download folder if needed, check that a file can be written
-/// there, and check [`MIN_FREE_BYTES`]. Startup runs it before signing in,
-/// and a cycle runs it after a publication test passes that startup could
-/// not pass.
+/// there, and check [`MIN_FREE_BYTES`]. Startup runs it before signing in.
 pub(crate) async fn check_download_folder(directory: &Path) -> anyhow::Result<()> {
     use anyhow::Context as _;
     crate::fs_util::create_dir_all_durable_async(directory)

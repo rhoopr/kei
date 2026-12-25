@@ -14,8 +14,6 @@ pub(super) struct Albums {
     /// Folders chosen this plan for selected albums that have none fixed
     /// yet. Each is fixed when the album's first copy is planned.
     assigned: HashMap<(String, String), Vec<String>>,
-    /// Selected albums no free folder was found for. Their photos wait.
-    blocked: HashSet<(String, String)>,
 }
 
 /// An album without a fixed folder, and the ` (N)` variant it is given.
@@ -25,9 +23,6 @@ struct Claimant {
     base: Vec<String>,
     ordinal: Option<usize>,
 }
-
-/// Collision ordinals tried for one album folder.
-pub(super) const MAX_FOLDER_ORDINAL: usize = 1000;
 
 impl Albums {
     pub(super) fn new(rows: Vec<AlbumRow>, selector: &AlbumSelector) -> Self {
@@ -47,7 +42,6 @@ impl Albums {
             rows,
             selected,
             assigned: HashMap::new(),
-            blocked: HashSet::new(),
         }
     }
 
@@ -93,10 +87,6 @@ impl Albums {
         let upgrading = state.has_imported().await?;
         let anchor = album_anchor(template);
         for mut claimants in groups.into_values() {
-            let Some(first) = claimants.first() else {
-                continue;
-            };
-            let name = first.base.clone();
             // `(copies, ordinal, album, as written)` for each variant holding
             // an album's carried-over copies. `as written` says some of them
             // are in a folder spelled exactly as the album's own variant, and
@@ -131,9 +121,7 @@ impl Albums {
                         count.1 |= exact;
                     }
                     for (ordinal, (copies, exact)) in counts {
-                        if ordinal <= MAX_FOLDER_ORDINAL
-                            && !held.contains(&folder_key(&with_ordinal(&name, ordinal)))
-                        {
+                        if !held.contains(&folder_key(&with_ordinal(&claimant.base, ordinal))) {
                             scores.push((copies, ordinal, claimant.album.clone(), exact));
                         }
                     }
@@ -172,38 +160,27 @@ impl Albums {
                 }
                 claimant.ordinal = Some(ordinal);
             }
-            for claimant in &mut claimants {
-                if claimant.ordinal.is_none() {
-                    claimant.ordinal = (0..=MAX_FOLDER_ORDINAL).find(|ordinal| {
-                        let key = folder_key(&with_ordinal(&name, *ordinal));
-                        !used.contains_key(ordinal)
-                            && !held.contains(&key)
-                            && (*ordinal == 0 || !reserved.contains(&key))
-                    });
-                    if let Some(ordinal) = claimant.ordinal {
-                        used.insert(ordinal, None);
-                    }
-                }
-            }
             for claimant in claimants {
-                match claimant.ordinal {
-                    Some(ordinal) => {
-                        let folder = with_ordinal(&claimant.base, ordinal);
-                        held.insert(folder_key(&folder));
-                        self.assigned.insert(claimant.album, folder);
+                let ordinal = claimant.ordinal.unwrap_or_else(|| {
+                    // This ends: each ordinal gives another folder key, and
+                    // finitely many are taken.
+                    let taken = |ordinal: usize| {
+                        let key = folder_key(&with_ordinal(&claimant.base, ordinal));
+                        used.contains_key(&ordinal)
+                            || held.contains(&key)
+                            || (ordinal > 0 && reserved.contains(&key))
+                    };
+                    let mut ordinal = 0;
+                    while taken(ordinal) {
+                        ordinal += 1;
                     }
-                    None => {
-                        self.blocked.insert(claimant.album);
-                    }
-                }
+                    used.insert(ordinal, None);
+                    ordinal
+                });
+                let folder = with_ordinal(&claimant.base, ordinal);
+                held.insert(folder_key(&folder));
+                self.assigned.insert(claimant.album, folder);
             }
-        }
-        if !self.blocked.is_empty() {
-            tracing::warn!(
-                albums = self.blocked.len(),
-                "Some albums share a name with too many others to get a folder of their own; \
-                 their photos wait"
-            );
         }
         Ok(())
     }
@@ -235,9 +212,6 @@ impl Albums {
     pub(super) fn folder(&self, zone: &str, album: &str) -> Option<Vec<String>> {
         let key = (zone.to_owned(), album.to_owned());
         let row = self.rows.get(&key)?;
-        if row.folder.is_none() && self.blocked.contains(&key) {
-            return None;
-        }
         row.folder
             .clone()
             .or_else(|| self.assigned.get(&key).cloned())
@@ -265,12 +239,17 @@ pub(super) fn folder_key(folder: &[String]) -> Vec<String> {
 
 /// `folder` with ` (N)` after its last component, as the previous release
 /// named a second album with the same name. Ordinal 0 is `folder` itself.
+/// A name too long to take the suffix is shortened first, since the suffix
+/// would be cut off on disk: each ordinal gives another [`folder_key`].
 pub(super) fn with_ordinal(folder: &[String], ordinal: usize) -> Vec<String> {
     let mut out = folder.to_vec();
     if ordinal > 0
         && let Some(last) = out.last_mut()
     {
-        *last = format!("{last} ({ordinal})");
+        let suffix = format!(" ({ordinal})");
+        let room = paths::MAX_FILENAME_BYTES.saturating_sub(suffix.len());
+        last.truncate(last.floor_char_boundary(room));
+        last.push_str(&suffix);
     }
     out
 }

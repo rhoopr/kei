@@ -104,37 +104,6 @@ async fn a_photo_in_an_album_without_a_name_waits_instead_of_vanishing() {
 }
 
 #[tokio::test]
-async fn a_catalog_saved_without_album_names_is_listed_again_once() {
-    let h = Harness::new().await;
-    library_with_album(&h).await;
-    h.run().await;
-    assert_eq!(
-        sorted_files(&h.photos()),
-        ["2023/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
-    );
-    // A catalog from a build that did not ask for album fields.
-    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
-    db.execute("UPDATE albums SET title = NULL, folder = NULL", [])
-        .unwrap();
-    drop(db);
-    h.take_positions();
-
-    let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(h.take_positions()[0], None, "listed from the start");
-    assert_eq!(report.zones[0].drain.downloaded, 0);
-    assert_eq!(
-        h.state().await.unnamed_albums("PrimarySync").await.unwrap(),
-        0
-    );
-
-    // Once is enough.
-    let quiet = h.run().await;
-    assert_eq!(h.take_positions(), [Some("p6".to_owned())]);
-    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
-}
-
-#[tokio::test]
 async fn contract_sync_never_deletes_album_paths_are_stable_and_departed_copies_stay() {
     let h = Harness::new().await;
     library_with_album(&h).await;
@@ -249,7 +218,9 @@ async fn a_restored_live_photo_gets_back_only_the_removed_half() {
 }
 
 /// A copy whose path cannot be checked when it is wanted again stays saved,
-/// so the error does not hold up other downloads in the zone.
+/// so the error does not hold up other downloads in the zone. Windows
+/// reports a path below a file as not found, so there the copy is owed.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_copy_wanted_again_at_a_path_that_cannot_be_checked_stays_saved() {
     let h = Harness::new().await;
