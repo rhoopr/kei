@@ -42,12 +42,6 @@ async fn checking_the_lock_leaves_it_as_it_was() {
         .expect("the check let the lock go");
 }
 
-async fn saved_lock_held(dir: &Path) -> bool {
-    session_lock_held(dir, "user@test.com", "com")
-        .await
-        .unwrap()
-}
-
 #[test]
 fn canceled_session_generation_write_retains_lock_until_completion() {
     use std::future::{Future, poll_fn};
