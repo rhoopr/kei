@@ -194,7 +194,6 @@ libraries = ["primary"]
 | `primary` | Your personal library. |
 | `shared` | Every iCloud Shared Library you are in. |
 | `all` | Both. |
-| `none` | No library. |
 | a library name | One library, as `kei list libraries` shows it, such as `SharedSync-A1B2C3D4`. |
 | `!name` | Leaves one library out. |
 

@@ -26,7 +26,7 @@ use std::path::PathBuf;
 /// Resolve library selection from the command line, TOML, or the default
 /// (`primary`). `import --library` and TOML `[filters].libraries` share the
 /// selector grammar
-/// (`primary` / `shared` / `all` / `none` / `!name` / raw zone names);
+/// (`primary` / `shared` / `all` / `!name` / raw zone names);
 ///
 /// Returns the parsed [`crate::selection::LibrarySelector`]; the matching
 /// against live CloudKit zones happens in

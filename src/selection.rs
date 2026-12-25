@@ -395,7 +395,7 @@ pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<Smar
 /// into a [`LibrarySelector`]. `source` says which, for error messages.
 ///
 /// Default (empty input) = `primary = true` only. Accepted: bare sentinels
-/// (`primary`, `shared`, `all`, `none`) and zone names (`PrimarySync`,
+/// (`primary`, `shared`, `all`) and zone names (`PrimarySync`,
 /// `SharedSync-A1B2C3D4` truncated, or the full UUID form), each with an
 /// optional `!` prefix for exclusions.
 pub(crate) fn parse_library_selector(
