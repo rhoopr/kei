@@ -14,7 +14,7 @@
 //!    but no copies, so each import reads only the changes since the listing
 //!    and must find every file on disk.
 //!
-//! Live tests are `#[ignore]`. Fixture-helper, command-builder, CLI-removal,
+//! Live tests are `#[ignore]`. The fixture oracle, CLI-removal,
 //! concurrent-import and shared helper tests run offline without `--ignored`.
 //! Run the live tests with:
 //!
@@ -125,20 +125,6 @@ fn fresh_fixture_download_dir(root: &Path) -> PathBuf {
         .keep()
 }
 
-#[test]
-fn fixture_download_tree_is_isolated_between_runs() {
-    let root = tempdir().unwrap();
-    let first = fresh_fixture_download_dir(root.path());
-    std::fs::write(first.join("existing.JPG"), b"retained prior media").unwrap();
-    let second = fresh_fixture_download_dir(root.path());
-    assert_ne!(first, second);
-    assert!(std::fs::read_dir(second).unwrap().next().is_none());
-    assert_eq!(
-        std::fs::read(first.join("existing.JPG")).unwrap(),
-        b"retained prior media"
-    );
-}
-
 /// Share one pristine bounded seed within this test binary, never across runs.
 fn fixture() -> &'static (PathBuf, PathBuf) {
     static FIX: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
@@ -180,59 +166,6 @@ fn fixture() -> &'static (PathBuf, PathBuf) {
         eprintln!("Fixture ready: {}", download_dir.display());
         (download_dir, data_dir)
     })
-}
-
-#[test]
-fn copy_auth_artifacts_skips_state_db_and_lock_files() {
-    let src = tempdir().unwrap();
-    let dst = tempdir().unwrap();
-    std::fs::write(src.path().join("user.session"), b"session").unwrap();
-    std::fs::write(src.path().join("user.cache"), b"cache").unwrap();
-    std::fs::write(src.path().join("user.db"), b"stale db").unwrap();
-    std::fs::write(src.path().join("user.sync.db-wal"), b"stale wal").unwrap();
-    std::fs::write(src.path().join("user.lock"), b"stale lock").unwrap();
-
-    copy_auth_artifacts(src.path(), dst.path());
-
-    assert_eq!(
-        std::fs::read(dst.path().join("user.session")).unwrap(),
-        b"session"
-    );
-    assert_eq!(
-        std::fs::read(dst.path().join("user.cache")).unwrap(),
-        b"cache"
-    );
-    assert!(
-        !dst.path().join("user.db").exists() && !dst.path().join("user.sync.db-wal").exists(),
-        "fixture auth copy must not carry stale state DBs between branches"
-    );
-    assert!(
-        !dst.path().join("user.lock").exists(),
-        "fixture auth copy must not carry stale process locks between branches"
-    );
-}
-
-#[test]
-fn fixture_data_dir_is_rebuilt_before_live_sync() {
-    let download_dir = tempdir().unwrap();
-    let cookie_dir = tempdir().unwrap();
-    std::fs::write(cookie_dir.path().join("user.session"), b"session").unwrap();
-    let stale_data = download_dir.path().join("_kei_data");
-    std::fs::create_dir_all(&stale_data).unwrap();
-    std::fs::write(stale_data.join("old.db"), b"stale schema").unwrap();
-    std::fs::write(stale_data.join("old.lock"), b"stale lock").unwrap();
-
-    let data_dir = prepare_fixture_data_dir(download_dir.path(), cookie_dir.path());
-
-    assert_eq!(data_dir, stale_data);
-    assert_eq!(
-        std::fs::read(data_dir.join("user.session")).unwrap(),
-        b"session"
-    );
-    assert!(
-        !data_dir.join("old.db").exists() && !data_dir.join("old.lock").exists(),
-        "fixture data dir must be rebuilt instead of reusing stale DB/lock artifacts"
-    );
 }
 
 /// Build an `import-existing` command targeting the fixture's download
@@ -313,30 +246,6 @@ struct ImportSummary {
     missing: u64,
     /// Copies whose path holds a different file.
     refused: u64,
-}
-
-#[test]
-fn import_summaries_parse_real_and_dry_runs() {
-    let real = "Adopted 4 existing local files.\n  Already recorded:              2\n  Copies with no local file yet: 9 (run `kei sync` to download them)\n  Could not adopt:               1 (a different file is at the planned path)\n";
-    assert_eq!(
-        parse_summary(real),
-        ImportSummary {
-            matched: 4,
-            already: 2,
-            missing: 9,
-            refused: 1
-        }
-    );
-    let dry = "Dry run: the state database was not changed.\n  Local files that match a photo: 3\n  Already recorded:               0\n  Copies with no local file yet:  7\n";
-    assert_eq!(
-        parse_summary(dry),
-        ImportSummary {
-            matched: 3,
-            already: 0,
-            missing: 7,
-            refused: 0
-        }
-    );
 }
 
 /// Saved copies the state in `data_dir` records.

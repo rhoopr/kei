@@ -24,7 +24,7 @@ checks that a repeat run downloads nothing. The `heif-rewrite/` and
 `jpeg-rewrite/` seeds are not part of it.
 
 `tests/media_fixtures.rs` verifies file sizes, SHA-256 hashes, the corpus budget,
-manifest completeness, packaged licences and recipes, and the shared Live Photo
+manifest completeness, licences and recipes, and the shared Live Photo
 identifier. A deliberate
 same-size mutation proves the integrity check fails on changed bytes.
 Malformed and truncated variants are derived in tests; extra binary copies
@@ -86,7 +86,7 @@ with a fixed date. Technical auxiliary XMP values remain unchanged, as verified 
 images, orientation, and HDR metadata remain. FFmpeg decoded the original and
 sanitized sample to identical pixels. The source hash and checks are in
 `media/icloud-sanitization.json`; original filenames and account metadata are
-not distributed. The pinned sanitizer needs the privately retained original.
+not distributed.
 
 ## Reproduction
 
@@ -100,14 +100,14 @@ ExifTool 13.59.
 
 ```sh
 python3 scripts/fixtures/generate.py /tmp/kei-new-media --exiftool /path/to/exiftool
-python3 scripts/fixtures/sanitize_live_photo.py /path/to/pinned-originals /tmp/kei-new-live-photo --exiftool /path/to/exiftool
-python3 scripts/fixtures/sanitize_icloud_still.py /path/to/contributed-original.heic /tmp/kei-new-icloud --exiftool /path/to/exiftool
 ```
 
-The sanitizer rejects source hashes other than the pinned originals. It
-checks unchanged non-audio packets, silent decoded audio, identical decoded
-still pixels, retained pairing/timed metadata, and removal of location tags.
 Review new bytes and encoder changes before updating manifest hashes.
+
+The Live Photo pair and the iCloud still were sanitized once, from originals
+that are not in the repository. The two scripts that did it are in git history:
+[`sanitize_live_photo.py`](https://github.com/rhoopr/kei/blob/1e2184e42bf517c93a1d1906f3cf5b4e89e6c81f/scripts/fixtures/sanitize_live_photo.py)
+and [`sanitize_icloud_still.py`](https://github.com/rhoopr/kei/blob/1e2184e42bf517c93a1d1906f3cf5b4e89e6c81f/scripts/fixtures/sanitize_icloud_still.py).
 
 ### Independent rewrite check
 
@@ -121,25 +121,16 @@ instead, as CI does on Linux:
 KEI_REQUIRE_HEIF_ORACLE=1 cargo test --all-features --lib rewrite_xmp_is_readable_by_an_independent_heif_reader
 ```
 
-## Source packaging
+## Copied fuzz seeds
 
-`just test packaging` checks the release archive and runs
-`scripts/fixtures/check-package.sh`. The latter extracts a real Cargo source
-package and runs the integrity and production-path tests in optimized builds,
-with all features and without default features. Cargo includes fixtures,
-licences, the manifest, and generation recipes in the source package.
-
-Cargo excludes the nested `fuzz/` package. Four existing HEIF owner tests'
-inputs are therefore copied to `heif-rewrite/`, and one JPEG writer test's input
-to `jpeg-rewrite/`, with hashes in the manifest.
-The package check compares these copies with their fuzz seeds before packing.
-These small structural cases complement the independent media; they are not
-valid-camera-media samples. No existing regression test is removed.
+Four HEIF owner tests' inputs are copied from `fuzz/seeds/` to
+`heif-rewrite/`, and one JPEG writer test's input to `jpeg-rewrite/`, with
+hashes in the manifest. These small structural cases complement the
+independent media; they are not valid-camera-media samples.
 
 Media is loaded only by test code. It is not embedded in the production
 executable. The runtime image receives the compiled executable, not this
-corpus. A package check uses committed fixture bytes and never fetches media
-or runs an encoder.
+corpus.
 
 ## State database fixtures
 

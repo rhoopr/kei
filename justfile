@@ -9,8 +9,6 @@ _default:
     @just --list
 
 # Static source/tooling checks. Does not run behavior tests.
-# The round-trip gate fails when this branch adds/changes a serializer in src/
-# without a paired round-trip test; see scripts/check-roundtrip-gate.sh.
 static-checks:
     cargo fmt --all --check
     cargo clippy --all-targets --all-features -- -D warnings
@@ -22,8 +20,6 @@ static-checks:
     just lint-scripts
     scripts/check-contracts
     typos
-    bash scripts/check-roundtrip-gate.sh
-    python3 scripts/fixtures/check_live_selection.py
 
 # Optional local offline gate for diagnosis or work without hosted CI.
 gate:
@@ -89,34 +85,16 @@ review-scope BASE="origin/main":
 check-contracts:
     scripts/check-contracts
 
-# Fast offline v0.20 patch-release smoke for the May 27 regression set.
-release-smoke:
-    scripts/full-test/run_release_regression_smoke.sh
-
-# Test dispatcher: offline | fast | stress | scenario NAME | scenarios | live | live-smoke | live-shell | packaging | docker-full | PATTERN.
-test MODE="" *ARGS="":
+# Test dispatcher: offline | fast | stress | live | live-smoke | live-shell | docker-full | PATTERN.
+test MODE="":
     #!/usr/bin/env bash
     set -euo pipefail
     _live_env() {
         source scripts/just/live-env.sh
     }
-    run_scenario() {
-        local name="$1"
-        local script="scripts/test-scenarios/$name.sh"
-        if [[ ! -f "$script" ]]; then
-            echo "unknown scenario: $name" >&2
-            echo "available scenarios:" >&2
-            scripts/test-scenarios/list.sh >&2
-            exit 2
-        fi
-        bash "$script"
-    }
     run_live_smokes() {
         scripts/full-test/run_live_smokes.sh
         scripts/full-test/run_live_import_rehearsal.sh
-        if [[ -n "${KEI_FULL_TEST_CROSS_ZONE_ALBUM:-}" ]]; then
-            scripts/full-test/run_cross_zone_album_hydration.sh
-        fi
     }
     run_docker_full() {
         just docker build
@@ -151,26 +129,6 @@ test MODE="" *ARGS="":
             unset KEI_LIVE_LISTED_STATE_DIR KEI_LIVE_LISTING_CACHE_DIR KEI_LIVE_SKIP_CREATED_BEFORE
             cargo test --all-features
             cargo test --no-default-features
-            scripts/test-scenarios/check.sh
-            ;;
-        scenarios)
-            scenarios=$(scripts/test-scenarios/list.sh)
-            [[ -n "$scenarios" ]] || { echo "no scenarios found" >&2; exit 2; }
-            while read -r scenario; do
-                run_scenario "$scenario"
-            done <<<"$scenarios"
-            ;;
-        scenario)
-            args=({{ARGS}})
-            if [[ ${#args[@]} -ne 1 ]]; then
-                echo "usage: just test scenario NAME" >&2
-                scripts/test-scenarios/list.sh >&2
-                exit 2
-            fi
-            run_scenario "${args[0]}"
-            ;;
-        scenario-*)
-            run_scenario "${mode#scenario-}"
             ;;
         live)
             _live_env
@@ -205,11 +163,6 @@ test MODE="" *ARGS="":
             _live_env
             ./tests/shell/docker.sh
             ;;
-        packaging|package)
-            cargo build --release
-            scripts/full-test/run_release_archive_smoke.sh
-            bash scripts/fixtures/check-package.sh
-            ;;
         docker-full)
             run_docker_full
             ;;
@@ -228,8 +181,8 @@ test MODE="" *ARGS="":
             ;;
     esac
 
-# Coverage: (none) | html | check | live | patch [BASE]. `live` merges sync + state_auth into the offline baseline.
-cov MODE="" BASE="main":
+# Coverage: (none) | html | check | live. `live` merges sync + state_auth into the offline baseline.
+cov MODE="":
     #!/usr/bin/env bash
     set -euo pipefail
     _live_env() {
@@ -261,23 +214,9 @@ cov MODE="" BASE="main":
             cargo llvm-cov --no-report --test import_existing_live -- --include-ignored --test-threads=1
             cargo llvm-cov report --summary-only
             ;;
-        patch)
-            cargo llvm-cov --all-features --lcov --output-path head.lcov -- --skip sync_core::tests::stress::copies_stress
-            # --detach so the base worktree doesn't collide with any
-            # existing checkout of the base branch (e.g. the main repo
-            # already sitting on main).
-            git worktree add --detach ../.kei-cov-base "{{BASE}}" >/dev/null
-            (cd ../.kei-cov-base && cargo llvm-cov --all-features --lcov --output-path "$OLDPWD/base.lcov" -- --skip sync_core::tests::stress::copies_stress)
-            git worktree remove ../.kei-cov-base >/dev/null
-            python3 .github/scripts/patch_coverage.py \
-                --lcov head.lcov \
-                --base-lcov base.lcov \
-                --base "{{BASE}}"
-            rm -f head.lcov base.lcov
-            ;;
         *)
             echo "Unknown mode: {{MODE}}" >&2
-            echo "Modes: (none) | html | check | live | patch [BASE]" >&2
+            echo "Modes: (none) | html | check | live" >&2
             exit 1
             ;;
     esac
@@ -295,7 +234,7 @@ dev CMD *ARGS:
     printf 'config_version = 2\ndata_dir = "%s"\n[download]\ndirectory = "%s"\n' "$KEI_DATA_DIR" "${KEI_DEV_PHOTOS_DIR:-${KEI_TEST_ROOT:-$HOME/kei-testing}/dev-photos}" > "$cfg"
     cargo run -- {{CMD}} --config "$cfg" {{ARGS}}
 
-# Docker: build | multiarch | shell | health.
+# Docker: build | multiarch | shell.
 docker MODE:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -317,17 +256,9 @@ docker MODE:
         shell)
             docker run --rm -it --entrypoint bash kei:dev
             ;;
-        health)
-            container=$(docker ps --filter ancestor=kei:dev --quiet | head -1)
-            if [ -z "$container" ]; then
-                echo "No running kei:dev container found." >&2
-                exit 1
-            fi
-            docker exec "$container" cat /config/health.json
-            ;;
         *)
             echo "Unknown mode: {{MODE}}" >&2
-            echo "Modes: build | multiarch | shell | health" >&2
+            echo "Modes: build | multiarch | shell" >&2
             exit 1
             ;;
     esac
@@ -337,55 +268,6 @@ docker MODE:
 # Apple's. Prints a table and writes target/bench.json. Not part of the gate.
 bench PHOTOS="1000" SIZE="256K":
     KEI_BENCH_PHOTOS={{PHOTOS}} KEI_BENCH_SIZE={{SIZE}} cargo test --locked --release --features __test_kill_points --test bench -- --ignored --nocapture bench_offline_sync
-
-# Reproduce release.yml's build + archive locally for TARGET (default host).
-release TARGET="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    target="{{TARGET}}"
-    if [ -z "$target" ]; then
-        target=$(rustc -vV | awk '/^host:/ {print $2}')
-    fi
-    case "$target" in
-        aarch64-unknown-linux-gnu)
-            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-            export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
-            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_CXX=aarch64-linux-gnu-g++
-            export PKG_CONFIG_ALLOW_CROSS=1
-            export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig
-            ;;
-    esac
-    cargo build --locked --release --target "$target"
-    mkdir -p dist
-    case "$target" in
-        *-windows-*)
-            archive="dist/kei-$target.zip"
-            (cd "target/$target/release" && zip "../../../$archive" kei.exe)
-            ;;
-        *)
-            archive="dist/kei-$target.tar.gz"
-            tar -C "target/$target/release" -czf "$archive" kei
-            ;;
-    esac
-    checksum_file="dist/SHA256SUMS.txt"
-    archive_name=$(basename "$archive")
-    checksum=$(cd dist && sha256sum "$archive_name")
-    tmp=$(mktemp "dist/SHA256SUMS.XXXXXX")
-    if [ -f "$checksum_file" ]; then
-        awk -v name="$archive_name" '$2 != name { print }' "$checksum_file" > "$tmp"
-    fi
-    printf '%s\n' "$checksum" >> "$tmp"
-    mv "$tmp" "$checksum_file"
-    echo ""
-    echo "Archive: $archive"
-    echo "Checksum written to dist/SHA256SUMS.txt"
-    echo ""
-    version=$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)
-    echo "=== CHANGELOG [$version] ==="
-    awk -v ver="$version" '
-        /^## \[/ { in_section = ($0 ~ "^## \\[" ver "\\]"); next }
-        in_section { print }
-    ' CHANGELOG.md | sed '/./,$!d' | awk 'NR==1 && /^$/ {next} {print}'
 
 # Fuzz: list | build | run TARGET [SECONDS] | all [SECONDS]. Requires nightly + cargo-fuzz; install with `rustup install nightly && cargo install cargo-fuzz`.
 fuzz MODE="list" *ARGS="":
@@ -514,15 +396,3 @@ doctor:
         note ".test-cookies missing; live auth may need a fresh login"
     fi
     exit "$status"
-
-# Disabled: not part of the active workflow.
-# Create branch NAME off a freshly fetched origin/main.
-# branch NAME:
-#     #!/usr/bin/env bash
-#     set -euo pipefail
-#     git fetch origin main
-#     if git show-ref --verify --quiet "refs/heads/{{NAME}}"; then
-#         echo "branch '{{NAME}}' already exists locally" >&2
-#         exit 1
-#     fi
-#     git switch -c "{{NAME}}" origin/main

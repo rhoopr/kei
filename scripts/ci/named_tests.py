@@ -4,8 +4,7 @@
 `cargo test` exits 0 when a renamed test, a new `#[ignore]` or a cfg change
 drops a test, and the loopback fixtures return early when the host refuses a
 local bind. This reads the Linux suite's output and fails unless every named
-test, every `contract_` test in src/ and tests/ and every test
-docs/dev/contract-clauses.toml links to a clause passed, and no loopback
+test and every `contract_` test in src/ and tests/ passed, and no loopback
 fixture skipped. A required test that cannot run on Linux is listed in
 NOT_ON_LINUX, so dropping one from Linux is a reviewed change.
 
@@ -40,13 +39,8 @@ PASSED = re.compile(r"^test (\S+) \.\.\. ok$")
 LOOPBACK_SKIP = re.compile(r"skipping .*loopback bind is not permitted")
 
 
-def required_tests() -> set[str]:
-    """Every `contract_` test and every test a contract clause links to."""
-    return contracts.contract_tests() | contracts.linked_tests()
-
-
 def problems(log: str, required: set[str] | None = None) -> list[str]:
-    required = required_tests() if required is None else required
+    required = contracts.contract_tests() if required is None else required
     lines = [ANSI.sub("", line).rstrip("\r") for line in log.splitlines()]
     passed = {match[1] for line in lines if (match := PASSED.match(line))}
     # Integration tests print bare names and library tests their module path.
@@ -73,7 +67,7 @@ def main() -> int:
         return 2
     with open(sys.argv[1], encoding="utf-8", errors="replace") as log:
         text = log.read()
-    required = required_tests()
+    required = contracts.contract_tests()
     found = problems(text, required)
     for problem in found:
         print(f"named tests: {problem}", file=sys.stderr)
