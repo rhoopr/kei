@@ -1118,63 +1118,9 @@ struct Unchecked {
     sha256: Option<String>,
 }
 
-/// Copies whose length is unknown hashed in a changed folder whose
-/// lengths match none of the saved copies, or fewer than they show to
-/// differ.
+/// How many copies kei rewrote or found in place are hashed in a changed
+/// folder.
 const HASH_SAMPLE: usize = 8;
-
-/// When the copies in [`HASH_SAMPLE`] neither all match nor all differ,
-/// kei hashes more of them until the folder's files that match are at
-/// least as many as those that differ, or it has hashed this many.
-const HASH_LIMIT_FILES: usize = 256;
-
-/// Or until it has read this many bytes, so a slow share is not read
-/// through.
-const HASH_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
-
-/// What hashing copies kei rewrote or found in place showed.
-#[derive(Debug, Default)]
-struct ByteSample {
-    /// Copies hashed, except those whose file disappeared meanwhile.
-    compared: usize,
-    /// Of those, copies whose file holds the bytes kei recorded.
-    matched: usize,
-    /// Copies left unhashed.
-    rest: usize,
-    /// Bytes read.
-    read: u64,
-}
-
-impl ByteSample {
-    /// How many of the copies left unhashed are expected to match, at the
-    /// rate the hashed ones did.
-    fn expected(&self) -> usize {
-        if self.compared == 0 {
-            return 0;
-        }
-        self.rest.saturating_mul(self.matched) / self.compared
-    }
-
-    /// How many of the copies left unhashed are expected to differ.
-    /// Whether the folder's files that match, with the unhashed ones
-    /// expected to match, are at least as many as those that differ.
-    fn looks_moved(&self, look: &FolderLook) -> bool {
-        look.matched + self.expected() >= look.changed.len() + (self.rest - self.expected())
-    }
-
-    /// Whether to stop before hashing another copy, after `hashed` copies
-    /// with `self.rest` left.
-    fn enough(&self, hashed: usize, look: &FolderLook) -> bool {
-        if hashed < HASH_SAMPLE {
-            return false;
-        }
-        let unanimous = self.matched == 0 || self.matched == self.compared;
-        unanimous
-            || self.looks_moved(look)
-            || hashed >= HASH_LIMIT_FILES
-            || self.read >= HASH_LIMIT_BYTES
-    }
-}
 
 /// Saved copies are recorded relative to the download folder. When the
 /// folder setting changes, the copies are looked for in the new folder.
@@ -1183,15 +1129,16 @@ impl ByteSample {
 /// only receiving new photos. Names such as `2023/01/IMG_0001.JPG` are
 /// common, so a file at a copy's path counts only when it is the copy kei
 /// saved: it has the length iCloud gave, or, for a copy kei rewrote or
-/// found in place, the bytes kei recorded. Only a sample of the rewritten
-/// copies is hashed; the rest count as matching at the rate the sample
-/// did. When the folder holds none of the copies, or more files that
-/// differ than files that match, the setting more likely names the wrong
-/// folder, such as a mistyped path, another photo folder or a drive that
-/// is not mounted, and the cycle stops without owing anything or
-/// recording the folder. `kei reconcile`
-/// against the configured folder applies the change as it is, so the next
-/// cycle has nothing to look for.
+/// found in place, the bytes kei recorded. Only [`HASH_SAMPLE`] of the
+/// rewritten copies are hashed. When all of those match, the rest count as
+/// matching; when half or more differ, the rest count as differing;
+/// otherwise the rest do not count. When the folder holds none of the
+/// copies, or more files that differ than files that match, the setting
+/// more likely names the wrong folder, such as a mistyped path, another
+/// photo folder or a drive that is not mounted, and the cycle stops
+/// without owing anything or recording the folder. `kei reconcile` against
+/// the configured folder applies the change as it is, so the next cycle has
+/// nothing to look for.
 async fn directory_change(
     state: &State,
     directory: &Path,
@@ -1244,19 +1191,12 @@ async fn directory_change(
     // Copies kei rewrote with embedded metadata or found in place have no
     // length to compare, so a sample of them is always hashed, smallest
     // first so a slow share is not read through. Lengths alone cannot
-    // vouch for them: the unhashed ones count at the sample's rate.
-    let mut sample = ByteSample::default();
+    // vouch for them.
     let mut unchecked = std::mem::take(&mut look.unchecked);
     unchecked.sort_unstable();
-    let total = unchecked.len();
-    let mut hashed = 0;
-    for copy in unchecked {
-        sample.rest = total - hashed;
-        if sample.enough(hashed, &look) {
-            break;
-        }
-        hashed += 1;
-        sample.read = sample.read.saturating_add(copy.size);
+    let rest = unchecked.len().saturating_sub(HASH_SAMPLE);
+    let (mut hashed_matched, mut hashed_changed) = (0, 0);
+    for copy in unchecked.into_iter().take(HASH_SAMPLE) {
         let path = directory.join(&copy.path);
         let result = tokio::select! {
             () = cancel.cancelled() => return Ok(FolderChange::Interrupted),
@@ -1266,12 +1206,11 @@ async fn directory_change(
             Ok(None) => look.missing.push(copy.path),
             Ok(Some((_size, sha256))) if Some(&sha256) == copy.sha256.as_ref() => {
                 look.matched += 1;
-                sample.matched += 1;
-                sample.compared += 1;
+                hashed_matched += 1;
             }
             Ok(Some(_)) => {
                 look.changed.push(copy.path);
-                sample.compared += 1;
+                hashed_changed += 1;
             }
             Err(error) => {
                 return Ok(stop(
@@ -1281,7 +1220,6 @@ async fn directory_change(
             }
         }
     }
-    sample.rest = total - hashed;
     let found = count - look.missing.len();
     let changed = look.changed.len();
     let changed_advice = changed_folder_advice(directory, &previous);
@@ -1302,25 +1240,26 @@ async fn directory_change(
             Some(&changed_advice),
         ));
     }
-    let expected = sample.expected();
-    if !sample.looks_moved(&look) {
-        let matched = look.matched;
+    let matched = look.matched;
+    let looks_moved = if hashed_matched > 0 && hashed_changed == 0 {
+        matched + rest >= changed
+    } else if hashed_changed >= hashed_matched {
+        matched >= changed + rest
+    } else {
+        matched >= changed
+    };
+    if !looks_moved {
         let verb = if matched == 1 { "matches" } else { "match" };
         let mut problem = format!(
             "does not look like the same backup. Of the {found} files it has at the saved \
              copies' paths, {changed} differ from the copies kei saved and only {matched} \
              {verb}"
         );
-        if sample.rest > 0 {
-            let rest = sample.rest;
-            let would = if expected == 0 {
-                "none of them would".to_owned()
-            } else {
-                format!("about {expected} of them would")
-            };
+        if rest > 0 {
+            let read = hashed_matched + hashed_changed;
             problem.push_str(&format!(
-                ". kei did not compare the other {rest}. At the rate the files it compared \
-                 match, {would}"
+                ". kei did not compare the other {rest}. Of the {read} files like them that it \
+                 did compare, {hashed_changed} differ"
             ));
         }
         return Ok(stop(&problem, Some(&changed_advice)));

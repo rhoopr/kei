@@ -526,49 +526,6 @@ async fn contract_download_folder_must_hold_saved_copies_hashes_copies_found_in_
     assert_change_refused_with(&h, &report, pages, media, &saved).await;
 }
 
-/// #1325 follow-up: kei always hashes the sample, keeps hashing while the
-/// sample is mixed and the folder is not yet shown to match, and stops at
-/// the file and byte limits.
-#[test]
-fn hashing_a_changed_folder_stops_when_it_can_tell_or_at_its_limits() {
-    let look = |matched: usize, changed: usize| super::FolderLook {
-        matched,
-        changed: vec![String::new(); changed],
-        ..super::FolderLook::default()
-    };
-    let sample = |compared, matched, read| super::ByteSample {
-        compared,
-        matched,
-        rest: 0,
-        read,
-    };
-    let sample_size = super::HASH_SAMPLE;
-    let mixed = sample(sample_size, 4, 0);
-    // The sample itself is always hashed.
-    assert!(!sample(3, 0, 0).enough(3, &look(0, 9)));
-    // Unanimous samples decide; a mixed one goes on until the folder's
-    // matches reach its differences.
-    assert!(sample(sample_size, sample_size, 0).enough(sample_size, &look(8, 20)));
-    assert!(sample(sample_size, 0, 0).enough(sample_size, &look(1, 20)));
-    assert!(!mixed.enough(sample_size, &look(4, 9)));
-    assert!(mixed.enough(sample_size, &look(9, 9)));
-    // Copies left unhashed count at the sample's rate both ways: a mixed
-    // sample with many left goes on even when the hashed side balances.
-    let rest = super::ByteSample {
-        rest: 100,
-        ..sample(sample_size, 2, 0)
-    };
-    assert!(!rest.enough(sample_size, &look(9, 9)));
-    assert!(rest.enough(sample_size, &look(60, 9)));
-    // The limits end a mixed sample.
-    assert!(mixed.enough(super::HASH_LIMIT_FILES, &look(4, 9)));
-    assert!(sample(sample_size, 4, super::HASH_LIMIT_BYTES).enough(sample_size, &look(4, 9)));
-    // The copies left unhashed are expected to match at the sample's rate.
-    let rated = super::ByteSample { rest: 100, ..mixed };
-    assert_eq!(rated.expected(), 50);
-    assert_eq!(super::ByteSample::default().expected(), 0);
-}
-
 #[test]
 fn a_changed_folder_that_cannot_be_read_is_worded_by_its_error() {
     let problem = super::new_folder_stop(

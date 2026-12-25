@@ -358,7 +358,7 @@ happens:
   against the pin and the release's checksums, syncs the bounded selection
   into fresh state with its default config. The candidate must refuse that
   config without writing state, dry-run the upgrade without changing files
-  or state, download exactly what the dry run counted while keeping every
+  or what the state records, download exactly what the dry run counted while keeping every
   file the released binary saved, download nothing on two repeats, and pass
   `verify --checksums`. For a stable release whose config has no version,
   such as v0.26.0, the dry run must count at least one edit, so the live

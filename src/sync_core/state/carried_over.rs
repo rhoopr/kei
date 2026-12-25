@@ -315,16 +315,14 @@ impl State {
 
     /// Record `path`, a metadata rewrite's temporary file beside the copy
     /// `id` that kei keeps because it cannot prove the file is its own, in
-    /// the leftover list, so `status` reports it (#1296). With
-    /// `forget_receipt`, the copy's temporary-file receipt is forgotten in
-    /// the same transaction, so the file is never left unrecorded. The
-    /// file itself is not touched.
+    /// the leftover list, so `status` reports it (#1296). The copy's
+    /// temporary-file receipt is forgotten in the same transaction, so the
+    /// file is never left unrecorded. The file itself is not touched.
     pub(crate) async fn record_left_temp(
         &self,
         id: i64,
         path: String,
         size: u64,
-        forget_receipt: bool,
     ) -> anyhow::Result<()> {
         let size = i64::try_from(size)?;
         self.with(move |conn| {
@@ -336,9 +334,7 @@ impl State {
                      rendition = excluded.rendition, size = excluded.size, sha256 = NULL",
                 params![id, path, LEFT_TEMP_RENDITION, size],
             )?;
-            if forget_receipt {
-                tx.execute("UPDATE files SET meta_temp = NULL WHERE id = ?1", [id])?;
-            }
+            tx.execute("UPDATE files SET meta_temp = NULL WHERE id = ?1", [id])?;
             tx.commit()?;
             Ok(())
         })

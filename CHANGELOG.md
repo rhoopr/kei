@@ -68,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Upgrading could lose track of saved photos whose details iCloud had not sent yet. If you already upgraded and `kei status` shows files "not written by kei", run `kei import-existing`.
 - Finishing an upgrade while the download folder was unmounted lost the list `kei status --leftovers` shows. kei now waits for a sync that completes with the folder in place.
 - `kei reset state` could replace the state database under a running sync. It now stops with "Another kei instance is running".
-- `kei sync --dry-run`, `kei import-existing --dry-run` and a cancelled `kei reset state` no longer change the state database file ([#1334](https://github.com/rhoopr/kei/issues/1334)).
+- `kei sync --dry-run`, `kei import-existing --dry-run` and a cancelled `kei reset state` no longer change anything in the state database ([#1334](https://github.com/rhoopr/kei/issues/1334)).
 - When the drive with kei's data folder is full, kei says so and names the folder, instead of showing `disk I/O error` ([#1302](https://github.com/rhoopr/kei/issues/1302)).
 
 #### Which photos are saved

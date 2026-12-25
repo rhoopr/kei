@@ -233,7 +233,7 @@ async fn a_kept_temporary_file_is_listed() {
         .id;
     let temp = "2023/kei-metadata-7-0.kei-tmp";
     state
-        .record_left_temp(id, temp.to_owned(), 9, false)
+        .record_left_temp(id, temp.to_owned(), 9)
         .await
         .unwrap();
     assert_eq!(

@@ -170,7 +170,7 @@ fn move_rewritten_backup(h: &Harness) -> PathBuf {
 /// kei hashes do not stop a moved backup when every hashed copy matches.
 /// The copies left unhashed count as matching too.
 #[tokio::test]
-async fn contract_download_folder_must_hold_saved_copies_counts_unhashed_rewritten_copies_at_the_sampled_rate()
+async fn contract_download_folder_must_hold_saved_copies_counts_unhashed_rewritten_copies_when_every_hashed_one_matches()
  {
     let h = Harness::new().await;
     let (downloaded, tags) = rewritten_and_downloaded(&h, 12, 10).await;
@@ -205,22 +205,35 @@ async fn contract_download_folder_must_hold_saved_copies_counts_unhashed_rewritt
     assert_eq!(quiet.completeness.modified, 10);
 }
 
-/// #1325 follow-up: when some hashed copies match and some differ, kei
-/// hashes more until it can tell, instead of deciding on the first few.
+/// #1325 follow-up: when most hashed copies match but not all, the copies
+/// left unhashed do not count: the files kei compared decide.
 #[tokio::test]
-async fn contract_download_folder_must_hold_saved_copies_hashes_more_rewritten_copies_when_the_sample_is_mixed()
+async fn contract_download_folder_must_hold_saved_copies_decides_by_the_compared_files_when_the_sample_is_mixed()
  {
     let h = Harness::new().await;
-    let (downloaded, tags) = rewritten_and_downloaded(&h, 12, 6).await;
+    let (downloaded, tags) = rewritten_and_downloaded(&h, 12, 3).await;
     let moved = move_rewritten_backup(&h);
     for (path, tag) in downloaded.iter().zip(&tags) {
         std::fs::write(moved.join(path), jpeg(&format!("{tag}, retagged"))).unwrap();
     }
-    // Shorter than the rest, so they are among the first hashed.
+    // Shorter than the rest, so they are among the 8 hashed.
     for path in &rewritten_paths(3) {
         std::fs::write(moved.join(path), b"short").unwrap();
     }
 
+    // 5 match and 6 differ, with 4 left unhashed.
+    let before = snapshot(&moved);
+    let report = h.run().await;
+    let error = report.stopped.clone().expect("the cycle stops");
+    assert!(error.contains("6 differ"), "{error}");
+    assert!(error.contains("only 5 match"), "{error}");
+    assert!(error.contains("did not compare the other 4"), "{error}");
+    assert!(error.contains("Of the 8 files like them"), "{error}");
+    assert!(error.contains("compare, 3 differ"), "{error}");
+    assert_eq!(snapshot(&moved), before, "the new folder is left as it was");
+
+    // With one of them as kei saved it, 6 match and 5 differ.
+    std::fs::write(moved.join(&downloaded[0]), jpeg(&tags[0])).unwrap();
     let report = h.run().await;
     assert_eq!(report.stopped, None, "{report:?}");
     assert_eq!(report.zones[0].drain.downloaded, 0);
@@ -230,42 +243,33 @@ async fn contract_download_folder_must_hold_saved_copies_hashes_more_rewritten_c
         Some(moved.clone())
     );
     let completeness = state.completeness().await.unwrap();
-    assert_eq!((completeness.done, completeness.modified), (9, 9));
+    assert_eq!((completeness.done, completeness.modified), (10, 5));
     state.close().await.unwrap();
     for path in &rewritten_paths(3) {
         assert_eq!(std::fs::read(moved.join(path)).unwrap(), b"short");
     }
 }
 
-/// #1325 follow-up: when every hashed copy differs, the copies left
-/// unhashed do not count as matching, and the message says kei did not
-/// compare them.
+/// #1325 follow-up: when the hashed copies differ, the copies left unhashed
+/// count as differing too, so files that match by length do not outvote
+/// them, and the message says kei did not compare them.
 #[tokio::test]
 async fn contract_download_folder_must_hold_saved_copies_says_which_rewritten_copies_it_did_not_compare()
  {
     let h = Harness::new().await;
-    let (downloaded, tags) = rewritten_and_downloaded(&h, 9, 4).await;
+    rewritten_and_downloaded(&h, 12, 10).await;
     let moved = move_rewritten_backup(&h);
-    for (path, tag) in downloaded.iter().zip(&tags).skip(1) {
-        std::fs::write(moved.join(path), jpeg(&format!("{tag}, retagged"))).unwrap();
-    }
-    for (n, path) in rewritten_paths(9).iter().enumerate() {
-        // The one left unhashed is the longest.
-        let bytes = if n == 8 {
-            vec![b'x'; 4096]
-        } else {
-            vec![b'x'; n + 1]
-        };
-        std::fs::write(moved.join(path), bytes).unwrap();
+    for path in &rewritten_paths(12) {
+        std::fs::write(moved.join(path), b"another photo").unwrap();
     }
     let before = snapshot(&moved);
 
     let report = h.run().await;
     let error = report.stopped.clone().expect("the cycle stops");
-    assert!(error.contains("11 differ"), "{error}");
-    assert!(error.contains("only 1 matches"), "{error}");
-    assert!(error.contains("did not compare the other 1"), "{error}");
-    assert!(error.contains("none of them would"), "{error}");
+    assert!(error.contains("8 differ"), "{error}");
+    assert!(error.contains("only 10 match"), "{error}");
+    assert!(error.contains("did not compare the other 4"), "{error}");
+    assert!(error.contains("compare, 8 differ"), "{error}");
     assert_eq!(report.zones[0].drain.downloaded, 0);
     assert_eq!(snapshot(&moved), before, "the new folder is left as it was");
     let state = h.state().await;

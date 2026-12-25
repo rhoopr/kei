@@ -333,57 +333,23 @@ pub(crate) async fn reset(
 pub(crate) const PREVIOUS_NEEDS_DIRECTORY: &str = "Set [download].directory in the config file \
      so kei can keep the previous release's list of saved files. The state was not changed.";
 
-/// Record the bytes of a publication kei finished but did not record, as
-/// the metadata pass would: a copy whose file holds its receipt's bytes
-/// takes them as its recorded bytes. Any other copy keeps its record. A
-/// metadata rewrite's temporary file is settled as the metadata pass
-/// would, since the new state does not carry its receipt.
+/// Settle each replacement a stop interrupted, as a sync would. An old
+/// version moved aside goes back when nothing took its place, so the copy is
+/// carried over instead of forgotten. A copy whose file holds its receipt's
+/// bytes takes them as its recorded bytes; any other copy keeps its record.
+///
+/// A metadata rewrite's temporary file is left alone: the new state does not
+/// carry its receipt, so the file stays beside the photo.
 async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> {
-    for (id, path, receipt, recorded) in state.temp_receipts().await? {
+    for (id, path, receipt, recorded) in state.receipts().await? {
         let copy = directory.join(&path);
-        let error = match crate::download::core_io::recover_replacement(
-            directory,
-            &copy,
-            recorded.as_deref(),
-        )
-        .await
-        {
-            Err(error) => Some(error),
-            Ok(()) => {
-                match super::metadata::settle_temp(
-                    state,
-                    directory,
-                    &copy,
-                    (id, &path, recorded.as_deref()),
-                    &receipt,
-                )
+        if let Err(error) =
+            crate::download::core_io::recover_replacement(directory, &copy, recorded.as_deref())
                 .await
-                {
-                    Ok(super::metadata::Settled::Done) => continue,
-                    Ok(super::metadata::Settled::Waiting) => None,
-                    Err(error) => Some(error),
-                }
-            }
-        };
-        // The reset state does not carry these receipts, so a file this
-        // cannot settle goes on the leftover list, which it does carry.
-        let temp = super::metadata::receipt_path(&receipt);
-        let error = error.map(|error| format!("{error:#}"));
-        match super::metadata::record_unsettled_temp(state, directory, id, &path, &receipt).await {
-            Ok(true) => {
-                tracing::warn!(path = %path, temp = ?temp, error = ?error, "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running. `kei status --leftovers` lists it");
-            }
-            Ok(false) => {
-                tracing::warn!(path = %path, temp = ?temp, error = ?error, "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
-            }
-            Err(record) => {
-                tracing::warn!(path = %path, temp = ?temp, error = ?error, record = %format!("{record:#}"), "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
-            }
+        {
+            tracing::warn!(path = %path, error = %format!("{error:#}"), "kei was stopped while replacing this file, and could not check it before the reset. If the file is missing, its previous version may be beside it, in a hidden file whose name starts with .kei-moved-aside-");
         }
-    }
-    for (id, path, receipt) in state.receipts().await? {
-        if let Ok(Some((_, sha256))) =
-            crate::download::core_io::hash_file(&directory.join(&path)).await
+        if let Ok(Some((_, sha256))) = crate::download::core_io::hash_file(&copy).await
             && sha256 == receipt
         {
             state.accept_pending(id).await?;

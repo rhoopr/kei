@@ -93,7 +93,7 @@ With `[metadata].embed` set, kei writes metadata into a full-size copy of the ph
 
 kei cannot prove that for a copy it was still writing when it stopped, and it never deletes a file it cannot prove is its own. It keeps the file and logs a warning. `kei status` counts these files as `Temporary files:`, and `kei status --leftovers` lists them. The photo itself is correct and recorded.
 
-These files are safe to delete while kei is not running. Once you delete one, `kei status` stops listing it. A file an earlier release left may not be listed, and is safe to delete the same way. `kei reset leftovers` dismisses the list and leaves the files on disk.
+These files are safe to delete while kei is not running. Once you delete one, `kei status` stops listing it. A file an earlier release left, or one kei had not cleaned up yet when you ran `kei reset state`, may not be listed, and is safe to delete the same way. `kei reset leftovers` dismisses the list and leaves the files on disk.
 
 ## Photos hidden on a Samba share
 

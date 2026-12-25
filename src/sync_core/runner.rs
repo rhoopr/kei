@@ -334,7 +334,7 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     let scratch = location.current.with_extension("preview.db");
     super::upgrade::remove_sqlite_files(&scratch).await?;
     let prepared = async {
-        // The real state is only read: a dry run leaves it byte-identical.
+        // The real state is only read: a dry run changes nothing it records.
         let copied = super::access::copy_unchanged(location, run.owner, &scratch).await?;
         if !copied && location.legacy.exists() {
             super::upgrade::prepare(

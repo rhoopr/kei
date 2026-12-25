@@ -66,7 +66,7 @@ kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07
 
 | Option | What it does |
 |---|---|
-| `--dry-run` | Signs in and lists the library, then logs how many files and bytes a sync would download. Nothing is downloaded, and your files and the state database are not changed. Runs once even when `[watch].interval` is set. |
+| `--dry-run` | Signs in and lists the library, then logs how many files and bytes a sync would download. Nothing is downloaded, and your files and what kei has recorded are not changed. Runs once even when `[watch].interval` is set. |
 | `--only-print-filenames` | Like `--dry-run`, but prints the path of each file a sync would download. |
 | `--skip-created-before <DATE>`, `--skip-created-after <DATE>` | Limit this run to photos taken in a date range, such as `2025-01-02`. Both dates are inclusive. Replaces `[filters].skip_created_before` and `[filters].skip_created_after` for this run. Add a time, such as `2025-01-02T14:30:00`, to compare in this computer's time zone. |
 | `--no-progress-bar` | Hide the progress bar. |
@@ -280,7 +280,7 @@ kei import-existing
 
 | Option | What it does |
 |---|---|
-| `--dry-run` | Show how many files would be adopted, without changing the state database. Use it to check that your folder and filename settings match the files. |
+| `--dry-run` | Show how many files would be adopted, without changing what kei has recorded. Use it to check that your folder and filename settings match the files. |
 | `--library <NAME>` | Library to import; repeat for more. Takes `primary`, `shared`, `all`, a name from `kei list libraries`, or `!name`. Replaces `[filters].libraries` for this run. |
 | `--no-progress-bar` | Hide the progress bar. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for the sign-in. |
