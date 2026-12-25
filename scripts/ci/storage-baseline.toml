@@ -69,9 +69,6 @@ tests = [
     "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_a_new_version_waits_until_it_is_writable",
     "sync_core::tests::replacement::contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_its_download",
     "sync_core::tests::metadata_pass::kept_copies::contract_read_only_copy_is_never_replaced_embedded_metadata_waits_until_it_is_writable",
-    "download::file::replacement::tests::a_copy_read_only_at_the_swap_is_put_back",
-    "download::file::replacement::tests::a_copy_read_only_when_moved_aside_is_put_back",
-    "download::file::replacement::tests::a_read_only_sidecar_is_still_replaced",
 ]
 
 [[expected]]
