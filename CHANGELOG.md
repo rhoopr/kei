@@ -87,7 +87,7 @@ These apply when `[metadata].embed` is set.
 
 #### Commands
 
-- `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally.
+- `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally; only `kei manifest` still reports an error, because its export is incomplete.
 
 ## [0.30.2] - 2026-12-13
 

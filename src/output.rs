@@ -33,22 +33,35 @@ pub(crate) use {
 /// Print to stdout. The command carries on when nobody reads it any more, so
 /// its exit status still says how it went.
 ///
-/// # Panics
-/// When stdout cannot be written for another reason, such as a full disk, as
-/// the standard macros do: the output would be silently incomplete.
-#[allow(
-    clippy::panic,
-    reason = "matches print!: incomplete output must not look complete"
-)]
+/// When stdout cannot be written for another reason, such as a full disk, kei
+/// ends with exit status 1: the output would be cut short without a sign.
 pub(crate) fn to_stdout(text: Arguments<'_>) {
+    if cfg!(test) {
+        // libtest captures only the standard macros.
+        #[allow(clippy::print_stdout, reason = "unit tests only")]
+        {
+            std::print!("{text}");
+        }
+        return;
+    }
     if let Err(error) = std::io::stdout().write_fmt(text)
         && error.kind() != ErrorKind::BrokenPipe
     {
-        panic!("Could not write the output: {error}");
+        to_stderr(format_args!(
+            "Error: Could not write the output: {error}. Check that there is free space, then run the command again.\n"
+        ));
+        std::process::exit(1);
     }
 }
 
 /// Print to stderr. A failure is ignored: there is nowhere left to report it.
 pub(crate) fn to_stderr(text: Arguments<'_>) {
+    if cfg!(test) {
+        #[allow(clippy::print_stderr, reason = "unit tests only")]
+        {
+            std::eprint!("{text}");
+        }
+        return;
+    }
     let _ = std::io::stderr().write_fmt(text);
 }

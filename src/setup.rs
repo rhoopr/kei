@@ -1,8 +1,3 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "interactive setup wizard whose purpose is to drive a stdout dialogue"
-)]
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -16,6 +11,7 @@ use crate::config::{
     TomlNotifications, TomlPhotos, TomlWatch,
 };
 use crate::credential::{CredentialBackend, CredentialStore};
+use crate::output::{print, println};
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy, LogLevel};
 
 /// Result of the setup wizard — either the user wants to sync now or just exit.

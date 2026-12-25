@@ -12,6 +12,7 @@ use super::session::Session;
 use super::srp::get_auth_headers;
 use crate::auth::error::{AuthError, SignInError};
 use crate::auth::responses::AccountLoginResponse;
+use crate::output::print;
 use crate::retry::{RetryAction, RetryConfig, parse_retry_after_header};
 
 const TWO_FA_CODE_LENGTH: usize = 6;
@@ -405,10 +406,6 @@ async fn submit_2fa_code_inner(
 /// In friendly mode prints a contextual line above the prompt explaining
 /// that a push was sent. The bare `Enter 2FA code (...)` line is unchanged
 /// so scripted consumers parsing it stay byte-stable.
-#[allow(
-    clippy::print_stdout,
-    reason = "interactive TTY prompt; tracing is not appropriate for a user input prompt"
-)]
 pub async fn prompt_2fa_code(mode: crate::personality::Mode) -> Result<String> {
     tokio::task::spawn_blocking(crate::wait_for_log_output).await?;
     crate::personality::narration::two_fa_prompt_to_stderr(mode);

@@ -835,6 +835,24 @@ fn manifest_exports_every_copy() {
     assert!(csv.contains("\"Trip, 2024/a.jpg\""), "{csv}");
 }
 
+/// `kei` as a plain process, for tests that replace one of its pipes.
+fn kei_process(dir: &std::path::Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kei"));
+    command
+        .env_remove("ICLOUD_PASSWORD")
+        .env_remove("KEI_CONFIG")
+        .env_remove("KEI_DOWNLOAD_DIR")
+        .env_remove("KEI_LOG_LEVEL")
+        .env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir)
+        .args(download_config_args(dir))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
+}
+
 /// #748: a reader that goes away mid-export, as `kei manifest | head` does,
 /// ends the export with an error and exit status 1 instead of a panic, and
 /// kei stops writing.
@@ -856,19 +874,7 @@ fn manifest_stops_with_an_error_when_its_reader_goes_away() {
     tx.commit().unwrap();
     drop(conn);
     for format in ["json", "csv"] {
-        let config = download_config_args(dir.path());
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kei"))
-            .env_remove("ICLOUD_PASSWORD")
-            .env_remove("KEI_CONFIG")
-            .env_remove("KEI_DOWNLOAD_DIR")
-            .env_remove("KEI_LOG_LEVEL")
-            .env("ICLOUD_USERNAME", USER)
-            .env("KEI_DATA_DIR", dir.path())
-            .args(&config)
-            .args(["manifest", "--format", format])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+        let mut child = kei_process(dir.path(), &["manifest", "--format", format])
             .spawn()
             .unwrap();
         let mut stdout = child.stdout.take().unwrap();
@@ -897,19 +903,7 @@ fn commands_finish_when_nobody_reads_their_output() {
     let run = |args: &[&str], closed: &str| {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kei"));
-        command
-            .env_remove("ICLOUD_PASSWORD")
-            .env_remove("KEI_CONFIG")
-            .env_remove("KEI_DOWNLOAD_DIR")
-            .env_remove("KEI_LOG_LEVEL")
-            .env("ICLOUD_USERNAME", USER)
-            .env("KEI_DATA_DIR", dir.path())
-            .args(download_config_args(dir.path()))
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+        let mut command = kei_process(dir.path(), args);
         match closed {
             "stdout" => command.stdout(writer),
             _ => command.stderr(writer),
@@ -939,6 +933,27 @@ fn commands_finish_when_nobody_reads_their_output() {
         run(&["import-existing", "--recent", "5"], "stderr"),
         Some(1)
     );
+}
+
+/// Output that cannot be saved, as on a full disk, ends the command with an
+/// error instead of a panic, so a cut-off file does not look complete.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_fails_plainly_when_its_output_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    core_state(dir.path());
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = kei_process(dir.path(), &["config", "show"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Could not write the output"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
 /// Startup does not create the download folder of a backup whose saved
