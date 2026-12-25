@@ -284,16 +284,9 @@ async fn attempt_download<C: DownloadClient>(
     let root = root.to_path_buf();
     let (confined, resume_file) = tokio::task::spawn_blocking(move || {
         // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-        // Rooted at the download folder, every folder below it is opened
-        // without following links, here and again before publication.
-        let confined = ConfinedPath::open(&root, &part_owned).map_err(|error| {
-            crate::fs_util::linked_folder_context(
-                error,
-                &root,
-                &part_owned,
-                "create folders or save copies",
-            )
-        })?;
+        // No folder below the download folder may be a link, here and again
+        // before publication.
+        let confined = ConfinedPath::open(&root, &part_owned)?;
         let file = confined.open_optional_writable()?;
         let identity = file.as_ref().map(file_identity).transpose()?;
         Ok::<_, std::io::Error>((confined, file.zip(identity)))
@@ -456,9 +449,8 @@ async fn attempt_download<C: DownloadClient>(
         check_shutdown()?;
         drop(resume_file);
         remove_part(&confined, resume_identity).await;
-        // Preserve fresh-download permissions and exclusive creation, in the
-        // folder opened above: any existing leaf, including a symlink, is
-        // refused and never opened.
+        // Preserve fresh-download permissions and exclusive creation: any
+        // existing leaf, including a symlink, is refused and never opened.
         tokio::task::spawn_blocking(move || {
             let file = confined.create_new_regular()?;
             Ok::<_, std::io::Error>((confined, file))
@@ -627,24 +619,21 @@ async fn attempt_download<C: DownloadClient>(
 }
 
 /// Remove the `.part` file at `entry` while it is still the file `identity`
-/// names, the one this attempt opened, through its open folder. Anything
-/// else at the name is left alone. A failure is logged, not returned.
+/// names, the one this attempt opened. Anything else at the name is left
+/// alone. A failure is logged, not returned.
 async fn remove_part(entry: &ConfinedPath, identity: Option<crate::fs_util::FileIdentity>) {
     let Some(identity) = identity else {
         return;
     };
-    let path = entry.path().to_path_buf();
-    let removed = match entry.try_clone() {
-        Ok(entry) => crate::fs_util::run_blocking(move || entry.remove_regular(identity))
-            .await
-            .and_then(|removed| removed),
-        Err(error) => Err(error),
-    };
+    let owned = entry.clone();
+    let removed = crate::fs_util::run_blocking(move || owned.remove_regular(identity))
+        .await
+        .and_then(|removed| removed);
     if let Err(error) = removed
         && error.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(target: "kei::download::file",
-            path = %path.display(),
+            path = %entry.path().display(),
             %error,
             "Could not remove a file kei no longer needs; it is safe to delete while kei is not running"
         );
@@ -720,7 +709,7 @@ impl DownloadedFile {
             let retained = Arc::clone(&self.retained);
             self.retained = tokio::task::spawn_blocking(move || {
                 let file = retained.path.pin_identity(file_identity(&retained.file)?)?;
-                let path = retained.path.sibling(retained.path.path())?;
+                let path = retained.path.clone();
                 Ok::<_, anyhow::Error>(Arc::new(RetainedDownload { path, file }))
             })
             .await??;
@@ -734,8 +723,8 @@ impl DownloadedFile {
                 .validate_identity(file_identity(&retained.file)?)?;
             let final_confined = retained.path.sibling(&destination)?;
             let entries = Entries {
-                part: retained.path.try_clone()?,
-                target: final_confined.try_clone()?,
+                part: retained.path.clone(),
+                target: final_confined.clone(),
             };
             Ok::<_, std::io::Error>((final_confined, entries))
         })

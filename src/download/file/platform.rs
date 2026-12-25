@@ -10,9 +10,9 @@ pub(in crate::download) enum PublishResult {
     DestinationExists,
 }
 
-/// Best-effort [`ConfinedPath::sync_folder`] of `entry`'s open folder.
+/// Best-effort [`crate::fs_util::fsync_parent_dir`] of `entry`'s folder.
 pub(super) fn sync_folder_best_effort(entry: &ConfinedPath) {
-    if let Err(error) = entry.sync_folder() {
+    if let Err(error) = crate::fs_util::fsync_parent_dir(entry.path()) {
         tracing::warn!(target: "kei::download::file",
             path = %entry.path().display(),
             %error,
@@ -21,23 +21,13 @@ pub(super) fn sync_folder_best_effort(entry: &ConfinedPath) {
     }
 }
 
-/// `part` and `other` in their folders ([`ConfinedPath::in_folder`]). When
-/// they share a folder, it is opened once for both.
+/// `part` and `other`, with their folders taken as they are
+/// ([`ConfinedPath::in_folder`]).
 pub(super) fn entries(part: &Path, other: &Path) -> std::io::Result<(ConfinedPath, ConfinedPath)> {
-    let part = ConfinedPath::in_folder(part)?;
-    let other = beside(&part, other)?;
-    Ok((part, other))
-}
-
-/// `path` through `entry`'s open folder when it is in the same one,
-/// otherwise in its own folder ([`ConfinedPath::in_folder`]).
-pub(super) fn beside(entry: &ConfinedPath, path: &Path) -> std::io::Result<ConfinedPath> {
-    match entry.sibling(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-            ConfinedPath::in_folder(path)
-        }
-        other => other,
-    }
+    Ok((
+        ConfinedPath::in_folder(part)?,
+        ConfinedPath::in_folder(other)?,
+    ))
 }
 
 pub(super) async fn publish_part_no_replace(
@@ -53,14 +43,12 @@ pub(super) async fn publish_part_no_replace(
     .await?
 }
 
-/// Move `part` to `final_entry` unless something is already there. Both
-/// names are taken in their open folders, never looked up by path again:
-/// a rename that refuses to replace where the system and filesystem have
-/// one (`RENAME_NOREPLACE` on Linux, `RENAME_EXCL` on macOS, `MoveFileExW`
-/// on Windows). Otherwise, as on NFS or exFAT, a Unix system makes a hard
-/// link and then removes `part`; exFAT and FAT on macOS refuse both, so
-/// startup stops before syncing there. `EEXIST` means the destination
-/// exists.
+/// Move `part` to `final_entry` unless something is already there: a
+/// rename that refuses to replace where the system and filesystem have one
+/// (`RENAME_NOREPLACE` on Linux, `RENAME_EXCL` on macOS, `MoveFileExW` on
+/// Windows). Otherwise, as on NFS or exFAT, a Unix system makes a hard link
+/// and then removes `part`; exFAT and FAT on macOS refuse both, so startup
+/// stops before syncing there. `EEXIST` means the destination exists.
 pub(super) fn publish_entry_no_replace(
     part: &ConfinedPath,
     final_entry: &ConfinedPath,
@@ -179,7 +167,7 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod unix_tests {
-    use super::{PublishResult, entries, publish_entry_no_replace};
+    use super::{ConfinedPath, PublishResult, entries, publish_entry_no_replace};
     use tempfile::TempDir;
 
     #[test]
@@ -206,24 +194,26 @@ mod unix_tests {
         assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
     }
 
-    /// The folder is opened once. When it is swapped for a link after
-    /// that, publication refuses instead of following the link, and
-    /// nothing lands where the link points.
+    /// A folder that became a link since the download started is refused
+    /// at publication, and nothing lands where the link points.
     #[test]
-    fn publication_never_follows_a_folder_swapped_for_a_link() {
+    fn contract_publish_stays_below_download_folder_publication_refuses_a_folder_now_a_link() {
         let base = TempDir::new().unwrap();
         let outside = TempDir::new().unwrap();
         let album = base.path().join("Trip");
         std::fs::create_dir(&album).unwrap();
         let part = album.join("a.jpg.kei-tmp");
         std::fs::write(&part, b"new").unwrap();
-        let (part_entry, final_entry) = entries(&part, &album.join("a.jpg")).unwrap();
+        std::fs::write(outside.path().join("a.jpg.kei-tmp"), b"outside").unwrap();
+        let part_entry = ConfinedPath::open(base.path(), &part).unwrap();
+        let final_entry = part_entry.sibling(&album.join("a.jpg")).unwrap();
 
         std::fs::rename(&album, base.path().join("moved")).unwrap();
         std::os::unix::fs::symlink(outside.path(), &album).unwrap();
 
-        assert!(publish_entry_no_replace(&part_entry, &final_entry).is_err());
-        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        let error = publish_entry_no_replace(&part_entry, &final_entry).unwrap_err();
+        assert!(error.to_string().contains("is a link"), "{error}");
+        assert!(!outside.path().join("a.jpg").exists());
         assert_eq!(
             std::fs::read(base.path().join("moved/a.jpg.kei-tmp")).unwrap(),
             b"new"
@@ -232,7 +222,7 @@ mod unix_tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn exchange_swaps_two_files_in_their_open_folder() {
+    fn exchange_swaps_two_files() {
         let dir = TempDir::new().unwrap();
         let part = dir.path().join("a.jpg.kei-tmp");
         let final_path = dir.path().join("a.jpg");

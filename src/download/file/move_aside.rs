@@ -46,7 +46,7 @@ fn exists(path: &Path) -> std::io::Result<bool> {
 }
 
 fn sync(target: &ConfinedPath) -> Result<()> {
-    target.sync_folder().with_context(|| {
+    crate::fs_util::fsync_parent_dir(target.path()).with_context(|| {
         format!(
             "Could not flush the folder of {} to disk",
             target.path().display()
@@ -54,9 +54,8 @@ fn sync(target: &ConfinedPath) -> Result<()> {
     })
 }
 
-/// `target` and its [`aside_path`], in `target`'s folder opened once
-/// ([`ConfinedPath::in_folder`]): every move, removal and sync below goes
-/// through that folder, not a path looked up again after a check.
+/// `target` and its [`aside_path`], with the folder taken as it is
+/// ([`ConfinedPath::in_folder`]).
 fn entries(target: &Path) -> Result<(ConfinedPath, ConfinedPath)> {
     let target = ConfinedPath::in_folder(target)?;
     let aside = target.sibling(&aside_path(target.path())?)?;
@@ -123,9 +122,7 @@ pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
 }
 
 /// Replace `entries.target` with `entries.part` while the target holds
-/// `expected`.
-/// Every move goes through the entries' open folders, and the aside name
-/// through the target's. Same error types as the swap.
+/// `expected`. Same error types as the swap.
 pub(super) fn replace(entries: &Entries, expected: ExistingFileFingerprint) -> Result<()> {
     let (part, target) = (entries.part.path(), entries.target.path());
     refuse_if_blocked(target)?;
@@ -250,7 +247,7 @@ pub(super) fn settle(root: &Path, target: &Path, recorded: Option<[u8; 32]>) -> 
     }
     // Put back by a hard link that stopped before the second name went.
     // Only a regular file at `target` counts: a link to the file moved aside
-    // is not a second name of it, and opening a pipe would block.
+    // is not a second name of it.
     let identity = |entry: &ConfinedPath| {
         entry
             .open_regular()

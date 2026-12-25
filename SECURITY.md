@@ -12,6 +12,8 @@ If you can't use GitHub advisories, email github@robhooper.xyz with "kei securit
 - Authentication bypass or session hijacking
 - Path traversal or arbitrary file writes outside the download directory
 
+kei does not defend against someone who can already write to your backup folder. If they swap a folder there for a link in the instant after kei checked it, a new file can be saved where the link points, so give write access only to people you trust.
+
 General bugs (crashes, incorrect downloads, UI issues) are fine as regular [GitHub issues](https://github.com/rhoopr/kei/issues).
 
 ## Response

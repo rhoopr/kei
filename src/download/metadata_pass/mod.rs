@@ -197,8 +197,7 @@ pub(crate) enum Outcome<T> {
 pub(crate) struct PreparedEmbed {
     prepared: super::metadata::PreparedMetadataFile,
     temp_identity: Option<crate::fs_util::FileIdentity>,
-    /// The temporary file, opened below the download folder; kept until
-    /// publication, as a download keeps its `.part` file.
+    /// The temporary file, below the download folder.
     temp: crate::fs_util::ConfinedPath,
 }
 
@@ -221,7 +220,7 @@ pub(crate) fn embeds_into(settings: &Settings, path: &Path) -> bool {
 }
 
 /// A path beside the copy at `path` for an embedded rewrite's temporary
-/// file that nothing is at now, opened below the download folder `root`.
+/// file that nothing is at now, below the download folder `root`.
 /// The caller records it before [`prepare_embed`] creates the file there.
 // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
 // No folder between `root` and the copy is followed when it is a link, so
@@ -231,14 +230,13 @@ pub(crate) async fn reserve_embed_temp(
     root: &Path,
     path: &Path,
 ) -> anyhow::Result<crate::fs_util::ConfinedPath> {
-    use crate::fs_util::{ConfinedPath, linked_folder_context};
+    use crate::fs_util::{ConfinedPath, refuse_linked_folders};
 
     let (root, path) = (root.to_path_buf(), path.to_path_buf());
     let suffix = settings.temp_suffix.clone();
     tokio::task::spawn_blocking(move || {
-        let copy = ConfinedPath::open(&root, &path).map_err(|error| {
-            linked_folder_context(error, &root, &path, "write metadata into files")
-        })?;
+        refuse_linked_folders(&root, &path, "write metadata into files")?;
+        let copy = ConfinedPath::open(&root, &path)?;
         let temp = super::metadata::free_embed_temp_path(&path, &suffix)?;
         Ok(copy.sibling(&temp)?)
     })
@@ -289,7 +287,7 @@ pub(crate) async fn plan_embed(
 }
 
 /// Prepare a planned rewrite of `path` in a temporary file created at
-/// `temp`, which was opened below the download folder.
+/// `temp`, below the download folder.
 pub(crate) async fn prepare_embed(
     path: &Path,
     planned: PlannedEmbed,
@@ -581,11 +579,8 @@ pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<
                 "A folder on the way to the file changed while kei updated its metadata: {error}"
             ));
         }
-        // Published through the folder the temporary file was created in,
-        // opened from the download folder: no folder on the way is looked
-        // up by path again.
         let output = embed.prepared.publish_through(&embed.temp, &target)?;
-        Ok((output, embed.temp.sync_folder()))
+        Ok((output, crate::fs_util::fsync_parent_dir(&target)))
     })
     .await;
     match published {

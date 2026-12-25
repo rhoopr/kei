@@ -111,9 +111,9 @@ pub(in crate::download) enum EmbedTemp<'a> {
     #[cfg(test)]
     Unique(&'a str),
     /// Exactly this path beside the media, from [`free_embed_temp_path`]. The
-    /// metadata pass records it before the file is created, and opens it
-    /// below the download folder, so the file is created through the
-    /// media's folder and never through a link to another folder.
+    /// metadata pass records it before the file is created, and takes it
+    /// below the download folder, so the file is never created through a
+    /// linked folder.
     Reserved(&'a crate::fs_util::ConfinedPath),
 }
 
@@ -177,7 +177,7 @@ pub(super) fn create_embed_temp(
                 path.display()
             );
             // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-            // Created through the folder kei opened without following links.
+            // Created only while no folder on the way is a link.
             let file = reserved.create_new_regular().with_context(|| {
                 format!(
                     "Could not create a temporary file beside {} to update its metadata",
@@ -272,10 +272,9 @@ impl PreparedMetadataFile {
         self.publish_with(final_path, publish_prepared_embed)
     }
 
-    /// Install over `final_path` through `temp`, the entry the prepared file
-    /// was created at ([`EmbedTemp::Reserved`]). The copy is taken in that
-    /// open folder, so publication stays checked against the folder `temp`
-    /// was opened from and never looks either name up by path again.
+    /// Install over `final_path` from `temp`, the entry the prepared file was
+    /// created at ([`EmbedTemp::Reserved`]). The copy is beside it, so
+    /// publication checks both against the download folder.
     pub(in crate::download) fn publish_through(
         self,
         temp: &crate::fs_util::ConfinedPath,

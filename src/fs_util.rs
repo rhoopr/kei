@@ -152,37 +152,6 @@ pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentit
     }
 }
 
-#[cfg(unix)]
-fn openat_owned(
-    directory: std::os::fd::RawFd,
-    name: &std::ffi::CStr,
-    flags: libc::c_int,
-    mode: libc::mode_t,
-) -> std::io::Result<std::os::fd::OwnedFd> {
-    use std::os::fd::FromRawFd;
-
-    // SAFETY: the directory descriptor and name remain live for the call. A
-    // successful descriptor is newly owned.
-    let raw = unsafe { libc::openat(directory, name.as_ptr(), flags, libc::c_uint::from(mode)) };
-    if raw < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        // SAFETY: `raw` is a newly owned descriptor returned by openat.
-        Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) })
-    }
-}
-
-#[cfg(unix)]
-fn open_unix_root(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    Ok(std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(path)?
-        .into())
-}
-
 #[derive(Clone, Copy)]
 enum ConfinedAccess {
     Read,
@@ -190,29 +159,23 @@ enum ConfinedAccess {
     Write,
 }
 
-#[derive(Debug)]
+/// A path below the download folder. Before each use kei checks that no
+/// folder between the two is a link, and then uses the path. It does not
+/// defend against someone who can already write to the download folder and
+/// swaps a folder for a link right after that check.
+#[derive(Debug, Clone)]
 pub(crate) struct ConfinedPath {
-    #[cfg(unix)]
-    root: PathBuf,
+    /// The download folder, or `None` for a path whose folders are taken as
+    /// they are ([`Self::in_folder`]).
+    root: Option<PathBuf>,
     path: PathBuf,
-    #[cfg(unix)]
-    parent_components: Vec<std::ffi::OsString>,
-    #[cfg(unix)]
-    parent_dir: std::os::fd::OwnedFd,
-    #[cfg(unix)]
-    name: std::ffi::CString,
-    #[cfg(windows)]
-    directory_handles: Vec<std::fs::File>,
-    #[cfg(unix)]
-    parent_identity: FileIdentity,
 }
 
 impl ConfinedPath {
-    /// Open `path` below `root`, walking every folder between them without
-    /// following links. Callers below the download folder pass it as `root`.
-    /// The root itself may be a link, as a configured download folder may
-    /// be. On Windows the root and its ancestors are refused when they are
-    /// reparse points.
+    /// `path` below `root`, once no folder between them is a link. Callers
+    /// below the download folder pass it as `root`. The root itself may be a
+    /// link, as a configured download folder may be. On Windows the root and
+    /// the folders above it are refused when they are links.
     pub(crate) fn open(root: &Path, path: &Path) -> std::io::Result<Self> {
         let root = absolute_confined_path(root)?;
         let path = absolute_confined_path(path)?;
@@ -222,29 +185,34 @@ impl ConfinedPath {
                 format!("{} is outside {}: {error}", path.display(), root.display()),
             )
         })?;
-        let mut components = relative
-            .components()
-            .map(|component| match component {
-                std::path::Component::Normal(value) => Ok(value.to_os_string()),
-                _ => Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("{} is not a confined descendant", path.display()),
-                )),
-            })
-            .collect::<std::io::Result<Vec<_>>>()?;
-        let name = components.pop().ok_or_else(|| {
-            std::io::Error::new(
+        if relative.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("{} does not name a file beneath the root", path.display()),
-            )
-        })?;
-        Self::open_platform(root, path, components, name)
+            ));
+        }
+        let confined = Self {
+            root: Some(root),
+            path,
+        };
+        confined.check_folders()?;
+        Ok(confined)
+    }
+
+    /// `path` with its folders taken as they are: a link at one of them is
+    /// followed.
+    pub(crate) fn in_folder(path: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            root: None,
+            path: absolute_confined_path(path)?,
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Another file in the same folder.
     pub(crate) fn sibling(&self, path: &Path) -> std::io::Result<Self> {
         let path = absolute_confined_path(path)?;
         if path.parent() != self.path.parent() {
@@ -257,192 +225,136 @@ impl ConfinedPath {
                 ),
             ));
         }
-        let name = path
-            .file_name()
-            .map(std::ffi::OsStr::to_os_string)
-            .ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("{} does not name a file", path.display()),
-                )
-            })?;
-        #[cfg(windows)]
-        let _ = &name;
         Ok(Self {
-            #[cfg(unix)]
             root: self.root.clone(),
             path,
-            #[cfg(unix)]
-            parent_components: self.parent_components.clone(),
-            #[cfg(unix)]
-            parent_dir: self.parent_dir.try_clone()?,
-            #[cfg(unix)]
-            name: confined_cstring(&name)?,
-            #[cfg(windows)]
-            directory_handles: self
-                .directory_handles
-                .iter()
-                .map(std::fs::File::try_clone)
-                .collect::<std::io::Result<Vec<_>>>()?,
-            #[cfg(unix)]
-            parent_identity: self.parent_identity,
         })
     }
 
+    fn check_folders(&self) -> std::io::Result<()> {
+        match &self.root {
+            Some(root) => refuse_linked_folders(root, &self.path, SAVING),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn open_regular(&self) -> std::io::Result<std::fs::File> {
-        self.validate_namespace()?;
+        self.check_folders()?;
         self.open_regular_with_access(ConfinedAccess::Read)
     }
 
     // XMP sidecar reconciliation reads an optional entry.
     #[cfg(feature = "xmp")]
     pub(crate) fn open_optional_regular(&self) -> std::io::Result<Option<std::fs::File>> {
-        // A missing namespace is not a missing leaf in the retained parent.
-        self.validate_namespace()?;
-        match self.open_regular_with_access(ConfinedAccess::Read) {
-            Ok(file) => Ok(Some(file)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+        self.open_optional_with_access(ConfinedAccess::Read)
     }
 
     /// Open an existing regular file for reading and writing without following
     /// a leaf link. Writes start at the beginning until the caller seeks.
     pub(crate) fn open_optional_writable(&self) -> std::io::Result<Option<std::fs::File>> {
-        self.validate_namespace()?;
-        match self.open_regular_with_access(ConfinedAccess::Write) {
+        self.open_optional_with_access(ConfinedAccess::Write)
+    }
+
+    fn open_optional_with_access(
+        &self,
+        access: ConfinedAccess,
+    ) -> std::io::Result<Option<std::fs::File>> {
+        // A missing folder is an error, not a missing file.
+        self.check_folders()?;
+        match self.open_regular_with_access(access) {
             Ok(file) => Ok(Some(file)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    /// `path` in its own folder. On Unix that folder is opened once,
-    /// following a link at the folder itself as a path would, and every
-    /// later call works through the open folder, so the folder is never
-    /// looked up by path again. Windows keeps the path.
-    pub(crate) fn in_folder(path: &Path) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        {
-            let path = absolute_confined_path(path)?;
-            let folder = path.parent().ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("{} does not name a file", path.display()),
-                )
-            })?;
-            Self::open(folder, &path)
-        }
+    /// Open the file at this path, refusing a link to one and anything else.
+    fn open_regular_with_access(&self, access: ConfinedAccess) -> std::io::Result<std::fs::File> {
         #[cfg(windows)]
-        {
-            Ok(Self {
-                path: absolute_confined_path(path)?,
-                directory_handles: Vec::new(),
-            })
-        }
-    }
-
-    /// Another handle to the same entry, sharing nothing that one of them
-    /// can close.
-    pub(crate) fn try_clone(&self) -> std::io::Result<Self> {
-        self.sibling(&self.path)
-    }
-
-    /// Create a new regular file at this path, read and write. On Unix it
-    /// is created in the open folder with `O_EXCL | O_NOFOLLOW`, so any
-    /// entry already there, a link included, is an error and is never
-    /// opened.
-    pub(crate) fn create_new_regular(&self) -> std::io::Result<std::fs::File> {
-        self.validate_namespace()?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-
-            Ok(std::fs::File::from(openat_owned(
-                self.parent_dir.as_raw_fd(),
-                &self.name,
-                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o666,
-            )?))
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&self.path)?;
-            ensure_windows_regular(&file, &self.path)?;
-            Ok(file)
-        }
-    }
-
-    /// Remove whatever entry has this name, without following it. On Unix
-    /// the name is unlinked in the open folder, once the folder is checked
-    /// to still be at its path. Prefer [`Self::remove_regular`] when the
-    /// file's identity is known.
-    pub(crate) fn remove_entry(&self) -> std::io::Result<()> {
-        self.validate_namespace()?;
-        self.unlink()
-    }
-
-    fn unlink(&self) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-
-            // SAFETY: the retained parent descriptor and NUL-terminated name
-            // remain live for the call; unlinkat removes the leaf entry
-            // without following it.
-            let result =
-                unsafe { libc::unlinkat(self.parent_dir.as_raw_fd(), self.name.as_ptr(), 0) };
-            if result != 0 {
-                return Err(std::io::Error::last_os_error());
+        self.check_regular()?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        match access {
+            ConfinedAccess::Read => {}
+            // Setting a file's times takes more than read access on Windows.
+            ConfinedAccess::Metadata => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    use windows_sys::Win32::Storage::FileSystem::{
+                        FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES,
+                    };
+                    options.access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES);
+                }
             }
-            Ok(())
+            ConfinedAccess::Write => {
+                options.write(true);
+            }
         }
-        #[cfg(windows)]
-        {
-            std::fs::remove_file(&self.path)
-        }
-    }
-
-    /// Write the folder's latest change to disk: on Unix the open folder is
-    /// synced, not one looked up by path. A no-op on Windows, as with
-    /// [`fsync_parent_dir`].
-    pub(crate) fn sync_folder(&self) -> std::io::Result<()> {
         #[cfg(unix)]
         {
-            std::fs::File::from(self.parent_dir.try_clone()?).sync_all()
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
         }
-        #[cfg(windows)]
-        {
-            Ok(())
+        let opened = options.open(&self.path);
+        #[cfg(unix)]
+        let opened = opened.map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) => non_regular_error(&self.path),
+            _ => error,
+        });
+        let file = opened?;
+        if !file.metadata()?.is_file() {
+            return Err(non_regular_error(&self.path));
         }
+        Ok(file)
+    }
+
+    /// Windows opens a link's target unless this is asked first.
+    #[cfg(windows)]
+    fn check_regular(&self) -> std::io::Result<()> {
+        if !std::fs::symlink_metadata(&self.path)?.is_file() {
+            return Err(non_regular_error(&self.path));
+        }
+        Ok(())
+    }
+
+    /// Create a new regular file at this path, read and write. Any entry
+    /// already there, a link included, is an error and is never opened.
+    pub(crate) fn create_new_regular(&self) -> std::io::Result<std::fs::File> {
+        self.check_folders()?;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&self.path)
+    }
+
+    /// Remove whatever file or link has this name, without following it.
+    /// Prefer [`Self::remove_regular`] when the file's identity is known.
+    pub(crate) fn remove_entry(&self) -> std::io::Result<()> {
+        self.check_folders()?;
+        std::fs::remove_file(&self.path)
     }
 
     /// Move this entry to `to` without replacing anything there: an
-    /// existing `to` is `AlreadyExists`. On Unix both names are taken in
-    /// their open folders (`renameat2` with `RENAME_NOREPLACE` on Linux,
-    /// `renameatx_np` with `RENAME_EXCL` on macOS). A filesystem without
-    /// that flag gives an error [`is_flagged_rename_unsupported`] accepts,
-    /// as does every other Unix. Windows uses `MoveFileExW` on the paths.
+    /// existing `to` is `AlreadyExists`. Linux uses `renameat2` with
+    /// `RENAME_NOREPLACE`, macOS `renamex_np` with `RENAME_EXCL`. A
+    /// filesystem without that flag gives an error
+    /// [`is_flagged_rename_unsupported`] accepts, as does every other Unix.
+    /// Windows uses `MoveFileExW`.
     pub(crate) fn rename_no_replace_to(&self, to: &Self) -> std::io::Result<()> {
+        self.check_folders()?;
+        to.check_folders()?;
         #[cfg(target_os = "linux")]
         {
-            self.rename_flagged(to, libc::RENAME_NOREPLACE)
+            rename_flagged(&self.path, &to.path, libc::RENAME_NOREPLACE)
         }
         #[cfg(target_os = "macos")]
         {
-            self.rename_flagged(to, libc::RENAME_EXCL)
+            rename_flagged(&self.path, &to.path, libc::RENAME_EXCL)
         }
         #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
         {
-            let _ = to;
             Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "this system has no rename that refuses to replace a file",
@@ -454,273 +366,123 @@ impl ConfinedPath {
         }
     }
 
-    /// Swap this entry and `other` in one step, through their open folders
-    /// (`renameat2` with `RENAME_EXCHANGE` on Linux, `renameatx_np` with
-    /// `RENAME_SWAP` on macOS).
+    /// Swap this entry and `other` in one step (`renameat2` with
+    /// `RENAME_EXCHANGE` on Linux, `renamex_np` with `RENAME_SWAP` on
+    /// macOS).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn exchange_with(&self, other: &Self) -> std::io::Result<()> {
+        self.check_folders()?;
+        other.check_folders()?;
         #[cfg(target_os = "linux")]
         {
-            self.rename_flagged(other, libc::RENAME_EXCHANGE)
+            rename_flagged(&self.path, &other.path, libc::RENAME_EXCHANGE)
         }
         #[cfg(target_os = "macos")]
         {
-            self.rename_flagged(other, libc::RENAME_SWAP)
+            rename_flagged(&self.path, &other.path, libc::RENAME_SWAP)
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn rename_flagged(&self, to: &Self, flags: libc::c_uint) -> std::io::Result<()> {
-        use std::os::fd::AsRawFd;
-
-        self.validate_namespace()?;
-        to.validate_namespace()?;
-        #[cfg(target_os = "linux")]
-        // SAFETY: both retained directory descriptors and NUL-terminated
-        // names remain live for the call, and callers pass one documented
-        // renameat2 flag. Names are resolved in those directories, so no
-        // folder is looked up by path, and the kernel keeps no Rust
-        // references after the call.
-        let failed = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                self.parent_dir.as_raw_fd(),
-                self.name.as_ptr(),
-                to.parent_dir.as_raw_fd(),
-                to.name.as_ptr(),
-                flags,
-            )
-        } != 0;
-        #[cfg(target_os = "macos")]
-        // SAFETY: as for renameat2 above: live descriptors and C strings,
-        // and one documented flag (RENAME_EXCL or RENAME_SWAP).
-        let failed = unsafe {
-            libc::renameatx_np(
-                self.parent_dir.as_raw_fd(),
-                self.name.as_ptr(),
-                to.parent_dir.as_raw_fd(),
-                to.name.as_ptr(),
-                flags,
-            )
-        } != 0;
-        if failed {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Give this file a second name, `to`, refusing an existing `to`:
-    /// `linkat` in the open folders without following a link at this name.
+    /// Give this file a second name, `to`, refusing an existing `to`. A
+    /// link at this name is linked itself, not its target.
     #[cfg(unix)]
     pub(crate) fn hard_link_to(&self, to: &Self) -> std::io::Result<()> {
-        use std::os::fd::AsRawFd;
-
-        self.validate_namespace()?;
-        to.validate_namespace()?;
-        // SAFETY: both retained directory descriptors and NUL-terminated
-        // names remain live for the call. Flags 0 links the entry itself,
-        // never a link's target.
-        let result = unsafe {
-            libc::linkat(
-                self.parent_dir.as_raw_fd(),
-                self.name.as_ptr(),
-                to.parent_dir.as_raw_fd(),
-                to.name.as_ptr(),
-                0,
-            )
-        };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
+        self.check_folders()?;
+        to.check_folders()?;
+        std::fs::hard_link(&self.path, &to.path)
     }
 
     pub(crate) fn validate_identity(
         &self,
         expected: FileIdentity,
     ) -> std::io::Result<std::fs::File> {
-        self.validate_namespace()?;
+        self.check_folders()?;
         let file = self.open_regular_with_access(ConfinedAccess::Read)?;
-        if file_identity(&file)? != expected {
-            return Err(confined_identity_changed_error(&self.path));
-        }
-        Ok(file)
+        self.require_identity(file, expected)
     }
 
     /// Retain identity without data access, which would block ReplaceFileW's
     /// exclusive open of a replacement file. The returned handle cannot read bytes.
     #[cfg(windows)]
     pub(crate) fn pin_identity(&self, expected: FileIdentity) -> std::io::Result<std::fs::File> {
-        self.validate_namespace()?;
-        let file = open_windows_entry_attributes(&self.path)?;
-        ensure_windows_regular(&file, &self.path)?;
-        if file_identity(&file)? != expected {
-            return Err(confined_identity_changed_error(&self.path));
-        }
-        Ok(file)
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        self.check_folders()?;
+        self.check_regular()?;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&self.path)?;
+        self.require_identity(file, expected)
     }
 
     pub(crate) fn validate_for_metadata(
         &self,
         expected: FileIdentity,
     ) -> std::io::Result<std::fs::File> {
-        self.validate_namespace()?;
+        self.check_folders()?;
         let file = self.open_regular_with_access(ConfinedAccess::Metadata)?;
+        self.require_identity(file, expected)
+    }
+
+    fn require_identity(
+        &self,
+        file: std::fs::File,
+        expected: FileIdentity,
+    ) -> std::io::Result<std::fs::File> {
         if file_identity(&file)? != expected {
-            return Err(confined_identity_changed_error(&self.path));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} changed identity", self.path.display()),
+            ));
         }
         Ok(file)
     }
 
     /// Remove the entry at this path while it is still the regular file
-    /// `expected`. On Unix the name is unlinked through the retained parent
-    /// directory, which is first checked to still be at its path, so a
-    /// swapped parent or a replaced leaf link is never followed. Windows
-    /// checks the identity again immediately before the removal.
+    /// `expected`.
     pub(crate) fn remove_regular(&self, expected: FileIdentity) -> std::io::Result<()> {
         drop(self.validate_identity(expected)?);
-        self.unlink()
-    }
-
-    fn open_regular_with_access(&self, access: ConfinedAccess) -> std::io::Result<std::fs::File> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-
-            let access_flags = match access {
-                ConfinedAccess::Write => libc::O_RDWR,
-                ConfinedAccess::Read | ConfinedAccess::Metadata => libc::O_RDONLY,
-            };
-            let flags = access_flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
-            let file = std::fs::File::from(
-                openat_owned(self.parent_dir.as_raw_fd(), &self.name, flags, 0).map_err(
-                    |error| {
-                        if error.raw_os_error() == Some(libc::ELOOP) {
-                            non_regular_error(&self.path)
-                        } else {
-                            error
-                        }
-                    },
-                )?,
-            );
-            if !file.metadata()?.file_type().is_file() {
-                return Err(non_regular_error(&self.path));
-            }
-            Ok(file)
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-                FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-                FILE_WRITE_ATTRIBUTES,
-            };
-
-            let probe = open_windows_entry_attributes(&self.path)?;
-            ensure_windows_regular(&probe, &self.path)?;
-            drop(probe);
-            let file = std::fs::OpenOptions::new()
-                .access_mode(match access {
-                    ConfinedAccess::Read => FILE_GENERIC_READ | FILE_READ_ATTRIBUTES,
-                    ConfinedAccess::Metadata => FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES,
-                    ConfinedAccess::Write => FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-                })
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&self.path)?;
-            ensure_windows_regular(&file, &self.path)?;
-            Ok(file)
-        }
-    }
-
-    fn validate_namespace(&self) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-
-            let mut current = open_unix_root(&self.root)?;
-            for component in &self.parent_components {
-                let component = confined_cstring(component)?;
-                current = openat_owned(
-                    current.as_raw_fd(),
-                    &component,
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                    0,
-                )?;
-            }
-            let current_file = std::fs::File::from(current.try_clone()?);
-            if file_identity(&current_file)? != self.parent_identity {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("{} changed identity", self.path.display()),
-                ));
-            }
-            Ok(())
-        }
-        #[cfg(windows)]
-        {
-            Ok(())
-        }
-    }
-
-    #[cfg(unix)]
-    fn open_platform(
-        root: PathBuf,
-        path: PathBuf,
-        parent_components: Vec<std::ffi::OsString>,
-        name: std::ffi::OsString,
-    ) -> std::io::Result<Self> {
-        use std::os::fd::AsRawFd;
-
-        let mut parent_dir = open_unix_root(&root)?;
-        for component in &parent_components {
-            let component = confined_cstring(component)?;
-            parent_dir = openat_owned(
-                parent_dir.as_raw_fd(),
-                &component,
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0,
-            )?;
-        }
-        let parent_file = std::fs::File::from(parent_dir.try_clone()?);
-        let parent_identity = file_identity(&parent_file)?;
-        Ok(Self {
-            root,
-            path,
-            parent_components,
-            parent_dir,
-            name: confined_cstring(&name)?,
-            parent_identity,
-        })
-    }
-
-    #[cfg(windows)]
-    fn open_platform(
-        root: PathBuf,
-        path: PathBuf,
-        parent_components: Vec<std::ffi::OsString>,
-        _name: std::ffi::OsString,
-    ) -> std::io::Result<Self> {
-        let mut directory_handles = open_windows_directory_chain(&root)?;
-        let mut parent_path = root.clone();
-        for component in &parent_components {
-            parent_path.push(component);
-            directory_handles.push(open_windows_directory(&parent_path)?);
-        }
-        Ok(Self {
-            path,
-            directory_handles,
-        })
+        std::fs::remove_file(&self.path)
     }
 }
 
-fn confined_identity_changed_error(path: &Path) -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::NotFound,
-        format!("{} changed identity", path.display()),
-    )
+/// `renameat2` on Linux or `renamex_np` on macOS, with one of its flags.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_flagged(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
+    };
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    #[cfg(target_os = "linux")]
+    // SAFETY: both paths are owned, NUL-terminated C strings that outlive the
+    // call, and callers pass one documented renameat2 flag. The kernel keeps
+    // no Rust references after the call.
+    let failed = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            flags,
+        )
+    } != 0;
+    #[cfg(target_os = "macos")]
+    // SAFETY: as for renameat2 above: live C strings, and one documented flag
+    // (RENAME_EXCL or RENAME_SWAP).
+    let failed = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } != 0;
+    if failed {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 fn non_regular_error(path: &Path) -> std::io::Error {
@@ -731,113 +493,6 @@ fn non_regular_error(path: &Path) -> std::io::Error {
             path.display()
         ),
     )
-}
-
-#[cfg(unix)]
-fn confined_cstring(value: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
-    use std::os::unix::ffi::OsStrExt;
-
-    std::ffi::CString::new(value.as_bytes())
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
-}
-
-#[cfg(windows)]
-pub(crate) fn open_windows_directory(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ,
-    };
-
-    let file = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    // Symlinks and junctions are not directories here. A OneDrive folder is
-    // one, although it is a reparse point too.
-    if !file.metadata()?.file_type().is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotADirectory,
-            format!("{} is a link, or not a folder", path.display()),
-        ));
-    }
-    Ok(file)
-}
-
-#[cfg(windows)]
-fn open_windows_directory_chain(path: &Path) -> std::io::Result<Vec<std::fs::File>> {
-    let path = absolute_lexical(path)?;
-    let mut current = PathBuf::new();
-    let mut handles = Vec::new();
-    for component in path.components() {
-        current.push(component.as_os_str());
-        if matches!(
-            component,
-            std::path::Component::Prefix(_) | std::path::Component::RootDir
-        ) {
-            continue;
-        }
-        handles.push(open_windows_directory(&current)?);
-    }
-    if handles.is_empty() {
-        handles.push(open_windows_directory(&path)?);
-    }
-    Ok(handles)
-}
-
-#[cfg(windows)]
-fn open_windows_entry_attributes(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-
-    std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-}
-
-#[cfg(windows)]
-fn windows_file_information(
-    file: &std::fs::File,
-) -> std::io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
-
-    let mut info = std::mem::MaybeUninit::uninit();
-    // SAFETY: the handle is live and `info` points to writable storage of the
-    // exact structure initialized by GetFileInformationByHandle.
-    let result =
-        unsafe { GetFileInformationByHandle(file.as_raw_handle() as isize, info.as_mut_ptr()) };
-    if result == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: the successful call initialized the complete structure.
-    Ok(unsafe { info.assume_init() })
-}
-
-#[cfg(windows)]
-fn windows_file_attributes(file: &std::fs::File) -> std::io::Result<u32> {
-    Ok(windows_file_information(file)?.dwFileAttributes)
-}
-
-#[cfg(windows)]
-fn ensure_windows_regular(file: &std::fs::File, path: &Path) -> std::io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    };
-
-    let attributes = windows_file_attributes(file)?;
-    if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        || !file.metadata()?.file_type().is_file()
-    {
-        return Err(non_regular_error(path));
-    }
-    Ok(())
 }
 
 /// Resolve a confined path without changing parent-component semantics.
@@ -910,19 +565,10 @@ pub(crate) fn is_flagged_rename_unsupported(error: &std::io::Error) -> bool {
         })
 }
 
-/// Open `path` to read its bytes, refusing anything but a regular file. On
-/// Unix the open does not wait: a named pipe or device swapped in at the
-/// path would otherwise block the open, or the read, until another process
-/// writes to it. A link at `path` is followed, as `File::open` does.
+/// Open `path` to read its bytes, refusing anything but a regular file. A
+/// link at `path` is followed, as `File::open` does.
 pub(crate) fn open_regular_for_reading(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
-    let file = options.open(path)?;
+    let file = std::fs::File::open(path)?;
     if !file.metadata()?.file_type().is_file() {
         return Err(non_regular_error(path));
     }
@@ -1146,15 +792,7 @@ pub(crate) fn create_dir_below(
             ),
         ));
     }
-    create_dir_below_with(
-        root,
-        path,
-        durable_folders(),
-        &mut |folder, parent| match parent {
-            Some(parent) => parent.sync_all(),
-            None => fsync_parent_dir(folder),
-        },
-    )
+    create_dir_below_with(root, path, durable_folders(), &mut fsync_parent_dir)
 }
 
 /// Async wrapper around [`create_dir_below`] on the blocking pool.
@@ -1260,13 +898,12 @@ fn durable_folders() -> &'static std::sync::Mutex<std::collections::HashSet<Path
     FOLDERS.get_or_init(std::sync::Mutex::default)
 }
 
-/// `sync_parent` is given each folder to sync into its parent and, on Unix,
-/// that parent opened.
+/// `sync_parent` is given each folder to sync into its parent.
 fn create_dir_below_with(
     root: &Path,
     path: &Path,
     synced: &std::sync::Mutex<std::collections::HashSet<PathBuf>>,
-    sync_parent: &mut impl FnMut(&Path, Option<&std::fs::File>) -> std::io::Result<()>,
+    sync_parent: &mut impl FnMut(&Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if !root.is_dir() {
         return Err(std::io::Error::new(
@@ -1286,146 +923,118 @@ fn create_dir_below_with(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(folder)
     };
-    // On Unix each folder is created and opened in its parent's open
-    // handle, so no folder is looked up by path after it was checked.
-    #[cfg(unix)]
-    let mut parent = std::fs::File::from(open_unix_root(root)?);
     let mut folder = root.to_path_buf();
     for part in relative.components() {
+        if !matches!(part, std::path::Component::Normal(_)) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is not a plain folder below {}",
+                    path.display(),
+                    root.display()
+                ),
+            ));
+        }
         folder.push(part);
-        #[cfg(unix)]
-        let (created, opened) = {
-            let std::path::Component::Normal(name) = part else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!(
-                        "{} is not a plain folder below {}",
-                        path.display(),
-                        root.display()
-                    ),
-                ));
-            };
-            create_dir_in(&parent, &folder, &confined_cstring(name)?)?
-        };
-        #[cfg(not(unix))]
-        let created = {
-            let created = match std::fs::create_dir(&folder) {
-                Ok(()) => true,
-                // It existed, or another download created it a moment ago.
-                Err(_) if folder.is_dir() => false,
-                Err(error) => return Err(error),
-            };
-            // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-            // A link below the root is never followed, so no folder or copy
-            // lands outside it. Publication checks the folders again.
-            if std::fs::symlink_metadata(&folder)?.file_type().is_symlink() {
-                return Err(linked_folder_error(&folder));
+        let created = match std::fs::create_dir(&folder) {
+            Ok(()) => true,
+            // It existed, or another download created it a moment ago. Some
+            // filesystems, such as a read-only mount or a share, refuse to
+            // create a folder that already exists with an error other than
+            // `EEXIST`, so what is there decides.
+            Err(error) => {
+                // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+                // A link below the root is never followed, so no folder or
+                // copy lands outside it. Publication checks the folders again.
+                match refuse_linked_folder(&folder, SAVING) {
+                    Err(found) if found.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(error);
+                    }
+                    found => found?,
+                }
+                false
             }
-            created
         };
         // A folder made here is always synced, even one the cache knows
         // from before it was removed.
         if created || !known(&folder) {
-            #[cfg(unix)]
-            sync_parent(&folder, Some(&parent))?;
-            #[cfg(not(unix))]
-            sync_parent(&folder, None)?;
+            sync_parent(&folder)?;
             synced
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(folder.clone());
         }
-        #[cfg(unix)]
-        {
-            parent = opened;
-        }
     }
     Ok(())
 }
 
-/// Create the folder `name` in the open folder `parent` if it is missing,
-/// then open it without following a link. Returns whether it was created,
-/// and the open folder. `folder` is its path, for messages.
-#[cfg(unix)]
-fn create_dir_in(
-    parent: &std::fs::File,
-    folder: &Path,
-    name: &std::ffi::CStr,
-) -> std::io::Result<(bool, std::fs::File)> {
-    use std::os::fd::AsRawFd;
+/// What kei does not do through a linked folder when it saves a file, for
+/// [`refuse_linked_folders`].
+const SAVING: &str = "create folders or save copies";
 
-    // SAFETY: the parent descriptor and NUL-terminated name remain live for
-    // the call. mkdirat creates the entry in that directory without
-    // following a link at the name.
-    let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) } == 0;
-    // It existed, or another download created it a moment ago. Some
-    // filesystems, such as a read-only mount or a share, refuse to create
-    // a folder that already exists with an error other than `EEXIST`, so
-    // what is there, the open below decides, and the creation error is
-    // returned only when nothing usable is there.
-    let (created, mkdir_error) = if made {
-        (true, None)
-    } else {
-        let error = std::io::Error::last_os_error();
-        let refused = (error.kind() != std::io::ErrorKind::AlreadyExists).then_some(error);
-        (false, refused)
-    };
-    // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-    // A link below the root is never followed, so no folder or copy lands
-    // outside it. Publication checks the folders again.
-    match openat_owned(
-        parent.as_raw_fd(),
-        name,
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        0,
-    ) {
-        Ok(opened) => Ok((created, std::fs::File::from(opened))),
-        Err(_) if std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_symlink()) => {
-            Err(linked_folder_error(folder))
+/// Refuse `path` when a folder between the download folder `root` and it is
+/// a link (a symlink, or a junction on Windows), missing, or not a folder.
+/// `root` itself may be a link, except on Windows, where neither it nor a
+/// folder above it may be one. The error names the link; `doing` says what
+/// kei does not do through it.
+// CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+pub(crate) fn refuse_linked_folders(root: &Path, path: &Path, doing: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // The last ancestor is the drive or share itself.
+        for folder in root.ancestors().filter(|folder| folder.parent().is_some()) {
+            if !std::fs::symlink_metadata(folder)?.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotADirectory,
+                    format!("{} is a link, or not a folder", folder.display()),
+                ));
+            }
         }
-        Err(error) => Err(mkdir_error.unwrap_or(error)),
     }
+    if !std::fs::metadata(root)?.is_dir() {
+        return Err(not_a_folder_error(root));
+    }
+    let below = path
+        .parent()
+        .and_then(|folder| folder.strip_prefix(root).ok())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is outside {}", path.display(), root.display()),
+            )
+        })?;
+    let mut folder = root.to_path_buf();
+    for part in below.components() {
+        folder.push(part);
+        refuse_linked_folder(&folder, doing)?;
+    }
+    Ok(())
 }
 
-fn linked_folder_error(folder: &Path) -> std::io::Error {
+/// One folder of [`refuse_linked_folders`]. On Windows a junction counts as
+/// a link; a OneDrive folder does not, although it is a reparse point too.
+fn refuse_linked_folder(folder: &Path, doing: &str) -> std::io::Result<()> {
+    let kind = std::fs::symlink_metadata(folder)?.file_type();
+    if kind.is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "{} is a link; kei does not {doing} through links inside the download folder",
+                folder.display()
+            ),
+        ));
+    }
+    if !kind.is_dir() {
+        return Err(not_a_folder_error(folder));
+    }
+    Ok(())
+}
+
+fn not_a_folder_error(path: &Path) -> std::io::Error {
     std::io::Error::new(
-        std::io::ErrorKind::InvalidInput,
-        linked_folder_message(folder, "create folders or save copies"),
+        std::io::ErrorKind::NotADirectory,
+        format!("{} is not a folder", path.display()),
     )
-}
-
-fn linked_folder_message(folder: &Path, doing: &str) -> String {
-    format!(
-        "{} is a link; kei does not {doing} through links inside the download folder",
-        folder.display()
-    )
-}
-
-/// `error` from opening `path` below the download folder `root`, naming
-/// the folder between them that is a link when one is; the error from the
-/// open alone (`ENOTDIR` or `ELOOP`, or a reparse point on Windows) does
-/// not say so. `doing` says what kei does not do through it, such as
-/// "save copies".
-pub(crate) fn linked_folder_context(
-    error: std::io::Error,
-    root: &Path,
-    path: &Path,
-    doing: &str,
-) -> std::io::Error {
-    let linked = path
-        .ancestors()
-        .skip(1)
-        .take_while(|folder| *folder != root && folder.starts_with(root))
-        .find(|folder| {
-            std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
-        });
-    match linked {
-        Some(folder) => std::io::Error::new(
-            error.kind(),
-            format!("{}: {error}", linked_folder_message(folder, doing)),
-        ),
-        None => error,
-    }
 }
 
 /// The filesystem type of `path` when it is a network or FUSE filesystem,
@@ -1630,10 +1239,8 @@ mod tests {
     use super::*;
     use std::io;
 
-    fn recording(
-        synced: &mut Vec<PathBuf>,
-    ) -> impl FnMut(&Path, Option<&std::fs::File>) -> std::io::Result<()> + '_ {
-        |path, _parent| {
+    fn recording(synced: &mut Vec<PathBuf>) -> impl FnMut(&Path) -> std::io::Result<()> + '_ {
+        |path| {
             synced.push(path.to_path_buf());
             fsync_parent_dir(path)
         }
@@ -1693,7 +1300,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("a/b");
         let known = std::sync::Mutex::default();
-        let error = create_dir_below_with(root.path(), &target, &known, &mut |_path, _parent| {
+        let error = create_dir_below_with(root.path(), &target, &known, &mut |_path| {
             Err(io::Error::other("sync failed"))
         })
         .unwrap_err();
@@ -1989,24 +1596,40 @@ mod tests {
         assert!(real.join("2023/file.jpg").is_file());
     }
 
-    #[cfg(unix)]
+    /// A folder that became a link after the path was checked is refused at
+    /// the next step: nothing is created, opened, moved or removed through it.
     #[test]
-    fn confined_path_uses_retained_parent_and_detects_replacement() {
-        use std::os::unix::fs::symlink;
-
+    fn contract_publish_stays_below_download_folder_refuses_a_folder_now_a_link() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let parent = root.path().join("parent");
-        let retained = root.path().join("retained");
         std::fs::create_dir(&parent).unwrap();
-        let destination = parent.join("file.jpg");
-        let confined = ConfinedPath::open(root.path(), &destination).unwrap();
+        let old = ConfinedPath::open(root.path(), &parent.join("old.jpg")).unwrap();
+        let new = old.sibling(&parent.join("new.jpg")).unwrap();
+        let identity = file_identity(&old.create_new_regular().unwrap()).unwrap();
 
-        std::fs::rename(&parent, &retained).unwrap();
-        symlink(outside.path(), &parent).unwrap();
-        assert!(confined.create_new_regular().is_err());
-        assert!(!retained.join("file.jpg").exists());
-        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        std::fs::rename(&parent, root.path().join("moved")).unwrap();
+        crate::test_helpers::link_folder(outside.path(), &parent);
+        std::fs::write(outside.path().join("old.jpg"), b"outside").unwrap();
+
+        for refused in [
+            old.open_regular().map(drop),
+            old.open_optional_writable().map(drop),
+            new.create_new_regular().map(drop),
+            old.rename_no_replace_to(&new),
+            old.validate_identity(identity).map(drop),
+            old.validate_for_metadata(identity).map(drop),
+            old.remove_regular(identity),
+            old.remove_entry(),
+        ] {
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("is a link"), "{error}");
+        }
+        assert_eq!(
+            std::fs::read(outside.path().join("old.jpg")).unwrap(),
+            b"outside"
+        );
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
     }
 
     #[test]

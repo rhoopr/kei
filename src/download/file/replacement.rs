@@ -11,9 +11,7 @@ use super::platform::{PublishResult, publish_part_no_replace};
 use super::platform::{move_file_no_replace_blocking, replace_file_with_backup_blocking};
 use crate::fs_util::ConfinedPath;
 
-/// The new file and the copy it replaces, each in its open folder
-/// ([`ConfinedPath::in_folder`]). Every swap, restore and removal goes
-/// through those, so neither folder is looked up by path after the checks.
+/// The new file and the copy it replaces.
 #[derive(Debug)]
 pub(super) struct Entries {
     pub(super) part: ConfinedPath,
@@ -177,9 +175,8 @@ pub(super) async fn replace_file_if_unchanged(
 
 /// Replace the copy at `final_path` with the prepared file `prepared` while
 /// the copy still holds `expected`. `replacement` is `prepared`'s bytes, as
-/// its writer measured them. `final_path` is taken in `prepared`'s open
-/// folder, so neither is looked up by path again and both stay checked
-/// against the folder `prepared` was opened from.
+/// its writer measured them. `final_path` is beside `prepared`, so both are
+/// checked against the download folder `prepared` was opened below.
 pub(in crate::download) fn publish_entry_if_unchanged_blocking(
     prepared: &ConfinedPath,
     final_path: &Path,
@@ -190,7 +187,7 @@ pub(in crate::download) fn publish_entry_if_unchanged_blocking(
         path: final_path.to_path_buf(),
     };
     let entries = Entries {
-        part: prepared.try_clone().with_context(unverifiable)?,
+        part: prepared.clone(),
         target: prepared.sibling(final_path).with_context(unverifiable)?,
     };
     replace_entries_if_unchanged_blocking(&entries, expected, Some(replacement))
@@ -277,7 +274,7 @@ fn stage_for_swap(
             PublishResult::Published => {
                 return Ok(Entries {
                     part: staged,
-                    target: entries.target.try_clone()?,
+                    target: entries.target.clone(),
                 });
             }
             PublishResult::DestinationExists => {
