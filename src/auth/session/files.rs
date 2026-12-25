@@ -77,6 +77,25 @@ pub(crate) async fn saved_session_generation(
     .await?
 }
 
+/// Whether another process holds the account's session lock, as a running
+/// sync does. It creates no lock file, and lets the lock go at once. A lock
+/// file it cannot open or test counts as held.
+pub(crate) async fn session_lock_held(
+    cookie_dir: &Path,
+    username: &str,
+    realm: &str,
+) -> std::io::Result<bool> {
+    let lock_path = cookie_dir.join(format!(
+        "{}.lock",
+        crate::account::namespace(username, realm)
+    ));
+    crate::fs_util::run_blocking(move || match std::fs::File::open(&lock_path) {
+        Ok(file) => !matches!(fs4::fs_std::FileExt::try_lock_shared(&file), Ok(true)),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    })
+    .await
+}
+
 pub(super) fn write_lock_generation(file: &std::fs::File, generation: u64) -> Result<()> {
     use std::io::{Seek, SeekFrom, Write};
 

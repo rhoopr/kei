@@ -37,7 +37,7 @@ After the next cycle, check the recorded backup result with the same `UID:GID` a
 docker compose exec --user UID:GID kei kei --config /config/config.toml status
 ```
 
-Look for a `Last sync finished:` time later than the restart, and check its outcome and failed count. The `Backup record:` line below it says whether any copies are still owed or failed. If `kei status` says `Sync in progress`, check again after it finishes.
+Look for a `Last sync finished:` time later than the restart, and check its outcome and failed count. The `Backup record:` line below it says whether any copies are still owed or failed. If `kei status` says `Sync in progress`, check again after it finishes. If it says the last sync stopped before it finished, kei was killed or lost power; the next sync continues from there.
 
 Use `last_success_at` and `consecutive_failures` in `./config/health.json` (or your configured data directory) to check that syncs keep running. A sync that leaves copies owed, or where some downloads failed while others succeeded, still counts as a success there. For the daily service, check both health and the backup record each day unless you have tested alerts for stale syncs and incomplete backups.
 

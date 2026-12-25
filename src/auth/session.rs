@@ -21,7 +21,7 @@ use self::files::{
     any_exists, atomic_write, read_lock_generation, read_present, write_lock_generation,
 };
 pub(crate) use self::files::{
-    persisted_auth_files, saved_session_generation, strip_session_routing_state,
+    persisted_auth_files, saved_session_generation, session_lock_held, strip_session_routing_state,
 };
 
 /// Apple's auth APIs return session state in custom HTTP headers.

@@ -126,6 +126,7 @@ These apply when `[metadata].embed` is set.
 
 #### Commands
 
+- After a sync was killed or lost power, `kei status` said it was still in progress until the next sync started. It now says that the sync stopped before it finished ([#1391](https://github.com/rhoopr/kei/issues/1391)).
 - `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally; only `kei manifest` still reports an error, because its export is incomplete.
 - The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there; `--no-friendly` turns it off.
 - `kei service run` stopped at startup if kei could not find the path of its own program. It now starts.
