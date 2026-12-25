@@ -130,6 +130,10 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         // is closed first, with everything recorded, and opened again once
         // the lock is back, so no record goes to a file that was replaced.
         close_before_letting_go(state).await;
+        // A stop during the cycle does not start a wait.
+        if run.shutdown.is_cancelled() {
+            return crate::shutdown::stop_result(true);
+        }
         if let Err(error) = run.session.read().await.release_lock() {
             tracing::warn!(error = %error, "Could not release the session lock before waiting");
         }
@@ -137,11 +141,11 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             .notify_status(&format!("Waiting {interval} seconds..."));
         tracing::info!(interval_secs = interval, "Waiting before next cycle");
         tokio::select! {
-            () = run.shutdown.cancelled() => return Ok(()),
+            () = run.shutdown.cancelled() => return crate::shutdown::stop_result(true),
             () = tokio::time::sleep(Duration::from_secs(interval)) => {}
         }
         if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
-            return Ok(());
+            return crate::shutdown::stop_result(true);
         }
         state =
             super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
@@ -157,7 +161,7 @@ async fn close_before_letting_go(state: super::State) {
     if let Err(error) = state.close().await {
         tracing::warn!(
             error = %format!("{error:#}"),
-            "Could not tidy up the state database before waiting, usually because another kei command has it open. Nothing is lost; kei opens it again for the next sync"
+            "Could not tidy up the state database, usually because another kei command has it open. Nothing is lost; kei opens it again for the next sync"
         );
     }
 }

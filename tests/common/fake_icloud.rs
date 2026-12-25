@@ -125,6 +125,8 @@ pub struct FakeICloud {
     pub served: Arc<Mutex<Served>>,
     /// Photo versions per listing page.
     pub page_size: usize,
+    /// While a test holds this, media requests are counted but not answered.
+    pub media_gate: Arc<Mutex<()>>,
 }
 
 impl FakeICloud {
@@ -269,6 +271,7 @@ impl Respond for FakeICloud {
             .entry(endpoint(request))
             .or_default() += 1;
         if let Some(name) = request.url.path().strip_prefix("/media/") {
+            drop(self.media_gate.lock().unwrap());
             let latest = self.latest(name);
             let mut served = self.served.lock().unwrap();
             *served.media.entry(name.to_owned()).or_default() += 1;
@@ -384,6 +387,7 @@ impl Fixture {
             photos: Arc::new(Mutex::new(photos)),
             served: Arc::default(),
             page_size,
+            media_gate: Arc::default(),
         };
         Mock::given(method("POST"))
             .respond_with(fake.clone())
