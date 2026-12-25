@@ -642,8 +642,8 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
             tracing::warn!(
                 zone = %zone.zone,
                 items = zone.plan.unknown_type,
-                "kei cannot tell whether some items are photos or videos; it saves them, although \
-                 [filters].exclude leaves out photos or videos"
+                "kei cannot tell whether some items are photos or videos, so [filters].exclude \
+                 does not leave them out; you do not need to do anything"
             );
         }
         if zone.skipped_records > 0 {

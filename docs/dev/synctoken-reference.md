@@ -544,7 +544,7 @@ The `itemType` field on CPLMaster contains a UTI string. Known values:
 - `public.avi` - AVI
 - `public.3gpp`, `public.3gpp2` - 3GP, 3G2
 
-Any other type ending in `raw-image` is an image too. For a type not listed here, kei goes by the filename's extension. If that does not settle it either, `[filters].exclude` never leaves the item out.
+Any other type ending in `raw-image` is an image too. For a type not listed here, kei goes by the filename's extension, then by the resource variants: `resOriginalVidCompl` means a Live Photo, any other `resVid` variant a video. If that does not settle it either, `[filters].exclude` never leaves the item out.
 
 ## CPLAsset Fields
 
