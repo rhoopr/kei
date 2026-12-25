@@ -121,7 +121,7 @@ fn status_no_db() {
             .args(["status"])
             .assert()
             .success()
-            .stdout(predicate::str::contains("No state database found"));
+            .stdout(predicate::str::contains("No sync yet. Run `kei sync`"));
     }
 }
 #[test]

@@ -199,7 +199,7 @@ What it changes: `show` changes nothing. `setup` writes the config file and, if 
 
 ## status
 
-Shows what the state database records: copies saved, owed (still to download), failed, locally modified, and copies kept until you act. With a metadata output enabled, it also shows metadata writes still owed. Its `Scope:` line says whether the selection covers the whole library or only part of it.
+Shows whether the recorded backup is complete, then when the last sync ran, in this computer's time zone, and what the state database records: copies saved, owed (still to download), failed, locally modified, and copies kept until you act. With a metadata output enabled, it also shows metadata writes still owed. Its `Scope:` line says whether the selection covers the whole library or only part of it.
 
 ```sh
 kei status
