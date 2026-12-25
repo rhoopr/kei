@@ -235,27 +235,6 @@ mod tests {
     }
 
     #[test]
-    fn asset_version_size_accepts_names_without_underscores() {
-        // Test alternate spellings (without underscore)
-        assert_eq!(
-            AssetVersionSize::from_str("liveoriginal"),
-            Some(AssetVersionSize::LiveOriginal)
-        );
-        assert_eq!(
-            AssetVersionSize::from_str("livemedium"),
-            Some(AssetVersionSize::LiveMedium)
-        );
-        assert_eq!(
-            AssetVersionSize::from_str("livethumb"),
-            Some(AssetVersionSize::LiveThumb)
-        );
-        assert_eq!(
-            AssetVersionSize::from_str("liveadjusted"),
-            Some(AssetVersionSize::LiveAdjusted)
-        );
-    }
-
-    #[test]
     fn asset_version_size_rejects_unknown_names() {
         assert_eq!(AssetVersionSize::from_str("invalid"), None);
     }

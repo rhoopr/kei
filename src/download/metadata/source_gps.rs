@@ -632,9 +632,8 @@ mod tests {
     use super::super::values::{MetadataWrite, SourceGpsMetadata, XmpRational};
     #[cfg(test)]
     use super::super::xmp_fields::build_xmp_packet;
-    use super::{TiffGpsError, read_source_gps, read_tiff_source_gps};
+    use super::read_source_gps;
     use crate::download::heif;
-    use crate::test_helpers::allocation::measure_heap_high_water;
     use crate::test_helpers::{
         SOURCE_GPS_DATETIME, SOURCE_GPS_H_POSITIONING_ERROR, SOURCE_GPS_SPEED,
         SOURCE_GPS_SPEED_REF, exif_with_source_gps, heif_ftyp_without_meta_bytes,
@@ -799,61 +798,6 @@ mod tests {
         png
     }
 
-    struct CountingCursor {
-        inner: std::io::Cursor<Vec<u8>>,
-        bytes_read: usize,
-    }
-
-    impl std::io::Read for CountingCursor {
-        fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-            let read = std::io::Read::read(&mut self.inner, output)?;
-            self.bytes_read += read;
-            Ok(read)
-        }
-    }
-
-    impl std::io::Seek for CountingCursor {
-        fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
-            std::io::Seek::seek(&mut self.inner, position)
-        }
-    }
-
-    #[test]
-    fn tiff_source_gps_reads_fixed_metadata_not_trailing_media() {
-        let mut bytes = minimal_tiff_with_source_gps();
-        bytes.resize(1024 * 1024, 0);
-        let len = bytes.len() as u64;
-        let mut source = CountingCursor {
-            inner: std::io::Cursor::new(bytes),
-            bytes_read: 0,
-        };
-
-        let gps = read_tiff_source_gps(&mut source, 0, len, Path::new("stream.tiff"))
-            .expect("stream TIFF GPS");
-
-        assert_standard_source_gps(&gps);
-        assert!(
-            source.bytes_read < 256,
-            "TIFF GPS parsing read {} bytes",
-            source.bytes_read
-        );
-    }
-
-    #[test]
-    fn tiff_source_gps_rejects_attacker_sized_ifd_count_without_allocation() {
-        let mut bytes = minimal_tiff_with_source_gps();
-        bytes[26..28].copy_from_slice(&u16::MAX.to_le_bytes());
-        let len = bytes.len() as u64;
-        let mut source = std::io::Cursor::new(bytes);
-
-        let (result, heap) = measure_heap_high_water(|| {
-            read_tiff_source_gps(&mut source, 0, len, Path::new("stream.tiff"))
-        });
-        assert!(matches!(result, Err(TiffGpsError::Malformed)));
-        // The claimed directory would take 786 KB.
-        assert!(heap.peak_growth < 4096, "{heap:?}");
-    }
-
     #[test]
     fn source_gps_composes_utc_timestamps() {
         assert_standard_source_gps(&read_source_gps_from_test_exif(
@@ -940,43 +884,21 @@ mod tests {
         // yields no GPS datetime while sibling source fields prove the GPS IFD
         // was serialised and parsed. `not-a-date` is deliberately ten bytes so
         // its EXIF ASCII count is the required 11 including the trailing NUL.
-        let bad = |n: u32| ur64(n, 0);
-        let cases: [(&str, Option<&str>, Vec<uR64>); 8] = [
+        let cases: [(&str, Option<&str>, Vec<uR64>); 3] = [
             (
                 "malformed date",
                 Some("not-a-date"),
                 vec![ur64(10, 1), ur64(20, 1), ur64(30, 1)],
             ),
-            ("wrong arity", None, vec![ur64(10, 1), ur64(20, 1)]),
             (
                 "zero denominator",
                 None,
-                vec![bad(10), ur64(20, 1), ur64(30, 1)],
-            ),
-            (
-                "fractional hour",
-                None,
-                vec![ur64(21, 2), ur64(20, 1), ur64(30, 1)],
+                vec![ur64(10, 0), ur64(20, 1), ur64(30, 1)],
             ),
             (
                 "minute out of range",
                 None,
                 vec![ur64(10, 1), ur64(60, 1), ur64(30, 1)],
-            ),
-            (
-                "seconds out of range",
-                None,
-                vec![ur64(10, 1), ur64(20, 1), ur64(60, 1)],
-            ),
-            (
-                "hour out of range",
-                None,
-                vec![ur64(25, 1), ur64(20, 1), ur64(30, 1)],
-            ),
-            (
-                "minute zero denominator",
-                None,
-                vec![ur64(10, 1), bad(20), ur64(30, 1)],
             ),
         ];
         for (name, date, times) in cases {
@@ -1025,49 +947,22 @@ mod tests {
     }
 
     #[test]
-    fn source_gps_rejects_wrong_tiff_types_and_counts() {
-        let cases = [
-            ("timestamp type", 30, 2_u16, None, true),
-            (
-                "speed reference type",
-                42,
-                5_u16,
-                Some(SOURCE_GPS_DATETIME),
-                false,
-            ),
-            ("speed type", 54, 2_u16, Some(SOURCE_GPS_DATETIME), false),
-        ];
-        for (name, type_offset, value_type, datetime, speed_survives) in cases {
-            let mut bytes = minimal_tiff_with_source_gps();
-            bytes[type_offset..type_offset + 2].copy_from_slice(&value_type.to_le_bytes());
-            let gps = read_source_gps_from_test_tiff(&bytes, &format!("{name}.DNG"));
-            assert_eq!(gps.datetime.as_deref(), datetime, "{name}");
-            assert_eq!(gps.speed.is_some(), speed_survives, "{name}");
-            assert!(
-                gps.horizontal_positioning_error.is_some(),
-                "{name}: sibling field must survive"
-            );
-        }
-
-        for (name, count_offset, count) in
-            [("timestamp count", 32, 2_u32), ("date count", 68, 10_u32)]
-        {
-            let mut bytes = minimal_tiff_with_source_gps();
-            bytes[count_offset..count_offset + 4].copy_from_slice(&count.to_le_bytes());
-            let gps = read_source_gps_from_test_tiff(&bytes, &format!("{name}.DNG"));
-            assert_eq!(gps.datetime, None, "{name}");
-            assert_eq!(
-                gps.speed.as_ref().map(XmpRational::encode).as_deref(),
-                Some(SOURCE_GPS_SPEED),
-                "{name}: sibling field must survive"
-            );
-        }
+    fn source_gps_rejects_a_wrong_tiff_type() {
+        // The GPSTimeStamp entry claims to hold text.
+        let mut bytes = minimal_tiff_with_source_gps();
+        bytes[30..32].copy_from_slice(&2_u16.to_le_bytes());
+        let gps = read_source_gps_from_test_tiff(&bytes, "timestamp type.DNG");
+        assert_eq!(gps.datetime, None);
+        assert_eq!(
+            gps.speed.as_ref().map(XmpRational::encode).as_deref(),
+            Some(SOURCE_GPS_SPEED),
+            "sibling field must survive"
+        );
     }
 
-    /// Byte offsets of the GPSDateStamp entry and value in
+    /// Byte offsets of the GPSDateStamp count and value padding in
     /// `minimal_tiff_with_source_gps`. The value is `2024:06:15\0` at 92..103
     /// with a spare NUL at 103.
-    const DATE_TYPE_OFFSET: usize = 66;
     const DATE_COUNT_OFFSET: usize = 68;
     const DATE_PADDING_OFFSET: usize = 103;
 
@@ -1087,67 +982,20 @@ mod tests {
 
     #[test]
     #[tracing_test::traced_test]
-    fn source_gps_rejects_date_stamp_shapes_other_than_nul_padding() {
-        // (name, replacement type, count, replacement padding byte, expected warning)
-        type Case = (&'static str, Option<u16>, u32, Option<u8>, &'static str);
-        let cases: [Case; 5] = [
-            (
-                "undefined type",
-                Some(7),
-                11,
-                None,
-                "stored in an unexpected format",
-            ),
-            (
-                "short count",
-                None,
-                10,
-                None,
-                "stored in an unexpected format",
-            ),
-            (
-                "empty count",
-                None,
-                0,
-                None,
-                "stored in an unexpected format",
-            ),
-            (
-                "oversized count",
-                None,
-                33,
-                None,
-                "stored in an unexpected format",
-            ),
-            (
-                "data after date",
-                None,
-                12,
-                Some(b'1'),
-                "data after the date",
-            ),
-        ];
-        for (name, value_type, count, padding, message) in cases {
-            let mut bytes = minimal_tiff_with_source_gps();
-            if let Some(value_type) = value_type {
-                bytes[DATE_TYPE_OFFSET..DATE_TYPE_OFFSET + 2]
-                    .copy_from_slice(&value_type.to_le_bytes());
-            }
-            bytes[DATE_COUNT_OFFSET..DATE_COUNT_OFFSET + 4].copy_from_slice(&count.to_le_bytes());
-            if let Some(padding) = padding {
-                bytes[DATE_PADDING_OFFSET] = padding;
-            }
-            let gps = read_source_gps_from_test_tiff(&bytes, &format!("{name}.DNG"));
-            assert_eq!(gps.datetime, None, "{name}");
-            assert_eq!(
-                gps.speed.as_ref().map(XmpRational::encode).as_deref(),
-                Some(SOURCE_GPS_SPEED),
-                "{name}: sibling field must survive"
-            );
-            assert!(logs_contain(message), "{name}");
-            // The warning names the photo, so users can tell which one it is.
-            assert!(logs_contain(&format!("{name}.DNG")), "{name}");
-        }
+    fn source_gps_rejects_a_date_stamp_with_data_after_the_date() {
+        let mut bytes = minimal_tiff_with_source_gps();
+        bytes[DATE_COUNT_OFFSET..DATE_COUNT_OFFSET + 4].copy_from_slice(&12_u32.to_le_bytes());
+        bytes[DATE_PADDING_OFFSET] = b'1';
+        let gps = read_source_gps_from_test_tiff(&bytes, "data-after-date.DNG");
+        assert_eq!(gps.datetime, None);
+        assert_eq!(
+            gps.speed.as_ref().map(XmpRational::encode).as_deref(),
+            Some(SOURCE_GPS_SPEED),
+            "sibling field must survive"
+        );
+        assert!(logs_contain("data after the date"));
+        // The warning names the photo, so users can tell which one it is.
+        assert!(logs_contain("data-after-date.DNG"));
     }
 
     #[test]

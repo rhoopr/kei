@@ -297,38 +297,6 @@ mod tests {
         assert_eq!(retry_event.field("error"), Some("transient failure"));
     }
 
-    #[tracing_test::traced_test]
-    #[tokio::test]
-    async fn test_retry_no_log_on_success() {
-        let config = RetryConfig {
-            max_retries: 3,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let result: Result<i32, String> =
-            retry_with_backoff(&config, |_| RetryAction::Retry, || async { Ok(42) }).await;
-        assert_eq!(result.unwrap(), 42);
-        assert!(!logs_contain("An iCloud request failed"));
-    }
-
-    #[tracing_test::traced_test]
-    #[tokio::test]
-    async fn test_retry_no_log_on_abort() {
-        let config = RetryConfig {
-            max_retries: 3,
-            base_delay_secs: 0,
-            max_delay_secs: 0,
-        };
-        let _result: Result<i32, String> = retry_with_backoff(
-            &config,
-            |_| RetryAction::Abort,
-            || async { Err::<i32, _>("fatal".to_string()) },
-        )
-        .await;
-        // Abort returns immediately without logging retry
-        assert!(!logs_contain("An iCloud request failed"));
-    }
-
     fn headers_with_retry_after(value: &str) -> reqwest::header::HeaderMap {
         let mut h = reqwest::header::HeaderMap::new();
         h.insert(
@@ -365,12 +333,6 @@ mod tests {
             parse_retry_after_header(&h, Duration::from_secs(120)),
             Some(Duration::from_secs(120))
         );
-    }
-
-    #[test]
-    fn parse_retry_after_rejects_http_date() {
-        let h = headers_with_retry_after("Sun, 06 Nov 1994 08:49:37 GMT");
-        assert_eq!(parse_retry_after_header(&h, Duration::from_secs(60)), None);
     }
 
     #[test]

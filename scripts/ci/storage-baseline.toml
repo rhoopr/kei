@@ -84,15 +84,6 @@ tests = [
 ]
 
 [[expected]]
-volumes = ["exfat"]
-kind = "storage"
-message = "left: (0, 1, 0)"
-why = "The test makes the copy read-only while its metadata is prepared, and the exFAT driver leaves the file writable, so the preparation stops with an error instead of finding a read-only copy."
-tests = [
-    "sync_core::tests::metadata_pass::kept_copies::contract_read_only_copy_is_never_replaced_once_it_turns_read_only_during_an_embedded_write",
-]
-
-[[expected]]
 volumes = ["exfat", "smb"]
 kind = "storage"
 message = "did not keep mode 600"
@@ -108,15 +99,6 @@ message = "No such file or directory"
 why = "The test replaces a folder with a symbolic link while metadata is prepared. Neither volume can hold the link, so the folder is gone when the test looks for it."
 tests = [
     "sync_core::tests::metadata_pass::contract_publish_stays_below_download_folder_embedded_metadata_checks_again_before_publishing",
-]
-
-[[expected]]
-volumes = ["exfat"]
-kind = "storage"
-message = "called `Option::unwrap()` on a `None` value"
-why = "The test fills a replacement folder with hard links to the same files, and exFAT has none, so the folder stays empty."
-tests = [
-    "sync_core::tests::metadata_pass::an_embedded_write_whose_folder_was_replaced_stays_owed",
 ]
 
 [[expected]]

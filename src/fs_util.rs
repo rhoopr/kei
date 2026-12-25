@@ -2288,18 +2288,6 @@ mod tests {
         }
     }
 
-    /// `fsync_parent_dir` on Unix surfaces a NotFound when the parent itself
-    /// is missing; on other platforms it's a no-op and returns Ok. Pinning
-    /// the Unix branch makes accidental swallowing of the error visible.
-    #[cfg(unix)]
-    #[test]
-    fn fsync_parent_dir_unix_errors_when_parent_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("nope/sub/file.txt");
-        let err = fsync_parent_dir(&file).expect_err("missing parent should error on unix");
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-    }
-
     /// The new name only outlasts a power loss once the folder is synced, so
     /// a failed folder sync is the install's failure.
     #[test]

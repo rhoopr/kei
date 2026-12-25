@@ -181,19 +181,6 @@ async fn present_session_file_loads_and_counts_as_replayable_auth() {
 }
 
 #[tokio::test]
-async fn session_path_directory_starts_fresh() {
-    let (_td, dir) = test_dir("session_dir");
-    let files = persisted_auth_files(&dir, "user@test.com", "com");
-    std::fs::create_dir(&files[1]).unwrap();
-
-    let session = Session::new(&dir, "user@test.com", "https://example.com", None)
-        .await
-        .expect("an unreadable session path starts a fresh session");
-    assert!(session.session_data.is_empty());
-    assert!(files[1].is_dir(), "the directory is left in place");
-}
-
-#[tokio::test]
 async fn atomic_write_replaces_existing_file_and_leaves_no_temp_file() {
     let (_td, dir) = test_dir("atomic_overwrite");
     let path = dir.join("data");

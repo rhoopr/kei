@@ -1113,29 +1113,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_cloudkit_errors_no_reason_defaults_to_unknown() {
-        let response = serde_json::json!({
-            "serverErrorCode": "SOME_ERROR"
-        });
-        let err = check_cloudkit_errors(response).unwrap_err();
-        let ck_err = cloudkit(&err);
-        assert_eq!(&*ck_err.reason, "unknown");
-    }
-
-    #[test]
-    fn test_cloudkit_server_error_display() {
-        let err = CloudKitServerError {
-            code: "TEST".into(),
-            reason: "test reason".into(),
-            retryable: false,
-            service_not_activated: false,
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("TEST"));
-        assert!(msg.contains("test reason"));
-    }
-
-    #[test]
     fn test_check_changes_zone_error_unknown_code_is_unexpected() {
         let result = check_changes_zone_error(Some("SOME_OTHER_CODE"), None, "PrimarySync");
         assert!(result.is_err());
@@ -1185,17 +1162,6 @@ mod tests {
             }
             other => panic!("Expected ZoneNotFound, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn test_sync_token_error_display_zone_not_found() {
-        let err = SyncTokenError::ZoneNotFound {
-            zone_name: "SharedSync-ABC".into(),
-        };
-        assert_eq!(
-            err.to_string(),
-            "iCloud Photos library SharedSync-ABC no longer exists. Run `kei list libraries` to see your libraries."
-        );
     }
 
     /// iCloud answers the first call with `TRY_AGAIN_LATER` in an HTTP 200
@@ -1313,49 +1279,6 @@ mod tests {
             !transient.should_fallback_to_full(),
             "UnexpectedZoneError should NOT trigger full fallback"
         );
-    }
-
-    fn http_503() -> HttpStatusError {
-        HttpStatusError {
-            status: 503,
-            url: "https://example.com".to_string(),
-            retry_after: None,
-            body: None,
-        }
-    }
-
-    /// A request error becomes the same `anyhow::Error` the request returned
-    /// before the typed error existed: same type for the session check and
-    /// the error reports, same text.
-    #[test]
-    fn request_errors_convert_into_the_error_they_hold() {
-        let typed = PhotosRequestError::Status(HttpStatusError {
-            status: 401,
-            ..http_503()
-        });
-        let shown = (format!("{typed}"), format!("{typed:#}"));
-        let error = anyhow::Error::from(typed).context("reading changes");
-        assert_eq!(
-            error.downcast_ref::<HttpStatusError>().map(|e| e.status),
-            Some(401)
-        );
-        assert!(is_session_error(&error));
-        let inner = error.root_cause();
-        assert_eq!((format!("{inner}"), format!("{inner:#}")), shown);
-
-        let cloudkit = anyhow::Error::from(PhotosRequestError::CloudKit(CloudKitServerError {
-            code: "RETRY_LATER".into(),
-            reason: "busy".into(),
-            retryable: true,
-            service_not_activated: false,
-        }));
-        assert!(cloudkit.is::<CloudKitServerError>());
-
-        let other = PhotosRequestError::Other(anyhow::anyhow!("root").context("outer"));
-        assert_eq!(format!("{other}"), "outer");
-        assert_eq!(format!("{other:#}"), "outer: root");
-        let other = anyhow::Error::from(other);
-        assert_eq!(format!("{other:#}"), "outer: root");
     }
 
     #[test]

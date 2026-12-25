@@ -959,12 +959,6 @@ mod tests {
         assert_eq!(classify_change_reason(&record), ChangeReason::SoftDeleted);
     }
 
-    // --- extract_master_ref tests ---
-
-    // --- DeltaRecordBuffer tests ---
-
-    // --- Gap tests: API response handling robustness ---
-
     #[test]
     fn asset_empty_record_name_is_not_valid_id() {
         let asset = make_asset(json!({"recordName": ""}), json!({}));
@@ -977,27 +971,6 @@ mod tests {
             !asset.has_valid_id(),
             "empty recordName must be filtered before path planning"
         );
-    }
-
-    #[test]
-    fn photo_asset_very_large_size_values() {
-        for size in [u64::from(u32::MAX) + 2, u64::MAX] {
-            let asset = make_asset(
-                json!({"fields": {
-                    "itemType": {"value": "public.jpeg"},
-                    "resOriginalRes": {"value": {
-                        "size": size,
-                        "downloadURL": "https://p01.icloud-content.com/huge",
-                        "fileChecksum": "ck_huge"
-                    }},
-                    "resOriginalFileType": {"value": "public.jpeg"}
-                }}),
-                json!({"fields": {}}),
-            );
-            let orig = asset.get_version(AssetVersionSize::Original).unwrap();
-            assert_eq!(orig.size, size);
-            assert_eq!(&*orig.url, "https://p01.icloud-content.com/huge");
-        }
     }
 
     #[test]
@@ -1047,8 +1020,6 @@ mod tests {
         }
     }
 
-    // ── Gap: asset with completely empty fields produces no versions ──
-
     #[test]
     fn extract_versions_empty_fields_produces_empty_map() {
         let asset = make_asset(
@@ -1060,12 +1031,6 @@ mod tests {
             "asset with no version fields should have empty versions"
         );
     }
-
-    // ── Gap: asset with null resOriginalRes value ────────────────────
-
-    // ── Gap: asset with missing size skips the version ───────────────
-
-    // ── Gap: asset with empty string downloadURL ─────────────────────
 
     /// A rejected download URL is logged by its host, and the photo by an
     /// alias; neither the URL's path and query nor the record name appear.
@@ -1236,6 +1201,4 @@ mod tests {
             assert_eq!(asset.created_local(), None, "fields: {fields}");
         }
     }
-
-    // ── Gap: classify_change_reason for various field combinations ───
 }

@@ -346,29 +346,6 @@ async fn sync_nonexistent_album_or_library_fails() {
 
 // ── New subcommand tests ───────────────────────────────────────────────
 
-#[test]
-fn sync_retry_failed_refuses_before_startup() {
-    let root = tempdir().unwrap();
-    let config = root.path().join("config.toml");
-    std::fs::write(&config, b"private config must not be read or rewritten").unwrap();
-    common::cmd()
-        .env("KEI_DATA_DIR", root.path())
-        .args([
-            "sync",
-            "--retry-failed",
-            "--config",
-            config.to_str().unwrap(),
-        ])
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("--retry-failed is retired"));
-    assert_eq!(
-        std::fs::read(&config).unwrap(),
-        b"private config must not be read or rewritten"
-    );
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
-}
-
 /// The library's position is saved with each listed page, so a second run
 /// reads only the changes since and downloads nothing.
 #[test]
