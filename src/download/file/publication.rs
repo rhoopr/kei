@@ -27,8 +27,6 @@ pub(in crate::download) enum PublicationOutcome {
 }
 
 /// Publish a verified `.part` file according to the task's explicit policy.
-/// Every rename, comparison and removal goes through the entries' open
-/// folders, not a path looked up again after the download was checked.
 pub(in crate::download) async fn publish_part_to_final(
     entries: Entries,
     publication: FinalPublication,

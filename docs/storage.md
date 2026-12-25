@@ -98,6 +98,8 @@ The download folder itself can be a symlink, for example to a folder on another 
 
 Folders inside the download folder must be real folders. kei never creates a folder or saves a copy through a symlink or junction there, so no copy lands outside the download folder. A copy whose year or album folder is a link fails with a message naming the link. Like any failed copy it is retried on each of the next three cycles, then after an hour, doubling to at most once a day. Replace the link with a real folder, or point `[download].directory` at the other disk, and the copy is saved at its next retry; `kei status --failed` lists the copies still waiting. Metadata written into photos (`[metadata].embed`) is not written through a link either: the photo keeps its bytes, and kei writes the metadata on the first sync after the link is replaced with a real folder.
 
+kei checks the folders right before it creates, publishes or removes a file. It does not defend against someone who can already write to the download folder and swaps a folder for a link in the instant after that check; see the [security policy](../SECURITY.md#what-counts).
+
 | Tier | What holds |
 |------|------------|
 | Supported | As described. |

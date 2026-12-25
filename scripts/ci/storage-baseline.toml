@@ -21,11 +21,11 @@ message = "Operation not permitted"
 why = "exFAT has no symbolic or hard links, and each of these tests makes one."
 tests = [
     "download::file::move_aside::tests::contract_temp_file_delete_requires_durable_ownership_of_a_file_moved_aside",
-    "download::file::move_aside::tests::settle_keeps_the_file_moved_aside_behind_a_link_or_pipe",
+    "download::file::move_aside::tests::settle_keeps_the_file_moved_aside_behind_a_link",
     "download::file::move_aside::tests::settle_removes_a_second_name_of_the_file_in_place",
     "fs_util::tests::a_trusted_root_may_be_a_link",
     "fs_util::tests::confined_path_rejects_linked_parent_without_external_write",
-    "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
+    "fs_util::tests::contract_publish_stays_below_download_folder_refuses_a_folder_now_a_link",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
     "fs_util::tests::nothing_is_created_through_a_linked_folder",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_a_real_folder",
@@ -45,10 +45,10 @@ message = "Operation not supported"
 why = "An SMB share mounted without `mfsymlinks` cannot hold symbolic links, and each of these tests makes one."
 tests = [
     "download::file::move_aside::tests::contract_temp_file_delete_requires_durable_ownership_of_a_file_moved_aside",
-    "download::file::move_aside::tests::settle_keeps_the_file_moved_aside_behind_a_link_or_pipe",
+    "download::file::move_aside::tests::settle_keeps_the_file_moved_aside_behind_a_link",
     "fs_util::tests::a_trusted_root_may_be_a_link",
     "fs_util::tests::confined_path_rejects_linked_parent_without_external_write",
-    "fs_util::tests::confined_path_uses_retained_parent_and_detects_replacement",
+    "fs_util::tests::contract_publish_stays_below_download_folder_refuses_a_folder_now_a_link",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_it",
     "fs_util::tests::nothing_is_created_through_a_linked_folder",
     "fs_util::tests::contract_publish_stays_below_download_folder_refuses_links_below_a_real_folder",

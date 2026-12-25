@@ -425,8 +425,7 @@ async fn prepare_recorded(
     planned: writers::PlannedEmbed,
 ) -> anyhow::Result<Outcome<(writers::PreparedEmbed, TempReceipt)>> {
     // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-    // The temporary file is created through the copy's folder, opened from
-    // the download folder without following links.
+    // The temporary file is never created through a linked folder.
     let temp = match writers::reserve_embed_temp(settings, root, path).await {
         Ok(temp) => temp,
         Err(error) => {

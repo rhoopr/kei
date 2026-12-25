@@ -261,14 +261,12 @@ mod tests {
         }
     }
 
-    /// A rewrite publishes through the folder its temporary file was
-    /// created in, opened from the download folder. When that folder is
-    /// replaced by a link after the rewrite was prepared, publication
-    /// refuses, and neither the copy nor a file at the link's target is
-    /// replaced.
+    /// When the folder of a prepared rewrite was replaced by a link,
+    /// publication refuses, and neither the copy nor a file at the link's
+    /// target is replaced.
     #[cfg(unix)]
     #[test]
-    fn contract_publish_stays_below_download_folder_metadata_publishes_through_the_open_folder() {
+    fn contract_publish_stays_below_download_folder_metadata_refuses_a_folder_now_a_link() {
         let root = tempfile::tempdir().unwrap();
         let album = root.path().join("album");
         let media = fresh_jpeg(&album, "IMG_0001.JPG");
@@ -286,8 +284,8 @@ mod tests {
         )
         .unwrap();
 
-        // The same files in a folder outside, then the album swapped for a
-        // link to it: a lookup by path would land there.
+        // The same files in a folder outside, and a link to it in the
+        // album's place.
         let outside = tempfile::tempdir().unwrap();
         fs::copy(&media, outside.path().join("IMG_0001.JPG")).unwrap();
         fs::copy(&temp, outside.path().join("kei-metadata-1-1.kei-tmp")).unwrap();

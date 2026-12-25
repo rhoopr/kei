@@ -148,16 +148,7 @@ pub(in crate::download) async fn fingerprint_regular_file(
         "{} is not a file (it may be a folder or a link)",
         path.display()
     );
-    let fingerprint = fingerprint_file(path).await?;
-    let after = fs::symlink_metadata(path)
-        .await
-        .with_context(|| format!("Could not check {} again", path.display()))?;
-    anyhow::ensure!(
-        after.file_type().is_file(),
-        "{} stopped being a file while kei read it",
-        path.display()
-    );
-    Ok(fingerprint)
+    fingerprint_file(path).await
 }
 
 pub(in crate::download) fn fingerprint_regular_file_snapshot_blocking(
@@ -170,20 +161,11 @@ pub(in crate::download) fn fingerprint_regular_file_snapshot_blocking(
         "{} is not a file (it may be a folder or a link)",
         path.display()
     );
-    let snapshot = fingerprint_file_snapshot_blocking(path)?;
-    let after = std::fs::symlink_metadata(path)
-        .with_context(|| format!("Could not check {} again", path.display()))?;
-    anyhow::ensure!(
-        after.file_type().is_file(),
-        "{} stopped being a file while kei read it",
-        path.display()
-    );
-    Ok(snapshot)
+    fingerprint_file_snapshot_blocking(path)
 }
 
-/// Fingerprint the regular file at `entry`, opened in its folder without
-/// following a link or waiting on a pipe, and give its identity where the
-/// filesystem has one.
+/// Fingerprint the regular file at `entry`, without following a link there,
+/// and give its identity where the filesystem has one.
 pub(super) fn fingerprint_entry_blocking(
     entry: &crate::fs_util::ConfinedPath,
 ) -> anyhow::Result<(

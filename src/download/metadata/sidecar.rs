@@ -461,6 +461,28 @@ mod tests {
         assert_eq!(fs::read(&elsewhere).unwrap(), bytes);
     }
 
+    /// No sidecar is written through a linked folder inside the download
+    /// folder (a symlink, or a junction on Windows).
+    #[test]
+    fn contract_publish_stays_below_download_folder_sidecars_skip_linked_folders() {
+        let photos = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("photo.jpg"), b"placeholder").unwrap();
+        crate::test_helpers::link_folder(outside.path(), &photos.path().join("Trip"));
+        let write = MetadataWrite {
+            title: Some("Title".into()),
+            ..MetadataWrite::default()
+        };
+
+        let media = photos.path().join("Trip/photo.jpg");
+        let Err(error) = prepare_sidecar_write(photos.path(), &media, &write, ".meta-tmp") else {
+            panic!("the linked folder was followed");
+        };
+
+        assert!(format!("{error:#}").contains("is a link"), "{error:#}");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn write_sidecar_replaces_the_title_and_leaves_no_temp() {
         let dir = tempfile::tempdir().unwrap();
