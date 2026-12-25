@@ -143,7 +143,7 @@ fn support_export_is_readonly_with_old_schema_and_malicious_inputs() {
     let text = String::from_utf8(bytes).unwrap();
     assert!(!text.contains("private-"), "{text}");
     let bundle: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(bundle["schema_version"], 2);
+    assert_eq!(bundle["schema_version"], 3);
     assert_eq!(bundle["privacy_contract"], "allowlist_v2");
     // A previous release's file waits for the next sync to upgrade it.
     assert_eq!(bundle["state"]["status"], "upgrade_pending");
@@ -360,6 +360,10 @@ fn support_history_survives_a_real_process_restart_without_new_sync() {
             .iter()
             .any(|c| c["stats"]["bytes_downloaded"] == 4096)
     );
+    // `RUST_LOG=error` hides the debug line, not the evidence.
+    let started = &records[0]["diagnostics"][0];
+    assert_eq!(started["kind"], "support_startup_v1", "{text}");
+    assert_eq!(started["fields"]["outcome"], "starting");
     assert_eq!(bundle["history"]["status"], "available");
 }
 
@@ -493,7 +497,6 @@ fn support_export_leaves_out_retired_kinds_and_private_values() {
     }
     let bundle: Value = serde_json::from_str(&text).unwrap();
     let cycle = &bundle["history"]["data"]["cycles"][0];
-    assert_eq!(cycle["observations_omitted"], 1);
     let events = cycle["diagnostics"].as_array().unwrap();
     assert_eq!(events.len(), 1, "{text}");
     assert_eq!(events[0]["kind"], "support_discovery_v1");

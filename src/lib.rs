@@ -274,7 +274,7 @@ async fn run(
                     action: cli::ServiceAction::Run(_)
                 }
         );
-    let (recorder, support_guard) = if recording {
+    let support_guard = if recording {
         // Resolving the support history path discovers the data root.
         let (returned_globals, returned_config, started) = fs_util::run_blocking(move || {
             let started =
@@ -284,14 +284,11 @@ async fn run(
         .await?;
         globals = returned_globals;
         config = returned_config;
-        match started? {
-            Some((recorder, guard)) => (Some(recorder), Some(guard)),
-            None => (None, None),
-        }
+        started?
     } else {
-        (None, None)
+        None
     };
-    initialize_logging(&output, make_writer, recorder);
+    initialize_logging(&output, make_writer);
     support::observe(
         "support_startup_v1",
         serde_json::json!({"phase": "startup", "outcome": "starting"}),

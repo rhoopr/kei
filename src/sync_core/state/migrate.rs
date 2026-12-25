@@ -14,22 +14,23 @@
 //! when the table lacks it, through [`has_column`]. SQLite stores the text
 //! of each `ADD COLUMN` in the file's schema, so a step's SQL is never
 //! reworded or reindented once released. A step that rebuilds a table keeps
-//! its own copy of the table as of its version, like [`FILES_TABLE_V3`],
-//! never the current definition.
+//! its own copy of the table as of its version, never the current definition.
 //!
 //! Some additions stay outside the numbered steps on purpose: the
 //! `leftovers` table, `imported.meta_fields`, `imported.meta_hash` and the
 //! burst indexes were added while the version was 4, so builds of that
 //! version still open the file (#1168). They never raise the version.
 //!
-//! `tests/data/state-schema/` holds a file for every form of the database
-//! kei has written, and `state/tests/migrations.rs` checks what opening each gives.
+//! `tests/data/state-schema/` holds a file for every schema version a release
+//! wrote, and `state/tests/migrations.rs` checks what opening each gives.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::download::paths;
 
-use super::{FILES_TABLE, PATH_KEY_VERSION_KEY, SCHEMA, SCHEMA_TAIL, SCHEMA_VERSION};
+use super::{
+    FILES_TABLE, OLDEST_SCHEMA_VERSION, PATH_KEY_VERSION_KEY, SCHEMA, SCHEMA_TAIL, SCHEMA_VERSION,
+};
 
 /// One numbered step: takes a file at `version - 1` to `version`.
 struct Step {
@@ -37,22 +38,9 @@ struct Step {
     run: fn(&Transaction<'_>) -> anyhow::Result<()>,
 }
 
-/// Every step, in order. Steps up to [`LAST_STEP_BEFORE_TABLES`] change tables as
-/// earlier builds wrote them, so they run before [`create_tables`]; later
-/// steps run after it and find every table.
+/// Every step from [`OLDEST_SCHEMA_VERSION`] on, in order. They run after
+/// [`create_tables`], so they find every table.
 const STEPS: &[Step] = &[
-    Step {
-        version: 2,
-        run: receipts_and_metadata,
-    },
-    Step {
-        version: 3,
-        run: slots_and_retry_times,
-    },
-    Step {
-        version: 4,
-        run: carried_over_source,
-    },
     Step {
         version: 5,
         run: replace_permission,
@@ -67,149 +55,44 @@ const STEPS: &[Step] = &[
     },
 ];
 
-/// Steps up to this version run before [`create_tables`], the rest after it.
-const LAST_STEP_BEFORE_TABLES: i64 = 4;
-
-const _: () = assert!(matches!(STEPS, [.., last] if last.version == SCHEMA_VERSION));
-
-#[cfg(test)]
-thread_local! {
-    /// Makes the step to this version fail on this thread: before it
-    /// commits when `true`, just after when `false`.
-    pub(super) static FAIL_STEP: std::cell::Cell<Option<(i64, bool)>> =
-        const { std::cell::Cell::new(None) };
-}
+const _: () = assert!(matches!(
+    STEPS,
+    [first, .., last]
+        if first.version == OLDEST_SCHEMA_VERSION + 1 && last.version == SCHEMA_VERSION
+));
 
 /// Bring the file from `version` to [`SCHEMA_VERSION`].
 pub(super) fn migrate(conn: &Connection, version: i64) -> anyhow::Result<()> {
     // Version 0 is a new file, or one whose first open stopped. Its tables
     // come from `create_tables` in their current form, or from an earlier
-    // build's first open in the form of schema 4 or later. kei never writes
-    // a negative version; such a file is treated as version 0, as before the
-    // numbered steps, rather than run through the schema 1 steps.
-    let from = if version <= 0 {
-        LAST_STEP_BEFORE_TABLES
+    // build's first open in the form of schema 4 or later.
+    let from = if version == 0 {
+        OLDEST_SCHEMA_VERSION
     } else {
         version
     };
-    run_steps(conn, from, ..=LAST_STEP_BEFORE_TABLES)?;
     create_tables(conn)?;
     add_unversioned_columns(conn)?;
-    run_steps(conn, from, LAST_STEP_BEFORE_TABLES + 1..)?;
+    run_steps(conn, from)?;
     fill_path_keys(conn)
 }
 
-fn run_steps(
-    conn: &Connection,
-    from: i64,
-    versions: impl std::ops::RangeBounds<i64>,
-) -> anyhow::Result<()> {
-    for step in STEPS {
-        if step.version <= from || !versions.contains(&step.version) {
-            continue;
-        }
+fn run_steps(conn: &Connection, from: i64) -> anyhow::Result<()> {
+    for step in STEPS.iter().filter(|step| step.version > from) {
         let tx = conn.unchecked_transaction()?;
         (step.run)(&tx)?;
         tx.pragma_update(None, "user_version", step.version)?;
-        #[cfg(test)]
-        fail_step(step.version, true)?;
         crate::kill_point::reached("schema-step-before-commit");
         tx.commit()?;
-        #[cfg(test)]
-        fail_step(step.version, false)?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn fail_step(version: i64, before_commit: bool) -> anyhow::Result<()> {
-    if FAIL_STEP.get() == Some((version, before_commit)) {
-        anyhow::bail!("Injected failure at schema {version}");
-    }
-    Ok(())
-}
-
-/// Schema 1 to 2: publication receipts and metadata bookkeeping.
-fn receipts_and_metadata(tx: &Transaction<'_>) -> anyhow::Result<()> {
-    for column in [
-        "pending_sha TEXT",
-        "pending_fields TEXT",
-        "source_sha TEXT",
-        "meta_dirty INTEGER NOT NULL DEFAULT 1",
-        "meta_hash TEXT",
-        "meta_fields TEXT",
-    ] {
-        tx.execute_batch(&format!("ALTER TABLE files ADD COLUMN {column}"))?;
-    }
-    tx.execute("UPDATE files SET source_sha = sha256", [])?;
-    Ok(())
-}
-
-/// `files` as schema 3 created it, copied from `FILES_TABLE` in 0d75dfb
-/// (schema 4 left `files` as it was). The later steps add the columns
-/// [`FILES_TABLE`] has since gained. Never change this text: it is what a
-/// schema 2 file is upgraded to.
-const FILES_TABLE_V3: &str = "
-CREATE TABLE IF NOT EXISTS files (
-    id INTEGER PRIMARY KEY,
-    zone TEXT NOT NULL,
-    asset TEXT NOT NULL,
-    rendition TEXT NOT NULL,
-    album TEXT NOT NULL,
-    slot TEXT NOT NULL DEFAULT '',
-    path TEXT NOT NULL UNIQUE,
-    size INTEGER NOT NULL,
-    checksum TEXT NOT NULL,
-    sha256 TEXT,
-    state TEXT NOT NULL CHECK (state IN ('pending', 'adopt', 'done', 'failed', 'modified')),
-    wanted INTEGER NOT NULL DEFAULT 1,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT,
-    retry_at INTEGER,
-    pending_sha TEXT,
-    pending_fields TEXT,
-    source_sha TEXT,
-    meta_dirty INTEGER NOT NULL DEFAULT 1,
-    meta_hash TEXT,
-    meta_fields TEXT,
-    UNIQUE (zone, asset, rendition, album, slot)
-) STRICT;
-";
-
-/// Schema 2 to 3: primary-naming slots in the copy key, and a retry time
-/// for failed copies. SQLite cannot change a key in place, so the table is
-/// rebuilt in its schema 3 form, and later steps add their columns to it.
-fn slots_and_retry_times(tx: &Transaction<'_>) -> anyhow::Result<()> {
-    tx.execute_batch("ALTER TABLE files RENAME TO files_v2")?;
-    tx.execute_batch(FILES_TABLE_V3)?;
-    tx.execute_batch(
-        "INSERT INTO files (id, zone, asset, rendition, album, path, size, checksum,
-             sha256, state, wanted, attempts, last_error, pending_sha, pending_fields,
-             source_sha, meta_dirty, meta_hash, meta_fields)
-         SELECT id, zone, asset, rendition, album, path, size, checksum,
-             sha256, state, wanted, attempts, last_error, pending_sha, pending_fields,
-             source_sha, meta_dirty, meta_hash, meta_fields
-         FROM files_v2;
-         DROP TABLE files_v2;",
-    )?;
-    Ok(())
-}
-
-/// Schema 3 to 4: whether the previous state proved a carried-over copy
-/// holds the bytes it downloaded. A file without `imported` gets the table
-/// from [`create_tables`].
-fn carried_over_source(tx: &Transaction<'_>) -> anyhow::Result<()> {
-    if table_exists(tx, "imported")? && !has_column(tx, "imported", "source_sha")? {
-        tx.execute_batch("ALTER TABLE imported ADD COLUMN source_sha TEXT")?;
     }
     Ok(())
 }
 
 /// Schema 4 to 5: whether kei may replace or rewrite a copy in place, and
-/// why it last kept one as it was. Rows from schema 4 and earlier cannot
-/// tell a file sync found in place from one kei downloaded or carried over,
-/// so they keep the permission they had (#1048). A carried-over copy keeps
-/// its permission through `kei reset state`.
+/// why it last kept one as it was. Rows from schema 4 cannot tell a file
+/// sync found in place from one kei downloaded or carried over, so they keep
+/// the permission they had (#1048). A carried-over copy keeps its permission
+/// through `kei reset state`.
 fn replace_permission(tx: &Transaction<'_>) -> anyhow::Result<()> {
     if !has_column(tx, "files", "may_replace")? {
         // SQLite keeps this text, spacing included, in the table's schema.
@@ -273,21 +156,10 @@ fn add_unversioned_columns(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) fn table_exists(conn: &Connection, table: &str) -> anyhow::Result<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1",
-            [table],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
-
-/// Give every copy row and carried-over copy its path key: all of them when
-/// the keys were computed with another version of [`paths::path_key`] or
-/// before there were keys (schema 5 and earlier), and otherwise any a crash
-/// left between adding the column and filling it.
+/// Give every copy row and carried-over copy its path key, unless the keys
+/// the file holds were computed with this version of [`paths::path_key`].
+/// The keys and their version are written in one transaction, so a file has
+/// every key or, at schema 5 and earlier, none.
 fn fill_path_keys(conn: &Connection) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
     let stored: Option<String> = tx
@@ -298,14 +170,12 @@ fn fill_path_keys(conn: &Connection) -> anyhow::Result<()> {
         )
         .optional()?;
     let current = paths::PATH_KEY_VERSION.to_string();
-    let filter = if stored.as_deref() == Some(current.as_str()) {
-        " WHERE path_key = ''"
-    } else {
-        ""
-    };
+    if stored.as_deref() == Some(current.as_str()) {
+        return Ok(());
+    }
     for table in ["files", "imported"] {
         let rows = {
-            let mut stmt = tx.prepare(&format!("SELECT rowid, path FROM {table}{filter}"))?;
+            let mut stmt = tx.prepare(&format!("SELECT rowid, path FROM {table}"))?;
             stmt.query_map([], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })?

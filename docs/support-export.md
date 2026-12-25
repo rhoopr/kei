@@ -75,7 +75,7 @@ them separately.
 
 ## What the file contains
 
-The version 2 export includes only fields kei allows, in these sections:
+The version 3 export includes only fields kei allows, in these sections:
 
 - The exact build: revision, version, platform, features and how kei was
   installed. A missing Docker image digest is shown as unavailable.
@@ -113,9 +113,11 @@ No credentials, cookies, tokens, Apple IDs, iCloud IDs, album names, private
 paths, checksums, iCloud URLs, responses or free-form error text are exported.
 
 Version 2 dropped several kinds of records and counters that earlier releases
-wrote, and the settings that no longer exist. Records an earlier release saved
-are left out of the export and counted in that record's `observations_omitted`,
-so the export reports partial evidence until those records rotate out.
+wrote, and the settings that no longer exist. Records of those kinds that an
+earlier release saved are left out of the export. Version 3 dropped the size
+limits on the history and their fields: `groups_omitted`,
+`max_groups_per_record`, `max_bytes`, `observations_total`,
+`observations_shown` and `observations_omitted`.
 
 ## Limits and partial evidence
 
@@ -126,15 +128,15 @@ can create the history file before it checks your settings, so a settings
 error is still recorded. A failed settings check creates no saved session or
 state file. The export command creates only the file you ask for.
 
-The history has a fixed size, so old details rotate out. Each record says how
-many events it holds and how many were left out (`observations_total`,
-`observations_shown` and `observations_omitted`), so a sample never looks
-complete when it is not. If kei is killed, the last events may be missing.
+The history keeps the last 16 records and counts the older ones it removed in
+`cycles_evicted`. Events that arrive faster than kei can save them are left out
+and counted in `queue_dropped`. If kei is killed, the last events may be missing.
 
 The export reads the state file without changing it. If a sync is running, or
 stopped without closing the file cleanly, the export reports the state as
 unavailable instead of reading half-written data. Stop the sync cleanly and try
-again; no new sync is needed. A state file that is missing, unreadable, from an
+again; no new sync is needed. If a sync starts while the export counts, the
+totals can be slightly off. A state file that is missing, unreadable, from an
 older release or for another Apple ID is reported as such and never upgraded.
 
 A record marked unfinished means kei did not save the end of that run. It does

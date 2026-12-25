@@ -66,8 +66,8 @@ fn test_build_skip_videos_and_photos_with_video_only_allowed() {
     // and videos drops everything else. Must not error.
     let cfg = build_from_toml("[filters]\nexclude = ['photos', 'videos', 'live-photo-stills']\n")
         .unwrap();
-    assert!(cfg.filters.media.skip_videos());
-    assert!(cfg.filters.media.skip_photos());
+    assert!(!cfg.filters.media.videos);
+    assert!(!cfg.filters.media.photos);
     assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::VideoOnly);
 }
 #[test]
@@ -96,6 +96,6 @@ fn test_build_media_from_toml() {
         cfg.filters.media.to_kinds(),
         vec![MediaKind::Videos, MediaKind::LivePhotos]
     );
-    assert!(cfg.filters.media.skip_photos());
-    assert!(!cfg.filters.media.skip_videos());
+    assert!(!cfg.filters.media.photos);
+    assert!(cfg.filters.media.videos);
 }

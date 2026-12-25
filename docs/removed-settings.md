@@ -6,6 +6,16 @@ kei refuses a removed command, flag or config key before it signs in or writes a
 
 If you are upgrading an existing backup, follow the [upgrade checklist](upgrade.md) first. For the current settings, see [Configuration](configuration.md) and [`example.config.toml`](../example.config.toml).
 
+## v0.31
+
+These `report.json` fields described settings kei no longer has. Update scripts and dashboards that read them.
+
+| Removed from `options` | Use now |
+|---|---|
+| `resolution`, `live_resolution`, `edited`, `alternative`, `raw_policy`, `force_resolution` | Nothing. They always had the same value. |
+| `skip_videos`, `skip_photos` | `options.media`, which lists `photos`, `videos` and `live-photos` when they are saved. |
+| `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums`, `include_people` | `options.metadata_embed` and `options.metadata_sidecar`, which list the fields kei writes. |
+
 ## v0.30
 
 v0.30 replaced the sync engine. It saves every available full-resolution original, current edit and RAW/JPEG pair for each photo it selects, so the settings that chose sizes and versions are gone. It also stopped managing services.

@@ -44,6 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Times in `health.json`, the sync report, `kei manifest` and support bundles end in `Z` without trailing zeros, such as `2024-01-02T09:31:12.5Z`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 - `--skip-created-before` and `--skip-created-after` refuse the first second of an hour that daylight saving skips, and accept the first second after an hour it repeats ([#1066](https://github.com/rhoopr/kei/issues/1066)).
 
+#### Support files
+
+- `kei support-export` writes schema version 3. It no longer samples or limits the evidence it saves, so `groups_omitted`, `max_groups_per_record`, `max_bytes` and the `observations_total`, `observations_shown` and `observations_omitted` counts are gone. A history file kei cannot read always has the status `unreadable`.
+
+### Removed
+
+- The sync report no longer lists settings kei does not have. These fields are gone from `options`: `resolution`, `live_resolution`, `edited`, `alternative`, `raw_policy`, `force_resolution`, `skip_videos`, `skip_photos`, `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums` and `include_people`. Scripts can read `media`, `metadata_embed` and `metadata_sidecar` instead.
+
 ### Fixed
 
 #### Upgrades and saved state

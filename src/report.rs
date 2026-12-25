@@ -57,7 +57,8 @@ impl FailedAssetEntry {
 /// The report's schema version. 7 dropped `options.username`, the Apple ID.
 /// 8 wrote `options.file_match_policy` and `options.live_photo_mode` as the
 /// config file spells them, such as `name-size-dedup-with-suffix` and
-/// `image-only`. 9 added `stats.rate_limited`.
+/// `image-only`. 9 added `stats.rate_limited` and dropped the `options` that
+/// described settings kei no longer has.
 pub(crate) const REPORT_VERSION: &str = "9";
 
 /// Top-level JSON report written after each sync cycle.
@@ -132,43 +133,19 @@ const fn is_zero_usize(n: &usize) -> bool {
 /// no Apple ID: schema 7 dropped `username`.
 ///
 /// `live_photo_mode` and `file_match_policy` are serialized as the config
-/// file spells them. `resolution`, `live_resolution`, `edited`,
-/// `alternative`, `raw_policy` and `force_resolution` describe rendition
-/// choices kei no longer offers; they always hold the fixed values
-/// [`RunOptions::from_config`] sets, kept so the report schema does not
-/// change. `skip_videos` and `skip_photos` repeat
-/// what `media` says.
+/// file spells them.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunOptions {
     pub download_dir: PathBuf,
     pub folder_structure: String,
-    pub resolution: String,
     pub live_photo_mode: crate::types::LivePhotoMode,
-    pub live_resolution: String,
-    pub edited: bool,
     #[serde(skip_serializing_if = "edited_naming_is_default")]
     pub edited_naming: crate::types::EditedNaming,
-    pub alternative: bool,
-    pub raw_policy: String,
     pub file_match_policy: crate::types::FileMatchPolicy,
-    pub force_resolution: bool,
     pub albums: Vec<String>,
     pub library: String,
     pub media: Vec<crate::config::MediaKind>,
-    pub skip_videos: bool,
-    pub skip_photos: bool,
-    pub set_exif_datetime: bool,
-    pub set_exif_orientation: bool,
-    pub set_exif_rating: bool,
-    pub set_exif_gps: bool,
-    pub set_exif_description: bool,
-    pub embed_xmp: bool,
-    pub xmp_sidecar: bool,
-    pub include_albums: bool,
-    pub include_people: bool,
     /// Fields written into media files, as `[metadata].embed` names them.
-    /// The nine switch fields above describe the same output for configs
-    /// written with them.
     pub metadata_embed: Vec<crate::config::MetadataField>,
     /// Fields written into `.xmp` sidecars, as `[metadata].sidecar` names them.
     pub metadata_sidecar: Vec<crate::config::MetadataField>,
@@ -179,33 +156,15 @@ pub(crate) struct RunOptions {
 impl RunOptions {
     /// Build from the resolved Config. Only includes user-facing settings.
     pub(crate) fn from_config(config: &crate::config::Config) -> Self {
-        let switches = config.metadata.switches();
         Self {
             download_dir: config.download.directory.clone(),
             folder_structure: config.download.folder_structure.clone(),
-            resolution: "original".to_string(),
             live_photo_mode: config.photos.live_photo_mode,
-            live_resolution: "original".to_string(),
-            edited: true,
             edited_naming: config.photos.edited_naming,
-            alternative: true,
-            raw_policy: "as-is".to_string(),
             file_match_policy: config.photos.file_match_policy,
-            force_resolution: true,
             albums: config.filters.selection.albums.to_raw(),
             library: config.filters.selection.libraries.to_raw().join(","),
             media: config.filters.media.to_kinds(),
-            skip_videos: config.filters.media.skip_videos(),
-            skip_photos: config.filters.media.skip_photos(),
-            set_exif_datetime: switches.set_exif_datetime,
-            set_exif_orientation: switches.set_exif_orientation,
-            set_exif_rating: switches.set_exif_rating,
-            set_exif_gps: switches.set_exif_gps,
-            set_exif_description: switches.set_exif_description,
-            embed_xmp: switches.embed_xmp,
-            xmp_sidecar: switches.xmp_sidecar,
-            include_albums: switches.include_albums,
-            include_people: switches.include_people,
             metadata_embed: config.metadata.embed.to_list(),
             metadata_sidecar: config.metadata.sidecar.to_list(),
             threads: config.download.threads_num,
@@ -333,31 +292,14 @@ mod tests {
 
     fn options() -> RunOptions {
         RunOptions {
-            set_exif_orientation: false,
             download_dir: PathBuf::from("/photos"),
             folder_structure: "{:%Y/%m/%d}".to_string(),
-            resolution: "original".to_string(),
             live_photo_mode: crate::types::LivePhotoMode::Both,
-            live_resolution: "original".to_string(),
-            edited: false,
             edited_naming: crate::types::EditedNaming::Suffix,
-            alternative: false,
-            raw_policy: "as-is".to_string(),
-            force_resolution: false,
             file_match_policy: crate::types::FileMatchPolicy::NameSizeDedupWithSuffix,
             albums: vec!["Favorites".to_string()],
             library: "personal".to_string(),
             media: crate::config::MediaSelection::all().to_kinds(),
-            skip_videos: false,
-            skip_photos: false,
-            set_exif_datetime: true,
-            set_exif_rating: false,
-            set_exif_gps: false,
-            set_exif_description: false,
-            embed_xmp: false,
-            xmp_sidecar: false,
-            include_albums: false,
-            include_people: false,
             metadata_embed: Vec::new(),
             metadata_sidecar: Vec::new(),
             threads: 4,
@@ -463,8 +405,6 @@ mod tests {
                 crate::config::MediaKind::Videos,
             ],
         );
-        assert!(!options.skip_videos);
-        assert!(!options.skip_photos);
 
         let json = serde_json::to_value(&options).expect("serialize options");
         assert_eq!(json["media"], serde_json::json!(["photos", "videos"]));

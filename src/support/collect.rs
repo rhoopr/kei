@@ -1,23 +1,17 @@
 //! Collection reads only fixed local inputs. No migration, credentials or provider objects.
 use super::{configuration, history, history_path};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 
-const INPUT_BYTES: u64 = 1024 * 1024;
 /// Version 2 removed the diagnostic kinds, stats and settings the sync
-/// engine before v0.30 produced.
-const SCHEMA_VERSION: u32 = 2;
-const OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+/// engine before v0.30 produced. Version 3 removed the size limits on the
+/// history and the counts of evidence left out to stay under them, and made
+/// `unreadable` the one status for a history file kei cannot read.
+const SCHEMA_VERSION: u32 = 3;
 
-pub(super) fn read_json(path: &Path, limit: u64) -> Option<Value> {
-    serde_json::from_slice(&read_bytes(path, limit)?).ok()
-}
-fn read_bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 pub(super) fn export(
@@ -25,7 +19,7 @@ pub(super) fn export(
     explicit: bool,
     output: &Path,
 ) -> anyhow::Result<(usize, bool)> {
-    let bytes = read_bytes(config_path, INPUT_BYTES);
+    let bytes = std::fs::read(config_path).ok();
     let toml = bytes
         .as_deref()
         .and_then(|b| std::str::from_utf8(b).ok())
@@ -53,7 +47,7 @@ pub(super) fn export(
     } else {
         crate::sync_core::support_summary(&directory, &username, domain.as_str())
     };
-    let health = read_json(&directory.join("health.json"), 32 * 1024).map(|v| {
+    let health = read_json(&directory.join("health.json")).map(|v| {
         let mut safe = super::privacy::numbers(
             &v,
             &["consecutive_failures", "total_syncs", "total_failures"],
@@ -82,12 +76,7 @@ pub(super) fn export(
         || state.get("complete").and_then(Value::as_bool) == Some(false)
         || history.previous_history_unavailable
         || history.queue_dropped > 0
-        || history.groups_omitted > 0
-        || history.cycles_evicted > 0
-        || history
-            .cycles
-            .iter()
-            .any(|c| c.observations_total.is_none() || c.observations_omitted > Some(0));
+        || history.cycles_evicted > 0;
     let cycles = history.cycles.len();
     let bundle = json!({
         "schema_version": SCHEMA_VERSION,
@@ -100,7 +89,7 @@ pub(super) fn export(
             "source_dirty": option_env!("KEI_BUILD_DIRTY").unwrap_or("unavailable"),
             "target_os": std::env::consts::OS, "target_arch": std::env::consts::ARCH,
             "xmp_feature": cfg!(feature = "xmp"), "debug_assertions": cfg!(debug_assertions),
-            "install_method": install_method(), "docker_digest": "unavailable",
+            "install_method": super::install_method().unwrap_or("unavailable"), "docker_digest": "unavailable",
             "supported_state_schema": crate::sync_core::state::SCHEMA_VERSION,
         },
         "configuration": {"status": config_status, "scope": "current_file_and_bootstrap_environment",
@@ -110,8 +99,7 @@ pub(super) fn export(
         "health": {"status": if health.is_some() { "available" } else { "unavailable" }, "counters": health},
         "filesystem": filesystem,
         "history": {"status": history_status, "scope": "configured_account_normal_operations",
-            "max_records": history::MAX_CYCLES, "max_groups_per_record": history::MAX_GROUPS,
-            "max_bytes": history::MAX_BYTES, "units": "counts_bytes_seconds_utc",
+            "max_records": history::MAX_CYCLES, "units": "counts_bytes_seconds_utc",
             "group_counts": "repeated_observations_not_unique_assets",
             "data": history},
         "limitations": [
@@ -122,17 +110,12 @@ pub(super) fn export(
             "Novel provider fields and historical account participation are unavailable. A maintainer may request a controlled private reproduction.",
             "No media scan, checksum calculation, metadata read or filesystem write probe was performed. Real-platform media verification is case-specific.",
             "Fields absent from a typed diagnostic were not recorded.",
-            "Diagnostic kinds an earlier release recorded and this release no longer writes are omitted from retained records and counted in that record's observations_omitted.",
+            "Diagnostic kinds an earlier release recorded and this release no longer writes are omitted from retained records.",
             "Grouped observations may overlap. Observation counts are not unique asset counts.",
         ],
         "next_actions": next_actions(&history),
     });
     let bytes = serde_json::to_vec_pretty(&bundle)?;
-    if bytes.len() > OUTPUT_BYTES {
-        anyhow::bail!(
-            "The support file would be too large. Please report this at https://github.com/rhoopr/kei/issues"
-        );
-    }
     // Never replace any existing path, including media, state, config or symlinks.
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -164,32 +147,10 @@ fn next_actions(history: &history::History) -> Vec<&'static str> {
     if history.cycles.iter().any(|c| c.completed_at.is_none()) {
         actions.push("For unfinished operations, compare recorded startup/shutdown and task errors with the host supervisor or OOM history.");
     }
-    if history.queue_dropped > 0
-        || history.groups_omitted > 0
-        || history.cycles_evicted > 0
-        || history
-            .cycles
-            .iter()
-            .any(|c| c.observations_omitted > Some(0))
-    {
-        actions.push("Evidence was bounded or omitted. Treat retained records as a sample and tell the maintainer which operation/time window you are investigating.");
+    if history.queue_dropped > 0 || history.cycles_evicted > 0 {
+        actions.push("Older records were removed or some evidence was not saved. Treat retained records as a sample and tell the maintainer which operation/time window you are investigating.");
     }
     actions
-}
-
-fn install_method() -> &'static str {
-    if Path::new("/.dockerenv").exists() || std::env::var_os("KEI_CONTAINER").is_some() {
-        return "docker";
-    }
-    let executable = std::env::current_exe().unwrap_or_default();
-    let name = executable.to_string_lossy();
-    if name.contains("/Cellar/") || name.contains("/Homebrew/") {
-        "homebrew"
-    } else if name.contains("/.cargo/bin/") {
-        "cargo"
-    } else {
-        "unavailable"
-    }
 }
 
 fn filesystem(raw_directory: Option<&str>) -> Value {

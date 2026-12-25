@@ -12,8 +12,8 @@ use crate::icloud::photos::feed::Observation;
 
 mod migrations;
 
-/// Startup counts saved copies on a read-only connection, before state
-/// from schema 4 or earlier gets its `held` column.
+/// Startup counts saved and carried-over copies on a read-only connection,
+/// before state from schema 4 gets its `held` column.
 #[test]
 fn saved_copies_are_counted_in_state_without_holds() {
     let conn = Connection::open_in_memory().unwrap();
@@ -21,16 +21,18 @@ fn saved_copies_are_counted_in_state_without_holds() {
         "CREATE TABLE files (path TEXT NOT NULL, state TEXT NOT NULL,
              wanted INTEGER NOT NULL);
          INSERT INTO files VALUES ('a', 'done', 1), ('b', 'done', 0),
-             ('c', 'modified', 1), ('d', 'pending', 1);",
+             ('c', 'modified', 1), ('d', 'pending', 1);
+         CREATE TABLE imported (path TEXT NOT NULL);
+         INSERT INTO imported VALUES ('old');",
     )
     .unwrap();
-    assert_eq!(saved_or_held_count(&conn).unwrap(), 1);
+    assert_eq!(saved_or_held_count(&conn).unwrap(), 2);
     conn.execute_batch(
         "ALTER TABLE files ADD COLUMN held TEXT;
          INSERT INTO files VALUES ('e', 'modified', 1, 'read_only');",
     )
     .unwrap();
-    assert_eq!(saved_or_held_count(&conn).unwrap(), 2);
+    assert_eq!(saved_or_held_count(&conn).unwrap(), 3);
 }
 
 /// #1325: only a copy that still holds the bytes kei downloaded is
@@ -207,83 +209,9 @@ async fn opening_a_readable_state_file_restricts_it_to_its_owner() {
     assert_eq!(state.dirty_assets("Z", "", 10).await.unwrap().len(), 1);
 }
 
+/// #1296: a temporary metadata file kei kept is listed for `status`.
 #[tokio::test]
-async fn schema_one_gains_receipt_metadata_and_slot_columns() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.sync.db");
-    let conn = Connection::open(&path).unwrap();
-    // The files table as schema 1 created it.
-    conn.execute_batch(
-        "CREATE TABLE files (
-            id INTEGER PRIMARY KEY, zone TEXT NOT NULL, asset TEXT NOT NULL,
-            rendition TEXT NOT NULL, album TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
-            size INTEGER NOT NULL, checksum TEXT NOT NULL, sha256 TEXT,
-            state TEXT NOT NULL, wanted INTEGER NOT NULL DEFAULT 1,
-            attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
-            UNIQUE (zone, asset, rendition, album)) STRICT;
-         INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256, state)
-         VALUES ('Z', 'A', 'original', '', 'a.jpg', 1, 'c', 'abc', 'done');
-         PRAGMA user_version = 1;",
-    )
-    .unwrap();
-    drop(conn);
-    let state = State::open(&path).await.unwrap();
-    let row = state.file_at("a.jpg").await.unwrap().unwrap();
-    assert_eq!(row.sha256.as_deref(), Some("abc"));
-    assert_eq!(row.pending_sha, None);
-    assert_eq!(
-        state
-            .with(|conn| Ok(conn.query_row(
-                "SELECT source_sha, meta_dirty FROM files",
-                [],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            )?))
-            .await
-            .unwrap(),
-        ("abc".to_owned(), 1)
-    );
-    // Schema 3 rebuilt the table with slots in the key.
-    assert_eq!(row.slot, "");
-    state
-        .with(|conn| {
-            conn.execute(
-                "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state)
-                 VALUES ('Z', 'A', 'original', '', 'still_original', 'b.jpg', 1, 'c', 'pending')",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn schema_three_carried_over_copies_gain_an_unproven_source() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.sync.db");
-    let conn = Connection::open(&path).unwrap();
-    // The imported table as schema 3 created it.
-    conn.execute_batch(
-        "CREATE TABLE imported (path TEXT PRIMARY KEY, zone TEXT NOT NULL,
-             master TEXT NOT NULL, rendition TEXT NOT NULL, size INTEGER NOT NULL,
-             sha256 TEXT, checksum TEXT NOT NULL) STRICT;
-         INSERT INTO imported VALUES ('a.jpg', 'Z', 'M', 'original', 1, 'abc', 'c');
-         PRAGMA user_version = 3;",
-    )
-    .unwrap();
-    drop(conn);
-    let state = State::open(&path).await.unwrap();
-    let copies = state.list_imported().await.unwrap();
-    assert_eq!(copies.len(), 1);
-    assert_eq!(copies[0].sha256.as_deref(), Some("abc"));
-    assert_eq!(copies[0].source_sha, None);
-}
-
-/// #1296: a temporary metadata file kei kept is listed for `status`,
-/// but belongs to no photo, so it is not offered to the deleted photos
-/// a leftover can be given back to.
-#[tokio::test]
-async fn a_kept_temporary_file_is_listed_but_never_claimed_by_a_photo() {
+async fn a_kept_temporary_file_is_listed() {
     let dir = tempfile::tempdir().unwrap();
     let state = State::open(&dir.path().join("a.sync.db")).await.unwrap();
     state
@@ -316,7 +244,6 @@ async fn a_kept_temporary_file_is_listed_but_never_claimed_by_a_photo() {
             temporary: true,
         }]
     );
-    assert!(state.unclaimed_leftovers().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -466,15 +393,17 @@ async fn unkeyed(state: &State) -> i64 {
         .unwrap()
 }
 
-/// #1048: a schema 5 file gains a key for every saved path, and two
+/// #1048: a beta.4 file gains a key for every saved path, and two
 /// rows whose paths already share one keep both paths.
 #[tokio::test]
-async fn a_schema_five_state_gains_path_keys_and_keeps_paths_that_share_one() {
+async fn a_beta4_state_gains_path_keys_and_keeps_paths_that_share_one() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.sync.db");
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("../../../tests/data/sync-schema-5.sql"))
-        .unwrap();
+    conn.execute_batch(include_str!(
+        "../../../tests/data/released-v0300-beta4-sync-schema.sql"
+    ))
+    .unwrap();
     // Saved on case-sensitive storage: two paths that differ only by
     // case, and one in each Unicode form.
     conn.execute_batch(
@@ -549,21 +478,23 @@ async fn a_schema_five_state_gains_path_keys_and_keeps_paths_that_share_one() {
     assert_eq!(unkeyed(&state).await, 0);
 }
 
-/// #1048: a schema 6 file gains an empty temporary-file receipt on every
+/// #1048: a beta.4 file gains an empty temporary-file receipt on every
 /// copy, keeps its rows as they were, and opens again unchanged.
 #[tokio::test]
-async fn a_schema_six_state_gains_temporary_file_receipts() {
+async fn a_beta4_state_gains_temporary_file_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.sync.db");
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("../../../tests/data/sync-schema-6.sql"))
-        .unwrap();
-    // A saved copy with a metadata receipt, as schema 6 recorded one.
+    conn.execute_batch(include_str!(
+        "../../../tests/data/released-v0300-beta4-sync-schema.sql"
+    ))
+    .unwrap();
+    // A saved copy with a metadata receipt, as beta.4 recorded one.
     conn.execute_batch(
         "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256,
-             state, pending_sha, pending_fields, source_sha, meta_dirty, path_key)
+             state, pending_sha, pending_fields, source_sha, meta_dirty)
          VALUES ('Z', 'A1', 'original', '', '2023/IMG_0001.JPG', 1, 'c1', 'aa', 'done',
-             'bb', '{}', 'aa', 1, '2023/img_0001.jpg');",
+             'bb', '{}', 'aa', 1);",
     )
     .unwrap();
     drop(conn);
