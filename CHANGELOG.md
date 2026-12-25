@@ -127,8 +127,8 @@ These apply when `[metadata].embed` is set.
 
 #### Commands
 
-- Log lines contain color codes only when they go to a terminal, and no longer in log files, the systemd journal or `docker logs` of a container without `tty: true`. Alerts or filters that match the codes need updating ([#1298](https://github.com/rhoopr/kei/issues/1298)).
 - `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally; only `kei manifest` still reports an error, because its export is incomplete.
+- Log lines contain color codes only when they go to a terminal, and no longer in log files, the systemd journal or `docker logs` of a container without `tty: true`. Alerts or filters that match the codes need updating ([#1298](https://github.com/rhoopr/kei/issues/1298)).
 - The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there; `--no-friendly` turns it off.
 - `kei service run` stopped at startup if kei could not find the path of its own program. It now starts.
 - `kei support-export` showed the version of past syncs as unavailable for beta and release-candidate builds.
