@@ -320,21 +320,8 @@ fn finish_delete(keyring: DeleteOutcome, encrypted_file: DeleteOutcome) -> Resul
 /// recovery), which is acceptable; an empty-or-garbage credential file
 /// silently failing decrypt is the failure mode this avoids.
 fn atomic_write_sync(path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
-    {
-        let mut f = crate::fs_util::create_private(&tmp)
-            .with_context(|| format!("Failed to open temp file: {}", tmp.display()))?;
-        f.write_all(data)
-            .with_context(|| format!("Failed to write temp file: {}", tmp.display()))?;
-        f.sync_all()
-            .with_context(|| format!("Could not save temporary file {} to disk", tmp.display()))?;
-    }
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("Failed to rename {} to {}", tmp.display(), path.display()))?;
+    crate::fs_util::write_private(path, data)
+        .with_context(|| format!("Could not save {}", path.display()))?;
     if let Err(e) = crate::fs_util::fsync_parent_dir(path) {
         tracing::warn!(
             path = %path.display(),

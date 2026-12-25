@@ -1232,6 +1232,24 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+/// Replace `path` with a file holding `bytes` that on Unix only its owner can
+/// read: write a private file beside it, sync that, and rename it into place.
+/// On failure `path` is as it was and the temporary file is removed. The
+/// caller syncs the folder.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = PathBuf::from(temp);
+    let mut file = create_private(&temp)?;
+    let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let installed = written.and_then(|()| std::fs::rename(&temp, path));
+    if installed.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    installed
+}
+
 /// fsync `path`.
 ///
 /// Unix-only. On Windows `std::fs::File::open` returns a read-only handle
@@ -1283,6 +1301,22 @@ mod tests {
             assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
             assert_eq!(metadata.len(), 0);
         }
+    }
+
+    /// A file that cannot be put in place, here because a folder has its
+    /// name, leaves no copy of the secret behind.
+    #[test]
+    fn a_private_file_that_cannot_be_saved_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret");
+        std::fs::create_dir(&path).unwrap();
+        write_private(&path, b"secret").unwrap_err();
+        assert!(!dir.path().join("secret.tmp").exists());
+
+        std::fs::remove_dir(&path).unwrap();
+        write_private(&path, b"secret").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+        assert!(!dir.path().join("secret.tmp").exists());
     }
 
     #[test]
