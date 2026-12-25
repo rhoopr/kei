@@ -67,7 +67,7 @@ pub(crate) fn available_disk_space(_path: &Path) -> Option<u64> {
 }
 
 /// Minimum free disk space (1 GiB) required before kei is allowed to start a
-/// sync. Below this, even a moderate-size video could push the filesystem
+/// sync, or another download during one. Below this, even a moderate-size video could push the filesystem
 /// past full mid-write (which is a kei-data-sacred risk: torn writes,
 /// truncated `.part` files, no clean rename target).
 pub(crate) const MIN_FREE_BYTES: u64 = 1_073_741_824;

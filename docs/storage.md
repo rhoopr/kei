@@ -108,7 +108,7 @@ kei checks the folders right before it creates, publishes or removes a file. It 
 
 ### Permissions and a full disk
 
-Before signing in, kei publishes and removes a test file (see [above](#publishing-a-download-without-replacing-anything)), creates the download folder if needed, syncing each new folder into its parent, writes and removes a uniquely named `.kei_probe-…kei-tmp` file in it, never opening a file already there, and refuses to start with less than 1 GiB free. In watch mode, a sync that starts while the publication test fails skips the write and free-space checks. During a sync, a copy that cannot be written, for a full disk or a permission error, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
+Before signing in, kei publishes and removes a test file (see [above](#publishing-a-download-without-replacing-anything)), creates the download folder if needed, syncing each new folder into its parent, writes and removes a uniquely named `.kei_probe-…kei-tmp` file in it, never opening a file already there, and refuses to start with less than 1 GiB free. In watch mode, a sync that starts while the publication test fails skips the write and free-space checks. During a sync, kei starts no more downloads while less than 1 GiB is free: it stops with a message, and the copies left are saved in a later sync once there is space. A copy that cannot be written, for a permission error or because it does not fit in the space left, is recorded as failed with the error. Failed copies are retried on each of the next three cycles, then after an hour, doubling to at most once a day.
 
 | Tier | What holds |
 |------|------------|
@@ -141,7 +141,7 @@ While downloads run, kei creates folders only below the download folder, and onl
 
 A stopped cycle counts against `/healthz` and `health.json`. `report.json` records it as `partial_failure`, and the run history, which `kei status` shows, as failed. A one-time sync, or a dry run, exits with status 1; a one-time sync stops before signing in when startup already finds the folder this way. In watch mode the next cycle checks again and continues once the folder is back.
 
-At startup kei does not create such a folder, probe it or check its free space. It also leaves the folder alone when the state exists but cannot be read yet, and the cycle checks it once the state is open. The write probe and the 1 GiB free-space check run only at startup, so in watch mode they do not run again when the folder comes back; a full disk or a permission problem then shows as failed copies.
+At startup kei does not create such a folder, probe it or check its free space. It also leaves the folder alone when the state exists but cannot be read yet, and the cycle checks it once the state is open. The write probe runs only at startup, so in watch mode it does not run again when the folder comes back; a permission problem then shows as failed copies. Free space is checked before each download.
 
 kei records the folder in a backup's first cycle and checks it from the next cycle on, so the first sync after upgrading from an earlier release is not checked.
 

@@ -20,6 +20,9 @@ CREATE INDEX files_by_state ON files (state) WHERE wanted = 1
 index files_meta_dirty on files
 CREATE INDEX files_meta_dirty ON files (zone, id)
     WHERE meta_dirty = 1 AND state = 'done' AND wanted = 1
+index files_owed on files
+CREATE INDEX files_owed ON files (zone, id)
+    WHERE wanted = 1 AND state IN ('pending', 'adopt', 'failed')
 index imported_by_identity on imported
 CREATE INDEX imported_by_identity ON imported (master, rendition)
 index imported_by_path_key on imported

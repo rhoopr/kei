@@ -5,7 +5,7 @@ use super::super::state::{AlbumRow, State};
 use crate::download::paths;
 use crate::selection::AlbumSelector;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Album rows with their resolved selection, keyed by `(zone, album)`.
 pub(super) struct Albums {
@@ -93,10 +93,10 @@ impl Albums {
             // listed under that spelling on disk.
             let mut scores = Vec::new();
             if upgrading {
+                let mut listings = Listings::new();
                 for claimant in &claimants {
                     let (zone, album) = &claimant.album;
                     let mut counts: BTreeMap<usize, (usize, bool)> = BTreeMap::new();
-                    let mut listed: HashMap<Vec<String>, bool> = HashMap::new();
                     for path in state.imported_paths_for_album(zone, album).await? {
                         let Some((ordinal, written)) =
                             ordinal_in(&path, &claimant.base, anchor.as_deref())
@@ -106,16 +106,9 @@ impl Albums {
                         let own =
                             written.ends_with(&disk_folder(&with_ordinal(&claimant.base, ordinal)));
                         let exact = own
-                            && match listed.get(&written) {
-                                Some(listed) => *listed,
-                                None => {
-                                    let found = listed_as_written(directory, &written)
-                                        .await
-                                        .unwrap_or(false);
-                                    listed.insert(written, found);
-                                    found
-                                }
-                            };
+                            && listed_as_written(directory, &written, &mut listings)
+                                .await
+                                .unwrap_or(false);
                         let count = counts.entry(ordinal).or_default();
                         count.0 += 1;
                         count.1 |= exact;
@@ -329,26 +322,35 @@ pub(super) fn ordinal_in(
     ))
 }
 
+/// The names each folder listed, by the folder's path. Keep it no longer
+/// than one planning batch, so it does not go stale.
+pub(super) type Listings = HashMap<PathBuf, HashSet<std::ffi::OsString>>;
+
 /// Whether each component of `relative` is listed in its parent folder under
 /// `directory` with exactly that spelling. Storage that ignores case or
 /// Unicode form opens a name under another spelling, but lists it only under
-/// the one it was created with.
+/// the one it was created with. Each folder is read once into `listings`,
+/// not once for every file in it.
 pub(super) async fn listed_as_written<S: AsRef<str>>(
     directory: &Path,
     relative: &[S],
+    listings: &mut Listings,
 ) -> std::io::Result<bool> {
     let mut dir = directory.to_path_buf();
     for component in relative {
         let component = component.as_ref();
-        let mut entries = tokio::fs::read_dir(&dir).await?;
-        let mut listed = false;
-        while let Some(entry) = entries.next_entry().await? {
-            if entry.file_name() == std::ffi::OsStr::new(component) {
-                listed = true;
-                break;
+        if !listings.contains_key(&dir) {
+            let mut entries = tokio::fs::read_dir(&dir).await?;
+            let mut names = HashSet::new();
+            while let Some(entry) = entries.next_entry().await? {
+                names.insert(entry.file_name());
             }
+            listings.insert(dir.clone(), names);
         }
-        if !listed {
+        if !listings
+            .get(&dir)
+            .is_some_and(|names| names.contains(std::ffi::OsStr::new(component)))
+        {
             return Ok(false);
         }
         dir.push(component);

@@ -793,6 +793,21 @@ async fn download(ctx: &Ctx<'_>, job: Job) -> anyhow::Result<Result<u64, FetchEr
         replace,
         modified,
     } = job;
+    // A nearly full disk stops the drain, as it stops startup: every copy
+    // left would fail and wait longer for its retry. They stay owed instead.
+    // One file too big for the space left fails on its own and stops nothing.
+    let directory = config.directory.clone();
+    let free =
+        crate::fs_util::run_blocking(move || crate::disk_space::available_disk_space(&directory))
+            .await?;
+    if let Some(free) = free.filter(|free| *free < config.min_free_bytes) {
+        anyhow::bail!(
+            "Not enough disk space: only {} MiB is free in {}. kei stopped downloading and \
+             saves the rest in a later sync, once at least 1 GiB is free",
+            free / (1024 * 1024),
+            config.directory.display()
+        );
+    }
     let path = config.directory.join(&row.path);
     // Folders are created only below the download folder, and synced into
     // their parents, so a power loss cannot drop a folder whose file was

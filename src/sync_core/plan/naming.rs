@@ -3,7 +3,7 @@
 
 use super::super::CoreConfig;
 use super::super::state::State;
-use super::albums::listed_as_written;
+use super::albums::{Listings, listed_as_written};
 use crate::download::paths;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -20,6 +20,8 @@ pub(super) struct Taken {
     /// photos share. No photo adopts them.
     pub(super) contested: HashMap<String, u64>,
     pub(super) given_up: Vec<GivenUp>,
+    /// Folders read while looking for files to adopt.
+    listings: Listings,
     /// Photos that wait because a candidate could not be checked, with the
     /// first one's path and why.
     pub(super) blocked: u64,
@@ -167,7 +169,7 @@ pub(super) async fn choose_path(
                 }
                 let components: Vec<&str> = candidate.split('/').collect();
                 if !contests {
-                    match listed_as_written(directory, &components).await {
+                    match listed_as_written(directory, &components, &mut taken.listings).await {
                         Ok(true) => return Ok(Some((candidate, true))),
                         Ok(false) => {}
                         Err(error) => return Ok(taken.wait(relative, error.to_string())),

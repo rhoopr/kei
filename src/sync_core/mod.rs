@@ -86,6 +86,9 @@ pub(crate) struct CoreConfig {
     pub(crate) metadata: Option<crate::download::metadata_pass::Settings>,
     /// Plan every saved copy's metadata again this cycle.
     pub(crate) refresh_metadata: bool,
+    /// Stop starting downloads while the download folder's disk has less
+    /// than this free.
+    pub(crate) min_free_bytes: u64,
     /// Whether long steps also report progress as friendly terminal lines.
     pub(crate) personality: Mode,
 }

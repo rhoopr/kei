@@ -1073,3 +1073,27 @@ async fn skipped_records_count_for_the_selected_libraries_until_read() {
     assert_eq!(state.skipped_records(&zones(&["A"])).await.unwrap(), 0);
     assert_eq!(state.skipped_records(&zones(&["AB"])).await.unwrap(), 1);
 }
+
+/// Without its index, every page of the work queue reads the whole library,
+/// so a first sync slows down as the library grows.
+#[tokio::test]
+async fn the_work_queue_reads_only_owed_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(&dir.path().join("state.sync.db"))
+        .await
+        .unwrap();
+    let plan: String = state
+        .with(|conn| {
+            Ok(conn.query_row(
+                &format!("EXPLAIN QUERY PLAN {}", super::work::work_query()),
+                rusqlite::params!["Z", 0, 10, 0],
+                |row| row.get(3),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.contains("INDEX files_owed (zone=? AND id>?)"),
+        "{plan}"
+    );
+}

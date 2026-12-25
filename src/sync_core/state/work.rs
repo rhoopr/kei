@@ -61,6 +61,18 @@ const FOUND_BYTES: &str = "sha256 = ?2, source_sha = NULL, last_error = NULL,
     pending_sha = NULL, pending_fields = NULL,
     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL";
 
+/// The query behind [`State::work`]. A failed copy waits until its retry
+/// time. SQLite uses the `files_owed` index only while the query repeats the
+/// index's `state IN` condition as written there.
+pub(super) fn work_query() -> String {
+    format!(
+        "{FILE_COLUMNS} WHERE zone = ?1 AND wanted = 1 AND id > ?2
+         AND state IN ('pending', 'adopt', 'failed')
+         AND (state != 'failed' OR retry_at IS NULL OR retry_at <= ?4)
+         ORDER BY id LIMIT ?3"
+    )
+}
+
 impl State {
     /// Wanted copies of `zone` that still need work.
     pub(crate) async fn owed(&self, zone: &str) -> anyhow::Result<u64> {
@@ -91,13 +103,7 @@ impl State {
         let zone = zone.to_owned();
         let now = crate::dates::now_unix_seconds();
         self.with(move |conn| {
-            // A failed copy waits until its retry time.
-            let mut stmt = conn.prepare(&format!(
-                "{FILE_COLUMNS} WHERE zone = ?1 AND wanted = 1 AND id > ?2
-                 AND (state IN ('pending', 'adopt')
-                      OR (state = 'failed' AND (retry_at IS NULL OR retry_at <= ?4)))
-                 ORDER BY id LIMIT ?3"
-            ))?;
+            let mut stmt = conn.prepare(&work_query())?;
             let rows = stmt
                 .query_map(params![zone, after, i64::try_from(limit)?, now], file_row)?
                 .collect::<Result<Vec<_>, _>>()?;

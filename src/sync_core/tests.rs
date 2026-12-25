@@ -395,6 +395,7 @@ impl Harness {
             bandwidth: None,
             metadata: None,
             refresh_metadata: false,
+            min_free_bytes: 0,
             personality: crate::personality::Mode::Off,
         };
         if let Some(tweak) = *self.tweak.lock().unwrap() {
