@@ -8,6 +8,13 @@ If you are upgrading an existing backup, follow the [upgrade checklist](upgrade.
 
 ## v0.31
 
+| Removed | Use now |
+|---|---|
+| `kei import-existing --force-empty`, `KEI_FORCE_EMPTY` | Nothing. When iCloud lists no photos, `import-existing` stops: try again later, or run `kei sync` if the library really is empty. kei ignores the variable. |
+| The metric `kei_db_summary_read_failures_total` | The warning in kei's log when it cannot read its record. |
+
+`--repair-truncated`, `kei import-existing --recent` and `kei doctor --missing-reference-inventory` stopped working in v0.30 and are now removed. See [the v0.30 list](#commands-and-flags) for what to use instead.
+
 These `report.json` fields described settings kei no longer has. Update scripts and dashboards that read them.
 
 | Removed from `options` | Use now |
@@ -53,9 +60,9 @@ Removing `recent` or a date limit without replacing it can select much more of y
 | `--recent`, `--recent-scope` on `kei sync` and `kei service run` | `--skip-created-before` and `--skip-created-after` with fixed dates. |
 | `kei import-existing --recent` | Run it without `--recent`. It checks the whole selected library. |
 | `kei import-existing --strict` | Run it without `--strict`. |
-| `kei sync --repair-truncated` | `kei reconcile --inspect-path PATH`, then `--confirm-damage` with the fingerprint it prints, then `kei sync`. See [Repair a confirmed damaged copy](backup-maintenance.md#repair-a-confirmed-damaged-copy). |
+| `--repair-truncated` on `kei sync` and `kei service run` | `kei reconcile --inspect-path PATH`, then `--confirm-damage` with the fingerprint it prints, then `kei sync`. See [Repair a confirmed damaged copy](backup-maintenance.md#repair-a-confirmed-damaged-copy). |
 | `kei reconcile trust-legacy-files` | `kei sync`. The command still exists but only says so. |
-| `kei doctor --missing-reference-inventory` | Nothing. The flag still exists but only says it was retired. |
+| `kei doctor --missing-reference-inventory` | Run `kei doctor` without it. |
 | `KEI_NO_AUTO_CONFIG` | Nothing. kei no longer writes a config file on its own, so you can remove it. |
 
 `kei status` no longer prints a `Service:` line, and `kei config setup` no longer asks for a PID file, a retry count or a reconcile interval.
@@ -84,7 +91,7 @@ See [Monitoring](monitoring.md) for the fields kei writes now.
 
 v0.20 moved settings you keep into the config file. Command-line flags became one-run controls, and environment variables were kept for passwords, file locations and container setup.
 
-Removed flags stop with `unexpected argument` and a note to move the setting into `config.toml`. kei ignores the removed environment variables. When it stops for a missing download folder, it names the ones it found. The Docker image stops with `no /config/config.toml was found, and sync settings now go in that file` when it finds them and no `/config/config.toml`. `KEI_LIBRARY` is among them for sync, but still applies to `kei list albums`.
+Removed flags stop with `unexpected argument` and a note to move the setting into `config.toml`. kei ignores the removed environment variables. When it stops for a missing download folder, it names the ones it found. `KEI_LIBRARY` is among them for sync, but still applies to `kei list albums`.
 
 The tables give the v0.20 replacement only where it still applies. Where v0.30 removed that too, the right column says what to use now.
 

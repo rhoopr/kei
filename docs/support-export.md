@@ -49,12 +49,12 @@ For a named running container, use the numeric user that owns its state:
 docker exec --user UID:GID kei kei --config /config/config.toml support-export --output /config/kei-support.json
 ```
 
-Fresh container launches also skip ownership initialization for this command,
-including when PUID/PGID are set. Prepare a writable output directory owned by
-that UID:GID yourself; collection does not fix its permissions. Older images
-may initialize volume ownership on fresh launches, so use the existing-container
-route above or explicitly bypass their wrapper with `--entrypoint /usr/local/bin/kei`
-and `--user UID:GID`.
+If you start a new container with `PUID` and `PGID` set, it first checks the
+owner of every file in `/config` and `/photos` and changes the ones that differ,
+as it does for every command. To leave them alone, use the running container as
+above, or start kei directly with `--entrypoint /usr/local/bin/kei` and
+`--user UID:GID`. Then the folder for the JSON file must already be writable by
+that user.
 
 Copy the JSON file from your configuration mount, review it locally, and attach
 it to your bug report if you choose. Describe the symptoms, when they occurred,

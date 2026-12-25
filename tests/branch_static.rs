@@ -3090,21 +3090,19 @@ fn docker_entrypoint_routes_visible_commands_before_conflicting_executables() {
     }
 }
 
+/// With PUID and PGID set, every command, a one-off one too, repairs volume
+/// ownership and then runs as that user. Without them it runs as it is.
 #[test]
-fn docker_support_export_skips_repairs_and_keeps_numeric_privilege_drop() {
+fn docker_entrypoint_repairs_ownership_then_drops_privileges_for_every_command() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let config = root.join("config");
     let photos = root.join("photos");
     std::fs::create_dir(&config).unwrap();
     std::fs::create_dir(&photos).unwrap();
-    std::fs::write(photos.join("private-photo.jpg"), b"private-photo").unwrap();
-    let repairs = root.join("repairs");
-    let uid = root.join("uid");
-    let actual_exec = root.join("actual-exec");
     let entrypoint = root.join("entrypoint.sh");
     // Replace only container mount locations; all routing and repair logic is
-    // the shipped wrapper, with real CLI classification and execution.
+    // the shipped wrapper.
     std::fs::write(
         &entrypoint,
         repo_file("docker/entrypoint.sh")
@@ -3112,133 +3110,55 @@ fn docker_support_export_skips_repairs_and_keeps_numeric_privilege_drop() {
             .replace("/photos", &photos.display().to_string()),
     )
     .unwrap();
-    let binary = assert_cmd::cargo::cargo_bin_cmd!("kei")
-        .get_program()
-        .to_owned();
-    std::os::unix::fs::symlink(binary, root.join("kei")).unwrap();
-    write_executable(
-        &root.join("find"),
-        "#!/bin/sh\nprintf 'find\\n' >> \"$REPAIR_MARKER\"\n",
-    );
-    write_executable(
-        &root.join("chown"),
-        "#!/bin/sh\nprintf 'chown\\n' >> \"$REPAIR_MARKER\"\n",
-    );
-    write_executable(
-        &root.join("gosu"),
-        "#!/bin/sh\ntest -z \"${KEI_DOCKER_ENTRYPOINT_QUERY:-}\" || exit 98\nprintf '%s' \"$1\" > \"$UID_MARKER\"\nshift\nexec \"$@\"\n",
-    );
-    let cfg = config.join("config.toml");
-    std::fs::write(
-        &cfg,
-        "[auth]\nusername = \"private-user@example.invalid\"\n",
-    )
-    .unwrap();
-    let run = |arguments: &[&str]| {
-        Command::new("sh")
+    for (name, script) in [
+        ("find", "#!/bin/sh\nprintf 'repair %s\\n' \"$1\"\n"),
+        (
+            "gosu",
+            "#!/bin/sh\nprintf 'user %s\\n' \"$1\"\nshift\nexec \"$@\"\n",
+        ),
+        ("kei", "#!/bin/sh\nprintf 'kei %s\\n' \"$*\"\n"),
+        ("sync", "#!/bin/sh\necho wrong-executable\n"),
+    ] {
+        write_executable(&root.join(name), script);
+    }
+    let run = |arguments: &[&str], variables: &[(&str, &str)]| {
+        let output = Command::new("sh")
             .env_clear()
-            .current_dir(root)
             .arg(&entrypoint)
             .args(arguments)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
-            .env("PUID", "4321")
-            .env("PGID", "4322")
-            .env("KEI_DATA_DIR", &config)
-            .env("KEI_CONFIG", &cfg)
-            .env("REPAIR_MARKER", &repairs)
-            .env("UID_MARKER", &uid)
-            .env("ACTUAL_EXEC_MARKER", &actual_exec)
+            .envs(variables.iter().copied())
             .output()
-            .unwrap()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
     };
-    let output = root.join("bundle.json");
-    let result = run(&[
-        "--config",
-        cfg.to_str().unwrap(),
-        "support-export",
-        "--output",
-        output.to_str().unwrap(),
-    ]);
-    assert!(result.status.success(), "{result:?}");
-    assert!(
-        output.exists(),
-        "the query flag must not suppress real collection"
-    );
-    assert!(
-        !repairs.exists(),
-        "support collection traversed or repaired a volume"
-    );
-    let text = std::fs::read_to_string(&output).unwrap();
-    let bundle: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(bundle["schema_version"], 3);
-    assert_eq!(bundle["configuration"]["status"], "available");
-    assert!(!text.contains("private-"));
-    assert_eq!(std::fs::read_to_string(&uid).unwrap(), "4321:4322");
-    assert_eq!(std::fs::read_dir(&config).unwrap().count(), 1);
-    assert_eq!(
-        std::fs::read_to_string(&cfg).unwrap(),
-        "[auth]\nusername = \"private-user@example.invalid\"\n"
-    );
-    assert_eq!(
-        std::fs::read(photos.join("private-photo.jpg")).unwrap(),
-        b"private-photo"
-    );
-    for (args, success) in [
-        (&["support-export"][..], true),
-        (&["support-export", "--output"][..], false),
-        (&["support-export", "--help"][..], true),
-        (&["help", "support-export"][..], true),
-        (&["doctor", "--missing-reference-inventory"][..], false),
-        (
-            &["doctor", "--help", "--missing-reference-inventory"][..],
-            true,
-        ),
-        (
-            &[
-                "doctor",
-                "--live",
-                "--json",
-                "--missing-reference-inventory",
-            ][..],
-            false,
-        ),
+    let repair_config = format!("repair {}\n", config.display());
+    let repair_photos = format!("repair {}\n", photos.display());
+    let user = [("PUID", "4321"), ("PGID", "4322")];
+    let keep_photos = [
+        ("PUID", "4321"),
+        ("PGID", "4322"),
+        ("KEI_CHOWN_PHOTOS", "0"),
+    ];
+    for arguments in [
+        &["sync"][..],
+        &["service", "run", "--config", "/data/config.toml"],
+        &["status"],
+        &["support-export"],
+        &["help", "support-export"],
+        &["--version"],
     ] {
-        let result = run(args);
-        assert_eq!(result.status.success(), success, "{args:?}: {result:?}");
-        assert!(
-            !repairs.exists(),
-            "export/help arguments ran repair: {args:?}"
+        let command = format!("kei {}\n", arguments.join(" "));
+        assert_eq!(run(arguments, &[]), command);
+        assert_eq!(
+            run(arguments, &user),
+            format!("{repair_config}{repair_photos}user 4321:4322\n{command}")
         );
-    }
-    assert!(
-        root.join("kei-support.json").exists(),
-        "default output stays in the disposable working directory"
-    );
-    assert_eq!(std::fs::read_dir(&config).unwrap().count(), 1);
-    let result = run(&["--config", "support-export", "status"]);
-    assert!(!result.status.success());
-    assert_eq!(
-        std::fs::read_to_string(&repairs).unwrap(),
-        "find\nfind\n",
-        "a config value must not bypass normal volume initialization"
-    );
-    std::fs::remove_file(&repairs).unwrap();
-    std::fs::remove_file(root.join("kei")).unwrap();
-    for query_status in [2, 101, 137] {
-        write_executable(
-            &root.join("kei"),
-            &format!(
-                "#!/bin/sh\nif [ \"${{KEI_DOCKER_ENTRYPOINT_QUERY:-}}\" = 1 ]; then exit {query_status}; fi\n: > \"$ACTUAL_EXEC_MARKER\"\n"
-            ),
+        assert_eq!(
+            run(arguments, &keep_photos),
+            format!("{repair_config}user 4321:4322\n{command}")
         );
-        let result = run(&["support-export"]);
-        assert_eq!(result.status.code(), Some(query_status), "{result:?}");
-        assert!(!repairs.exists(), "failed classifier authorized traversal");
-        assert!(
-            !actual_exec.exists(),
-            "failed classifier ran actual command"
-        );
-        assert!(String::from_utf8_lossy(&result.stderr).contains("refusing volume initialization"));
     }
 }
 

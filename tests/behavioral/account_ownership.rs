@@ -203,7 +203,7 @@ async fn rendition_migration_refuses_before_provider_or_state_writes() {
         std::fs::write(&account.config, &config).unwrap();
         for args in [
             vec!["sync", "--no-progress-bar"],
-            vec!["import-existing", "--force-empty"],
+            vec!["import-existing"],
             vec!["config", "show"],
         ] {
             let output = command(root, &account, &args);
@@ -233,7 +233,6 @@ fn command(root: &Path, account: &Account, args: &[&str]) -> std::process::Outpu
         .env("ICLOUD_USERNAME", account.username)
         .env_remove("KEI_PASSWORD_FILE")
         .env_remove("KEI_PASSWORD_COMMAND")
-        .env_remove("KEI_FORCE_EMPTY")
         .env_remove("KEI_REQUEST_DUMP_DIR")
         .env_remove("RUST_LOG")
         .args(["--config", account.config.to_str().unwrap()])
@@ -298,7 +297,7 @@ async fn account_ownership_overlapping_state_isolated_through_every_cli_path() {
         &["verify"],
         &["reconcile"],
         &["doctor", "--json"],
-        &["import-existing", "--force-empty"],
+        &["import-existing"],
         &["sync", "--no-progress-bar"],
         &["reset", "sync-token", "--yes"],
         &["reset", "state", "--yes"],
@@ -399,7 +398,13 @@ async fn account_ownership_overlapping_state_isolated_through_every_cli_path() {
             let other_files = account_state_files(other);
             let other_state = other.path.exists().then(|| state(&other.path));
             let out = command(root, selected, args);
-            success(&out);
+            if args[0] == "import-existing" {
+                // It gets past the owner check and stops at the empty library.
+                let error = String::from_utf8_lossy(&out.stderr);
+                assert!(error.contains("iCloud returned no photos"), "{error}");
+            } else {
+                success(&out);
+            }
             assert_eq!(
                 std::fs::read(&a.media).unwrap(),
                 b"known media belonging only to account A",

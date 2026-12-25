@@ -157,6 +157,57 @@ fn import_existing_strict_flag_has_removal_guidance() {
 }
 
 #[test]
+fn removed_flags_refuse_with_their_replacement() {
+    let damage = "kei reconcile --inspect-path PATH";
+    let doctor = "Run `kei doctor` without it";
+    for (command, flag, guidance) in [
+        (&["sync"][..], "--repair-truncated", damage),
+        (&["sync", "--dry-run"][..], "--repair-truncated", damage),
+        (&["service", "run"][..], "--repair-truncated", damage),
+        (&["doctor"][..], "--missing-reference-inventory", doctor),
+        (
+            &["doctor", "--live", "--json"][..],
+            "--missing-reference-inventory",
+            doctor,
+        ),
+        (
+            &["import-existing"][..],
+            "--recent",
+            "checks the whole selected library",
+        ),
+        (
+            &["import-existing"][..],
+            "--force-empty",
+            "there is nothing to import",
+        ),
+    ] {
+        for value in [&[][..], &["5"][..]] {
+            let argv = [&["kei"], command, &[flag], value].concat();
+            let error = parse_cli_with_sources(&argv).expect_err("removed flag must not parse");
+            let rendered = error.rendered();
+            assert!(
+                rendered.starts_with(&format!(
+                    "error: `{flag}` is no longer supported. Nothing was changed."
+                )),
+                "{argv:?}: {rendered}"
+            );
+            assert!(rendered.contains(guidance), "{argv:?}: {rendered}");
+            assert!(
+                rendered.contains("\n\nSee https://"),
+                "{argv:?}: {rendered}"
+            );
+            // Clap suggests this one for --repair-truncated, and it rewrites
+            // photos.
+            assert!(
+                !rendered.contains("--repair-capture-timestamps"),
+                "{argv:?}: {rendered}"
+            );
+            assert_eq!(error.exit_code(), 2, "{argv:?}");
+        }
+    }
+}
+
+#[test]
 fn strict_outside_import_existing_gets_no_import_guidance() {
     for argv in [&["kei", "sync", "--strict"][..], &["kei", "--strict"][..]] {
         let error = parse_cli_with_sources(argv.iter().copied())
@@ -198,7 +249,6 @@ fn top_level_rejects_each_sync_only_flag_before_status() {
         &["--save-password"],
         &["--refresh-metadata"],
         &["--repair-capture-timestamps"],
-        &["--repair-truncated"],
         &["--friendly"],
         &["--no-friendly"],
     ] {

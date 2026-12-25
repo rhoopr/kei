@@ -139,17 +139,6 @@ use commands::{
 /// of the lib so it's reachable from integration tests, fuzz harnesses,
 /// and any future companion binaries.
 pub fn main_inner() -> ExitCode {
-    // Private packaging query: classify argv without credential resolution,
-    // runtime or configuration reads. Status 0 means an early read-only command, 1 means ordinary
-    // command; unexpected process failure must stop wrapper initialization.
-    if std::env::var_os("KEI_DOCKER_ENTRYPOINT_QUERY").as_deref() == Some(std::ffi::OsStr::new("1"))
-    {
-        return if cli::is_early_read_only_invocation(std::env::args_os()) {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(1)
-        };
-    }
     let input_mode = InputMode::detect();
 
     // Snapshot and scrub the password env var while truly single-threaded,
@@ -223,13 +212,6 @@ async fn run(
     // credentials, service hooks, or network-capable command dispatch.
     if let cli::Command::SupportExport(args) = &cli.command {
         return support::export(args.clone(), cli.config.as_deref()).await;
-    }
-    if let cli::Command::Doctor(args) = &cli.command
-        && args.missing_reference_inventory
-    {
-        anyhow::bail!(
-            "`--missing-reference-inventory` was removed from `kei doctor`. Run `kei doctor` without it."
-        );
     }
     // Diagnostics can be shared with support. Don't echo a private config path
     // in their stderr fallback after the command has redacted its report.
@@ -647,7 +629,6 @@ mod tests {
         assert!(err.contains("Failed to parse config file"));
         cli.command = Command::Doctor(cli::DoctorArgs {
             has_env_password: false,
-            missing_reference_inventory: false,
             json: true,
             live: false,
         });

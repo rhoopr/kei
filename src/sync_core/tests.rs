@@ -1148,7 +1148,6 @@ async fn import_existing(h: &Harness) -> (CycleReport, state::Granted) {
         &core,
         &reqwest::Client::new(),
         &CancellationToken::new(),
-        false,
     )
     .await
     .unwrap()

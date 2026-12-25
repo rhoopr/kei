@@ -109,7 +109,6 @@ In watch mode, `/metrics` returns Prometheus (OpenMetrics) text. Counters start 
 | `kei_sync_interrupted_cycles_total` | Counter | Cycles stopped by a signal. |
 | `kei_sync_session_expirations_total` | Counter | Cycles in which iCloud ended the session. kei signs in again and repeats the cycle. |
 | `kei_sync_full_enumeration_reason_total{reason="..."}` | Counter | Cycles that listed a library from the start. `reason` is `no_stored_token` (no saved position, as on the first sync or after `kei reset sync-token`) or `position_rejected` (iCloud refused the saved position). |
-| `kei_db_summary_read_failures_total` | Counter | Times kei could not read its record to update these metrics. |
 
 The `status` label of `kei_db_assets_total` and `kei_db_assets_size_bytes` uses the words `kei status` uses: `saved`, `owed`, `failed`, `locally_modified` and `needs_you`. `needs_you` counts copies kept as they are while iCloud has a newer version; see [copies that need you](backup-maintenance.md#copies-that-need-you). These series appear after the first cycle.
 

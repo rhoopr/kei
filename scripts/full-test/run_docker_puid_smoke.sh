@@ -135,7 +135,7 @@ if [[ "$root_out" != "0" ]]; then
     exit 1
 fi
 
-echo "--- support export drops privileges without traversal or repair ---"
+echo "--- support export runs as PUID, keeps files and leaks nothing private ---"
 export_config="$work/export-config"
 export_photos="$work/export-photos"
 export_output="$work/export-output"
@@ -159,28 +159,11 @@ password_command = "touch /output/private-command-ran"
 directory = "/photos"
 TOML
 printf private-media >"$export_photos/private-photo.jpg"
-cat >"$work/forbidden-repair" <<'SH'
-#!/bin/sh
-echo forbidden-volume-initialization >&2
-exit 93
-SH
-chmod 755 "$work/forbidden-repair"
-export_run() {
-    docker run --rm --network none --read-only --tmpfs /tmp \
-        -e PUID="$export_uid" -e PGID="$export_gid" -e KEI_DATA_DIR=/config \
-        -v "$export_config:/config:ro" -v "$export_photos:/photos:ro" \
-        -v "$export_output:/output" \
-        -v "$work/forbidden-repair:/usr/bin/find:ro" \
-        -v "$work/forbidden-repair:/usr/bin/chown:ro" \
-        "$image" "$@"
-}
-assert_no_export_repair() {
-    if grep -Eq 'forbidden-volume-initialization|warning: chown' <<<"$1"; then
-        echo "support export attempted volume traversal or repair" >&2
-        exit 1
-    fi
-}
-export_out=$(export_run --config /config/config.toml support-export --output /output/bundle.json 2>&1)
+docker run --rm --network none --read-only --tmpfs /tmp \
+    -e PUID="$export_uid" -e PGID="$export_gid" -e KEI_DATA_DIR=/config \
+    -v "$export_config:/config:ro" -v "$export_photos:/photos:ro" \
+    -v "$export_output:/output" \
+    "$image" --config /config/config.toml support-export --output /output/bundle.json
 test -f "$export_output/bundle.json"
 test ! -e "$export_output/private-command-ran"
 test "$(stat -c %u:%g "$export_output/bundle.json")" = "$(host_ids "$export_uid" "$export_gid")"
@@ -205,22 +188,6 @@ with open(sys.argv[1], encoding="utf-8") as source:
 assert bundle["schema_version"] == 3
 assert bundle["configuration"]["status"] == "available"
 PYTHON
-assert_no_export_repair "$export_out"
-explicit_out=$(export_run /usr/local/bin/kei --config /config/config.toml support-export --output /output/explicit.json 2>&1)
-test -f "$export_output/explicit.json"
-assert_no_export_repair "$explicit_out"
-for mode in missing-output help-flag help-command; do
-    case "$mode" in
-        missing-output) args=(support-export --output) ;;
-        help-flag) args=(support-export --help) ;;
-        help-command) args=(help support-export) ;;
-    esac
-    export_help=$(export_run "${args[@]}" 2>&1 || true)
-    assert_no_export_repair "$export_help"
-done
-# This control proves the injected executable catches normal traversal.
-normal_out=$(export_run --config /config/config.toml status 2>&1 || true)
-grep -q 'warning: chown /config failed' <<<"$normal_out"
 
 echo "--- invalid PUID rejected ---"
 bad_out=$(docker run --rm \
@@ -248,40 +215,17 @@ grep -q "must be set together" <<<"$partial_out"
 pgid_only_out=$(docker run --rm -e PGID="$test_pgid" "$image" id 2>&1 || true)
 grep -q "must be set together" <<<"$pgid_only_out"
 
-echo "--- v0.20 Docker preflight: removed env config requires /config/config.toml ---"
-prefail_out=$(docker run --rm \
+echo "--- removed sync variables without a config file: kei refuses and names them ---"
+removed_status=0
+removed_out=$(docker run --rm --network none \
+    -e ICLOUD_USERNAME=docker-puid@example.invalid \
     -e KEI_DOWNLOAD_DIR=/legacy/photos \
     -e KEI_ALBUM="Legacy Album" \
-    --entrypoint /usr/local/bin/entrypoint.sh \
-    "$image" sync --dry-run 2>&1 || true)
-printf '%s\n' "$prefail_out"
-grep -q "no /config/config.toml was found, and sync settings now go in that file" <<<"$prefail_out"
-grep -q "KEI_DOWNLOAD_DIR" <<<"$prefail_out"
-grep -q "docs/v0.20-migration.md" <<<"$prefail_out"
-
-echo "--- v0.20 Docker preflight: --version bypasses removed env config check ---"
-preflight_version_out=$(docker run --rm \
-    -e KEI_DOWNLOAD_DIR=/legacy/photos \
-    --entrypoint /usr/local/bin/entrypoint.sh \
-    "$image" --version 2>&1)
-printf '%s\n' "$preflight_version_out"
-grep -q "^kei " <<<"$preflight_version_out"
-
-echo "--- v0.20 Docker preflight: explicit non-default --config bypasses check ---"
-custom_cfg_dir="$work/custom-config"
-mkdir -p "$custom_cfg_dir"
-cat >"$custom_cfg_dir/custom.toml" <<'TOML'
-config_version = 2
-[auth]
-username = "docker-preflight@example.invalid"
-TOML
-preflight_custom_out=$(docker run --rm \
-    -e KEI_DOWNLOAD_DIR=/legacy/photos \
-    -v "$custom_cfg_dir:/tmp/cfg" \
-    --entrypoint /usr/local/bin/entrypoint.sh \
-    "$image" config show --config /tmp/cfg/custom.toml 2>&1)
-printf '%s\n' "$preflight_custom_out"
-grep -q "docker-preflight@example.invalid" <<<"$preflight_custom_out"
+    "$image" sync --dry-run 2>&1) || removed_status=$?
+printf '%s\n' "$removed_out"
+test "$removed_status" = 1
+grep -q "KEI_DOWNLOAD_DIR, KEI_ALBUM" <<<"$removed_out"
+grep -q "docs/v0.20-migration.md" <<<"$removed_out"
 
 echo "--- kei subcommand under dropped uid ---"
 sub_out=$(docker run --rm \
