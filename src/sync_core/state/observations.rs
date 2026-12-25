@@ -419,55 +419,6 @@ impl State {
                 )
             }
         };
-        self.assets_where(zone, after, limit, filter).await
-    }
-
-    /// Marked records in the zone that the library view could leave out:
-    /// without the view they wait, still marked, so a saved copy is never
-    /// made of a photo the Photos app hides (#1372).
-    pub(crate) async fn may_be_left_out_waiting(&self, zone: &str) -> anyhow::Result<u64> {
-        let zone = zone.to_owned();
-        self.with(move |conn| {
-            let count: i64 = conn.query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM assets a
-                     LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                     WHERE a.zone = ?1 AND a.dirty = 1 AND {}",
-                    may_be_left_out()
-                ),
-                [zone],
-                |row| row.get(0),
-            )?;
-            Ok(u64::try_from(count)?)
-        })
-        .await
-    }
-
-    /// Photos deleted in iCloud, or purged since, after `after` in name
-    /// order. Shared Library stand-ins are left out.
-    pub(crate) async fn gone_assets(
-        &self,
-        zone: &str,
-        after: &str,
-        limit: usize,
-    ) -> anyhow::Result<Vec<DirtyAsset>> {
-        self.assets_where(
-            zone,
-            after,
-            limit,
-            "a.sparse = 0 AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)"
-                .to_owned(),
-        )
-        .await
-    }
-
-    async fn assets_where(
-        &self,
-        zone: &str,
-        after: &str,
-        limit: usize,
-        filter: String,
-    ) -> anyhow::Result<Vec<DirtyAsset>> {
         let (zone, after) = (zone.to_owned(), after.to_owned());
         self.with(move |conn| {
             let mut stmt = conn.prepare(&format!(
@@ -518,6 +469,27 @@ impl State {
                     Ok(asset)
                 })
                 .collect()
+        })
+        .await
+    }
+
+    /// Marked records in the zone that the library view could leave out:
+    /// without the view they wait, still marked, so a saved copy is never
+    /// made of a photo the Photos app hides (#1372).
+    pub(crate) async fn may_be_left_out_waiting(&self, zone: &str) -> anyhow::Result<u64> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            let count: i64 = conn.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM assets a
+                     LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
+                     WHERE a.zone = ?1 AND a.dirty = 1 AND {}",
+                    may_be_left_out()
+                ),
+                [zone],
+                |row| row.get(0),
+            )?;
+            Ok(u64::try_from(count)?)
         })
         .await
     }

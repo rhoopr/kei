@@ -6,8 +6,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::download::paths;
 
-use super::plans::WantedFile;
-use super::{FileState, State};
+use super::State;
 
 /// A verified local copy carried over from the previous engine's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,17 +75,6 @@ pub(crate) struct LeftoverRecord {
     pub(crate) sha256: Option<String>,
 }
 
-/// A leftover file given back to the photo deleted in iCloud it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LeftoverLink {
-    /// The photo's zone, which the new row is recorded under.
-    pub(crate) zone: String,
-    pub(crate) asset: String,
-    pub(crate) file: WantedFile,
-    /// The album whose folder the copy is in, as `(zone, album, folder)`.
-    pub(crate) folder: Option<(String, String, Vec<String>)>,
-}
-
 /// A file the previous release saved that no copy took over after the
 /// upgrade, or a metadata rewrite's temporary file kei kept because it
 /// could not prove the file was its own (#1296). It stays on disk; kei no
@@ -101,8 +89,7 @@ pub(crate) struct Leftover {
 }
 
 /// The rendition the leftover list records for a metadata rewrite's
-/// temporary file kei kept (#1296). No photo has it, so such a leftover is
-/// never given back to a photo.
+/// temporary file kei kept (#1296). No photo has it.
 pub(crate) const LEFT_TEMP_RENDITION: &str = "metadata-temp";
 
 impl State {
@@ -441,119 +428,6 @@ impl State {
             }
             tx.commit()?;
             Ok(inserted)
-        })
-        .await
-    }
-
-    /// The leftovers no row has claimed, as path to recorded rendition and
-    /// size. The zone a leftover recorded is left out: older releases could
-    /// record a copy under another zone than its photo's (#1146). Temporary
-    /// metadata files kei kept belong to no photo, so they are left out and
-    /// never start the search for deleted photos (#1296).
-    pub(crate) async fn unclaimed_leftovers(
-        &self,
-    ) -> anyhow::Result<std::collections::HashMap<String, (String, u64)>> {
-        self.with(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT path, rendition, size FROM leftovers l
-                 WHERE rendition != ?1
-                   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.path)",
-            )?;
-            let rows = stmt
-                .query_map([LEFT_TEMP_RENDITION], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter()
-                .map(|(path, rendition, size)| Ok((path, (rendition, u64::try_from(size)?))))
-                .collect()
-        })
-        .await
-    }
-
-    /// Give leftover files back to the photos deleted in iCloud they belong
-    /// to, as copies that are not wanted, and set `done_key`, in one
-    /// transaction. A link is skipped when its leftover changed or went, or
-    /// when its path or its copy already has a row. A linked copy waits to
-    /// be hashed: only its path and size were matched. An album's folder is
-    /// fixed only for a link that is made. Returns the links made per zone.
-    // Sync never deletes: only the leftover record of a linked file goes;
-    // the file stays where it is.
-    pub(crate) async fn link_leftovers(
-        &self,
-        links: Vec<LeftoverLink>,
-        done_key: &str,
-    ) -> anyhow::Result<std::collections::HashMap<String, u64>> {
-        let done_key = done_key.to_owned();
-        let links = links
-            .into_iter()
-            .map(|link| {
-                let folder = link
-                    .folder
-                    .map(|(zone, album, folder)| {
-                        anyhow::Ok((zone, album, serde_json::to_string(&folder)?))
-                    })
-                    .transpose()?;
-                anyhow::Ok((link.zone, link.asset, link.file, folder))
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        self.with(move |conn| {
-            let tx = conn.transaction()?;
-            let mut linked = std::collections::HashMap::new();
-            for (zone, asset, file, folder) in links {
-                let size = i64::try_from(file.size)?;
-                let present: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM leftovers
-                         WHERE path = ?1 AND rendition = ?2 AND size = ?3)",
-                    params![file.path, file.rendition, size],
-                    |row| row.get(0),
-                )?;
-                let claimed: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1
-                         OR (zone = ?2 AND asset = ?3 AND rendition = ?4 AND album = ?5 AND slot = ?6))",
-                    params![file.path, zone, asset, file.rendition, file.album, file.slot],
-                    |row| row.get(0),
-                )?;
-                if !present || claimed {
-                    continue;
-                }
-                tx.execute(
-                    "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, wanted, path_key)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
-                    params![
-                        zone,
-                        asset,
-                        file.rendition,
-                        file.album,
-                        file.slot,
-                        file.path,
-                        size,
-                        file.checksum,
-                        FileState::Adopt.as_str(),
-                        paths::path_key(&file.path)
-                    ],
-                )?;
-                if let Some((album_zone, album, folder)) = folder {
-                    tx.execute(
-                        "UPDATE albums SET folder = ?3
-                         WHERE zone = ?1 AND name = ?2 AND folder IS NULL",
-                        params![album_zone, album, folder],
-                    )?;
-                }
-                tx.execute("DELETE FROM leftovers WHERE path = ?1", [&file.path])?;
-                *linked.entry(zone).or_insert(0u64) += 1;
-            }
-            tx.execute(
-                "INSERT INTO kv (key, value) VALUES (?1, '1')
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                [&done_key],
-            )?;
-            tx.commit()?;
-            Ok(linked)
         })
         .await
     }

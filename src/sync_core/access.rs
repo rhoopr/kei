@@ -338,7 +338,6 @@ pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow:
     super::upgrade::remove_sqlite_files(&building).await?;
     let state = State::open(&building).await?;
     bind(&state, owner.key(), owner.provider_key()).await?;
-    state.validate().await?;
     state.close().await?;
     crate::kill_point::reached("state-built-before-installed");
     // Only a file an earlier first sync left before it recorded the account

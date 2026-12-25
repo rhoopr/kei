@@ -2,7 +2,7 @@
 // The parent already gates this module; the inner attribute also marks the
 // file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 
-//! Every state database kei has written, opened by this build.
+//! The state databases kei's releases have written, opened by this build.
 //!
 //! Each fixture in `tests/data/state-schema/` is a SQLite file the
 //! `State::init` of an earlier kei commit wrote, with rows in the columns
@@ -178,94 +178,38 @@ macro_rules! snapshots {
 snapshots! {
     schema_snapshot_new_file: "v0-new" => None, false;
     schema_snapshot_v0_stopped_first_open: "v0-stopped-first-open" => Some("v0-stopped-first-open"), false;
-    schema_snapshot_v1_ee79181: "v1-ee79181" => Some("v1-ee79181"), false;
-    schema_snapshot_v1_b556a9c_no_imported: "v1-b556a9c-no-imported" => Some("v1-b556a9c-no-imported"), false;
-    schema_snapshot_v1_d9cb9e9: "v1-d9cb9e9" => Some("v1-d9cb9e9"), false;
-    schema_snapshot_v2_a29d646: "v2-a29d646" => Some("v2-a29d646"), false;
-    schema_snapshot_v3_d5af0a2: "v3-d5af0a2" => Some("v3-d5af0a2"), false;
-    schema_snapshot_v3_d5af0a2_no_imported: "v3-d5af0a2-no-imported" => Some("v3-d5af0a2-no-imported"), false;
-    schema_snapshot_v3_d5af0a2_stopped_at_four: "v3-d5af0a2-stopped-at-four" => Some("v3-d5af0a2-stopped-at-four"), false;
-    schema_snapshot_v4_d1516aa: "v4-d1516aa" => Some("v4-d1516aa"), false;
     schema_snapshot_v4_beta4: "v4-beta4" => Some("v4-beta4"), false;
-    schema_snapshot_v4_b17802f: "v4-b17802f" => Some("v4-b17802f"), false;
-    schema_snapshot_v4_d25195b: "v4-d25195b" => Some("v4-d25195b"), false;
-    schema_snapshot_v4_beta4_then_d25195b: "v4-beta4-then-d25195b" => Some("v4-beta4-then-d25195b"), false;
-    schema_snapshot_v4_beta4_stopped_at_five: "v4-beta4-stopped-at-five" => Some("v4-beta4-stopped-at-five"), false;
-    schema_snapshot_v5_b331a65: "v5-b331a65" => Some("v5-b331a65"), false;
-    schema_snapshot_v6_e94bba5: "v6-e94bba5" => Some("v6-e94bba5"), false;
     schema_snapshot_v7_d12f04e: "v7-d12f04e" => Some("v7-d12f04e"), false;
     schema_snapshot_v7_beta4_then_d12f04e: "v7-beta4-then-d12f04e" => Some("v7-beta4-then-d12f04e"), false;
     schema_snapshot_newer_schema: "newer-schema" => Some("v7-d12f04e"), true;
 }
 
-/// An upgrade that fails in any step, before or after the step commits,
-/// leaves the file at the last step that committed. The next open finishes
-/// the upgrade, with the same result as an upgrade that never stopped.
+/// A file below the oldest schema a release wrote is refused, and stays
+/// byte-identical with nothing beside it.
 #[tokio::test]
-async fn an_upgrade_stopped_at_any_step_finishes_on_the_next_open() {
-    use super::super::migrate::FAIL_STEP;
+async fn a_schema_no_release_wrote_is_refused_and_the_file_kept() {
+    for version in [-1, OLDEST_SCHEMA_VERSION - 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sync.db");
+        std::fs::copy(fixture_dir().join("v4-beta4.db"), &path).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        // The mode kei closes a file in, so switching to WAL would show.
+        conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        drop(conn);
+        let before = std::fs::read(&path).unwrap();
 
-    // A file at schema 1 runs every step, one at schema 4 the steps after
-    // the tables are created, and one whose first open stopped runs those
-    // from version 0.
-    for (fixture, from, first) in [
-        ("v1-d9cb9e9", 1, 2),
-        ("v4-beta4", 4, 5),
-        ("v0-stopped-first-open", 0, 5),
-    ] {
-        let want = snapshot(fixture);
-        for step in first..=SCHEMA_VERSION {
-            for before_commit in [true, false] {
-                let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join("a.sync.db");
-                std::fs::copy(fixture_dir().join(format!("{fixture}.db")), &path).unwrap();
-
-                FAIL_STEP.set(Some((step, before_commit)));
-                let stopped = State::init(Connection::open(&path).unwrap());
-                FAIL_STEP.set(None);
-                let error = stopped.expect_err("the injected failure stops the open");
-                assert_eq!(
-                    format!("{error:#}"),
-                    format!("Injected failure at schema {step}")
-                );
-                let left: i64 = Connection::open(&path)
-                    .unwrap()
-                    .pragma_query_value(None, "user_version", |row| row.get(0))
-                    .unwrap();
-                let finished = if before_commit { step - 1 } else { step };
-                let expected = if finished < first { from } else { finished };
-                assert_eq!(
-                    left, expected,
-                    "{fixture} stopped at {step}, {before_commit}"
-                );
-
-                State::open(&path).await.unwrap().close().await.unwrap();
-                assert_eq!(
-                    format!("open: ok\n{}", dump(&path)),
-                    want,
-                    "{fixture} stopped at {step}, before commit: {before_commit}"
-                );
-            }
+        for _ in 0..2 {
+            let error = format!("{:#}", State::open(&path).await.unwrap_err());
+            assert!(
+                error.contains("unreleased build of kei")
+                    && error.contains(&format!("schema {version}")),
+                "{error}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "schema {version}");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         }
     }
-}
-
-/// kei never writes a negative version. A file with one opens as version 0
-/// did before the numbered steps, instead of running the schema 1 steps on
-/// tables that already have their columns.
-#[tokio::test]
-async fn a_negative_schema_version_opens_like_version_zero() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.sync.db");
-    std::fs::copy(fixture_dir().join("v7-d12f04e.db"), &path).unwrap();
-    Connection::open(&path)
-        .unwrap()
-        .pragma_update(None, "user_version", -1)
-        .unwrap();
-
-    State::open(&path).await.unwrap().close().await.unwrap();
-    let want = snapshot("v7-d12f04e");
-    assert_eq!(format!("open: ok\n{}", dump(&path)), want);
 }
 
 /// `files` as `sqlite_schema` stores it.
@@ -278,42 +222,7 @@ fn files_sql(conn: &Connection) -> String {
     .unwrap()
 }
 
-/// The 2 to 3 step builds `files` exactly as schema 3 wrote it, not in the
-/// current form: the later steps add the columns `files` has gained since.
-#[test]
-fn a_file_upgraded_to_schema_3_has_the_files_table_schema_3_wrote() {
-    use super::super::migrate::FAIL_STEP;
-
-    let dir = tempfile::tempdir().unwrap();
-    let schema_3 = dir.path().join("schema-3.sync.db");
-    std::fs::copy(fixture_dir().join("v3-d5af0a2.db"), &schema_3).unwrap();
-    let written = Connection::open_with_flags(&schema_3, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let version: i64 = written
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 3, "the fixture was written at schema 3");
-    let written = files_sql(&written);
-
-    for fixture in ["v1-d9cb9e9", "v1-b556a9c-no-imported", "v2-a29d646"] {
-        let path = dir.path().join(format!("{fixture}.db"));
-        std::fs::copy(fixture_dir().join(format!("{fixture}.db")), &path).unwrap();
-
-        // Stop the upgrade before the 3 to 4 step commits.
-        FAIL_STEP.set(Some((4, true)));
-        let stopped = State::init(Connection::open(&path).unwrap());
-        FAIL_STEP.set(None);
-        stopped.expect_err("the injected failure stops the open");
-
-        let conn = Connection::open(&path).unwrap();
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 3, "{fixture}");
-        assert_eq!(files_sql(&conn), written, "{fixture}");
-    }
-}
-
-/// A file upgraded from any schema kei has written defines `files` as a new
+/// A file upgraded from any schema a release wrote defines `files` as a new
 /// file does: the same columns in the same order, types, defaults, keys,
 /// `CHECK` constraints and `STRICT` mode. Only the layout of the stored text
 /// differs, since SQLite splices each `ADD COLUMN` into it.
@@ -334,18 +243,12 @@ async fn an_upgraded_files_table_matches_a_new_one() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "db"))
         .collect();
     fixtures.sort();
-    let mut upgraded = 0;
+    assert!(!fixtures.is_empty());
     for fixture in fixtures {
         let name = fixture.file_name().unwrap().to_owned();
         let path = dir.path().join(&name);
         std::fs::copy(&fixture, &path).unwrap();
-        // A file this build refuses to open has its own snapshot.
-        let Ok(state) = State::open(&path).await else {
-            continue;
-        };
-        state.close().await.unwrap();
+        State::open(&path).await.unwrap().close().await.unwrap();
         assert_eq!(collapsed(&path), want, "{}", name.to_string_lossy());
-        upgraded += 1;
     }
-    assert!(upgraded >= 17, "only {upgraded} fixtures opened");
 }
