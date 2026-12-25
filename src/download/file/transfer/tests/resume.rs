@@ -37,36 +37,37 @@ async fn download_file_resume_wrong_content_range_keeps_existing_part_and_errors
     case.assert_nothing_published();
 }
 
+/// A resumed download that ends at another size than iCloud reported mixes
+/// two versions of the photo. It is refused and its partial file removed, so
+/// the next attempt starts over instead of failing the same way again.
 #[tokio::test]
-async fn attempt_download_resume_rejects_version_rotation_via_content_length() {
-    // If the .part carries K bytes from version A and the server's Range
-    // response's Content-Length (+ resume_offset) totals a different size
-    // than iCloud reported, the resume must be rejected to avoid producing
-    // a Frankenfile of {A-prefix || B-suffix} bytes.
-    // .part carries 100 bytes from version A (expected size 150)
-    let case = FetchCase::new("rotation.jpg", 150);
-    case.seed_part(&[0xAA; 100]);
-    // Server returns 206 claiming the remaining 80 bytes of a 180-byte file
-    // (version B rotation: total 180, not the expected 150).
-    let client = StubDownloadClient::ok(&[0xBB; 80]).with_status(206);
+async fn a_resumed_download_of_the_wrong_size_is_refused_and_starts_over() {
+    let body: Vec<u8> = JPEG.iter().copied().cycle().take(150).collect();
+    for remaining in [20, 80] {
+        let case = FetchCase::new("rotation.jpg", 150);
+        case.seed_part(&[0xAA; 100]);
+        let client = StubDownloadClient::ok(&vec![0xBB; remaining]).with_status(206);
 
-    let err = download_error(case.fetch(&client).await);
+        let err = download_error(case.fetch(&client).await);
 
-    match err {
-        DownloadError::ContentLengthMismatch {
-            expected, received, ..
-        } => {
-            assert_eq!(expected, 150);
-            assert_eq!(received, 180); // resume_offset + reported remaining
+        assert_eq!(client.requests(), vec![Some(100)]);
+        match err {
+            DownloadError::ContentLengthMismatch {
+                expected, received, ..
+            } => {
+                assert_eq!(expected, 150);
+                assert_eq!(received, 100 + remaining as u64);
+            }
+            other => panic!("expected ContentLengthMismatch, got: {other:?}"),
         }
-        other => panic!("expected ContentLengthMismatch, got: {other:?}"),
+        assert!(!case.part().exists(), "the mixed file is removed");
+        case.assert_nothing_published();
+
+        let client = StubDownloadClient::ok(&body);
+        let fetched = case.fetch(&client).await.unwrap();
+        assert_eq!(client.requests(), vec![None]);
+        case.assert_published(&fetched, &body);
     }
-    // The stale .part must be removed so the next attempt starts clean.
-    assert!(
-        !case.part().exists(),
-        ".part should be removed after rotation detection"
-    );
-    case.assert_nothing_published();
 }
 
 #[tokio::test]

@@ -18,25 +18,25 @@ fn displaced_candidates_are_the_staging_files_and_backups_of_one_destination() {
         std::path::PathBuf::from(name)
     };
     let backup = name(&v2, ".repair-backup");
-    let numbered = name(&v2, ".repair-backup-3");
-    for path in [&v1, &v2, &backup, &numbered] {
+    let second = name(&v2, ".repair-backup-1");
+    for path in [&v1, &v2, &backup, &second] {
         std::fs::write(path, b"x").unwrap();
     }
     // Not candidates: another destination's staging file, another suffix,
-    // a name with something after the backup number, and the copy itself.
+    // names kei never gives a backup, and the copy itself.
     let other = staging_path(&dir.path().join("IMG_0002.JPG"), b"v1", ".kei-part").unwrap();
     let unrelated = [
         other,
         staging_path(&copy, b"v1", ".other").unwrap(),
-        name(&v2, ".repair-backup-3x"),
-        name(&v2, ".repair-backup-"),
+        name(&v2, ".repair-backup-1x"),
+        name(&v2, ".repair-backup-2"),
         copy.clone(),
     ];
     for path in &unrelated {
         std::fs::write(path, b"x").unwrap();
     }
 
-    let mut expected = vec![v1, v2, backup, numbered];
+    let mut expected = vec![v1, v2, backup, second];
     expected.sort();
     assert_eq!(displaced_candidates(&copy, ".kei-part").unwrap(), expected);
     assert!(

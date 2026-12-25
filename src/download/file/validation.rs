@@ -39,14 +39,18 @@ pub(crate) fn is_heif_content(bytes: &[u8]) -> bool {
     )
 }
 
-pub(super) fn rejecting_content_type_reason(content_type: &str) -> Option<&'static str> {
-    let essence = content_type
+/// The media type in a `Content-Type` value, lowercase and without parameters.
+fn content_type_essence(content_type: &str) -> String {
+    content_type
         .split(';')
         .next()
         .unwrap_or(content_type)
         .trim()
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
 
+pub(super) fn rejecting_content_type_reason(content_type: &str) -> Option<&'static str> {
+    let essence = content_type_essence(content_type);
     match essence.as_str() {
         "text/html" | "application/xhtml+xml" => Some("HTML"),
         "application/json" | "text/json" => Some("JSON"),
@@ -55,36 +59,11 @@ pub(super) fn rejecting_content_type_reason(content_type: &str) -> Option<&'stat
     }
 }
 
-/// Reject a resumed response whose remaining length no longer fits the provider size.
-pub(super) fn validate_resume_size(
-    resume_offset: u64,
-    content_length: Option<u64>,
-    expected_size: u64,
-    path_str: &str,
-) -> Result<(), DownloadError> {
-    // If we resumed and the server advertises a Content-Length that doesn't
-    // reconcile with the API-reported size, the resource on the server has
-    // likely been rotated since we wrote the .part. Discard and restart
-    // cleanly rather than appending new bytes to a stale prefix.
-    if let Some(cl) = content_length {
-        let server_total = resume_offset.saturating_add(cl);
-        if server_total != expected_size {
-            tracing::warn!(target: "kei::download::file",
-                path = %path_str,
-                resume_offset,
-                server_remaining = cl,
-                server_total,
-                expected = expected_size,
-                "The partial download no longer matches the file's size in iCloud; downloading it again from the start"
-            );
-            return Err(DownloadError::ContentLengthMismatch {
-                path: path_str.into(),
-                expected: expected_size,
-                received: server_total,
-            });
-        }
-    }
-    Ok(())
+/// Whether a response says it is XML. That alone does not refuse a download,
+/// since AAE files are XML; see [`is_markup_or_json`].
+fn is_xml_content_type(content_type: &str) -> bool {
+    let essence = content_type_essence(content_type);
+    matches!(essence.as_str(), "text/xml" | "application/xml") || essence.ends_with("+xml")
 }
 
 /// Validate streamed and total byte counts before content inspection or publication.
@@ -176,8 +155,7 @@ fn parse_content_range_start(content_range: &str) -> Option<u64> {
 ///
 /// Checks run case-insensitively against ASCII-whitespace-trimmed content so
 /// that e.g. a leading `\n<html>` still fails. These sentinels are never valid
-/// image/video starts, while extension mismatches further down are warnings
-/// unless kei has positive evidence that the body is bad content.
+/// image/video starts, so they are refused whatever the extension.
 #[allow(
     clippy::indexing_slicing,
     reason = "`pos` comes from `header.iter().position(...)` so `header[pos..]` is \
@@ -217,7 +195,7 @@ fn detect_error_sentinel(header: &[u8]) -> Option<&'static str> {
 /// Returns:
 /// - `Some(true)` — header matches a known-valid signature
 /// - `Some(false)` — extension is recognized but header does not match
-///   (caller decides whether another known media signature can safely pass)
+///   (the caller refuses only a web page, XML or JSON, and warns otherwise)
 /// - `None` — extension is not in the signature table; skip the check
 ///
 /// MOV handling intentionally differs from the other ISO-BMFF extensions.
@@ -284,22 +262,36 @@ fn is_mov_top_atom(atom: &[u8]) -> bool {
     )
 }
 
-/// Validate downloaded content using kei's media-body policy.
+/// Whether a file with no known media signature is a web page, XML or JSON
+/// sent in place of a photo. Asked only for a photo or video extension kei
+/// checks: an SVG or an AAE file is text by nature.
+fn is_markup_or_json(header: &[u8], content_type: Option<&str>) -> bool {
+    let text = header.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(header);
+    let starts_as_document = text
+        .iter()
+        .find(|byte| !byte.is_ascii_whitespace())
+        .is_some_and(|byte| matches!(byte, b'<' | b'{' | b'['))
+        && text
+            .iter()
+            .all(|byte| !byte.is_ascii_control() || byte.is_ascii_whitespace());
+    starts_as_document || content_type.is_some_and(is_xml_content_type)
+}
+
+/// Validate downloaded content using kei's media-body policy. The caller has
+/// already checked that the file has exactly the size iCloud gave.
 ///
-/// Hard-fail when kei has positive evidence the file is unsafe or incomplete:
-/// zero bytes, known HTML/JSON error bodies, known error-document content types
-/// checked before writing, byte-count mismatches checked by the caller, or a
-/// known media extension whose bytes are neither the expected media type nor
-/// any other media type kei recognizes.
+/// Refused: a file with no bytes, and a web page, XML or JSON in place of a
+/// photo or video. [`rejecting_content_type_reason`] refused the responses
+/// that say they are HTML or JSON before anything was written.
 ///
-/// Extension-specific media mismatches are warnings, not hard failures: iCloud
-/// sometimes assigns `.PNG` names to JPEG bytes. Filenames stay exactly as
-/// planned; validation never rewrites extensions. Unknown extensions remain
-/// permissive so provider-side sidecars or new formats are not silently blocked
-/// before kei has a type-specific policy for them.
+/// Everything else is saved. When the first bytes do not match the
+/// extension, kei logs a warning: iCloud sometimes gives JPEG bytes a `.PNG`
+/// name, and a photo can be in a format kei does not know. Filenames stay as
+/// planned. An extension that is not in [`classify_magic`] is not checked.
 pub(super) fn validate_downloaded_file(
     file: &mut std::fs::File,
     download_path: &Path,
+    content_type: Option<&str>,
 ) -> Result<(), DownloadError> {
     use std::io::{Read, Seek};
 
@@ -308,12 +300,13 @@ pub(super) fn validate_downloaded_file(
     let n = file
         .read(&mut buf)
         .map_err(|e| DownloadError::Disk(Box::new(e)))?;
+    let invalid = |reason: String| DownloadError::InvalidContent {
+        path: download_path.display().to_string().into(),
+        reason: reason.into(),
+    };
 
     if n == 0 {
-        return Err(DownloadError::InvalidContent {
-            path: download_path.display().to_string().into(),
-            reason: "downloaded file is empty (zero bytes)".into(),
-        });
+        return Err(invalid("downloaded file is empty (zero bytes)".into()));
     }
 
     #[allow(
@@ -326,10 +319,7 @@ pub(super) fn validate_downloaded_file(
     // CDN occasionally returns rate-limit / 4xx / 5xx bodies as HTTP 200 with
     // HTML or JSON content that no valid image file would ever start with.
     if let Some(reason) = detect_error_sentinel(header) {
-        return Err(DownloadError::InvalidContent {
-            path: download_path.display().to_string().into(),
-            reason: reason.into(),
-        });
+        return Err(invalid(reason.into()));
     }
 
     let ext = download_path
@@ -338,30 +328,34 @@ pub(super) fn validate_downloaded_file(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    if classify_magic(&ext, header) == Some(false) {
-        #[allow(
-            clippy::indexing_slicing,
-            reason = "`n.min(8)` caps the slice at `header.len()`"
-        )]
-        let preview = &header[..n.min(8)];
-        if let Some(detected_media) = classify_known_media_magic(header) {
-            tracing::warn!(target: "kei::download::file",
-                path = %download_path.display(),
-                expected_extension = %ext,
-                detected_media,
-                header = %format_args!("{preview:02x?}"),
-                "The file's contents do not match its extension; kei saves it anyway",
-            );
-            return Ok(());
-        }
-        return Err(DownloadError::InvalidContent {
-            path: download_path.display().to_string().into(),
-            reason: format!(
-                "file header does not match expected .{ext} media and is not recognized as another supported media type (first bytes: {preview:02x?})"
-            )
-            .into()});
+    if classify_magic(&ext, header) != Some(false) {
+        return Ok(());
     }
-
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "`n.min(8)` caps the slice at `header.len()`"
+    )]
+    let preview = &header[..n.min(8)];
+    if let Some(detected_media) = classify_known_media_magic(header) {
+        tracing::warn!(target: "kei::download::file",
+            path = %download_path.display(),
+            expected_extension = %ext,
+            detected_media,
+            header = %format_args!("{preview:02x?}"),
+            "The file's contents do not match its extension; kei saves it anyway",
+        );
+    } else if is_markup_or_json(header, content_type) {
+        return Err(invalid(format!(
+            "iCloud sent a web page, XML or JSON in place of a .{ext} file (first bytes: {preview:02x?})"
+        )));
+    } else {
+        tracing::warn!(target: "kei::download::file",
+            path = %download_path.display(),
+            expected_extension = %ext,
+            header = %format_args!("{preview:02x?}"),
+            "kei does not know this kind of file. It has the size iCloud gave, so kei saves it. Open it to check it. If it does not open, move it to another folder, run `kei reconcile`, then sync to download it again",
+        );
+    }
     Ok(())
 }
 

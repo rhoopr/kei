@@ -23,7 +23,7 @@ use super::publication::publish_part_to_final;
 use super::replacement::{Entries, FinalPublication};
 use super::validation::{
     rejecting_content_type_reason, validate_download_lengths, validate_downloaded_file,
-    validate_resume_content_range, validate_resume_size,
+    validate_resume_content_range,
 };
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -444,18 +444,10 @@ async fn attempt_download<C: DownloadClient>(
 
     let content_length = response.content_length;
     let content_range = response.content_range;
+    let content_type = response.content_type;
 
     if status == 206 && resume_offset > 0 {
         validate_resume_content_range(content_range.as_deref(), resume_offset, &path_str)?;
-    }
-
-    if status == 206
-        && resume_offset > 0
-        && let Err(error) =
-            validate_resume_size(resume_offset, content_length, expected_size, &path_str)
-    {
-        remove_part(&confined, resume_identity).await;
-        return Err(error);
     }
 
     // The offset and writes use the same no-follow regular-file handle.
@@ -616,7 +608,7 @@ async fn attempt_download<C: DownloadClient>(
     let download_owned = download_path.to_path_buf();
     let validation = tokio::task::spawn_blocking(move || {
         let mut file = check.path.validate_identity(file_identity(&check.file)?)?;
-        validate_downloaded_file(&mut file, &download_owned)
+        validate_downloaded_file(&mut file, &download_owned, content_type.as_deref())
     })
     .await
     .map_err(|e| DownloadError::Other(e.into()))?;
@@ -724,21 +716,15 @@ impl DownloadedFile {
         // Keep an attribute-only identity handle before releasing the reader or
         // writer, so Windows repair publication never has an unpinned interval.
         #[cfg(windows)]
-        let expected_replacement =
-            if let FinalPublication::ReplaceLocal { replacement, .. } = publication {
-                let retained = Arc::clone(&self.retained);
-                self.retained = tokio::task::spawn_blocking(move || {
-                    let file = retained.path.pin_identity(file_identity(&retained.file)?)?;
-                    let path = retained.path.sibling(retained.path.path())?;
-                    Ok::<_, anyhow::Error>(Arc::new(RetainedDownload { path, file }))
-                })
-                .await??;
-                Some(replacement)
-            } else {
-                None
-            };
-        #[cfg(not(windows))]
-        let expected_replacement: Option<ExistingFileFingerprint> = None;
+        if matches!(publication, FinalPublication::ReplaceLocal { .. }) {
+            let retained = Arc::clone(&self.retained);
+            self.retained = tokio::task::spawn_blocking(move || {
+                let file = retained.path.pin_identity(file_identity(&retained.file)?)?;
+                let path = retained.path.sibling(retained.path.path())?;
+                Ok::<_, anyhow::Error>(Arc::new(RetainedDownload { path, file }))
+            })
+            .await??;
+        }
 
         let retained = Arc::clone(&self.retained);
         let destination = final_path.to_path_buf();
@@ -755,29 +741,11 @@ impl DownloadedFile {
         })
         .await??;
         let outcome = publish_part_to_final(entries, publication).await?;
-        let retained = Arc::clone(&self.retained);
+        // Open the saved file again and let go of the handle its bytes were
+        // written through: on NFS closing that one resets the file's date, so
+        // the caller sets the date after this, through the new handle.
         self.retained = tokio::task::spawn_blocking(move || {
-            let mut file = final_confined.open_regular()?;
-            if file_identity(&file)? != file_identity(&retained.file)? {
-                // An existing identical destination is a valid deduplicated publication.
-                use std::io::Seek;
-                let expected = if let Some(expected) = expected_replacement {
-                    expected
-                } else {
-                    let mut original = retained.file.try_clone()?;
-                    original.rewind()?;
-                    fingerprint_open_file_snapshot_blocking(&mut original, retained.path.path())?
-                        .fingerprint
-                };
-                let actual =
-                    fingerprint_open_file_snapshot_blocking(&mut file, final_confined.path())?
-                        .fingerprint;
-                anyhow::ensure!(
-                    actual == expected,
-                    "The file changed right after kei saved it"
-                );
-            }
-            final_confined.validate_identity(file_identity(&file)?)?;
+            let file = final_confined.open_regular()?;
             Ok::<_, anyhow::Error>(Arc::new(RetainedDownload {
                 path: final_confined,
                 file,

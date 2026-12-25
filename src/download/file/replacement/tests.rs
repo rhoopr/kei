@@ -179,8 +179,9 @@ fn windows_long_path_replacement_retains_backup_and_guarded_restore() {
     assert!(!backup.exists());
 }
 
-/// A backup an earlier run left is kept, and the next free name is used,
-/// so a leftover no longer blocks every later replacement of the file.
+/// A backup an earlier run left is kept, and the second name is used, so one
+/// leftover does not block every later replacement of the file. With both
+/// names taken, the error names the files.
 #[cfg(windows)]
 #[test]
 fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
@@ -194,11 +195,15 @@ fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
     std::fs::write(&first, b"left by an earlier run").unwrap();
     let mut second = first.clone().into_os_string();
     second.push("-1");
-    assert_eq!(
-        repair_backup_path(&part).unwrap(),
-        std::path::PathBuf::from(second)
-    );
+    let second = std::path::PathBuf::from(second);
+    assert_eq!(repair_backup_path(&part).unwrap(), second);
     assert_eq!(std::fs::read(&first).unwrap(), b"left by an earlier run");
+
+    std::fs::write(&second, b"left by another run").unwrap();
+    let error = repair_backup_path(&part).unwrap_err().to_string();
+    for path in [&first, &second] {
+        assert!(error.contains(&path.display().to_string()), "{error}");
+    }
 }
 
 /// A download's replacement never leaves the copy it displaces at the
@@ -274,87 +279,21 @@ fn a_displaced_copy_at_the_swap_name_is_a_cleanup_candidate() {
     );
 }
 
-/// A read-only copy, its new version, and the mode the filesystem reports for
-/// the copy: an SMB share can show `0444` as `0555`.
-#[cfg(unix)]
-fn read_only_copy(dir: &TempDir) -> (std::path::PathBuf, std::path::PathBuf, u32) {
-    use std::os::unix::fs::PermissionsExt;
-    let (target, part, _) = local_copy_with_mtime(dir);
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
-    let kept = std::fs::metadata(&target).unwrap().permissions();
-    assert!(
-        kept.readonly(),
-        "the filesystem did not keep read-only {}, so it cannot hold a read-only copy",
-        target.display()
-    );
-    (target, part, kept.mode() & 0o777)
-}
-
-#[cfg(unix)]
-fn assert_kept_read_only(
-    error: &anyhow::Error,
-    target: &std::path::Path,
-    part: &std::path::Path,
-    mode: u32,
-) {
-    use std::os::unix::fs::PermissionsExt;
-    let disposition = classify_conditional_publish_error(error);
-    assert!(disposition.read_only, "{error:#}");
-    assert!(!disposition.target_changed, "{error:#}");
-    assert!(disposition.retained_paths.is_empty(), "{error:#}");
-    assert_eq!(std::fs::read(target).unwrap(), b"local bytes");
-    assert_eq!(
-        std::fs::metadata(target).unwrap().permissions().mode() & 0o777,
-        mode
-    );
-    assert_eq!(std::fs::read(part).unwrap(), b"cloud bytes");
-}
-
-/// A copy that turned read-only after the caller's last look is put back
-/// at the swap.
-#[cfg(unix)]
-#[test]
-fn a_copy_read_only_at_the_swap_is_put_back() {
-    let dir = TempDir::new().unwrap();
-    let (target, part, mode) = read_only_copy(&dir);
-    let error = super::publish_file_if_unchanged_blocking(
-        &part,
-        &target,
-        fingerprint_regular_file_blocking(&target).unwrap(),
-        fingerprint_regular_file_blocking(&part).unwrap(),
-    )
-    .unwrap_err();
-    assert_kept_read_only(&error, &target, &part, mode);
-}
-
-/// The same holds on a filesystem that cannot swap two files.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_copy_read_only_when_moved_aside_is_put_back() {
-    let dir = TempDir::new().unwrap();
-    let (target, part, mode) = read_only_copy(&dir);
-    let error = super::super::move_aside::replace(
-        &super::Entries::open(&part, &target).unwrap(),
-        fingerprint_regular_file_blocking(&target).unwrap(),
-        super::ReadOnlyTarget::Keep,
-    )
-    .unwrap_err();
-    assert_kept_read_only(&error, &target, &part, mode);
-}
-
 /// A read-only sidecar is replaced like any other file: only media copies
-/// are kept for being read-only.
+/// are kept for being read-only, and their callers check that.
 #[cfg(unix)]
 #[test]
 fn a_read_only_sidecar_is_still_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
     let dir = TempDir::new().unwrap();
-    let (target, part, _) = read_only_copy(&dir);
+    let (target, part, _) = local_copy_with_mtime(&dir);
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
     super::replace_file_if_unchanged_blocking(
         &part,
         &target,
         fingerprint_regular_file_blocking(&target).unwrap(),
         None,
-        super::ReadOnlyTarget::Replace,
     )
     .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"cloud bytes");
@@ -362,11 +301,11 @@ fn a_read_only_sidecar_is_still_replaced() {
 }
 
 /// After a replacement that did not happen, the new file goes back to its
-/// staging name, or is removed when something took that name; a file with
-/// other bytes at the swap name is kept.
+/// staging name. It stays when something took that name, and so does a file
+/// with other bytes at the swap name.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn a_new_file_left_at_the_swap_name_goes_back_or_is_removed() {
+fn a_new_file_left_at_the_swap_name_goes_back_and_replaces_nothing() {
     use crate::fs_util::ConfinedPath;
 
     let dir = TempDir::new().unwrap();
@@ -384,7 +323,7 @@ fn a_new_file_left_at_the_swap_name_goes_back_or_is_removed() {
     std::fs::write(&swap, b"new").unwrap();
     std::fs::write(&part, b"other").unwrap();
     super::unstage(&staged, &part_entry, replacement);
-    assert!(!swap.exists());
+    assert_eq!(std::fs::read(&swap).unwrap(), b"new");
     assert_eq!(std::fs::read(&part).unwrap(), b"other");
 
     std::fs::write(&swap, b"user").unwrap();

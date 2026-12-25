@@ -13,8 +13,16 @@ fn validate_downloaded_content(
     part_path: &std::path::Path,
     download_path: &std::path::Path,
 ) -> Result<(), DownloadError> {
+    validate_with_content_type(part_path, download_path, None)
+}
+
+fn validate_with_content_type(
+    part_path: &std::path::Path,
+    download_path: &std::path::Path,
+    content_type: Option<&str>,
+) -> Result<(), DownloadError> {
     let mut file = std::fs::File::open(part_path).map_err(|e| DownloadError::Disk(Box::new(e)))?;
-    validate_downloaded_file(&mut file, download_path)
+    validate_downloaded_file(&mut file, download_path, content_type)
 }
 
 // --- Content validation tests ---
@@ -242,17 +250,77 @@ fn validate_accepts_known_media_with_mismatched_jpeg_extension() {
     assert!(validate_downloaded_content(&part, &dest).is_ok());
 }
 
+/// The download is complete, so contents kei does not know are saved, with
+/// one warning that names the photo and says what to do.
 #[test]
-fn validate_rejects_unrecognized_header_for_known_extension() {
-    for name in ["photo.jpg", "IMG_0001.JPG"] {
-        let (part, dest, _dir) = write_temp_file(name, b"not media bytes");
-        let err = validate_downloaded_content(&part, &dest).unwrap_err();
-        assert!(matches!(err, DownloadError::InvalidContent { .. }));
-        assert!(
-            err.to_string()
-                .contains("not recognized as another supported media type"),
-            "error should explain why unknown media bytes failed: {err}"
-        );
+#[tracing_test::traced_test]
+fn validate_saves_contents_kei_does_not_know_with_a_warning() {
+    // Bytes of another camera's raw format, a header that only starts like
+    // markup, and plain text.
+    let bodies: [&[u8]; 4] = [
+        b"FUJIFILMCCD-RAW 0201",
+        &[0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77],
+        &[b'<', 0x00, 0x01, 0x02],
+        b"not media bytes",
+    ];
+    for (index, body) in bodies.into_iter().enumerate() {
+        let name = format!("IMG_{index}.JPG");
+        let (part, dest, _dir) = write_temp_file(&name, body);
+        validate_with_content_type(&part, &dest, Some("application/octet-stream")).unwrap();
+        logs_assert(|lines: &[&str]| {
+            let warnings: Vec<_> = lines.iter().filter(|line| line.contains(&name)).collect();
+            match warnings.as_slice() {
+                [line]
+                    if line.contains("WARN")
+                        && line.contains("kei does not know this kind of file")
+                        && line.contains("run `kei reconcile`") =>
+                {
+                    Ok(())
+                }
+                other => Err(format!("{name}: {other:?}")),
+            }
+        });
+    }
+}
+
+/// A web page, XML or JSON in place of a photo is refused, by its content or
+/// by the content type the server gave.
+#[test]
+fn validate_rejects_markup_and_json_in_place_of_a_photo() {
+    let bodies: [(&[u8], Option<&str>); 7] = [
+        (b"<?xml version=\"1.0\"?>", None),
+        (b"<Error><Code>AccessDenied", None),
+        (b"\n  <body>", None),
+        (b"\xEF\xBB\xBF<?xml version=", None),
+        (b"{\"status\": 503}", None),
+        (b"[{\"reason\":\"x\"}]", None),
+        (b"Access denied", Some("application/xml; charset=utf-8")),
+    ];
+    for (body, content_type) in bodies {
+        for name in ["photo.jpg", "clip.MOV", "raw.dng"] {
+            let (part, dest, _dir) = write_temp_file(name, body);
+            let err = validate_with_content_type(&part, &dest, content_type).unwrap_err();
+            assert!(
+                matches!(&err, DownloadError::InvalidContent { reason, .. }
+                    if reason.contains("in place of a ")),
+                "{name} {body:?}: {err}"
+            );
+        }
+    }
+}
+
+/// The check for XML and JSON never refuses a photo kei knows, or a format
+/// that is text by nature.
+#[test]
+fn validate_accepts_text_formats_and_photos_served_as_xml() {
+    for (name, body) in [
+        ("drawing.svg", &b"<svg xmlns=\"http"[..]),
+        ("photo.aae", b"<?xml version=\"1.0\"?>"),
+        ("photo.raf", b"FUJIFILMCCD-RAW "),
+        ("photo.jpg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+    ] {
+        let (part, dest, _dir) = write_temp_file(name, body);
+        validate_with_content_type(&part, &dest, Some("text/xml")).unwrap();
     }
 }
 

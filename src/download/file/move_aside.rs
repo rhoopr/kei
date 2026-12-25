@@ -16,8 +16,7 @@ use super::fingerprint::{ExistingFileFingerprint, fingerprint_regular_file_block
 use super::platform::PublishResult;
 use super::reconciliation::{RecordedTemp, remove_checked};
 use super::replacement::{
-    ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged,
-    ConditionalPublishTargetReadOnly, Entries, ReadOnlyTarget,
+    ConditionalPublishMustRetainPaths, ConditionalPublishTargetChanged, Entries,
 };
 use crate::fs_util::ConfinedPath;
 
@@ -127,11 +126,7 @@ pub(super) fn refuse_if_blocked(target: &Path) -> Result<()> {
 /// `expected`.
 /// Every move goes through the entries' open folders, and the aside name
 /// through the target's. Same error types as the swap.
-pub(super) fn replace(
-    entries: &Entries,
-    expected: ExistingFileFingerprint,
-    read_only: ReadOnlyTarget,
-) -> Result<()> {
+pub(super) fn replace(entries: &Entries, expected: ExistingFileFingerprint) -> Result<()> {
     let (part, target) = (entries.part.path(), entries.target.path());
     refuse_if_blocked(target)?;
     let (part_entry, target_entry) = (&entries.part, &entries.target);
@@ -143,16 +138,8 @@ pub(super) fn replace(
 
     // The rename moved whatever was at the path, so these are the bytes
     // that would be lost.
-    let unchanged = fingerprint_regular_file_blocking(&aside).ok() == Some(expected);
-    // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
-    // Checked on the file moved aside: the copy may have become read-only
-    // after the caller's last look.
-    if !unchanged || super::replacement::displaced_read_only(&aside, read_only) {
+    if fingerprint_regular_file_blocking(&aside).ok() != Some(expected) {
         return match put_back(&aside_entry, target_entry) {
-            Ok(true) if unchanged => Err(ConditionalPublishTargetReadOnly {
-                path: target.to_path_buf(),
-            }
-            .into()),
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: target.to_path_buf(),
             }

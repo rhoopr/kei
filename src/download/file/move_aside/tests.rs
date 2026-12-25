@@ -1,4 +1,4 @@
-use super::{Entries, ReadOnlyTarget, aside_path, move_aside, replace, settle};
+use super::{Entries, aside_path, move_aside, replace, settle};
 use crate::download::file::classify_conditional_publish_error;
 use crate::download::file::fingerprint::fingerprint_regular_file_blocking;
 use sha2::{Digest, Sha256};
@@ -40,12 +40,7 @@ fn fingerprint(path: &Path) -> crate::download::file::ExistingFileFingerprint {
 fn replace_installs_the_new_version_and_removes_the_old() {
     let f = fixture();
     let expected = fingerprint(&f.target);
-    replace(
-        &Entries::open(&f.part, &f.target).unwrap(),
-        expected,
-        ReadOnlyTarget::Keep,
-    )
-    .unwrap();
+    replace(&Entries::open(&f.part, &f.target).unwrap(), expected).unwrap();
     assert_eq!(fs::read(&f.target).unwrap(), b"replaced");
     assert!(!f.part.exists());
     assert!(!aside_path(&f.target).unwrap().exists());
@@ -58,12 +53,7 @@ fn a_changed_file_is_put_back() {
     let f = fixture();
     let expected = fingerprint(&f.target);
     fs::write(&f.target, b"user edt").unwrap();
-    let error = replace(
-        &Entries::open(&f.part, &f.target).unwrap(),
-        expected,
-        ReadOnlyTarget::Keep,
-    )
-    .unwrap_err();
+    let error = replace(&Entries::open(&f.part, &f.target).unwrap(), expected).unwrap_err();
     assert!(classify_conditional_publish_error(&error).target_changed);
     assert_eq!(fs::read(&f.target).unwrap(), b"user edt");
     assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
@@ -76,14 +66,7 @@ fn replace_refuses_while_an_earlier_file_is_moved_aside() {
     let aside = aside_path(&f.target).unwrap();
     fs::write(&aside, b"earlier").unwrap();
     let expected = fingerprint(&f.target);
-    assert!(
-        replace(
-            &Entries::open(&f.part, &f.target).unwrap(),
-            expected,
-            ReadOnlyTarget::Keep
-        )
-        .is_err()
-    );
+    assert!(replace(&Entries::open(&f.part, &f.target).unwrap(), expected).is_err());
     assert_eq!(fs::read(&f.target).unwrap(), b"original");
     assert_eq!(fs::read(&aside).unwrap(), b"earlier");
     assert_eq!(fs::read(&f.part).unwrap(), b"replaced");
