@@ -65,15 +65,27 @@ async fn metadata_is_written_after_download_then_stays_quiet_until_icloud_change
 
 /// #1192, #1232: a visit reads a copy whole once before the embedded
 /// writer, for its hash; the writer's checks (one read for XMP, two for
-/// HEIF) follow. Publication hashes only the old version, which the swap
-/// left at the temporary name, and never kei's own new file. Only the
+/// HEIF) follow. Publication hashes only the old version, at the temporary
+/// name after a swap or at the moved-aside name on a filesystem that cannot
+/// swap two files, and never kei's own new file. Only the
 /// writer then proves the copy still
 /// holds those bytes: an edit after the hash leaves the copy as edited,
 /// counted as changed locally with no temporary file, and the next cycle
 /// leaves it alone.
 #[tokio::test]
 async fn an_embedded_write_reads_once_before_the_writer_which_catches_edits() {
+    embedded_write_reads(Harness::new().await).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_embedded_write_reads_as_little_where_files_cannot_be_swapped() {
     let h = Harness::new().await;
+    let _refused = crate::download::file::refuse_swaps_for_tests(&h.photos());
+    embedded_write_reads(h).await;
+}
+
+async fn embedded_write_reads(h: Harness) {
     *h.tweak.lock().unwrap() = Some(rating);
     let heic = include_bytes!("../../../tests/data/sample.heic").to_vec();
     for (m, a, name, bytes) in [
@@ -94,7 +106,9 @@ async fn an_embedded_write_reads_once_before_the_writer_which_catches_edits() {
         crate::download::file::full_reads::take_all(|path| {
             path.starts_with(h.photos())
                 && path.file_name().is_some_and(|name| {
-                    crate::download::metadata::is_embed_temp_name(&name.to_string_lossy())
+                    let name = name.to_string_lossy();
+                    crate::download::metadata::is_embed_temp_name(&name)
+                        || name.starts_with(".kei-moved-aside-")
                 })
         })
     };
