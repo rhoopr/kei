@@ -430,62 +430,33 @@ fn plan_embed_blocking(
         let Some(expected_offset) = repair_offset else {
             return Outcome::Failed;
         };
-        match probe.native_heif_capture_time_repair_required(created_local, &expected_offset) {
-            Ok(Some(_)) => {
+        match probe.holds_native_heif_capture_time() {
+            Some(true) => {
                 write.datetime = Some(created_local.exif_date_time());
                 let millis = created_local.subsec_millis();
                 write.datetime_subseconds = (millis != 0).then(|| format!("{millis:03}"));
                 write.offset_time_original = Some(expected_offset);
                 write.clear_datetime_offsets = probe.has_any_datetime_offset();
             }
-            Ok(None) => {}
-            Err(reason) => {
-                tracing::warn!(path = %path.display(), reason, "Could not safely fix the capture time in this HEIC photo; kei leaves the file as it is");
+            None => {}
+            Some(false) => {
+                tracing::warn!(path = %path.display(), "Could not fix the capture time in this HEIC photo, because kei finds no capture time with a time zone in its EXIF metadata; kei leaves the file as it is");
                 return Outcome::Failed;
             }
         }
     }
-    if let Some(found) = probe.heif_exif_rejected {
-        // #1352: one line for what an unreadable HEIC EXIF block leaves out,
-        // and none when the settings or the photo would not have had it
-        // written anyway.
-        let dated = flags.contains(MetadataFlags::CAPTURE_DATE) && created_local.is_some();
-        let repair_skipped = repair_requested
-            && dated
-            && found.has_capture_date
-            && !write.require_native_heif_capture_time;
-        let left_out = [
-            ("capture date", dated && !found.has_capture_date),
-            (
-                "location",
-                flags.contains(MetadataFlags::LOCATION)
-                    && gps_from_payload(payload).is_some()
-                    && !found.has_location,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(field, skipped)| skipped.then_some(field))
-        .collect::<Vec<_>>()
-        .join(" or ");
-        let what = match (repair_skipped, left_out.is_empty()) {
-            (false, true) => None,
-            (true, true) => Some(
-                "--repair-capture-timestamps did not fix the capture time of this photo".to_owned(),
-            ),
-            (false, false) => Some(format!("Not adding the {left_out} to this photo")),
-            (true, false) => Some(format!(
-                "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its {left_out}"
-            )),
-        };
-        if let Some(what) = what {
-            let next = if write.is_empty() {
-                "The file is left as it is"
-            } else {
-                "kei still writes the other metadata"
-            };
-            tracing::info!(path = %path.display(), "{what}: kei cannot read its EXIF metadata. {next}; no action is needed");
-        }
-    }
+    // #1352: whether a HEIC EXIF block little_exif rejects keeps kei from
+    // writing something the settings ask for and the photo does not have.
+    let left_out = probe.heif_exif_rejected.is_some_and(|found| {
+        let date = flags.contains(MetadataFlags::CAPTURE_DATE)
+            && created_local.is_some()
+            && (!found.has_capture_date
+                || (repair_requested && !write.require_native_heif_capture_time));
+        let location = flags.contains(MetadataFlags::LOCATION)
+            && !found.has_location
+            && gps_from_payload(payload).is_some();
+        date || location
+    });
     crate::support::observe_metadata(
         path,
         "support_metadata_v1",
@@ -499,16 +470,17 @@ fn plan_embed_blocking(
     // native EXIF block too. When little_exif cannot read that block, kei
     // could never remove them later, so it does not add them.
     #[cfg(feature = "xmp")]
-    if (write.has_location() || write.description.is_some())
+    let left_out = if (write.has_location() || write.description.is_some())
         && super::metadata::native_exif_unreadable(path)
     {
         write.clear_location();
         write.description = None;
-        if write.is_empty() {
-            tracing::info!(path = %path.display(), "Not adding the location or caption to this photo: kei cannot read its EXIF metadata, so it could not remove them later. The file is left as it is; no action is needed");
-        } else {
-            tracing::info!(path = %path.display(), "Not adding the location or caption to this photo: kei cannot read its EXIF metadata, so it could not remove them later. kei still writes the other metadata; no action is needed");
-        }
+        true
+    } else {
+        left_out
+    };
+    if left_out {
+        tracing::info!(path = %path.display(), "kei cannot read this photo's EXIF metadata, so it did not write some of these into the file: capture date, location, caption. No action is needed");
     }
     if write.is_empty() {
         return Outcome::Unchanged;
@@ -1115,14 +1087,14 @@ mod tests {
         assert!(!write.untouched.contains(MetadataFlags::RATING));
     }
 
-    /// #1352: planning an embedded write into a HEIC whose EXIF little_exif
-    /// rejects says in one INFO line what kei leaves out, only what the
-    /// settings would have written and the photo does not already have, and
-    /// never warns: kei handles the photo.
+    /// #1352: planning an embedded write into a photo whose EXIF little_exif
+    /// rejects says in one INFO line that kei leaves something out, only when
+    /// the settings would have written it and the photo does not already have
+    /// it, and never warns: kei handles the photo.
     #[test]
-    fn heic_little_exif_rejection_logs_one_info_line_for_what_it_leaves_out() {
+    fn little_exif_rejection_logs_one_info_line_when_it_leaves_something_out() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("IMG_0001.HEIC");
+        let path = dir.path().join("IMG_0001");
         let created_local = crate::dates::LocalTime::new(
             "2019-05-04T10:02:01+11:00".parse().unwrap(),
             crate::dates::capture_offset(39_600).unwrap(),
@@ -1162,11 +1134,9 @@ mod tests {
                 .filter_map(|event| event.message().map(ToOwned::to_owned))
                 .collect::<Vec<_>>()
         };
-        let line = |what: &str| {
-            vec![format!(
-                "{what}: kei cannot read its EXIF metadata. kei still writes the other metadata; no action is needed"
-            )]
-        };
+        let line = [
+            "kei cannot read this photo's EXIF metadata, so it did not write some of these into the file: capture date, location, caption. No action is needed",
+        ];
         let dated = crate::download::heif::heic_with_short_scene_type();
         let undated = crate::download::heif::heic_with_short_scene_type_and(false, None);
         let located = crate::download::heif::heic_with_short_scene_type_and(
@@ -1189,27 +1159,19 @@ mod tests {
         );
         // The XMP already has a location, so kei would not add one anyway.
         assert_eq!(plan(&located, location, preserve), Vec::<String>::new());
-        assert_eq!(
-            plan(&dated, location, preserve),
-            line("Not adding the location to this photo")
-        );
+        assert_eq!(plan(&dated, location, preserve), line);
         assert_eq!(
             plan(&dated, rating, repair),
             Vec::<String>::new(),
             "the camera's capture time is repaired"
         );
-        assert_eq!(
-            plan(&dated, location, repair),
-            line("Not adding the location to this photo")
-        );
+        assert_eq!(plan(&dated, location, repair), line);
         // With no capture time to fix, kei says it adds none.
-        assert_eq!(
-            plan(&undated, rating, repair),
-            line("Not adding the capture date to this photo")
-        );
-        assert_eq!(
-            plan(&undated, location, preserve),
-            line("Not adding the capture date or location to this photo")
-        );
+        assert_eq!(plan(&undated, rating, repair), line);
+        assert_eq!(plan(&undated, location, preserve), line);
+        // A JPEG says the same.
+        let jpeg = crate::test_helpers::jpeg_with_short_scene_type();
+        assert_eq!(plan(&jpeg, rating, preserve), Vec::<String>::new());
+        assert_eq!(plan(&jpeg, location, preserve), line);
     }
 }

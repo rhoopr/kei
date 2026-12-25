@@ -244,8 +244,8 @@ struct TiffGpsReader<'a, R> {
     base: u64,
     len: u64,
     endian: TiffEndian,
-    /// The photo being read, for warnings.
-    path: &'a Path,
+    /// Whether a GPS value was left out because of how it is stored.
+    ignored: bool,
 }
 
 impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
@@ -278,21 +278,13 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
     fn entry_value<const N: usize>(
         &mut self,
         entry: &[u8; 12],
-        tag_name: &'static str,
         expected_type: u16,
         expected_count: u32,
     ) -> Result<Option<[u8; N]>, TiffGpsError> {
         let actual_type = tiff_u16(self.endian, [entry[2], entry[3]]);
         let actual_count = tiff_u32(self.endian, [entry[4], entry[5], entry[6], entry[7]]);
         if actual_type != expected_type || actual_count != expected_count {
-            warn_unexpected_gps_entry(
-                self.path,
-                tag_name,
-                expected_type,
-                actual_type,
-                expected_count,
-                actual_count,
-            );
+            self.ignored = true;
             return Ok(None);
         }
         let mut value = [0_u8; N];
@@ -323,7 +315,7 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
             .ok()
             .filter(|count| (GPS_DATE_STAMP_COUNT..=GPS_DATE_STAMP_MAX_COUNT).contains(count));
         let Some(count) = count.filter(|_| actual_type == 2) else {
-            warn_unexpected_gps_entry(self.path, "GPSDateStamp", 2, actual_type, 11, actual_count);
+            self.ignored = true;
             return Ok(None);
         };
         let mut buffer = [0_u8; GPS_DATE_STAMP_MAX_COUNT];
@@ -335,11 +327,7 @@ impl<R: std::io::Read + std::io::Seek> TiffGpsReader<'_, R> {
         self.read_exact_at(offset, value)?;
         let (date, padding) = value.split_at(GPS_DATE_STAMP_COUNT);
         if padding.iter().any(|byte| *byte != 0) {
-            tracing::warn!(target: "kei::download::metadata",
-                path = %self.path.display(),
-                actual_count,
-                "Ignoring the GPS date in this photo's EXIF metadata: it has extra data after the date"
-            );
+            self.ignored = true;
             return Ok(None);
         }
         Ok(std::str::from_utf8(date)
@@ -354,25 +342,6 @@ const GPS_DATE_STAMP_COUNT: usize = 11;
 /// extra NUL; anything far beyond that is not a padded date.
 const GPS_DATE_STAMP_MAX_COUNT: usize = 32;
 
-fn warn_unexpected_gps_entry(
-    path: &Path,
-    tag_name: &'static str,
-    expected_type: u16,
-    actual_type: u16,
-    expected_count: u32,
-    actual_count: u32,
-) {
-    tracing::warn!(target: "kei::download::metadata",
-        path = %path.display(),
-        tag = tag_name,
-        expected_type,
-        actual_type,
-        expected_count,
-        actual_count,
-        "Ignoring a GPS value in this photo's EXIF metadata: it is stored in an unexpected format"
-    );
-}
-
 fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
     source: &mut R,
     base: u64,
@@ -385,7 +354,7 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
         base,
         len,
         endian: TiffEndian::Little,
-        path,
+        ignored: false,
     };
     reader.read_exact_at(0, &mut header)?;
     reader.endian = match &header[..2] {
@@ -433,28 +402,28 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
         let entry = reader.read_ifd_entry(gps_ifd_offset, index)?;
         match tiff_u16(reader.endian, [entry[0], entry[1]]) {
             0x0001 => {
-                latitude_ref = reader.entry_value::<2>(&entry, "GPSLatitudeRef", 2, 2)?;
+                latitude_ref = reader.entry_value::<2>(&entry, 2, 2)?;
             }
             0x0002 => {
                 latitude = reader
-                    .entry_value::<24>(&entry, "GPSLatitude", 5, 3)?
+                    .entry_value::<24>(&entry, 5, 3)?
                     .and_then(|value| tiff_rational_triplet(reader.endian, &value));
             }
             0x0003 => {
-                longitude_ref = reader.entry_value::<2>(&entry, "GPSLongitudeRef", 2, 2)?;
+                longitude_ref = reader.entry_value::<2>(&entry, 2, 2)?;
             }
             0x0004 => {
                 longitude = reader
-                    .entry_value::<24>(&entry, "GPSLongitude", 5, 3)?
+                    .entry_value::<24>(&entry, 5, 3)?
                     .and_then(|value| tiff_rational_triplet(reader.endian, &value));
             }
             0x0007 if time.is_none() => {
-                if let Some(value) = reader.entry_value::<24>(&entry, "GPSTimeStamp", 5, 3)? {
+                if let Some(value) = reader.entry_value::<24>(&entry, 5, 3)? {
                     time = tiff_rational_triplet(reader.endian, &value);
                 }
             }
             0x000C if speed_ref.is_none() => {
-                if let Some(value) = reader.entry_value::<2>(&entry, "GPSSpeedRef", 2, 2)? {
+                if let Some(value) = reader.entry_value::<2>(&entry, 2, 2)? {
                     speed_ref = std::str::from_utf8(&value)
                         .ok()
                         .map(|value| value.trim_matches('\0').trim().to_ascii_uppercase())
@@ -462,7 +431,7 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
                 }
             }
             0x000D if speed.is_none() => {
-                if let Some(value) = reader.entry_value::<8>(&entry, "GPSSpeed", 5, 1)? {
+                if let Some(value) = reader.entry_value::<8>(&entry, 5, 1)? {
                     speed = tiff_rational(reader.endian, &value);
                 }
             }
@@ -470,9 +439,7 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
                 date = reader.gps_date_stamp(&entry)?;
             }
             0x001F if horizontal_positioning_error.is_none() => {
-                if let Some(value) =
-                    reader.entry_value::<8>(&entry, "GPSHPositioningError", 5, 1)?
-                {
+                if let Some(value) = reader.entry_value::<8>(&entry, 5, 1)? {
                     horizontal_positioning_error = tiff_rational(reader.endian, &value);
                 }
             }
@@ -483,16 +450,14 @@ fn read_tiff_source_gps<R: std::io::Read + std::io::Seek>(
     let datetime = date
         .as_deref()
         .zip(time.as_ref())
-        .and_then(|(date, time)| source_gps_datetime_values(date, time, path));
-    let speed = match (speed, speed_ref.as_ref()) {
-        (Some(value), Some(_)) => Some(value),
-        (Some(_), None) => {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS speed in this photo's EXIF metadata: its unit is missing or unsupported");
-            None
-        }
-        (None, _) => None,
-    };
-    let speed_ref = speed.as_ref().and(speed_ref);
+        .and_then(|(date, time)| source_gps_datetime_values(date, time));
+    if reader.ignored
+        || (datetime.is_none() && date.is_some() && time.is_some())
+        || (speed.is_some() && speed_ref.is_none())
+    {
+        tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring some GPS details in this photo's EXIF metadata, because they are damaged or stored in an unexpected format; no action is needed");
+    }
+    let (speed, speed_ref) = speed.zip(speed_ref).unzip();
     Ok(SourceGpsMetadata {
         latitude: latitude.zip(latitude_ref).and_then(|(value, reference)| {
             source_gps_degrees(&value, reference, GpsAxis::Latitude)
@@ -588,28 +553,18 @@ fn tiff_rational_triplet(endian: TiffEndian, bytes: &[u8; 24]) -> Option<[XmpRat
     clippy::cast_sign_loss,
     reason = "validated GPS hour, minute, and second ranges make these conversions bounded and non-negative"
 )]
-fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3], path: &Path) -> Option<String> {
-    let date = jiff::civil::Date::strptime("%Y:%m:%d", date)
-        .ok()
-        .or_else(|| {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS date in this photo's EXIF metadata: it is malformed");
-            None
-        })?;
+fn source_gps_datetime_values(date: &str, time: &[XmpRational; 3]) -> Option<String> {
+    let date = jiff::civil::Date::strptime("%Y:%m:%d", date).ok()?;
     let [hour_value, minute_value, seconds_value] = time;
     let hour = hour_value.as_f64();
     let minute = minute_value.as_f64();
     let seconds = seconds_value.as_f64();
-    if !hour.is_finite() || !minute.is_finite() || !seconds.is_finite() {
-        tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS time in this photo's EXIF metadata: it is malformed");
-        return None;
-    }
     if hour.fract() != 0.0
         || minute.fract() != 0.0
         || !(0.0..=23.0).contains(&hour)
         || !(0.0..=59.0).contains(&minute)
         || !(0.0..60.0).contains(&seconds)
     {
-        tracing::warn!(target: "kei::download::metadata", path = %path.display(), "Ignoring the GPS time in this photo's EXIF metadata: it is malformed");
         return None;
     }
     let whole_seconds = seconds.trunc() as u32;
@@ -976,8 +931,7 @@ mod tests {
             let gps = read_source_gps_from_test_tiff(&bytes, &format!("count-{count}.DNG"));
             assert_standard_source_gps(&gps);
         }
-        assert!(!logs_contain("stored in an unexpected format"));
-        assert!(!logs_contain("GPSDateStamp"));
+        assert!(!logs_contain("Ignoring some GPS details"));
     }
 
     #[test]
@@ -993,7 +947,7 @@ mod tests {
             Some(SOURCE_GPS_SPEED),
             "sibling field must survive"
         );
-        assert!(logs_contain("data after the date"));
+        assert!(logs_contain("Ignoring some GPS details"));
         // The warning names the photo, so users can tell which one it is.
         assert!(logs_contain("data-after-date.DNG"));
     }

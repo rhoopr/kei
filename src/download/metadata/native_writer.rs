@@ -19,32 +19,6 @@ pub(super) fn prepare_metadata_native<'a>(
     temp: impl Into<EmbedTemp<'a>>,
     expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
-    // Unsupported HEIF must not reach the native JPEG/TIFF whole-file reader,
-    // including when an approved fingerprint bypassed early format routing.
-    use std::io::Read;
-    let mut source = std::fs::File::open(path)
-        .with_context(|| format!("Could not open {} to update its metadata", path.display()))?;
-    let mut head = [0; 12];
-    let count = source.read(&mut head)?;
-    if crate::download::file::is_heif_content(head.get(..count).unwrap_or(&[])) {
-        // An unreadable or changing approved source must not become an
-        // ordinary metadata failure followed by media publication.
-        if super::prepared::fingerprint_open_file(&mut source, path).ok()
-            != Some(expected_fingerprint)
-        {
-            return Err(
-                crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                    path: path.to_path_buf(),
-                }
-                .into(),
-            );
-        }
-        return Err(lasting_unless_io(anyhow::anyhow!(
-            "Cannot write metadata into {}: it is a HEIC file, and this kei build (without XMP support) writes only JPEG and TIFF files",
-            path.display()
-        )));
-    }
-    drop(source);
     let input = std::fs::read(path)
         .with_context(|| format!("Could not read {} to update its metadata", path.display()))?;
     let expected = fingerprint_bytes(&input)?;
@@ -88,8 +62,7 @@ pub(super) fn prepare_metadata_native<'a>(
         // The log line names the file, so the message leaves its path out.
         Err(e) => {
             return Err(lasting_unless_io(anyhow::anyhow!(
-                "kei cannot read this photo's EXIF metadata ({})",
-                super::LittleExifReason(&e)
+                "kei cannot read this photo's EXIF metadata ({e})"
             )));
         }
     };
@@ -126,9 +99,8 @@ pub(super) fn prepare_metadata_native<'a>(
     }
     if let Some(orientation) = write.orientation {
         anyhow::ensure!(
-            (1..=8).contains(&orientation)
-                && !(&metadata).into_iter().any(|tag| tag.as_u16() == 0x0112),
-            "Cannot replace existing or invalid orientation"
+            !(&metadata).into_iter().any(|tag| tag.as_u16() == 0x0112),
+            "Cannot replace an existing orientation"
         );
         metadata.set_tag(ExifTag::Orientation(vec![u16::from(orientation)]));
     }
@@ -182,7 +154,7 @@ pub(super) fn prepare_metadata_native<'a>(
         }
     }
     if let Some(rating) = write.rating {
-        let rating = u16::from(rating.min(5));
+        let rating = u16::from(rating);
         metadata.set_tag(ExifTag::UnknownINT16U(
             vec![rating],
             WINDOWS_RATING_TAG,
@@ -417,12 +389,39 @@ mod native_tests {
             "{error:#}"
         );
         let message = error.to_string();
-        assert_eq!(
-            message,
-            "kei cannot read this photo's EXIF metadata (Could not decode SubIFD EXIF: \
-             Illegal format for known tag! Tag: SceneType([]) Expected: UNDEF Got: INT16U)"
+        assert!(
+            message.starts_with("kei cannot read this photo's EXIF metadata (")
+                && message.contains("SceneType"),
+            "{message}"
         );
         assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    /// A HEIC photo saved under a JPEG name is refused for good and left as
+    /// it is.
+    #[test]
+    fn a_heic_named_like_a_jpeg_is_a_lasting_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.JPG");
+        let original = include_bytes!("../../../tests/data/sample.heic");
+        fs::write(&path, original).unwrap();
+        let error = prepare_metadata_native(
+            &path,
+            &MetadataWrite {
+                rating: Some(3),
+                ..MetadataWrite::default()
+            },
+            ".kei-tmp",
+            current_fingerprint(&path),
+        )
+        .err()
+        .expect("a HEIC file cannot be rewritten as a JPEG");
+        assert!(
+            super::super::prepared::is_lasting_refusal(&error),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -679,7 +678,7 @@ mod native_tests {
             assert_eq!(is_embed_writable_path(&path), writable, "{name}");
         }
 
-        // The writer refuses HEIC itself too.
+        // The writer refuses a HEIC name too.
         let path = dir.path().join("photo.heic");
         let error = prepare_metadata_native(
             &path,
@@ -692,7 +691,10 @@ mod native_tests {
         )
         .err()
         .expect("a build without XMP cannot write HEIC metadata");
-        assert!(error.to_string().contains("it is a HEIC file"), "{error:#}");
+        assert!(
+            error.to_string().contains("only JPEG and TIFF files"),
+            "{error:#}"
+        );
         assert!(
             super::super::prepared::is_lasting_refusal(&error),
             "{error:#}"

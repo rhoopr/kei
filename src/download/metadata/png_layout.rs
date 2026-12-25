@@ -3,8 +3,6 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-const MAX_MEDIA_CHUNKS: usize = 65_536;
-const MAX_XMP_BYTES: u32 = 16 * 1024 * 1024;
 pub(super) const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 pub(super) const XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp\0";
 
@@ -26,13 +24,7 @@ pub(super) fn is_png(path: &Path) -> Result<bool> {
 }
 
 pub(super) fn validate_source(path: &Path) -> Result<bool> {
-    let chunks = parse(path, false)?;
-    let xmp_count = chunks.iter().filter(|chunk| chunk.xmp).count();
-    anyhow::ensure!(
-        xmp_count <= 1,
-        "This PNG has more than one block of XMP metadata (XMP chunk), so kei cannot tell which to update"
-    );
-    Ok(xmp_count == 1)
+    Ok(parse(path, false)?.iter().any(|chunk| chunk.xmp))
 }
 
 pub(super) fn validate_rewrite(
@@ -48,11 +40,10 @@ pub(super) fn validate_rewrite(
     rewritten_chunks = parse(rewritten, true)?;
     let source_media: Vec<_> = source_chunks.iter().filter(|chunk| !chunk.xmp).collect();
     let rewritten_media: Vec<_> = rewritten_chunks.iter().filter(|chunk| !chunk.xmp).collect();
-    let xmp_count = rewritten_chunks.iter().filter(|chunk| chunk.xmp).count();
-    if xmp_count == 0 {
-        anyhow::bail!("PNG rewrite did not persist its XMP chunk");
-    }
-    anyhow::ensure!(xmp_count == 1, "PNG rewrite produced duplicate XMP chunks");
+    anyhow::ensure!(
+        rewritten_chunks.iter().any(|chunk| chunk.xmp),
+        "PNG rewrite did not persist its XMP chunk"
+    );
     anyhow::ensure!(
         source_media.len() == rewritten_media.len(),
         "PNG rewrite changed the non-XMP chunk list"
@@ -109,6 +100,8 @@ fn canonical_xmp(meta: &xmp_toolkit::XmpMeta) -> Vec<(String, String, String)> {
     properties
 }
 
+const DAMAGED: &str = "This PNG file is damaged or cut short";
+
 fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
     let mut file = File::open(path)?;
     let file_length = file.metadata()?.len();
@@ -120,14 +113,12 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         path.display()
     );
     let mut offset = u64::try_from(PNG_SIGNATURE.len())?;
-    let mut chunks = Vec::new();
-    let mut media_chunks = 0;
-    let mut xmp_chunks = 0;
+    let mut chunks: Vec<Chunk> = Vec::new();
     loop {
         let header_end = offset
             .checked_add(8)
             .filter(|end| *end <= file_length)
-            .context("This PNG file is cut short (incomplete chunk header)")?;
+            .context(DAMAGED)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut header = [0; 8];
         file.read_exact(&mut header)?;
@@ -137,10 +128,8 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         let crc_start = data_start
             .checked_add(u64::from(length))
             .filter(|crc_start| *crc_start <= file_length.saturating_sub(4))
-            .context("This PNG file is cut short (incomplete chunk data)")?;
-        let chunk_end = crc_start
-            .checked_add(4)
-            .context("This PNG file is damaged (a chunk size is out of range)")?;
+            .context(DAMAGED)?;
+        let chunk_end = crc_start + 4;
         let mut keyword = [0; XMP_KEYWORD.len()];
         let xmp = if &kind == b"iTXt" && length as usize >= keyword.len() {
             file.seek(SeekFrom::Start(data_start))?;
@@ -149,24 +138,11 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         } else {
             false
         };
-        if xmp {
-            xmp_chunks += 1;
-            anyhow::ensure!(
-                xmp_chunks <= 1,
-                "This PNG has more than one block of XMP metadata (XMP chunk), so kei cannot tell which to update"
-            );
-        } else {
-            media_chunks += 1;
-            anyhow::ensure!(
-                media_chunks <= MAX_MEDIA_CHUNKS,
-                "This PNG has too many parts for kei to check safely (too many chunks)"
-            );
-        }
+        anyhow::ensure!(
+            !xmp || !chunks.iter().any(|chunk| chunk.xmp),
+            "This PNG has more than one block of XMP metadata (XMP chunk), so kei cannot tell which to update"
+        );
         if xmp && validate_xmp_crc {
-            anyhow::ensure!(
-                length <= MAX_XMP_BYTES,
-                "PNG XMP packet exceeds the metadata limit"
-            );
             file.seek(SeekFrom::Start(data_start))?;
             let mut data = vec![0; usize::try_from(length)?];
             file.read_exact(&mut data)?;
@@ -188,10 +164,6 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
         offset = chunk_end;
         if &kind == b"IEND" {
             anyhow::ensure!(
-                length == 0,
-                "This PNG file is damaged: its end marker (IEND chunk) holds data"
-            );
-            anyhow::ensure!(
                 chunk_end == file_length,
                 "This PNG has extra data after its end marker (IEND chunk)"
             );
@@ -201,77 +173,37 @@ fn parse(path: &Path, validate_xmp_crc: bool) -> Result<Vec<Chunk>> {
 }
 
 fn normalize_xmp_padding(path: &Path, chunk: &Chunk) -> Result<()> {
-    anyhow::ensure!(
-        chunk.length <= MAX_XMP_BYTES,
-        "PNG XMP packet exceeds the metadata limit"
-    );
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(chunk.data_start))?;
     let mut data = vec![0; usize::try_from(chunk.length)?];
     file.read_exact(&mut data)?;
-    let fields = data
-        .strip_prefix(XMP_KEYWORD)
-        .context("Truncated PNG XMP chunk")?;
-    anyhow::ensure!(
-        fields.starts_with(&[0, 0]),
-        "Unsupported compressed PNG XMP chunk"
-    );
-    let language_and_packet = fields.get(2..).context("Truncated PNG XMP iTXt fields")?;
-    let language_end =
-        nul_terminated_end(language_and_packet).context("Malformed PNG XMP iTXt language field")?;
-    let translated_and_packet = language_and_packet
-        .get(language_end + 1..)
-        .context("Malformed PNG XMP iTXt language field")?;
-    let translated_end = nul_terminated_end(translated_and_packet)
-        .context("Malformed PNG XMP iTXt translated keyword")?;
-    let packet_offset = XMP_KEYWORD.len() + 2 + language_end + 1 + translated_end + 1;
-    let packet_bytes = data
-        .get(packet_offset..)
-        .context("Truncated PNG XMP packet")?;
-    const END_MARKER: &[u8] = b"<?xpacket end";
-    let end = packet_bytes
-        .windows(END_MARKER.len())
-        .position(|window| window == END_MARKER)
-        .context("PNG XMP packet has no end marker")?;
-    let close = packet_bytes
-        .get(end..)
-        .context("PNG XMP packet end marker is out of bounds")?
-        .windows(2)
-        .position(|window| window == b"?>")
-        .map(|close| end + close + 2)
-        .context("PNG XMP end marker is truncated")?;
-    std::str::from_utf8(
-        packet_bytes
-            .get(..close)
-            .context("PNG XMP packet prefix is out of bounds")?,
-    )
-    .context("PNG XMP packet is not UTF-8")?;
-    let tail = packet_offset + close;
-    if data
-        .get(tail..)
-        .context("PNG XMP packet tail is out of bounds")?
-        .iter()
-        .any(|byte| !byte.is_ascii_whitespace())
-    {
-        data.get_mut(tail..)
-            .context("PNG XMP packet tail is out of bounds")?
-            .fill(b' ');
-        let checksum = crc32_bytes(&[&chunk.kind, &data]).to_be_bytes();
+    let end =
+        xmp_packet_end(&data).context("kei cannot read the XMP metadata in the updated PNG")?;
+    let tail = data.get_mut(end..).unwrap_or_default();
+    if tail.iter().any(|byte| !byte.is_ascii_whitespace()) {
         use std::io::Write;
+        tail.fill(b' ');
         let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-        file.seek(SeekFrom::Start(chunk.data_start + u64::try_from(tail)?))?;
-        file.write_all(
-            data.get(tail..)
-                .context("PNG XMP packet tail is out of bounds")?,
-        )?;
+        file.seek(SeekFrom::Start(chunk.data_start + u64::try_from(end)?))?;
+        file.write_all(tail)?;
+        let checksum = crc32_bytes(&[&chunk.kind, &data]).to_be_bytes();
         file.seek(SeekFrom::Start(chunk.end - 4))?;
         file.write_all(&checksum)?;
     }
     Ok(())
 }
 
-fn nul_terminated_end(bytes: &[u8]) -> Option<usize> {
-    bytes.iter().position(|byte| *byte == 0)
+/// Where the XMP packet ends in `data`, an uncompressed XMP `iTXt` chunk.
+fn xmp_packet_end(data: &[u8]) -> Option<usize> {
+    let find = |bytes: &[u8], text: &[u8]| bytes.windows(text.len()).position(|at| at == text);
+    // The compression flag and method, then the language and the translated
+    // keyword, each ending in a zero byte.
+    let fields = data.strip_prefix(XMP_KEYWORD)?.strip_prefix(&[0, 0])?;
+    let packet = fields.splitn(3, |byte| *byte == 0).nth(2)?;
+    let marker = find(packet, b"<?xpacket end")?;
+    let end = marker + find(packet.get(marker..)?, b"?>")? + 2;
+    std::str::from_utf8(packet.get(..end)?).ok()?;
+    Some(data.len() - packet.len() + end)
 }
 
 fn compare_ranges(

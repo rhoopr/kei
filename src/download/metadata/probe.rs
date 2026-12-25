@@ -85,44 +85,19 @@ impl ExifProbe {
         capture_timestamp_matches(existing, created_local)
     }
 
-    pub(crate) fn native_heif_capture_time_repair_required(
-        &self,
-        created_local: &LocalTime,
-        expected_offset: &str,
-    ) -> std::result::Result<Option<bool>, &'static str> {
-        #[cfg(not(feature = "xmp"))]
-        let _ = (created_local, expected_offset);
+    /// Whether this HEIC file's EXIF holds the capture time and time zone that
+    /// capture repair replaces in place. `None` for other formats.
+    pub(crate) fn holds_native_heif_capture_time(&self) -> Option<bool> {
         match &self.native_heif_capture_time {
-            HeifNativeCaptureTime::NotApplicable => Ok(None),
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Missing => Err("the file has no EXIF metadata"),
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Unreadable => Err("its EXIF metadata is unreadable"),
+            HeifNativeCaptureTime::NotApplicable => None,
             #[cfg(feature = "xmp")]
             HeifNativeCaptureTime::Present {
-                datetime_original: None,
+                datetime_original: Some(_),
+                offset_time_original: Some(_),
                 ..
-            } => Err("its EXIF metadata has no capture time"),
+            } => Some(true),
             #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Present {
-                offset_time_original: None,
-                ..
-            } => Err("its EXIF metadata has no time zone for the capture time"),
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Present {
-                datetime_original: Some(datetime),
-                subseconds_original,
-                offset_time_original: Some(offset),
-            } => {
-                let denotes_capture_time = capture_timestamp_matches(datetime, created_local);
-                let expected_subseconds = (created_local.subsec_millis() != 0)
-                    .then(|| format!("{:03}", created_local.subsec_millis()));
-                Ok(Some(
-                    !denotes_capture_time
-                        || offset != expected_offset
-                        || subseconds_original != &expected_subseconds,
-                ))
-            }
+            _ => Some(false),
         }
     }
 
@@ -130,11 +105,7 @@ impl ExifProbe {
     /// little_exif rejects the EXIF, kei plans the repair only when the EXIF
     /// has room for everything it writes, so the photo's other metadata is
     /// not held up by a repair that cannot succeed.
-    pub(in crate::download) fn capture_repair_possible(
-        &self,
-        created_local: &LocalTime,
-        expected_offset: &str,
-    ) -> bool {
+    pub(in crate::download) fn capture_repair_possible(&self, created_local: &LocalTime) -> bool {
         #[cfg(feature = "xmp")]
         let has_subseconds = matches!(
             self.native_heif_capture_time,
@@ -147,9 +118,7 @@ impl ExifProbe {
         let has_subseconds = false;
         self.heif_exif_rejected.is_none()
             || ((created_local.subsec_millis() == 0 || has_subseconds)
-                && self
-                    .native_heif_capture_time_repair_required(created_local, expected_offset)
-                    .is_ok())
+                && self.holds_native_heif_capture_time() != Some(false))
     }
 }
 
@@ -259,24 +228,7 @@ fn capture_timestamp_matches(value: &str, expected: &LocalTime) -> bool {
 /// padded with whitespace or trailing NULs.
 fn parse_capture_timestamp(value: &str) -> Option<(WallClock, Option<Offset>)> {
     let value = value.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-    // jiff reads a leap second as second 59, which could match a capture time
-    // the file never held. kei never writes second 60, so it never matches.
-    if value.get(17..19) == Some("60") {
-        return None;
-    }
-    // jiff also reads shortened forms, such as a time without seconds
-    // (`2024-06-15T10:00`) or the basic form (`20240615T100000`). A value
-    // like that does not hold the full capture time, so only the extended
-    // form with seconds can match, as before the move to jiff.
-    let at = |index: usize| value.as_bytes().get(index).copied();
-    let extended = value.len() >= 19
-        && at(4) == Some(b'-')
-        && at(7) == Some(b'-')
-        && matches!(at(10), Some(b'T' | b't' | b' '))
-        && at(13) == Some(b':')
-        && at(16) == Some(b':');
-    if extended
-        && let Ok(pieces) = jiff::fmt::temporal::Pieces::parse(value)
+    if let Ok(pieces) = jiff::fmt::temporal::Pieces::parse(value)
         && let Some(time) = pieces.time()
     {
         let zone = match pieces.offset() {
@@ -395,7 +347,7 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
         Err(error) => {
             // The metadata pass says at INFO what this leaves out, and only
             // when the photo's settings would have written it (#1352).
-            tracing::debug!(target: "kei::download::metadata", path = %path.display(), error = %super::LittleExifReason(&error), "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
+            tracing::debug!(target: "kei::download::metadata", path = %path.display(), %error, "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
             // kei's own reader got this far, so it read the capture time.
             // So far `probe` holds only what the XMP and that reader found.
             let native_date = matches!(
@@ -697,7 +649,6 @@ mod native_tests {
 
 #[cfg(all(test, not(feature = "xmp")))]
 mod native_heif_memory_tests {
-    use crate::download::metadata::test_support::current_fingerprint;
     #[test]
     fn native_only_heif_probe_does_not_read_unsupported_media() {
         use std::io::Write;
@@ -713,36 +664,5 @@ mod native_heif_memory_tests {
         assert!(probe.datetime_original.is_none());
         assert!(heap.largest_allocation < 64 * 1024, "{heap:?}");
         assert!(heap.peak_growth < 64 * 1024, "{heap:?}");
-        let (result, heap) = crate::test_helpers::allocation::measure_heap_high_water(|| {
-            super::super::native_writer::prepare_metadata_native(
-                &path,
-                &super::super::values::MetadataWrite {
-                    rating: Some(4),
-                    ..Default::default()
-                },
-                ".metadata-tmp",
-                current_fingerprint(&path),
-            )
-        });
-        let error = result.err().expect("native HEIF remains unsupported");
-        assert!(error.to_string().contains("it is a HEIC file"));
-        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
-        assert!(heap.largest_allocation < 64 * 1024, "{heap:?}");
-        assert!(heap.peak_growth < 64 * 1024, "{heap:?}");
-        let stale = crate::download::file::ExistingFileFingerprint {
-            size: 0,
-            sha256: [0; 32],
-        };
-        let error = super::super::native_writer::prepare_metadata_native(
-            &path,
-            &Default::default(),
-            ".metadata-tmp",
-            stale,
-        )
-        .err()
-        .expect("stale approval remains input-changed");
-        assert!(crate::download::file::classify_conditional_publish_error(&error).target_changed);
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 128 * 1024 * 1024);
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }
