@@ -32,17 +32,16 @@ atomic writes and a single-writer lock, and never feeds decisions back to
 provider, sync position, state or publication policy. Recording is independent
 of log verbosity; a DEBUG line shows the same allowlisted fields.
 
-`src/support/privacy.rs` holds the contract: the four diagnostic kinds current
-producers write (`support_discovery_v1`, `support_metadata_v1`,
-`support_task_error_v1` and `support_startup_v1`), the fields each may carry
+`src/support/privacy.rs` holds the contract: the three diagnostic kinds current
+producers write (`support_metadata_v1`, `support_task_error_v1` and
+`support_startup_v1`), the fields each may carry
 and a closed set of values for every label field. The `SyncStats` fields are
 allowlisted the same way. The settings projection in
 `src/support/configuration.rs` is a type that can hold only numbers, flags and
 fixed words, so its fields are the allowlist; keep user text out of it. Unknown
-fields, labels, arbitrary errors and provider identifiers cannot broaden it. The
-Photos owner projects only fixed owner morphology and JSON types. Owner
-categories are revalidated as strings, so a malformed numeric owner cannot escape
-through a numeric allowance. Missing older fields remain missing.
+fields, labels, arbitrary errors and provider identifiers cannot broaden it.
+Labels must be strings, so a number cannot pass in place of one. Missing older
+fields remain missing.
 
 Stored history passes the same contract once when it is read, for export and
 before the worker writes it again: settings, counts and evidence fields this
@@ -50,10 +49,10 @@ release does not write are dropped. IDs, times, outcomes and build details are
 kept as saved, because only kei writes them, and so are the values of settings
 this release still records. A kind no current producer writes, such as the
 inventory, lookup, token and checkpoint records the sync engine before v0.30
-wrote, is dropped too, and the next save leaves those rows out of the file. kei
-keeps no code to interpret them: history holds at most 16 records, so dropping
-old rows only narrows what one export shows. A file kei cannot read is replaced
-by the next run.
+wrote or the library discovery records before v0.31, is dropped too, and the next
+save leaves those rows out of the file. kei keeps no code to interpret them:
+history holds at most 16 records, so dropping old rows only narrows what one
+export shows. A file kei cannot read is replaced by the next run.
 
 One settings projection serves both records. A cycle's record projects the
 resolved `Config`, command-line overrides included; the startup record and the

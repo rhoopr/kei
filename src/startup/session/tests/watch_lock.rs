@@ -118,12 +118,12 @@ async fn initialization_retry_checks_retained_principal_before_service_queries()
     .unwrap();
     session.bind_principal(&data, None).unwrap();
     let expected = session.principal().unwrap().to_owned();
-    let mut initial = Some(auth::AuthResult {
+    let initial = auth::AuthResult {
         session,
         data,
         requires_2fa: false,
-    });
-    drop(super::super::take_scoped_pending_auth(&mut initial, Some(&expected)).unwrap());
+    };
+    drop(super::super::same_principal(initial, Some(&expected)).unwrap());
     for payload in [
         serde_json::json!({"dsInfo":{"dsid":"synthetic-principal-b"}}),
         serde_json::json!({}),
@@ -136,19 +136,17 @@ async fn initialization_retry_checks_retained_principal_before_service_queries()
         )
         .await
         .unwrap();
-        let mut pending = Some(auth::AuthResult {
+        let retry = auth::AuthResult {
             session,
             data: serde_json::from_value(payload).unwrap(),
             requires_2fa: false,
-        });
-        let error =
-            super::super::take_scoped_pending_auth(&mut pending, Some(&expected)).unwrap_err();
+        };
+        let error = super::super::same_principal(retry, Some(&expected)).unwrap_err();
         assert!(
             error
                 .downcast_ref::<auth::error::AuthError>()
                 .is_some_and(auth::error::AuthError::is_account_identity_changed)
         );
-        assert!(pending.is_none());
     }
 }
 

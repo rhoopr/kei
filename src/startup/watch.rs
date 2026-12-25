@@ -1,6 +1,6 @@
 //! Watch cadence and one-shot recovery policy.
 
-use crate::{config, download};
+use crate::config;
 
 pub(crate) use crate::config::SERVICE_MODE_DEFAULT_WATCH_INTERVAL;
 
@@ -44,19 +44,17 @@ pub(super) fn refresh_metadata_forces_one_shot(
 }
 
 pub(super) fn validate_capture_timestamp_repair(
-    repair: download::CaptureTimestampRepair,
+    repair: bool,
     metadata: &config::MetadataConfig,
-) -> anyhow::Result<download::CaptureTimestampRepair> {
-    if matches!(repair, download::CaptureTimestampRepair::Preserve) {
-        return Ok(repair);
-    }
+) -> anyhow::Result<()> {
     anyhow::ensure!(
-        metadata
-            .embed
-            .contains(config::MetadataFields::CAPTURE_DATE),
+        !repair
+            || metadata
+                .embed
+                .contains(config::MetadataFields::CAPTURE_DATE),
         "--repair-capture-timestamps requires the embedded capture date: list \"capture-date\" in [metadata].embed"
     );
-    Ok(repair)
+    Ok(())
 }
 
 #[cfg(test)]

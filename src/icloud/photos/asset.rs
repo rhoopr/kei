@@ -16,23 +16,12 @@ use crate::photo_metadata::AssetMetadata;
 /// optional live photo), so a compact vector keeps the representation simple.
 pub type VersionsMap = Vec<(AssetVersionSize, AssetVersion)>;
 
-/// Malformed resource fields seen while extracting downloadable versions.
-///
-/// Absence of an optional resource is normal; this records only resources
-/// CloudKit advertised with an unusable value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MalformedResource {
-    pub(crate) version_size: AssetVersionSize,
-    pub(crate) field: Box<str>,
-    pub(crate) reason: Box<str>,
-}
-
 /// Sparse-share metadata is evidence, not a resolved master or deletion proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SparseShareEvidence {
-    /// A sparse marker and structurally valid share link. The target is unverified.
+    /// A sparse marker and a share link. The target is unverified.
     Linked(SparseShareLink),
-    /// Share metadata was present but its marker, field types, or link was invalid.
+    /// Share metadata was present but its marker or link was unusable.
     Malformed,
 }
 
@@ -44,7 +33,6 @@ struct SparseShareId(Box<str>);
 pub struct SparseShareLink {
     record_name: SparseShareId,
     zone_name: SparseShareId,
-    owner_record_name: SparseShareId,
 }
 
 impl std::fmt::Debug for SparseShareLink {
@@ -71,53 +59,27 @@ impl SparseShareEvidence {
         .any(|key| fields.get(key).is_some());
         let marker = fields.get("isSparsePrivateRecord");
         let marker_value = marker
-            .filter(|field| {
-                field
-                    .get("type")
-                    .is_none_or(|kind| matches!(kind.as_str(), Some("INT64" | "NUMBER_INT64")))
-            })
             .and_then(|field| field.get("value"))
             .and_then(Value::as_i64);
         if !has_link && (marker.is_none() || marker_value == Some(0)) {
             return None;
         }
-        fn field<'a>(fields: &'a Value, key: &str, kind: &str) -> Option<&'a Value> {
-            let field = fields.get(key)?;
-            if field
-                .get("type")
-                .is_some_and(|value| value.as_str() != Some(kind))
-            {
-                return None;
-            }
-            field.get("value")
-        }
-        fn identifier(value: Option<&Value>) -> Option<SparseShareId> {
-            value
-                .and_then(Value::as_str)
+        let identifier = |key: &str| {
+            fields
+                .get(key)?
+                .get("value")?
+                .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| SparseShareId(s.into()))
-        }
-        let link = (|| {
-            if marker_value != Some(1) {
-                return None;
-            }
-            let record_name = identifier(field(fields, "linkedShareRecordName", "STRING"))?;
-            let zone_name = identifier(field(fields, "linkedShareZoneName", "STRING"))?;
-            let owner_record_name =
-                identifier(field(fields, "linkedShareZoneOwner", "REFERENCE")?.get("recordName"))?;
-            if zone_name
-                .0
-                .strip_prefix("SharedSync-")
-                .is_none_or(str::is_empty)
-            {
-                return None;
-            }
-            Some(SparseShareLink {
-                record_name,
-                zone_name,
-                owner_record_name,
+        };
+        let link = (marker_value == Some(1))
+            .then(|| {
+                Some(SparseShareLink {
+                    record_name: identifier("linkedShareRecordName")?,
+                    zone_name: identifier("linkedShareZoneName")?,
+                })
             })
-        })();
+            .flatten();
         Some(link.map_or(Self::Malformed, Self::Linked))
     }
 }
@@ -138,7 +100,6 @@ pub struct PhotoAsset {
     // Heap types first
     record_name: Arc<str>,
     asset_record_name: Arc<str>,
-    state_record_name: Option<Arc<str>>,
     filename: Option<Box<str>>,
     // Metadata behind Arc so downstream consumers (AssetRecord, the
     // pipeline's metadata-hash comparisons) can share the same
@@ -214,7 +175,7 @@ fn extract_versions_with(
     asset_fields: &Value,
     record_name: &str,
     require_url: bool,
-) -> (VersionsMap, Vec<MalformedResource>) {
+) -> VersionsMap {
     let lookup = if item_type == Some(AssetItemType::Movie) {
         VIDEO_VERSION_LOOKUP
     } else {
@@ -222,7 +183,6 @@ fn extract_versions_with(
     };
 
     let mut versions = VersionsMap::with_capacity(4);
-    let mut malformed_resources = Vec::new();
     for (key, res_field, type_field) in lookup {
         // Asset record has adjusted versions; master has originals.
         // Prefer asset record so adjusted/edited versions take priority.
@@ -239,11 +199,6 @@ fn extract_versions_with(
             .and_then(|f| f.get("value"))
             .unwrap_or(&Value::Null);
         if res_entry.is_null() {
-            malformed_resources.push(MalformedResource {
-                version_size: *key,
-                field: (*res_field).into(),
-                reason: "resource value is null".into(),
-            });
             continue;
         }
 
@@ -255,11 +210,6 @@ fn extract_versions_with(
                 field = format_args!("{res_field}.size"),
                 "iCloud left out the file size for one version of a photo or video; skipping that version"
             );
-            malformed_resources.push(MalformedResource {
-                version_size: *key,
-                field: format!("{res_field}.size").into_boxed_str(),
-                reason: "missing size".into(),
-            });
             continue;
         };
 
@@ -274,11 +224,6 @@ fn extract_versions_with(
                         reason,
                         "iCloud gave an unexpected download link for one version of a photo or video; skipping that version"
                     );
-                    malformed_resources.push(MalformedResource {
-                        version_size: *key,
-                        field: format!("{res_field}.downloadURL").into_boxed_str(),
-                        reason: reason.into(),
-                    });
                     continue;
                 }
             },
@@ -289,11 +234,6 @@ fn extract_versions_with(
                     field = format_args!("{res_field}.downloadURL"),
                     "iCloud left out the download link for one version of a photo or video; skipping that version"
                 );
-                malformed_resources.push(MalformedResource {
-                    version_size: *key,
-                    field: format!("{res_field}.downloadURL").into_boxed_str(),
-                    reason: "missing downloadURL".into(),
-                });
                 continue;
             }
         };
@@ -306,11 +246,6 @@ fn extract_versions_with(
                     field = format_args!("{res_field}.fileChecksum"),
                     "iCloud left out the checksum for one version of a photo or video; skipping that version"
                 );
-                malformed_resources.push(MalformedResource {
-                    version_size: *key,
-                    field: format!("{res_field}.fileChecksum").into_boxed_str(),
-                    reason: "empty fileChecksum".into(),
-                });
                 continue;
             }
             None => {
@@ -319,11 +254,6 @@ fn extract_versions_with(
                     field = format_args!("{res_field}.fileChecksum"),
                     "iCloud left out the checksum for one version of a photo or video; skipping that version"
                 );
-                malformed_resources.push(MalformedResource {
-                    version_size: *key,
-                    field: format!("{res_field}.fileChecksum").into_boxed_str(),
-                    reason: "missing fileChecksum".into(),
-                });
                 continue;
             }
         };
@@ -340,11 +270,6 @@ fn extract_versions_with(
                     field = %type_field,
                     "iCloud left out the file type for one version of a photo or video; skipping that version"
                 );
-                malformed_resources.push(MalformedResource {
-                    version_size: *key,
-                    field: (*type_field).into(),
-                    reason: "missing or empty asset type".into(),
-                });
                 continue;
             }
         };
@@ -366,27 +291,13 @@ fn extract_versions_with(
             },
         ));
     }
-    (versions, malformed_resources)
+    versions
 }
 
-/// Host suffixes kei will download from. Narrow to content-delivery hosts
-/// so a compromised or malformed CloudKit response can't point kei at an
-/// auth/gateway/marketing subdomain. Add new suffixes explicitly when
-/// Apple introduces one; a loud skip is preferable to a silent
-/// cross-origin fetch.
-const ALLOWED_DOWNLOAD_HOST_SUFFIXES: &[&str] = &[
-    ".icloud-content.com",
-    ".icloud-content.com.cn",
-    ".cdn-apple.com",
-];
-
-/// Validate that a CloudKit-provided download URL is safe to fetch from.
-/// Rejects empty strings, non-https schemes, and hosts outside the Apple
-/// CDN allowlist. On reject, returns a short reason suitable for a log line.
+/// Validate that a CloudKit-provided download URL is a usable https URL. On
+/// reject, returns a short reason suitable for a log line. Any host is
+/// allowed: the session's cookies are only sent to the domains that set them.
 pub(crate) fn validate_download_url(raw: &str) -> Result<(), &'static str> {
-    if raw.is_empty() {
-        return Err("empty URL");
-    }
     let parsed = url::Url::parse(raw).map_err(|_e| "malformed URL")?;
     // Tests, and the kill-test build, serve media from a local HTTP server.
     #[cfg(any(test, feature = "__test_kill_points"))]
@@ -395,14 +306,6 @@ pub(crate) fn validate_download_url(raw: &str) -> Result<(), &'static str> {
     }
     if parsed.scheme() != "https" {
         return Err("non-https scheme");
-    }
-    let host = parsed.host_str().ok_or("missing host")?;
-    let host_lc = host.to_ascii_lowercase();
-    let host_allowed = ALLOWED_DOWNLOAD_HOST_SUFFIXES
-        .iter()
-        .any(|suffix| host_lc.ends_with(suffix));
-    if !host_allowed {
-        return Err("host not in Apple CDN allowlist");
     }
     Ok(())
 }
@@ -428,7 +331,7 @@ impl PhotoAsset {
         let filename = decode_filename(&master_fields).map(String::into_boxed_str);
         let item_type_val = Some(resolve_item_type(&master_fields, filename.as_deref()));
         let asset_date_ms = asset_fields["assetDate"]["value"].as_f64();
-        let (versions, _malformed) = extract_versions_with(
+        let versions = extract_versions_with(
             item_type_val,
             &master_fields,
             &asset_fields,
@@ -443,7 +346,6 @@ impl PhotoAsset {
         Self {
             record_name,
             asset_record_name,
-            state_record_name: None,
             filename,
             asset_metadata,
             item_type_val,
@@ -478,7 +380,7 @@ impl PhotoAsset {
             .get("assetDate")
             .and_then(|f| f.get("value"))
             .and_then(Value::as_f64);
-        let (versions, _malformed) = extract_versions_with(
+        let versions = extract_versions_with(
             item_type_val,
             &master.fields,
             &asset.fields,
@@ -489,7 +391,6 @@ impl PhotoAsset {
         Self {
             record_name: Arc::from(master.record_name),
             asset_record_name: Arc::from(asset.record_name.as_str()),
-            state_record_name: None,
             filename,
             asset_metadata,
             item_type_val,
@@ -511,27 +412,6 @@ impl PhotoAsset {
     /// value via `CPLContainerRelation.itemId`.
     pub(crate) fn asset_record_name(&self) -> &str {
         &self.asset_record_name
-    }
-
-    /// True when the CloudKit record carried a usable recordName.
-    ///
-    /// An empty ID cannot safely key state rows, path fingerprints, retry
-    /// accounting, or metadata rewrite markers, so production planners must
-    /// filter it before deriving any download tasks.
-    pub(crate) fn has_valid_id(&self) -> bool {
-        !self.record_name.is_empty()
-    }
-
-    /// Local state/download identity for this asset.
-    ///
-    /// The download pipeline normalizes this to `CPLAsset.recordName`, which
-    /// stays unique across sibling order and pagination changes. It can
-    /// preserve a compatible legacy `CPLMaster.recordName` when durable
-    /// mapping history identifies the child that owns that row.
-    pub(crate) fn state_id(&self) -> &str {
-        self.state_record_name
-            .as_deref()
-            .unwrap_or(self.record_name.as_ref())
     }
 
     pub fn filename(&self) -> Option<&str> {
@@ -622,43 +502,36 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A stand-in's link counts whatever types iCloud names for its fields
+    /// (#933), and also without the owner of the Shared Library.
     #[test]
-    fn sparse_share_marker_accepts_only_exact_integer_type_aliases() {
-        let original = crate::test_helpers::sparse_shared_asset_record();
-        let expected = SparseShareEvidence::from_fields(&{
-            let mut fields = original["fields"].clone();
-            fields["isSparsePrivateRecord"]["type"] = json!("INT64");
-            fields
-        });
+    fn a_sparse_share_link_needs_its_marker_and_both_names() {
+        let mut fields = crate::test_helpers::sparse_shared_asset_record()["fields"].clone();
+        let expected = SparseShareEvidence::from_fields(&fields);
         assert!(matches!(expected, Some(SparseShareEvidence::Linked(_))));
-        for kind in [Some("INT64"), Some("NUMBER_INT64"), None] {
-            let mut fields = original["fields"].clone();
-            let marker = fields["isSparsePrivateRecord"].as_object_mut().unwrap();
-            match kind {
-                Some(kind) => {
-                    marker.insert("type".into(), json!(kind));
-                }
-                None => {
-                    marker.remove("type");
-                }
-            }
-            let mut marker_only = json!({"isSparsePrivateRecord": marker});
+        fields["isSparsePrivateRecord"]["type"] = json!("UNKNOWN");
+        fields["linkedShareZoneName"]
+            .as_object_mut()
+            .unwrap()
+            .remove("type");
+        fields
+            .as_object_mut()
+            .unwrap()
+            .remove("linkedShareZoneOwner");
+        assert_eq!(SparseShareEvidence::from_fields(&fields), expected);
+
+        for key in ["linkedShareRecordName", "isSparsePrivateRecord"] {
+            let mut partial = fields.clone();
+            partial.as_object_mut().unwrap().remove(key);
             assert_eq!(
-                SparseShareEvidence::from_fields(&fields),
-                expected,
-                "{kind:?}"
-            );
-            assert_eq!(
-                SparseShareEvidence::from_fields(&marker_only),
+                SparseShareEvidence::from_fields(&partial),
                 Some(SparseShareEvidence::Malformed),
-                "marker alone is not a link: {kind:?}"
+                "without {key}"
             );
-            marker_only["isSparsePrivateRecord"]["value"] = json!(0);
-            assert_eq!(
-                SparseShareEvidence::from_fields(&marker_only),
-                None,
-                "zero without a link: {kind:?}"
-            );
+        }
+        for (marker, evidence) in [(1, Some(SparseShareEvidence::Malformed)), (0, None)] {
+            let alone = json!({"isSparsePrivateRecord": {"value": marker}});
+            assert_eq!(SparseShareEvidence::from_fields(&alone), evidence);
         }
     }
 
@@ -960,20 +833,6 @@ mod tests {
     }
 
     #[test]
-    fn asset_empty_record_name_is_not_valid_id() {
-        let asset = make_asset(json!({"recordName": ""}), json!({}));
-        assert_eq!(
-            asset.id(),
-            "",
-            "empty recordName must be reflected as empty id for diagnostics"
-        );
-        assert!(
-            !asset.has_valid_id(),
-            "empty recordName must be filtered before path planning"
-        );
-    }
-
-    #[test]
     fn test_is_live_photo_true() {
         let asset = make_asset(
             json!({
@@ -1043,7 +902,7 @@ mod tests {
                 "itemType": {"value": "public.jpeg"},
                 "resOriginalRes": {"value": {
                     "size": 100,
-                    "downloadURL": format!("https://attacker.example.com/B/{CANARY}/x.jpg?o={CANARY}"),
+                    "downloadURL": format!("http://attacker.example.com/B/{CANARY}/x.jpg?o={CANARY}"),
                     "fileChecksum": "ck_bad"
                 }},
                 "resOriginalFileType": {"value": "public.jpeg"}
@@ -1060,7 +919,7 @@ mod tests {
                         "iCloud gave an unexpected download link for one version of a photo or video; skipping that version",
                     ))
             .expect("rejection logged");
-        assert_eq!(rejected.field("host"), Some("https://attacker.example.com"));
+        assert_eq!(rejected.field("host"), Some("http://attacker.example.com"));
         assert_eq!(
             rejected.field("asset"),
             Some(crate::redact::alias(&format!("M-{CANARY}")).as_str())
@@ -1068,56 +927,24 @@ mod tests {
     }
 
     #[test]
-    fn validate_download_url_accepts_allowlisted_hosts() {
+    fn only_https_download_urls_are_used() {
         for u in [
             "https://p01.icloud-content.com/path",
-            "https://P99.ICLOUD-CONTENT.COM/path",
-            "https://cvws.icloud-content.com/B/foo",
             "https://cvws.icloud-content.com.cn/B/foo",
-            "https://something.cdn-apple.com/resource",
+            "https://cvws.apzones.com/B/foo",
         ] {
             assert!(super::validate_download_url(u).is_ok(), "expected ok: {u}");
         }
-    }
-
-    #[test]
-    fn validate_download_url_rejects_bad_inputs() {
         for u in [
             "",
             "ftp://p01.icloud-content.com/path",
-            "blob:https://p01.icloud-content.com/path",
             "http://p01.icloud-content.com/path",
-            "https://evil.example.com/x",
-            "https://evilicloud-content.com/x",
-            "https://p01.icloud-content.com.evil.example/x",
-            "https://evil.example/x?h=.icloud-content.com",
             "not-a-url",
             "https://",
         ] {
             assert!(
                 super::validate_download_url(u).is_err(),
                 "expected err: {u}"
-            );
-        }
-    }
-
-    /// Auth, gateway, and marketing subdomains of icloud.com / apple.com must
-    /// not be reachable as download origins even over HTTPS.
-    #[test]
-    fn validate_download_url_rejects_icloud_and_apple_subdomains() {
-        for u in [
-            "https://www.icloud.com/photos/asset",
-            "https://gateway.icloud.com/foo",
-            "https://appleid.icloud.com/token",
-            "https://www.apple.com/resource",
-            "https://configuration.apple.com/cfg",
-            "https://developer.apple.com/sdk",
-            "https://www.icloud.com.cn/x",
-            "https://www.apple.com.cn/x",
-        ] {
-            assert!(
-                super::validate_download_url(u).is_err(),
-                "expected err (not a CDN host): {u}"
             );
         }
     }

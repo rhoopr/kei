@@ -22,64 +22,16 @@ pub use session::PhotosSession;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyhow::Context;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::icloud::error::ICloudError;
 use crate::retry::RetryConfig;
-
-// Syntax alone grants no authority. Callers bind this owner to authenticated
-// discovery or durable source evidence and validate the exact selected scope.
-pub(crate) fn has_explicit_owner(owner: Option<&Value>) -> bool {
-    owner
-        .and_then(Value::as_str)
-        .is_some_and(|owner| !owner.trim().is_empty())
-}
-
-/// Diagnostic morphology never establishes scope authority or returns identity.
-fn owner_diagnostic_shape(owner: Option<&Value>) -> (&'static str, &'static str) {
-    match owner {
-        None => ("absent", "absent"),
-        Some(Value::Null) => ("null", "null"),
-        Some(Value::String(s)) => (
-            if s.is_empty() {
-                "empty"
-            } else if s == "_defaultOwner" {
-                "private_default"
-            } else {
-                "other_string"
-            },
-            "string",
-        ),
-        Some(Value::Number(_)) => ("malformed", "number"),
-        Some(Value::Bool(_)) => ("malformed", "boolean"),
-        Some(Value::Array(_)) => ("malformed", "array"),
-        Some(Value::Object(_)) => ("malformed", "object"),
-    }
-}
-
-/// Called only after an already qualified private PrimarySync replaces the
-/// effective primary library. Initializing a library alone is not publication.
-fn observe_primary_publication(primary: &PhotoLibrary) {
-    let (owner, owner_type) = primary.owner_diagnostic_shape();
-    crate::support::observe(
-        "support_discovery_v1",
-        json!({
-            "phase": "primary_publication", "database": "private", "zone_class": "primary",
-            "owner": owner, "owner_type": owner_type,
-            "selected_indexing": true, "qualification_published": true,
-        }),
-    );
-}
 
 pub struct PhotosService {
     service_root: String,
     session: Box<dyn PhotosSession>,
     params: Arc<HashMap<String, Value>>,
     primary_library: PhotoLibrary,
-    private_zones: Option<Vec<cloudkit::Zone>>,
-    private_libraries: Option<HashMap<String, PhotoLibrary>>,
-    shared_libraries: Option<HashMap<String, PhotoLibrary>>,
     retry_config: RetryConfig,
 }
 
@@ -92,6 +44,30 @@ impl std::fmt::Debug for PhotosService {
     }
 }
 
+/// A photo library iCloud lists, before kei opens it.
+#[derive(Debug, Clone)]
+pub(crate) struct ListedLibrary {
+    zone_id: cloudkit::ZoneId,
+    library_type: &'static str,
+    /// iCloud's error code, when its list has an error for this library.
+    error_code: Option<String>,
+}
+
+impl ListedLibrary {
+    pub(crate) fn name(&self) -> &str {
+        &self.zone_id.zone_name
+    }
+
+    #[cfg(test)]
+    pub(crate) fn named(name: &str) -> Self {
+        Self {
+            zone_id: cloudkit::ZoneId::named(name),
+            library_type: "private",
+            error_code: None,
+        }
+    }
+}
+
 /// Whether a CloudKit zone is a photo library.
 ///
 /// `zones/list` also returns share-link bundles (`CMM-{UUID}`) and shared-album
@@ -101,7 +77,7 @@ fn is_photo_library_zone(zone_name: &str) -> bool {
 }
 
 impl PhotosService {
-    /// Create a new `PhotosService`.
+    /// Create a new `PhotosService` and open the primary library.
     pub async fn new(
         service_root: String,
         session: Box<dyn PhotosSession>,
@@ -112,33 +88,20 @@ impl PhotosService {
         params.insert("getCurrentSyncToken".to_string(), Value::Bool(true));
 
         let params = Arc::new(params);
-        let service_endpoint = Self::build_service_endpoint(&service_root, "private");
-        let zone_id = Arc::new(json!({"zoneName": PRIMARY_ZONE_NAME}));
-
-        crate::support::observe(
-            "support_discovery_v1",
-            json!({"phase": "name_only_indexing", "database": "private", "zone_class": "primary", "owner": "absent", "owner_type": "absent", "qualification_published": false}),
-        );
-        let lib_session = session.clone_box();
-
         let primary_library = PhotoLibrary::new(
-            service_endpoint,
+            Self::build_service_endpoint(&service_root, "private"),
             Arc::clone(&params),
-            lib_session,
-            zone_id,
-            "private".to_string(),
+            session.clone_box(),
+            cloudkit::ZoneId::named(PRIMARY_ZONE_NAME),
             retry_config,
-        )
-        .await?;
+        );
+        primary_library.check_reachable().await?;
 
         Ok(Self {
             service_root,
             session,
             params,
             primary_library,
-            private_zones: None,
-            private_libraries: None,
-            shared_libraries: None,
             retry_config,
         })
     }
@@ -152,148 +115,74 @@ impl PhotosService {
         format!("{service_root}/database/1/com.apple.photos.cloud/production/{library_type}")
     }
 
-    /// Look up a library by zone name.
-    ///
-    /// Primary lookup validates private discovery and initializes its selected
-    /// scope only. Other names search complete initialized private/shared maps.
-    pub async fn get_library(&mut self, name: &str) -> anyhow::Result<&PhotoLibrary> {
-        if name == PRIMARY_ZONE_NAME {
-            // The constructor deliberately has no owner. Only authenticated
-            // private discovery may replace it with explicit provider scope.
-            self.qualify_primary_library().await?;
-            return Ok(&self.primary_library);
-        }
-        // Ensure both library lists are fetched
-        self.fetch_private_libraries().await?;
-        self.fetch_shared_libraries().await?;
-
-        if let Some(lib) = self.private_libraries.as_ref().and_then(|m| m.get(name)) {
-            return Ok(lib);
-        }
-        if let Some(lib) = self.shared_libraries.as_ref().and_then(|m| m.get(name)) {
-            return Ok(lib);
-        }
-        anyhow::bail!(
-            "iCloud Photos library `{name}` was not found. Run `kei list libraries` to see available libraries."
-        )
+    /// The account's own library, which [`Self::new`] opened.
+    pub(crate) fn primary_library(&self) -> PhotoLibrary {
+        self.primary_library.clone()
     }
 
-    /// Return all available libraries: primary + private (non-PrimarySync) + shared.
-    pub async fn all_libraries(&mut self) -> anyhow::Result<Vec<PhotoLibrary>> {
-        self.fetch_private_libraries().await?;
-        let mut libs = vec![self.primary_library.clone()];
-
-        let private = self.fetch_private_libraries().await?;
-        for (name, lib) in private {
-            if name != "PrimarySync" {
-                libs.push(lib.clone());
-            }
-        }
-
-        let shared = self.fetch_shared_libraries().await?;
-        for lib in shared.values() {
-            libs.push(lib.clone());
-        }
-
-        Ok(libs)
-    }
-
-    /// Validate the complete private listing without initializing unrelated libraries.
-    async fn fetch_private_zones(&mut self) -> anyhow::Result<()> {
-        if self.private_zones.is_none() {
-            let zones = self.fetch_zone_list("private").await?;
-            let primary = zones
-                .iter()
-                .find(|zone| zone.zone_id.zone_name == PRIMARY_ZONE_NAME);
-            let (owner, owner_type) = owner_diagnostic_shape(
-                primary.and_then(|zone| zone.zone_id.extra.get("ownerRecordName")),
-            );
-            let primary_eligibility = match primary {
-                None => "no_primary",
-                Some(zone) if zone.deleted.unwrap_or(false) => "primary_deleted",
-                Some(zone) if !has_explicit_owner(zone.zone_id.extra.get("ownerRecordName")) => {
-                    "owner_unqualified"
+    /// Every photo library of the account, the primary one first. A library
+    /// iCloud lists with an error is included, so that the error matters only
+    /// when that library is selected.
+    pub(crate) async fn list_libraries(&self) -> anyhow::Result<Vec<ListedLibrary>> {
+        let mut libraries = vec![ListedLibrary {
+            zone_id: self.primary_library.zone_id().clone(),
+            library_type: "private",
+            error_code: None,
+        }];
+        for library_type in ["private", "shared"] {
+            for zone in self.fetch_zone_list(library_type).await? {
+                let name = &zone.zone_id.zone_name;
+                if zone.deleted.unwrap_or(false) || name == PRIMARY_ZONE_NAME {
+                    continue;
                 }
-                Some(_) => "eligible",
-            };
-            crate::support::observe(
-                "support_discovery_v1",
-                json!({
-                    "phase": "primary_discovery", "database": "private", "zone_class": "primary",
-                    "listing_validated": true, "primary_eligibility": primary_eligibility,
-                    "owner": owner, "owner_type": owner_type, "qualification_published": false,
-                }),
+                if !is_photo_library_zone(name) {
+                    tracing::debug!(zone = %name, "Skipping zone that is not a photo library");
+                    continue;
+                }
+                libraries.push(ListedLibrary {
+                    zone_id: zone.zone_id,
+                    library_type,
+                    error_code: zone.server_error_code,
+                });
+            }
+        }
+        Ok(libraries)
+    }
+
+    /// Open a library from [`Self::list_libraries`].
+    ///
+    /// One that iCloud listed with an error is opened without a check. Each
+    /// cycle tries to read it, and while it cannot, names the library and
+    /// reports the backup as incomplete, as for any library kei cannot read.
+    pub(crate) async fn open_library(
+        &self,
+        listed: &ListedLibrary,
+    ) -> anyhow::Result<PhotoLibrary> {
+        let name = listed.name();
+        if name == PRIMARY_ZONE_NAME {
+            return Ok(self.primary_library());
+        }
+        let library = PhotoLibrary::new(
+            self.get_service_endpoint(listed.library_type),
+            Arc::clone(&self.params),
+            self.session.clone_box(),
+            listed.zone_id.clone(),
+            self.retry_config,
+        );
+        if let Some(error_code) = &listed.error_code {
+            tracing::warn!(
+                zone = %name,
+                error_code = %error_code,
+                "iCloud reported an error for this library; kei tries to read it anyway"
             );
-            self.private_zones = Some(zones);
+            return Ok(library);
         }
-        Ok(())
-    }
-
-    async fn qualify_primary_library(&mut self) -> anyhow::Result<()> {
-        if self.primary_library.is_qualified_private_primary() {
-            return Ok(());
-        }
-        if let Some(libraries) = &self.private_libraries {
-            if let Some(primary) = libraries.get(PRIMARY_ZONE_NAME)
-                && primary.is_qualified_private_primary()
-            {
-                self.primary_library = primary.clone();
-                observe_primary_publication(&self.primary_library);
-            }
-            return Ok(());
-        }
-        self.fetch_private_zones().await?;
-        let zones = self
-            .private_zones
-            .as_ref()
-            .context("Private zone list was not cached")?;
-        if let Some(zone) = zones.iter().find(|zone| {
-            zone.zone_id.zone_name == PRIMARY_ZONE_NAME
-                && !zone.deleted.unwrap_or(false)
-                && has_explicit_owner(zone.zone_id.extra.get("ownerRecordName"))
-        }) {
-            // Use the library with the owner iCloud listed once it loads.
-            self.primary_library = self.initialize_library(zone, "private").await?;
-            observe_primary_publication(&self.primary_library);
-        }
-        Ok(())
-    }
-
-    /// Fetch private libraries (lazily, first call triggers the HTTP request).
-    pub async fn fetch_private_libraries(
-        &mut self,
-    ) -> anyhow::Result<&HashMap<String, PhotoLibrary>> {
-        if self.private_libraries.is_none() {
-            self.fetch_private_zones().await?;
-            let zones = self
-                .private_zones
-                .as_ref()
-                .context("Private zone list was not cached")?;
-            let libs = self.initialize_libraries(zones, "private").await?;
-            if let Some(primary) = libs.get(PRIMARY_ZONE_NAME)
-                && primary.is_qualified_private_primary()
-            {
-                self.primary_library = primary.clone();
-                observe_primary_publication(&self.primary_library);
-            }
-            self.private_libraries = Some(libs);
-        }
-        self.private_libraries
-            .as_ref()
-            .context("Internal error: private iCloud Photos libraries were not cached")
-    }
-
-    /// Fetch shared libraries (lazily, first call triggers the HTTP request).
-    pub async fn fetch_shared_libraries(
-        &mut self,
-    ) -> anyhow::Result<&HashMap<String, PhotoLibrary>> {
-        if self.shared_libraries.is_none() {
-            let zones = self.fetch_zone_list("shared").await?;
-            self.shared_libraries = Some(self.initialize_libraries(&zones, "shared").await?);
-        }
-        self.shared_libraries
-            .as_ref()
-            .context("Internal error: shared iCloud Photos libraries were not cached")
+        library.check_reachable().await.map_err(|error| {
+            tracing::debug!(zone = %name, error = %error, "Failed to load library zone");
+            anyhow::anyhow!("Could not load iCloud Photos library {name}: {error}")
+        })?;
+        tracing::debug!(zone = %name, "Loaded library zone");
+        Ok(library)
     }
 
     async fn fetch_zone_list(&self, library_type: &str) -> anyhow::Result<Vec<cloudkit::Zone>> {
@@ -309,10 +198,10 @@ impl PhotosService {
         )
         .await?;
 
-        let zones = response
-            .get("zones")
-            .and_then(Value::as_array)
-            .context("iCloud sent an unreadable list of photo libraries")?;
+        anyhow::ensure!(
+            response.get("zones").is_some_and(Value::is_array),
+            "iCloud sent an unreadable list of photo libraries"
+        );
         anyhow::ensure!(
             response
                 .get("moreComing")
@@ -321,12 +210,6 @@ impl PhotosService {
                     .get("continuationMarker")
                     .is_none_or(Value::is_null),
             "iCloud sent more photo libraries than kei can read in one list"
-        );
-        anyhow::ensure!(
-            zones
-                .iter()
-                .all(|zone| zone.get("serverErrorCode").is_none_or(Value::is_null)),
-            "iCloud could not list one of your photo libraries. Try again later."
         );
         let zone_list: cloudkit::ZoneListResponse =
             serde_json::from_value(response).map_err(|_invalid| {
@@ -343,447 +226,146 @@ impl PhotosService {
 
         Ok(zone_list.zones)
     }
-
-    async fn initialize_library(
-        &self,
-        zone: &cloudkit::Zone,
-        library_type: &str,
-    ) -> anyhow::Result<PhotoLibrary> {
-        let zone_name = &zone.zone_id.zone_name;
-        let zone_class = if zone_name == PRIMARY_ZONE_NAME {
-            "primary"
-        } else {
-            "other"
-        };
-        let (owner, owner_type) = owner_diagnostic_shape(zone.zone_id.extra.get("ownerRecordName"));
-        crate::support::observe(
-            "support_discovery_v1",
-            json!({
-                "phase": "selected_qualified_indexing", "database": if library_type == "private" { "private" } else { "shared" },
-                "zone_class": zone_class, "owner": owner, "owner_type": owner_type,
-                "selected_indexing": false, "qualification_published": false,
-            }),
-        );
-        let library = PhotoLibrary::new(
-            self.get_service_endpoint(library_type),
-            Arc::clone(&self.params),
-            self.session.clone_box(),
-            Arc::new(serde_json::to_value(&zone.zone_id)?),
-            library_type.to_string(),
-            self.retry_config,
-        )
-        .await
-        .map_err(|error| {
-            tracing::debug!(zone = %zone_name, error = %error, "Failed to load library zone");
-            anyhow::anyhow!("Could not load iCloud Photos library {zone_name}: {error}")
-        })?;
-        crate::support::observe(
-            "support_discovery_v1",
-            json!({
-                "phase": "selected_qualified_indexing", "database": if library_type == "private" { "private" } else { "shared" },
-                "zone_class": zone_class, "owner": owner, "owner_type": owner_type,
-                "selected_indexing": true, "qualification_published": true,
-            }),
-        );
-        tracing::debug!(zone = %zone_name, "Loaded library zone");
-        Ok(library)
-    }
-
-    async fn initialize_libraries(
-        &self,
-        zones: &[cloudkit::Zone],
-        library_type: &str,
-    ) -> anyhow::Result<HashMap<String, PhotoLibrary>> {
-        let mut libraries = HashMap::new();
-        for zone in zones {
-            if zone.deleted.unwrap_or(false) {
-                continue;
-            }
-            let zone_name = &zone.zone_id.zone_name;
-            if !is_photo_library_zone(zone_name) {
-                tracing::debug!(zone = %zone_name, "Skipping zone that is not a photo library");
-                continue;
-            }
-            let library = self.initialize_library(zone, library_type).await?;
-            libraries.insert(zone_name.clone(), library);
-        }
-        Ok(libraries)
-    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
     use std::sync::Mutex;
 
-    /// Build a `PhotosService` directly, bypassing `new()` which requires indexing check.
-    fn make_service(
-        session: Box<dyn session::PhotosSession>,
-        params: HashMap<String, Value>,
-    ) -> PhotosService {
-        let dummy_library = PhotoLibrary::new_stub(Box::new(PanicSession));
-
-        PhotosService {
-            service_root: "https://p00-ckdatabasews.icloud.com".to_string(),
-            session,
-            params: Arc::new(params),
-            primary_library: dummy_library,
-            private_zones: None,
-            private_libraries: None,
-            shared_libraries: None,
-            retry_config: RetryConfig::default(),
-        }
-    }
-
-    /// Stub that panics on any call — used for the dummy primary library.
-    struct PanicSession;
-
-    #[async_trait::async_trait]
-    impl session::PhotosSession for PanicSession {
-        async fn post(
-            &self,
-            _url: &str,
-            _body: String,
-            _headers: &[(&str, &str)],
-        ) -> Result<Value, session::PhotosRequestError> {
-            panic!("PanicSession::post should not be called");
-        }
-
-        fn clone_box(&self) -> Box<dyn session::PhotosSession> {
-            Box::new(PanicSession)
-        }
-    }
-
-    #[test]
-    fn test_get_service_endpoint_uses_service_root_and_type() {
-        let svc = make_service(Box::new(PanicSession), HashMap::new());
-        assert_eq!(
-            svc.get_service_endpoint("private"),
-            "https://p00-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private"
-        );
-        assert_eq!(
-            svc.get_service_endpoint("shared"),
-            "https://p00-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/shared"
-        );
-    }
-
-    /// Cached private discovery keeps default selection from repeating network
-    /// work; an empty list cannot synthesize a primary owner.
-    #[tokio::test]
-    async fn test_get_library_primary_sync_uses_cached_private_discovery() {
-        let mut svc = make_service(Box::new(PanicSession), HashMap::new());
-        svc.private_libraries = Some(HashMap::new());
-        let lib = svc.get_library("PrimarySync").await.unwrap();
-        assert_eq!(lib.zone_name(), "PrimarySync");
-        assert!(!lib.is_qualified_private_primary());
-    }
-
-    #[derive(Clone)]
-    struct RawDiscoverySession {
-        private: Arc<Mutex<Vec<u8>>>,
-        shared: Vec<u8>,
-        listings: Arc<Mutex<Vec<String>>>,
+    /// Answers `zones/list` with these entries and says every library but
+    /// `unreadable` has finished indexing. Records each request.
+    #[derive(Clone, Default)]
+    pub(crate) struct Libraries {
+        pub(crate) private: Vec<Value>,
+        pub(crate) shared: Vec<Value>,
+        pub(crate) unreadable: &'static str,
+        pub(crate) requests: Arc<Mutex<Vec<(String, Value)>>>,
     }
 
     #[async_trait::async_trait]
-    impl PhotosSession for RawDiscoverySession {
+    impl PhotosSession for Libraries {
         async fn post(
             &self,
             url: &str,
             body: String,
             _headers: &[(&str, &str)],
         ) -> Result<Value, session::PhotosRequestError> {
-            if url.ends_with("/zones/list") {
-                self.listings.lock().unwrap().push(url.to_owned());
-                let bytes = if url.contains("/private/") {
-                    self.private.lock().unwrap().clone()
-                } else {
-                    self.shared.clone()
-                };
-                return serde_json::from_slice(&bytes)
-                    .map_err(|error| session::PhotosRequestError::Other(error.into()));
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let zone = body["zoneID"]["zoneName"].as_str().map(str::to_owned);
+            self.requests.lock().unwrap().push((url.to_owned(), body));
+            if url.ends_with("/private/zones/list") {
+                return Ok(json!({"zones": self.private}));
             }
-            let request: Value = serde_json::from_str(&body)
-                .map_err(|error| session::PhotosRequestError::Other(error.into()))?;
-            assert_eq!(request["query"]["recordType"], "CheckIndexingState");
-            Ok(json!({"records":[{"fields":{"state":{"value":"FINISHED"}}}]}))
+            if url.ends_with("/shared/zones/list") {
+                return Ok(json!({"zones": self.shared}));
+            }
+            if zone.as_deref() == Some(self.unreadable) {
+                return Ok(json!({"records": "not a list"}));
+            }
+            Ok(json!({"records": [{"fields": {"state": {"value": "FINISHED"}}}]}))
         }
+
         fn clone_box(&self) -> Box<dyn PhotosSession> {
             Box::new(self.clone())
         }
     }
 
-    fn raw_discovery(private: Vec<u8>) -> RawDiscoverySession {
-        RawDiscoverySession {
-            private: Arc::new(Mutex::new(private)),
-            shared: serde_json::to_vec(&json!({"zones":[{"zoneID":{"zoneName":"PrimarySync","ownerRecordName":"_defaultOwner"}}]})).unwrap(),
-            listings: Arc::new(Mutex::new(Vec::new())),
+    impl Libraries {
+        pub(crate) async fn service(&self) -> Result<PhotosService, ICloudError> {
+            PhotosService::new(
+                "https://p00-ckdatabasews.icloud.com".to_string(),
+                self.clone_box(),
+                HashMap::new(),
+                RetryConfig::default(),
+            )
+            .await
         }
     }
 
+    /// One `zones/list` entry.
+    pub(crate) fn zone(name: &str) -> Value {
+        json!({"zoneID": {"zoneName": name, "ownerRecordName": "_owner"}})
+    }
+
+    /// Opening the primary library takes one request, by name alone, which
+    /// iCloud accepts together with positions saved under either form.
     #[tokio::test]
-    async fn primary_discovery_qualifies_all_first_and_reuses_cached_owner() {
-        for owner in ["_defaultOwner", "PRIVATE_OWNER_CANARY"] {
-            let session = raw_discovery(serde_json::to_vec(&json!({"zones":[{"zoneID":{"zoneName":"PrimarySync","ownerRecordName":owner,"zoneType":"REGULAR_CUSTOM_ZONE"}}]})).unwrap());
-            let mut svc = make_service(Box::new(session.clone()), HashMap::new());
-            let all = svc.all_libraries().await.unwrap();
-            let primary = all
-                .iter()
-                .find(|lib| lib.is_qualified_private_primary())
-                .unwrap();
-            assert_eq!(primary.zone_name(), PRIMARY_ZONE_NAME);
-            assert!(
-                svc.get_library(PRIMARY_ZONE_NAME)
-                    .await
-                    .unwrap()
-                    .is_qualified_private_primary()
-            );
-            assert_eq!(session.listings.lock().unwrap().len(), 2);
-        }
-    }
-
-    /// Cloneable capturing session - unlike CapturingSession above,
-    /// clone_box produces a working clone so library initialization can hand
-    /// sessions to each constructed PhotoLibrary.
-    struct CloneableSession {
-        response: Value,
-    }
-
-    #[async_trait::async_trait]
-    impl session::PhotosSession for CloneableSession {
-        async fn post(
-            &self,
-            _url: &str,
-            body: String,
-            _headers: &[(&str, &str)],
-        ) -> Result<Value, session::PhotosRequestError> {
-            if body.contains("CheckIndexingState") {
-                return Ok(json!({
-                    "records": [{
-                        "fields": {"state": {"value": "FINISHED"}}
-                    }]
-                }));
-            }
-            Ok(self.response.clone())
-        }
-
-        fn clone_box(&self) -> Box<dyn session::PhotosSession> {
-            Box::new(CloneableSession {
-                response: self.response.clone(),
-            })
-        }
-    }
-
-    /// Lists zones, but every zone fails to load: its readiness check
-    /// returns something that is not a CloudKit query response.
-    struct BrokenZoneSession {
-        zone_response: Value,
-    }
-
-    #[async_trait::async_trait]
-    impl session::PhotosSession for BrokenZoneSession {
-        async fn post(
-            &self,
-            _url: &str,
-            body: String,
-            _headers: &[(&str, &str)],
-        ) -> Result<Value, session::PhotosRequestError> {
-            if body.contains("CheckIndexingState") {
-                return Ok(json!({"records": "not a list"}));
-            }
-            Ok(self.zone_response.clone())
-        }
-
-        fn clone_box(&self) -> Box<dyn session::PhotosSession> {
-            Box::new(BrokenZoneSession {
-                zone_response: self.zone_response.clone(),
-            })
-        }
-    }
-
-    /// Deleted zones are filtered out.
-    #[tokio::test]
-    async fn test_fetch_libraries_skips_deleted_zones() {
-        let session = CloneableSession {
-            response: json!({
-                "zones": [
-                    {
-                        "zoneID": {"zoneName": "PrimarySync"},
-                        "syncToken": "tok",
-                    },
-                    {
-                        "zoneID": {"zoneName": "SharedSync-GONE"},
-                        "syncToken": "tok2",
-                        "deleted": true,
-                    }
-                ]
-            }),
+    async fn the_primary_library_is_opened_by_name_with_one_request() {
+        let session = Libraries::default();
+        let service = session.service().await.unwrap();
+        assert_eq!(service.primary_library().zone_name(), PRIMARY_ZONE_NAME);
+        let requests = session.requests.lock().unwrap();
+        let [(url, body)] = requests.as_slice() else {
+            panic!("one request, not {requests:?}");
         };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        let libs = svc.fetch_private_libraries().await.unwrap();
-        assert_eq!(libs.len(), 1);
-        assert!(libs.contains_key("PrimarySync"));
-        assert!(!libs.contains_key("SharedSync-GONE"));
-    }
-
-    /// Only `PrimarySync` and `SharedSync-{UUID}` are photo libraries; other
-    /// zones in the list are not enumerable and must be skipped.
-    #[tokio::test]
-    async fn test_fetch_libraries_skips_non_library_zones() {
-        let session = CloneableSession {
-            response: json!({
-                "zones": [
-                    {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "t"},
-                    {"zoneID": {"zoneName": "SharedSync-ABCD"}, "syncToken": "t2"},
-                    {"zoneID": {"zoneName": "SharedCollection-254E3E8C"}, "syncToken": "t3"},
-                    {"zoneID": {"zoneName": "CMM-657AE284"}, "syncToken": "t4"},
-                    {"zoneID": {"zoneName": "SharedSyncExtra"}, "syncToken": "t5"},
-                    {"zoneID": {"zoneName": "PrimarySyncExtra"}, "syncToken": "t6"}
-                ]
-            }),
-        };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        let libs = svc.fetch_private_libraries().await.unwrap();
-        let names: Vec<_> = libs.keys().map(String::as_str).collect();
-        assert!(libs.contains_key("PrimarySync"), "got {names:?}");
-        assert!(libs.contains_key("SharedSync-ABCD"), "got {names:?}");
-        assert_eq!(libs.len(), 2, "only photo libraries, got {names:?}");
+        assert!(
+            url.starts_with(
+                "https://p00-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query?"
+            ),
+            "{url}"
+        );
+        assert_eq!(body["zoneID"], json!({"zoneName": "PrimarySync"}));
     }
 
     #[tokio::test]
-    async fn test_fetch_libraries_fails_on_non_deleted_zone_initialization_failure() {
-        let session = BrokenZoneSession {
-            zone_response: json!({
-                "zones": [
-                    {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "tok"},
-                    {
-                        "zoneID": {"zoneName": "CMM-657AE284-D1E0-4C7F-9B4D-987888651AC6"},
-                        "syncToken": "tok2",
-                    },
-                    {
-                        "zoneID": {"zoneName": "SharedSync-GONE"},
-                        "syncToken": "tok3",
-                        "deleted": true,
-                    }
-                ]
-            }),
+    async fn a_primary_library_kei_cannot_read_stops_startup() {
+        let session = Libraries {
+            unreadable: PRIMARY_ZONE_NAME,
+            ..Libraries::default()
         };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        let err = svc.fetch_private_libraries().await.unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("Could not load iCloud Photos library PrimarySync"),
-            "regular non-deleted zone failure must fail discovery: {msg}"
-        );
-        assert!(
-            svc.private_libraries.is_none(),
-            "failed discovery must not cache a partial private library map"
-        );
+        let error = session.service().await.unwrap_err().to_string();
+        assert!(error.starts_with("Could not connect to iCloud"), "{error}");
+    }
+
+    /// `PrimarySync` and `SharedSync-{UUID}` are photo libraries. Other
+    /// zones, and deleted ones, are not listed; the primary one is listed once.
+    #[tokio::test]
+    async fn the_list_holds_the_primary_private_and_shared_libraries() {
+        let mut gone = zone("SharedSync-GONE");
+        gone["deleted"] = json!(true);
+        let session = Libraries {
+            private: vec![
+                zone("PrimarySync"),
+                zone("SharedSync-ABCD"),
+                gone,
+                zone("SharedCollection-254E3E8C"),
+                zone("CMM-657AE284"),
+                zone("SharedSyncExtra"),
+                zone("PrimarySyncExtra"),
+            ],
+            shared: vec![zone("SharedSync-ONE")],
+            ..Libraries::default()
+        };
+        let listed = session.service().await.unwrap().list_libraries().await;
+        let names: Vec<_> = listed
+            .unwrap()
+            .iter()
+            .map(|library| library.name().to_owned())
+            .collect();
+        assert_eq!(names, ["PrimarySync", "SharedSync-ABCD", "SharedSync-ONE"]);
     }
 
     #[tokio::test]
-    async fn test_get_library_unknown_returns_error() {
-        let session = CloneableSession {
-            response: json!({"zones": []}),
+    async fn a_listed_library_that_does_not_open_is_named() {
+        let session = Libraries {
+            shared: vec![zone("SharedSync-ONE")],
+            unreadable: "SharedSync-ONE",
+            ..Libraries::default()
         };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        let err = svc.get_library("DoesNotExist").await.unwrap_err();
-        let msg = err.to_string();
+        let service = session.service().await.unwrap();
+        let listed = service.list_libraries().await.unwrap();
+        let error = service.open_library(&listed[1]).await.unwrap_err();
+        let requests = session.requests.lock().unwrap();
+        let (url, body) = requests.last().unwrap();
+        assert!(url.contains("/production/shared/records/query?"), "{url}");
+        assert_eq!(body["zoneID"]["ownerRecordName"], "_owner");
         assert!(
-            msg.contains("iCloud Photos library") && msg.contains("DoesNotExist"),
-            "error should name the unknown library: {msg}"
-        );
-    }
-
-    /// Session that returns different zones depending on whether the
-    /// URL path contains `/private/` or `/shared/`. Needed to test
-    /// `all_libraries` which calls both.
-    struct RoutingSession {
-        private_response: Value,
-        shared_response: Value,
-    }
-
-    impl RoutingSession {
-        /// The reply to one request, as `post` gives it.
-        async fn answer(
-            &self,
-            url: &str,
-            body: String,
-            _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
-            if body.contains("CheckIndexingState") {
-                return Ok(json!({
-                    "records": [{
-                        "fields": {"state": {"value": "FINISHED"}}
-                    }]
-                }));
-            }
-            if url.contains("/private/") {
-                Ok(self.private_response.clone())
-            } else if url.contains("/shared/") {
-                Ok(self.shared_response.clone())
-            } else {
-                anyhow::bail!("unexpected URL: {url}")
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl session::PhotosSession for RoutingSession {
-        async fn post(
-            &self,
-            url: &str,
-            body: String,
-            _headers: &[(&str, &str)],
-        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
-            self.answer(url, body, _headers)
-                .await
-                .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
-        }
-
-        fn clone_box(&self) -> Box<dyn session::PhotosSession> {
-            Box::new(RoutingSession {
-                private_response: self.private_response.clone(),
-                shared_response: self.shared_response.clone(),
-            })
-        }
-    }
-
-    /// `all_libraries` returns the primary library plus the non-primary
-    /// entries from the private zone list plus every shared zone.
-    #[tokio::test]
-    async fn test_all_libraries_combines_primary_private_and_shared() {
-        let session = RoutingSession {
-            private_response: json!({
-                "zones": [
-                    {"zoneID": {"zoneName": "PrimarySync"}, "syncToken": "t"},
-                    {"zoneID": {"zoneName": "SharedSync-EXTRA"}, "syncToken": "t2"}
-                ]
-            }),
-            shared_response: json!({
-                "zones": [
-                    {"zoneID": {"zoneName": "SharedSync-ONE"}, "syncToken": "t3"}
-                ]
-            }),
-        };
-        let mut svc = make_service(Box::new(session), HashMap::new());
-        let all = svc.all_libraries().await.unwrap();
-        let names: Vec<_> = all.iter().map(|l| l.zone_name().to_string()).collect();
-
-        // Primary appears exactly once (from the primary_library slot;
-        // the private-list copy is filtered out).
-        let primary_count = names.iter().filter(|n| *n == "PrimarySync").count();
-        assert_eq!(
-            primary_count, 1,
-            "PrimarySync must appear once, got {names:?}"
-        );
-        assert!(
-            names.contains(&"SharedSync-EXTRA".to_string()),
-            "non-primary private zone must be included: {names:?}"
-        );
-        assert!(
-            names.contains(&"SharedSync-ONE".to_string()),
-            "shared zone must be included: {names:?}"
+            error
+                .to_string()
+                .starts_with("Could not load iCloud Photos library SharedSync-ONE: "),
+            "{error}"
         );
     }
 }

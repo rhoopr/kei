@@ -19,18 +19,9 @@ use serde_json::Value;
 /// date. This is Photos' adjustment time, not the record's modification
 /// time. Unknown encodings and dates outside the plausible range stay unknown.
 pub(crate) fn decode_adjustment_timestamp(fields: &Value) -> Option<crate::dates::Timestamp> {
-    let entry = fields.get("adjustmentTimestampEnc")?;
-    if entry.get("value")?.as_str()?.len() > 1024 {
-        return None;
-    }
-    let bytes = decoded_bytes(entry)?;
+    let bytes = decoded_bytes(fields.get("adjustmentTimestampEnc")?)?;
     let value = PlistValue::from_reader(Cursor::new(&bytes)).ok()?;
-    let date = value.as_date()?;
-    let time = std::time::SystemTime::from(date);
-    if time < std::time::UNIX_EPOCH || time > std::time::SystemTime::now() {
-        return None;
-    }
-    let date = crate::dates::from_system_time(time)?;
+    let date = crate::dates::from_system_time(value.as_date()?.into())?;
     (date >= crate::dates::Timestamp::UNIX_EPOCH && date <= crate::dates::now()).then_some(date)
 }
 
@@ -63,9 +54,6 @@ fn decoded_bytes(entry: &Value) -> Option<Cow<'_, [u8]>> {
 }
 
 /// Decode a UTF-8 `*Enc` string field (e.g. `captionEnc`, `extendedDescEnc`).
-///
-/// On the common `type: "STRING"` branch this avoids the
-/// `Vec<u8>` round-trip that `decoded_bytes()` performs.
 pub fn decode_string(fields: &Value, key: &str) -> Option<String> {
     decode_string_entry(fields.get(key)?)
 }
@@ -78,30 +66,7 @@ pub(crate) fn decode_stored_entry(text: Option<String>) -> Option<String> {
 
 /// [`decode_string`] for one field's `{"value", "type"}` entry.
 pub(crate) fn decode_string_entry(entry: &Value) -> Option<String> {
-    if entry.is_null() {
-        return None;
-    }
-    let value = entry.get("value")?.as_str()?;
-    match entry
-        .get("type")
-        .and_then(|t| t.as_str())
-        .unwrap_or("ENCRYPTED_BYTES")
-    {
-        "STRING" => Some(value.to_owned()),
-        "ENCRYPTED_BYTES" => {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(value)
-                .ok()?;
-            String::from_utf8(bytes).ok()
-        }
-        other => {
-            tracing::warn!(
-                enc_type = %other,
-                "Could not read a detail iCloud sent, such as a title or file name; leaving it out"
-            );
-            None
-        }
-    }
+    String::from_utf8(decoded_bytes(entry)?.into_owned()).ok()
 }
 
 /// A provider identifier is not a fallback display name or rename authority.

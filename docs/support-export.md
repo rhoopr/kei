@@ -92,22 +92,17 @@ The version 3 export includes only fields kei allows, in these sections:
   copies downloaded and failed, bytes transferred, metadata write failures,
   elapsed time, whether it was interrupted) and why a library was listed in
   full.
-- Grouped evidence of four kinds: finding your libraries, metadata writes,
-  download and metadata errors, and kei starting and stopping. New kinds of
-  iCloud error are left out until kei has a safe way to record them.
-
-The library records say whether each library was your personal library or
-another one, and whether kei could confirm that the personal library belongs to
-your account. The account field iCloud sent is recorded only as a category,
-such as missing or malformed, and never as its value. Fields older records did
-not have stay unavailable; they are never filled in.
+- Grouped evidence of three kinds: metadata writes, download and metadata
+  errors, and kei starting and stopping. New kinds of iCloud error are left out
+  until kei has a safe way to record them.
 
 Metadata records say, as yes or no, whether the capture time kei planned and
 wrote kept fractions of a second and whether the write was checked afterwards.
 They never contain dates or locations. Error records name the step that failed
 and a fixed error class, with the system error number, HTTP status or database
 error code when there is one. When kei cannot tell whether a metadata write
-replaced the file, the record says so instead of guessing.
+replaced the file, the record says so instead of guessing. Fields older records
+did not have stay unavailable; they are never filled in.
 
 No credentials, cookies, tokens, Apple IDs, iCloud IDs, album names, private
 paths, checksums, iCloud URLs, responses or free-form error text are exported.
@@ -117,7 +112,8 @@ wrote, and the settings that no longer exist. Records of those kinds that an
 earlier release saved are left out of the export. Version 3 dropped the size
 limits on the history and their fields: `groups_omitted`,
 `max_groups_per_record`, `max_bytes`, `observations_total`,
-`observations_shown` and `observations_omitted`.
+`observations_shown` and `observations_omitted`. It also dropped the records
+about finding your libraries.
 
 ## Limits and partial evidence
 

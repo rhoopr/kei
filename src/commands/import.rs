@@ -72,7 +72,7 @@ pub(crate) async fn run_import_existing(
     .await?;
     let owner =
         crate::account::AccountOwner::authenticated(&username, domain.as_str(), &auth_result.data)?;
-    let (shared_session, mut photos_service) = init_photos_service(
+    let (shared_session, photos_service) = init_photos_service(
         auth_result,
         retry::RetryConfig::default(),
         crate::personality::Mode::Off,
@@ -82,7 +82,7 @@ pub(crate) async fn run_import_existing(
     let library_source = crate::selection::SelectorSource::for_libraries(&args.libraries);
     let selection = config::resolve_selection(args.libraries.clone(), toml_filters)?;
     let libraries =
-        resolve_libraries(&selection.libraries, library_source, &mut photos_service).await?;
+        resolve_libraries(&selection.libraries, library_source, &photos_service).await?;
 
     // A preview plans into a throwaway state file and transfers nothing.
     let scratch = args

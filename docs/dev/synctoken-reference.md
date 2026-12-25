@@ -370,7 +370,7 @@ The `records/query` endpoint uses server-side index names as the `recordType` va
 
 | Index Name | Returns | Notes |
 |------------|---------|-------|
-| `CheckIndexingState` | Indexing status | Must return successfully before photo queries will work. Called once during library initialization. |
+| `CheckIndexingState` | Indexing status | Must return successfully before photo queries will work. kei asks when it opens a library and at the start of each cycle. |
 | `CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted` | CPLAsset + CPLMaster pairs | Primary photo enumeration. Excludes hidden and soft-deleted photos. "List" type - returns paired records. |
 | `CPLAssetByAssetDateWithoutHiddenOrDeleted` | CPLAsset only | "Object" type variant of the above |
 | `CPLAssetAndMasterDeletedByExpungedDate` | CPLAsset + CPLMaster pairs | Recently Deleted album |
@@ -412,7 +412,7 @@ Zone IDs in requests and responses are JSON objects with the following fields:
 - `ownerRecordName`: the account owner identifier. Can be `_defaultOwner` or the full owner record name.
 - `zoneType`: optional. `REGULAR_CUSTOM_ZONE` when present.
 
-For requests, only `zoneName` is required. The other fields are optional and can be omitted.
+For requests, only `zoneName` is required. The other fields are optional and can be omitted. kei sends only the name for `PrimarySync`. A syncToken obtained with the owner in the zone ID is accepted without it, both in the middle of a full enumeration and after one has finished (checked on one account), so positions saved by earlier releases stay valid.
 
 ## CPLMaster Fields
 
