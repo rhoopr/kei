@@ -186,7 +186,10 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         let parent = path.parent().unwrap_or(Path::new("."));
         let temp_path = parent.join(format!(".kei-report-{}.tmp", std::process::id()));
 
-        write_private(&temp_path, json.as_bytes())
+        // The report names the download folder and failed photo IDs.
+        crate::fs_util::create_private(&temp_path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, json.as_bytes()))
+            .inspect_err(|_| crate::fs_util::log_remove(&temp_path))
             .with_context(|| format!("Could not write report to {}", temp_path.display()))?;
         atomic_install(&temp_path, &path)
             .with_context(|| format!("Could not save the JSON report to {}", path.display()))?;
@@ -195,33 +198,6 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         Ok(())
     })
     .await?
-}
-
-/// Write `bytes` to a new file at `path` that only its owner can read.
-///
-/// The report names the download folder and failed photo IDs, so on Unix
-/// the file is created with mode 0600 before any byte is written, whatever
-/// the umask. A temporary file left by an earlier crash is removed first,
-/// since an existing file would keep its own mode. The rename that installs
-/// it keeps the mode.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.flush()
 }
 
 fn edited_naming_is_default(value: &crate::types::EditedNaming) -> bool {

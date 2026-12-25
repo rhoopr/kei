@@ -341,13 +341,7 @@ fn private_options() -> std::fs::OpenOptions {
 fn save(path: &Path, history: &History) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(history)?;
     let temporary = path.with_extension("support-tmp");
-    // A run that stopped while saving can leave its temporary file behind.
-    if let Err(error) = std::fs::remove_file(&temporary)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(error);
-    }
-    let mut file = private_options().create_new(true).open(&temporary)?;
+    let mut file = crate::fs_util::create_private(&temporary)?;
     let result = (|| {
         file.write_all(&bytes)?;
         file.sync_all()?;
