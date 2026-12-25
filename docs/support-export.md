@@ -126,24 +126,10 @@ can create the history file before it checks your settings, so a settings
 error is still recorded. A failed settings check creates no saved session or
 state file. The export command creates only the file you ask for.
 
-The history keeps at most 16 records, 128 groups per record and 512 KiB.
-Metadata details, other than failed checks, are sampled at 64 groups per
-record. Newer failures can replace older details and failures, and start and
-stop records are kept first. Each new record reports `observations_total`,
-`observations_shown` and `observations_omitted`; these count events, not
-photos. Older records without these counts show null. Dropped groups are always
-counted, so a sample never looks complete when it is not.
-
-At most 256 events wait to be saved. Events kei cannot tie to their sync are
-left out rather than added to an earlier one. Repeated identical events are
-grouped, and overflow and rotation are counted. kei saves the history at most
-every 500 ms, and saves what it holds when it stops normally. If the process is
-killed, events not yet saved are lost. A save that is cut off leaves the
-previous history readable. Only one kei process writes the history at a time.
-
-The export reads at most 1 MiB of config, 32 KiB of health and 512 KiB of
-history, and writes at most 2 MiB. The state totals count every row. Counts
-cover the account or sync they belong to, and event counts can overlap.
+The history has a fixed size, so old details rotate out. Each record says how
+many events it holds and how many were left out (`observations_total`,
+`observations_shown` and `observations_omitted`), so a sample never looks
+complete when it is not. If kei is killed, the last events may be missing.
 
 The export reads the state file without changing it. If a sync is running, or
 stopped without closing the file cleanly, the export reports the state as

@@ -241,26 +241,15 @@ growth and the largest actual allocation. Both remain below fixed byte limits,
 and the larger input may add at most 64 KiB of peak heap growth. This proof has no
 wall-clock threshold and does not claim RSS or C++ toolkit allocation coverage.
 Streaming fingerprint checks and markers across the copy-buffer boundary, hole,
-and tail independently verify retained media ranges. A stale approved source
-must preserve the changed source and leave no temporary metadata file.
+and tail independently verify retained media ranges.
 A metadata-limit refusal is classified by `classify_heif_metadata_limit` and
 its unit test. No sync-level test currently checks that such a refusal keeps
 the copy's metadata owed across reopens; the test that did was removed with
 the previous engine in #1141 ([#1048](https://github.com/rhoopr/kei/issues/1048)
 tracks a replacement).
-`heif_valid_avif_` derives independently encoded AV1 data and properties from the
-public libavif fixture, moves the coded item into `idat` with construction method
-1, and adds 1 MiB/16 MiB sparse `idat` or opaque storage. These valid large-`meta`
-containers exercise production probe, insertion, replacement, validation, and
-publication with bounded allocation growth. Independent hashes verify the codec,
-image properties, and all opaque payload bytes. Late file corruption must be
-rejected even after both layouts were read. A separate case covers more than
-65,536 top-level boxes without a growing inventory. Set
-`KEI_HEIF_STREAM_INSPECT_DIR` to an existing task output directory to retain large
-inputs and outputs for an independent decoder audit.
-The earlier sparse HEIC containers validate metadata and ISO-BMFF preservation,
-not codec playback or authenticated account behavior. The tests run in the ordinary XMP
-library suite and need no credentials or stored media fixtures.
+The sparse containers validate metadata and ISO-BMFF preservation,
+not codec playback or authenticated account behavior. The test runs in the ordinary XMP
+library suite and needs no credentials or stored media fixtures.
 
 ## Manifest export allocation ceiling
 

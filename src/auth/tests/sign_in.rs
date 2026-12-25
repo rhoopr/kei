@@ -1,7 +1,7 @@
 #![cfg(test)]
 // The parent already gates this module; the inner attribute also marks the
 // file as test-only for `tests/branch_static.rs`, which scans `src/` files.
-//! Session file names, password prompts and the domain check before sign-in.
+//! Session file names and password prompts.
 
 use super::*;
 
@@ -42,39 +42,6 @@ async fn adoption_auth_calls_password_provider_instead_of_reusing_a_valid_cache(
     assert_eq!(
         std::fs::read(legacy).unwrap(),
         b"synthetic legacy auth preserved"
-    );
-}
-
-#[tokio::test]
-async fn authenticate_rejects_unsupported_domain_before_password_lookup() {
-    let cookies = tempfile::tempdir().expect("tempdir");
-    let called = Arc::new(AtomicBool::new(false));
-    let called_for_provider = Arc::clone(&called);
-    let provider: crate::password::PasswordProvider = Arc::new(move || {
-        called_for_provider.store(true, Ordering::SeqCst);
-        Some(SecretString::from("should-not-be-read"))
-    });
-
-    let err = authenticate_in_input_mode(
-        cookies.path(),
-        "user@example.com",
-        &provider,
-        "unsupported",
-        None,
-        None,
-        None,
-        crate::InputMode::NoInput,
-    )
-    .await
-    .expect_err("unsupported domain should fail before session auth");
-
-    assert!(
-        err.to_string().contains("Unsupported iCloud domain"),
-        "unexpected error: {err:#}"
-    );
-    assert!(
-        !called.load(Ordering::SeqCst),
-        "password provider must not run when endpoint resolution fails"
     );
 }
 

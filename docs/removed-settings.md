@@ -67,8 +67,6 @@ See [Monitoring](monitoring.md) for the fields kei writes now.
 ## v0.22
 
 - Running `kei` with no command prints help instead of starting a sync. Use `kei sync --config /path/to/config.toml` in scripts and scheduled jobs.
-- kei no longer renames an old `.credential-key` file. If you still have one from before v0.6.2, rename it to `.kei-state` before using the encrypted-file password store.
-- kei no longer copies config, sessions or state from old `icloudpd-rs` folders. Copy what you need into kei's folder, or the container's `/config`, yourself.
 
 ## v0.20
 

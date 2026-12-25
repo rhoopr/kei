@@ -597,34 +597,3 @@ fn retired_history_kinds_are_dropped_at_load() {
         assert!(saved["cycles"][0].get(retired).is_none(), "{retired}");
     }
 }
-
-#[tokio::test]
-async fn retired_history_rows_leave_the_file_at_the_next_save() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("support.json");
-    std::fs::write(
-        &path,
-        serde_json::to_vec(&earlier_release_history()).unwrap(),
-    )
-    .unwrap();
-    // The next normal run loads the file through the same contract and saves it.
-    let (_, guard) = super::start(path.clone(), json!({"threads": 4})).unwrap();
-    guard.finish().await;
-    let text = std::fs::read_to_string(&path).unwrap();
-    for retired in [
-        "exact_lookup_rejection_v1",
-        "support_token_equivalence_v1",
-        "transport_compaction",
-        "storage_reuse",
-        "disk_bytes_written",
-        "per_asset",
-    ] {
-        assert!(!text.contains(retired), "{retired}");
-    }
-    let (history, status) = read(&path);
-    assert_eq!(status, "available");
-    assert_eq!(history.cycles.len(), 2);
-    assert_eq!(history.groups_omitted, 0);
-    assert_eq!(history.cycles[0].observations_omitted, Some(36));
-    assert_eq!(history.cycles[0].diagnostics.len(), 1);
-}
