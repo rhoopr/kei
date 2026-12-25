@@ -61,6 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `kei support-export` writes schema version 3. It no longer samples or limits the evidence it saves, so `groups_omitted`, `max_groups_per_record`, `max_bytes` and the `observations_total`, `observations_shown` and `observations_omitted` counts are gone. So are the records about finding your libraries. A history file kei cannot read always has the status `unreadable`.
 
+#### Commands
+
+- `kei status` now starts with whether the backup is complete, and shows times in your time zone instead of UTC. Before the first sync, it says so instead of showing a database path.
+
 ### Removed
 
 - The sync report no longer lists settings kei does not have. These fields are gone from `options`: `resolution`, `live_resolution`, `edited`, `alternative`, `raw_policy`, `force_resolution`, `skip_videos`, `skip_photos`, `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums` and `include_people`. Scripts can read `media`, `metadata_embed` and `metadata_sidecar` instead.

@@ -2,7 +2,7 @@
 
 use super::{clean_cmd, create_state_db, write_fake_two_factor_config, write_sync_config};
 use crate::common;
-use predicates::prelude::predicate;
+use predicates::prelude::{PredicateBooleanExt, predicate};
 
 #[cfg(unix)]
 #[test]
@@ -282,7 +282,8 @@ fn commands_without_a_config_file_name_the_missing_file() {
             )))
             .stderr(predicate::str::contains(
                 "config setup` to create it, then run kei again.",
-            ));
+            ))
+            .stderr(predicate::str::contains("Report bugs").not());
     }
 }
 

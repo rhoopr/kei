@@ -302,11 +302,12 @@ async fn run(
     )
     .await
     .map_err(|error| match missing_config {
-        Some((path, explicit)) if error.is::<config::MissingAppleId>() => anyhow::anyhow!(
+        Some((path, explicit)) if error.is::<config::MissingAppleId>() => NeedsUserError(format!(
             "No config file was found at {}. Run `{}` to create it, then run kei again.",
             path.display(),
             cli::command_for_config("config setup", explicit.then_some(path.as_path()))
-        ),
+        ))
+        .into(),
         _ => error,
     });
     // A notification sent just before exit, such as `sync_complete` or

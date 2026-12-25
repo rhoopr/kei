@@ -99,7 +99,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         } else {
             "No config file was found, so [download].directory is not set. Run `kei config setup` to create one, then run kei again."
         }));
-        anyhow::bail!(message);
+        anyhow::bail!(crate::NeedsUserError(message));
     }
 
     let data_dir = config.auth.cookie_directory.clone();

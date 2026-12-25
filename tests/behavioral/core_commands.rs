@@ -89,16 +89,19 @@ fn status_reports_backup_counts_and_lists_each_section() {
     )
     .unwrap();
 
-    let out = stdout(&mut kei(
+    let mut cmd = kei(
         dir.path(),
         &["status", "--failed", "--pending", "--downloaded"],
-    ));
+    );
+    let out = stdout(cmd.env("TZ", "XYZ-2"));
     for expected in [
         "Saved:            1",
         "Owed:             1",
         "Failed:           1",
         "Locally modified: 1",
         "PrimarySync: caught up",
+        #[cfg(unix)]
+        "Last sync started:   2023-11-15 00:13:20 +02:00\n",
         "Last sync finished:",
         "incomplete; 1 downloaded, 1 failed",
         "Owed:             1 (retried on its own",
@@ -111,6 +114,10 @@ fn status_reports_backup_counts_and_lists_each_section() {
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
     }
+    assert!(
+        out.starts_with("Backup record: "),
+        "whether the backup is complete comes first:\n{out}"
+    );
     assert!(
         !out.contains("Metadata:"),
         "no metadata output is enabled:\n{out}"

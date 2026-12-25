@@ -266,6 +266,18 @@ case "$KEI_EVENT" in
 esac
 ```
 
+Test it before you rely on it: this script stays silent until something goes wrong, so a mistake in it does too. Run it yourself with the variables kei would set, and check that the alert arrives:
+
+```sh
+KEI_EVENT=2fa_required KEI_MESSAGE="Test from kei" sh /path/to/notify.sh
+```
+
+In Docker, run it in the container, with your `PUID:PGID`:
+
+```sh
+docker compose exec --user 1000:1000 -e KEI_EVENT=2fa_required -e KEI_MESSAGE="Test from kei" kei sh /config/notify.sh
+```
+
 ## Exit codes
 
 A one-time `kei sync` exits 0 when the cycle ran and is healthy, 5 when some copies or metadata writes failed or a library could not be read, 3 or 4 when signing in needs you, and 6 when iCloud was busy and kei gave up for now, including a sync whose only failures were iCloud refusing it as busy. See [Exit codes](backup-maintenance.md#exit-codes) for the full list. In watch mode and under `kei service run`, kei keeps running after a failed cycle and exits only on a stop request (code 0) or a problem it cannot continue from.
