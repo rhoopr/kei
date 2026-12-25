@@ -1374,7 +1374,7 @@ fn live_import_rehearsal_validates_known_receipts_and_repeat_counts() {
         let sync = match case {
             "no_sync_line" => "INFO kei::sync_core::runner: Backup status saved=2\n".to_owned(),
             _ => format!(
-                "INFO kei::sync_core::runner: Library synced zone=PrimarySync pages=1 \x1b[3mdownloaded\x1b[0m\x1b[2m=\x1b[0m{} adopted={}\n",
+                "INFO kei::sync_core::runner: Library synced zone=PrimarySync pages=1 downloaded={} adopted={}\n",
                 u64::from(case == "sync_download"),
                 u64::from(case == "sync_adopt")
             ),
@@ -1433,7 +1433,7 @@ fn live_state_machine_download_oracle_reads_each_library_summary() {
         .0;
     let line = |downloaded: &str| {
         format!(
-            "INFO kei::sync_core::runner: Library synced zone=PrimarySync pages=1 \x1b[3mdownloaded\x1b[0m\x1b[2m=\x1b[0m{downloaded} adopted=0"
+            "INFO kei::sync_core::runner: Library synced zone=PrimarySync pages=1 downloaded={downloaded} adopted=0"
         )
     };
     let two_libraries = format!("{}\n{}", line("1"), line("0"));

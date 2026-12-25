@@ -381,7 +381,7 @@ fn sync_bounded_second_run_keeps_position_and_downloads_nothing() {
             .timeout(Duration::from_secs(TIMEOUT_SECS))
             .output()
             .unwrap();
-        let stderr = common::strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         assert!(
             !stderr.contains("Listing the whole library"),
@@ -486,7 +486,7 @@ fn sync_watch_runs_multiple_cycles() {
             match rx.recv_timeout(remaining) {
                 Ok(line) => {
                     snippet.push_str(&line);
-                    if common::strip_ansi(&line).contains("Waiting before next cycle") {
+                    if line.contains("Waiting before next cycle") {
                         markers += 1;
                         if markers >= 2 {
                             break;
@@ -507,14 +507,8 @@ fn sync_watch_runs_multiple_cycles() {
             markers >= 2,
             "watch should drive at least 2 cycles, got {markers}. \
              snippet: {}\n--- full stderr (first 2000 chars) ---\n{}",
-            common::strip_ansi(&snippet)
-                .chars()
-                .take(800)
-                .collect::<String>(),
-            common::strip_ansi(&full_stderr)
-                .chars()
-                .take(2000)
-                .collect::<String>()
+            snippet.chars().take(800).collect::<String>(),
+            full_stderr.chars().take(2000).collect::<String>()
         );
     });
 }

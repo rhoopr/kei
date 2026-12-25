@@ -361,8 +361,7 @@ kei_preflight_selection() (
 # as `downloaded` or `pages`. Prints nothing when no line has the field.
 kei_synced() {
     local output="$1" field="$2"
-    # shellcheck disable=SC2001
-    sed 's/\x1b\[[0-9;]*m//g' <<<"$output" | awk -v field="$field" '
+    awk -v field="$field" '
         /Library synced/ {
             for (i = 1; i <= NF; i++) {
                 if (index($i, field "=") == 1) {
@@ -371,7 +370,7 @@ kei_synced() {
                 }
             }
         }
-        END { if (seen) print total }'
+        END { if (seen) print total }' <<<"$output"
 }
 
 kei_toml_string() {

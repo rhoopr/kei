@@ -263,10 +263,14 @@ pub(super) fn initialize_logging(
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
     let env_filter = personality::tracing::env_filter(&output.default_filter);
+    // tracing-subscriber writes color codes by default, even to a pipe or a
+    // log file.
+    let ansi = console::colors_enabled_stderr();
     if output.personality_mode.is_friendly() {
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
+                    .with_ansi(ansi)
                     .with_writer(make_writer)
                     .with_target(false)
                     .with_level(false)
@@ -279,6 +283,7 @@ pub(super) fn initialize_logging(
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
+                    .with_ansi(ansi)
                     .with_writer(make_writer)
                     .with_filter(env_filter),
             )

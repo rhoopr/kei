@@ -238,7 +238,7 @@ import re
 import sys
 
 log, field = sys.argv[1:]
-lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in open(log, encoding="utf-8", errors="replace")]
+lines = open(log, encoding="utf-8", errors="replace")
 summary = [line for line in lines if "Dry run: no files or state were changed" in line]
 if len(summary) != 1:
     sys.exit(f"expected one dry-run summary line, found {len(summary)}")

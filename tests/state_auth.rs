@@ -363,7 +363,7 @@ fn reset_sync_token_forces_full_enumeration() {
             .output()
             .unwrap();
         assert!(output.status.success());
-        let stderr = common::strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("Listing the whole library"),
             "after reset, sync should list the whole library, stderr: {stderr}"

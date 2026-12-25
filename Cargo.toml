@@ -95,9 +95,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 indicatif = "0.18"
 rpassword = "7"
 dialoguer = "0.12"
-# Already pulled in transitively by indicatif; declared explicitly so the
-# personality layer can use `console::Style` for friendly-mode glyph color
-# without depending on indicatif's internals.
+# Already pulled in transitively by indicatif; declared because kei uses it for
+# terminal styles and to tell whether a terminal takes color.
 console = "0.16"
 
 # XMP metadata via Adobe's XMP Toolkit (vendored C++ source).

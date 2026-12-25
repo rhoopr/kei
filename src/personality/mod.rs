@@ -1,8 +1,8 @@
 //! Personality layer: friendly UX wrapping for CLI output.
 //!
 //! Two modes: `Friendly` adds terminal progress, short narration, and concise
-//! summaries. `Off` keeps v0.13 behaviour byte-for-byte for journals, pipes,
-//! JSON consumers, and explicit `--log-level` users.
+//! summaries. `Off` writes structured log lines for journals, pipes, JSON
+//! consumers, and explicit `--log-level` users.
 //!
 //! The gate is a single function (`resolve_mode`) so every consumer sees the
 //! same answer for a given environment. New surfaces should call
@@ -20,7 +20,7 @@ use std::io::IsTerminal;
 pub enum Mode {
     /// Terminal progress, short narration, and concise summaries.
     Friendly,
-    /// v0.13 behaviour: structured tracing with target+timestamp, plain bars.
+    /// Structured tracing with target+timestamp, plain bars.
     #[default]
     Off,
 }
