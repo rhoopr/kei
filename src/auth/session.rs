@@ -18,7 +18,7 @@ mod files;
 
 use self::cookies::{CookieEntry, broad_cookie_domain, is_cookie_expired};
 use self::files::{
-    any_exists, atomic_write, read_lock_generation, read_present, write_lock_generation,
+    any_exists, atomic_write, lock_path, read_lock_generation, read_present, write_lock_generation,
 };
 pub(crate) use self::files::{
     persisted_auth_files, saved_session_generation, session_lock_held, strip_session_routing_state,
@@ -181,7 +181,7 @@ impl SessionStateGuard {
             })
             .map_err(SignInError::other)?;
         let sanitized_username = crate::account::namespace(username, realm);
-        let lock_path = cookie_dir.join(format!("{sanitized_username}.lock"));
+        let lock_path = lock_path(&cookie_dir, username, realm);
         tokio::task::spawn_blocking(move || {
             let file = std::fs::OpenOptions::new()
                 .read(true)

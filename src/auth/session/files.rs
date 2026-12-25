@@ -39,6 +39,14 @@ pub(crate) fn persisted_auth_files(cookie_dir: &Path, username: &str, realm: &st
     ]
 }
 
+/// The account's session lock file.
+pub(super) fn lock_path(cookie_dir: &Path, username: &str, realm: &str) -> PathBuf {
+    cookie_dir.join(format!(
+        "{}.lock",
+        crate::account::namespace(username, realm)
+    ))
+}
+
 pub(super) fn read_lock_generation(file: &std::fs::File) -> Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
 
@@ -62,10 +70,7 @@ pub(crate) async fn saved_session_generation(
     username: &str,
     realm: &str,
 ) -> Result<SessionGeneration> {
-    let lock_path = cookie_dir.join(format!(
-        "{}.lock",
-        crate::account::namespace(username, realm)
-    ));
+    let lock_path = lock_path(cookie_dir, username, realm);
     tokio::task::spawn_blocking(move || match std::fs::File::open(&lock_path) {
         Ok(file) => read_lock_generation(&file).map(SessionGeneration),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SessionGeneration(0)),
@@ -85,10 +90,7 @@ pub(crate) async fn session_lock_held(
     username: &str,
     realm: &str,
 ) -> std::io::Result<bool> {
-    let lock_path = cookie_dir.join(format!(
-        "{}.lock",
-        crate::account::namespace(username, realm)
-    ));
+    let lock_path = lock_path(cookie_dir, username, realm);
     crate::fs_util::run_blocking(move || match std::fs::File::open(&lock_path) {
         Ok(file) => !matches!(fs4::fs_std::FileExt::try_lock_shared(&file), Ok(true)),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,

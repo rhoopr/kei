@@ -122,17 +122,19 @@ pub(crate) async fn run_status(
         }
     }
     println!();
-    let last = state.last_run().await?;
-    // A sync that was killed or lost power leaves its run unfinished too;
-    // only a running one holds the account lock.
-    let running = match &last {
-        Some(run) if run.finished_at.is_none() => {
-            let (username, _, domain, cookie_dir) =
-                config::resolve_auth(globals, &cli::PasswordArgs::default(), toml)?;
-            crate::auth::session_lock_held(&cookie_dir, &username, domain.as_str()).await?
+    let mut last = state.last_run().await?;
+    let mut running = false;
+    // A sync that was killed, lost power or stopped on an error leaves its
+    // run unfinished too, but no longer holds the account lock.
+    if last.as_ref().is_some_and(|run| run.finished_at.is_none()) {
+        let (username, _, domain, cookie_dir) =
+            config::resolve_auth(globals, &cli::PasswordArgs::default(), toml)?;
+        running = crate::auth::session_lock_held(&cookie_dir, &username, domain.as_str()).await?;
+        if !running {
+            // It may have finished since the first read.
+            last = state.last_run().await?;
         }
-        _ => false,
-    };
+    }
     if let Some(run) = &last {
         let time = |seconds: i64| {
             crate::dates::Timestamp::from_second(seconds).map_or_else(
