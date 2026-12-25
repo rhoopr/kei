@@ -23,6 +23,31 @@ async fn test_lock_file_prevents_concurrent_sessions() {
     }
 }
 
+/// `kei status` checks the lock without creating its file or keeping it.
+#[tokio::test]
+async fn checking_the_lock_leaves_it_as_it_was() {
+    let (_td, dir) = test_dir("lock_check");
+    let held = || session_lock_held(&dir, "user@test.com", "com");
+    assert!(!held().await.unwrap());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    let session = Session::new(&dir, "user@test.com", "https://example.com", None)
+        .await
+        .unwrap();
+    assert!(held().await.unwrap());
+    drop(session);
+    assert!(!held().await.unwrap());
+    Session::new(&dir, "user@test.com", "https://example.com", None)
+        .await
+        .expect("the check let the lock go");
+}
+
+async fn saved_lock_held(dir: &Path) -> bool {
+    session_lock_held(dir, "user@test.com", "com")
+        .await
+        .unwrap()
+}
+
 #[test]
 fn canceled_session_generation_write_retains_lock_until_completion() {
     use std::future::{Future, poll_fn};

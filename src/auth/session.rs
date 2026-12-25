@@ -193,10 +193,19 @@ impl SessionStateGuard {
                     format!("Could not create session lock file {}", lock_path.display())
                 })
                 .map_err(SignInError::other)?;
-            let acquired = file
-                .try_lock_exclusive()
-                .with_context(|| format!("Could not acquire session lock {}", lock_path.display()))
-                .map_err(SignInError::other)?;
+            let try_lock = || {
+                file.try_lock_exclusive()
+                    .with_context(|| {
+                        format!("Could not acquire session lock {}", lock_path.display())
+                    })
+                    .map_err(SignInError::other)
+            };
+            let mut acquired = try_lock()?;
+            if !acquired {
+                // `kei status` holds the lock for an instant to check it.
+                std::thread::sleep(Duration::from_millis(50));
+                acquired = try_lock()?;
+            }
             if !acquired {
                 return Err(AuthError::LockContention(format!(
                     "Another kei instance is running for this account (lock: {}). If running in Docker, check for orphaned containers with `docker ps` and stop them with `docker stop <name>`.",
