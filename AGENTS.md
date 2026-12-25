@@ -42,7 +42,7 @@ Log lines at INFO and above, error messages, prompts, command output and `--help
 
 ## Build and test
 
-- Iterate with focused tests: `just test fast`, `just test PATTERN` or `just test scenario NAME`. `just gate` runs the full offline gate. The [test guide](tests/README.md#running) lists every command.
+- Iterate with focused tests: `just test fast` or `just test PATTERN`. `just gate` runs the full offline gate. The [test guide](tests/README.md#running) lists every command.
 - `cargo test FILTER` passes when FILTER matches nothing. Use `just test PATTERN`, which fails when no test ran.
 - For durable behavior, follow the [state-transition proof](tests/README.md#state-transition-proof).
 - Finish code changes with `cargo fmt --all --check` and `cargo clippy --all-targets --all-features -- -D warnings`.

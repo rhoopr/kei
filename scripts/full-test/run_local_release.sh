@@ -61,7 +61,4 @@ phase --live live_import_rehearsal -- scripts/full-test/run_live_import_rehearsa
 # Upgrades a bounded selection that the pinned stable release saved from the
 # real library; it lists the library from the start, as an upgrade does.
 phase --live live_released_upgrade -- scripts/full-test/run_live_released_upgrade.sh
-if [[ -n "${KEI_FULL_TEST_CROSS_ZONE_ALBUM:-}" ]]; then
-    phase --live live_cross_zone_album -- scripts/full-test/run_cross_zone_album_hydration.sh
-fi
 python3 scripts/ci/local_release.py finalize --repo rhoopr/kei --sha "$(git rev-parse HEAD)" --report "$KEI_FULL_TEST_RUNS_DIR/qualified.json"

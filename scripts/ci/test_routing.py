@@ -30,7 +30,7 @@ class ClassifyTests(unittest.TestCase):
     def test_anything_else_runs_the_linux_build_jobs(self):
         for paths in [("src/lib.rs",), ("README.md", "src/cli.rs"), ("scripts/ci/gate.py",), ("justfile",),
                       ("tests/behavioral.rs",), ("tests/data/media-manifest.json",), ("example.config.toml",),
-                      ("fuzz/fuzz_targets/x.rs",), ("docs.rs",), ("typos.toml",), (".github/scripts/patch_coverage.py",)]:
+                      ("fuzz/fuzz_targets/x.rs",), ("docs.rs",), ("typos.toml",), (".github/scripts/check_workflow_hardening.py",)]:
             with self.subTest(paths=paths):
                 result = route(*paths)
                 self.assertEqual((result.build, result.platform), (True, False), result.reasons)
@@ -68,12 +68,6 @@ class ClassifyTests(unittest.TestCase):
                     unknown.append(f"{test}: {literal}")
         self.assertEqual(unknown, [], "a doc test names a Markdown file that does not exist")
         self.assertEqual(named - not_read, routing.DOC_TEST_INPUTS)
-
-    def test_the_contract_clause_links_run_the_build_jobs(self):
-        # named_tests.py requires every test the file links to pass on Linux.
-        result = route("docs/storage.md", contracts.CLAUSES)
-        self.assertEqual((result.build, result.platform), (True, False), result.reasons)
-        self.assertIn(contracts.CLAUSES, result.reasons[0])
 
     def test_a_deleted_document_is_not_docs_only(self):
         # tests/behavioral/validation.rs includes docs/backup-maintenance.md.
