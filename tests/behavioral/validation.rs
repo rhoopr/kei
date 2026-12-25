@@ -260,7 +260,7 @@ fn domain_invalid_rejected() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
-            "unknown variant `uk`, expected `com` or `cn`",
+            "`domain`: unknown variant, expected `com` or `cn`",
         ));
 }
 

@@ -10,9 +10,6 @@ use crate::cli;
 use crate::config;
 use crate::redact;
 
-/// Name of the check that reports the config file's parse error.
-const CONFIG_PARSE: &str = "config_parse";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum CheckStatus {
@@ -65,19 +62,14 @@ fn scrubber_from_config(
     scrubber
 }
 
-/// Remove secrets from everything the report prints. Only the config check
-/// quotes the config file, so only it loses whole lines that name a
-/// sensitive key.
+/// Remove the Apple ID and password settings from everything the report
+/// prints.
 fn redact_report(scrubber: &redact::Scrubber, mut report: DoctorReport) -> DoctorReport {
     report.config_path = scrubber.scrub(&report.config_path);
     report.data_dir = scrubber.scrub(&report.data_dir);
     report.report_path = report.report_path.map(|p| scrubber.scrub(&p));
     for check in &mut report.checks {
-        check.message = if check.name == CONFIG_PARSE {
-            scrubber.scrub_config(&check.message)
-        } else {
-            scrubber.scrub(&check.message)
-        };
+        check.message = scrubber.scrub(&check.message);
     }
     report
 }
@@ -215,17 +207,17 @@ async fn check_password_source(direct: bool, toml: Option<&config::TomlConfig>) 
 fn check_config_parse(error: Option<&str>, loaded: bool) -> DoctorCheck {
     match error {
         Some(error) => DoctorCheck {
-            name: CONFIG_PARSE,
+            name: "config_parse",
             status: CheckStatus::Error,
             message: error.to_string(),
         },
         None if !loaded => DoctorCheck {
-            name: CONFIG_PARSE,
+            name: "config_parse",
             status: CheckStatus::Skipped,
             message: "config file absent; no file parsed".to_string(),
         },
         None => DoctorCheck {
-            name: CONFIG_PARSE,
+            name: "config_parse",
             status: CheckStatus::Ok,
             message: "config parsed".to_string(),
         },
@@ -512,51 +504,18 @@ mod tests {
             config_path: "/tmp/user@example.com/config.toml".to_string(),
             data_dir: "/tmp/user@example.com/data".to_string(),
             report_path: Some("/tmp/user@example.com/report.json".to_string()),
-            checks: vec![
-                DoctorCheck {
-                    name: "session",
-                    status: CheckStatus::Ok,
-                    message: "session_token=abc123 for user@example.com".to_string(),
-                },
-                DoctorCheck {
-                    name: CONFIG_PARSE,
-                    status: CheckStatus::Error,
-                    message: "TOML parse error\n5 | password = \"secret-value\"".to_string(),
-                },
-            ],
+            checks: vec![DoctorCheck {
+                name: "session",
+                status: CheckStatus::Ok,
+                message: "saved session for user@example.com".to_string(),
+            }],
         };
 
         let report = redact_report(&scrubber, report);
         let json = serde_json::to_string(&report).expect("serialize report");
 
         assert!(!json.contains("user@example.com"));
-        assert!(!json.contains("abc123"));
-        assert!(!json.contains("secret-value"));
         assert!(json.contains("<redacted>"));
-    }
-
-    /// Before, every message lost the rest of a line that mentioned a
-    /// session, so a busy Apple's HTTP status never reached the report.
-    #[test]
-    fn report_redaction_keeps_the_status_in_check_messages() {
-        let message = "live iCloud session validation failed: iCloud is busy (HTTP 503)";
-        let report = DoctorReport {
-            version: "test",
-            install_method: "unknown",
-            config_path: "/home/me/Private/kei/config.toml".to_string(),
-            data_dir: "/home/me/.config/kei".to_string(),
-            report_path: None,
-            checks: vec![DoctorCheck {
-                name: "live_session",
-                status: CheckStatus::Warning,
-                message: message.to_string(),
-            }],
-        };
-
-        let report = redact_report(&redact::Scrubber::default(), report);
-
-        assert_eq!(report.checks[0].message, message);
-        assert_eq!(report.config_path, "/home/me/Private/kei/config.toml");
     }
 
     #[tokio::test]

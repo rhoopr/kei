@@ -295,40 +295,66 @@ fn doctor_checks_the_password_source_commands_would_use() {
     assert!(!dir.path().join("command-ran").exists());
 }
 
+/// A mistyped key, a missing quote and a password that is a number are all
+/// refused without printing the password, by doctor and by sync.
 #[test]
-fn doctor_invalid_config_reports_redacted_json_error() {
+fn config_errors_never_print_the_password() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("invalid.toml");
-    std::fs::write(
-        &config,
-        "[auth]\nusername = \"invalid-doctor@example.com\"\npassword = \"plain-secret\"\nbroken = [\n",
-    )
-    .unwrap();
-
-    let output = common::cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .env_remove("ICLOUD_PASSWORD")
-        .args(["doctor", "--json", "--config", config.to_str().unwrap()])
-        .timeout(std::time::Duration::from_secs(10))
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.contains("invalid-doctor@example.com") && !stdout.contains("plain-secret"),
-        "doctor JSON should redact invalid config snippets, stdout:\n{stdout}"
-    );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|check| { check["name"] == "config_parse" && check["status"] == "error" }),
-        "doctor should keep config parse failures in the report: {report:#}"
-    );
+    for (line, reason) in [
+        (
+            "pass = \"73190248\"",
+            "line 3, column 1: unknown field `pass`",
+        ),
+        ("password = \"73190248", "line 3, column "),
+        ("password = \"\"\"73190248\n", "line 3, column "),
+        ("password = 73190248==", "line 3, column "),
+        (
+            "password = 73190248",
+            "line 3, column 12: `password`: invalid type: integer, expected a string",
+        ),
+        (
+            "domain = \"invalid-doctor@example.com\"",
+            "`domain`: unknown variant, expected `com` or `cn`",
+        ),
+    ] {
+        std::fs::write(
+            &config,
+            format!("[auth]\nusername = \"invalid-doctor@example.com\"\n{line}\n"),
+        )
+        .unwrap();
+        for args in [&["doctor", "--json"][..], &["sync"][..]] {
+            let output = common::cmd()
+                .env_remove("ICLOUD_USERNAME")
+                .env_remove("ICLOUD_PASSWORD")
+                .args(args)
+                .args(["--config", config.to_str().unwrap()])
+                .timeout(std::time::Duration::from_secs(10))
+                .assert()
+                .failure()
+                .get_output()
+                .clone();
+            let shown = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                !shown.contains("invalid-doctor@example.com") && !shown.contains("73190248"),
+                "{args:?} must not quote the config file:\n{shown}"
+            );
+            assert!(shown.contains(reason), "{args:?} {line}:\n{shown}");
+            if args[0] == "doctor" {
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert!(
+                    report["checks"].as_array().unwrap().iter().any(|check| {
+                        check["name"] == "config_parse" && check["status"] == "error"
+                    }),
+                    "doctor should keep config parse failures in the report: {report:#}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
