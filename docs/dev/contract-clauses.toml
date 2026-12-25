@@ -137,8 +137,8 @@ clause = "Other errors, a test file name already taken, and a destination that e
 tests = ["only_an_unsupported_publish_gets_the_filesystem_advice", "the_test_runs_again_after_a_failure_and_on_another_filesystem"]
 
 [[DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING]]
-clause = "Test files are uniquely named, end in `.kei-tmp`, and are removed; empty ones left by a crash are removed by exact name."
-tests = ["the_publication_probe_leaves_nothing_behind", "test_files_left_by_a_crash_are_removed_only_when_empty_and_named_exactly"]
+clause = "Test files are uniquely named, end in `.kei-tmp`, and are removed."
+tests = ["the_publication_probe_leaves_nothing_behind"]
 
 [[TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP]]
 clause = "A prepared file is removed only while it is the exact inode kei created (the file id on Windows, where the filesystem gives one) and still holds the bytes kei wrote; its folder is synced afterwards."
