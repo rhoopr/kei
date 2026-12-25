@@ -787,37 +787,32 @@ async fn use_saved_session(
                 AuthFlowErrorClass::TransientAppleFailure => {
                     return Err(e.context(APPLE_SIGN_IN_BUSY));
                 }
-                AuthFlowErrorClass::MisdirectedRequest if pool_reset && password_follows => {
+                AuthFlowErrorClass::MisdirectedRequest if password_follows => {
+                    if !pool_reset {
+                        session.reset_http_clients().map_err(SignInError::other)?;
+                    }
                     tracing::warn!(
                         error = %e,
-                        "iCloud again sent the sign-in to the wrong server (HTTP 421); \
+                        "iCloud sent the sign-in to the wrong server (HTTP 421); \
                          signing in with your password instead"
                     );
-                    return Ok(SavedSession::Refused);
                 }
-                AuthFlowErrorClass::MisdirectedRequest if password_follows => {
-                    tracing::debug!(
-                        error = %e,
-                        "accountLogin returned 421 Misdirected Request; resetting HTTP pool \
-                         before SRP"
-                    );
-                    session.reset_http_clients().map_err(SignInError::other)?;
-                }
-                _ => {
+                _ if !password_follows => {
                     tracing::debug!(error = %e, "accountLogin refused the session token");
                 }
-            }
-            if password_follows {
-                if matches!(e.failure(), SignInFailure::Auth(_)) {
-                    tracing::info!(
-                        "iCloud no longer accepts the saved session; signing in with your password"
-                    );
-                } else {
-                    // No reply, or one kei cannot read, is not a refusal.
+                // WARN, because the friendly display hides INFO lines and a
+                // password prompt may follow.
+                _ if matches!(e.failure(), SignInFailure::Auth(_)) => {
                     tracing::warn!(
                         error = %e,
-                        "Could not check the saved session with iCloud; signing in with your \
-                         password"
+                        "iCloud no longer accepts the saved session; signing in with your password"
+                    );
+                }
+                // No reply, or one kei cannot use, is not a refusal.
+                _ => {
+                    tracing::warn!(
+                        error = %e,
+                        "Could not use the saved session; signing in with your password"
                     );
                 }
             }

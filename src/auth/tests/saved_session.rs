@@ -384,13 +384,13 @@ async fn a_password_sign_in_says_once_why_the_saved_session_is_not_used() {
         ),
         (
             421,
-            "iCloud again sent the sign-in to the wrong server (HTTP 421); signing in with your \
+            "iCloud sent the sign-in to the wrong server (HTTP 421); signing in with your \
              password instead",
         ),
         // A success status with a body kei cannot read: iCloud refused nothing.
         (
             200,
-            "Could not check the saved session with iCloud; signing in with your password",
+            "Could not use the saved session; signing in with your password",
         ),
     ] {
         let (capture, _guard) = crate::test_helpers::TracingCapture::install();
@@ -398,10 +398,11 @@ async fn a_password_sign_in_says_once_why_the_saved_session_is_not_used() {
         let said: Vec<_> = capture
             .events()
             .iter()
-            .filter_map(|event| event.message().map(str::to_owned))
-            .filter(|message| message.contains("signing in with your password"))
+            .filter_map(|event| Some((event.level, event.message()?.to_owned())))
+            .filter(|(_, message)| message.contains("signing in with your password"))
             .collect();
-        assert_eq!(said, [line], "{refusal}");
+        // The friendly display shows nothing below WARN.
+        assert_eq!(said, [(tracing::Level::WARN, line.to_owned())], "{refusal}");
     }
 }
 
