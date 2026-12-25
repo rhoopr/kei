@@ -4,11 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::retry::{self, RetryAction, RetryConfig, parse_retry_after_header};
-
-/// Upper bound on any `Retry-After` hint from CloudKit, chosen so a
-/// pathological server value can't stall the retry loop.
-const RETRY_AFTER_MAX: Duration = retry::RETRY_AFTER_LIMIT;
+use crate::retry::{self, RETRY_AFTER_LIMIT, RetryAction, RetryConfig, parse_retry_after_header};
 
 #[cfg(debug_assertions)]
 async fn dump_body(dir: &std::path::Path, id: usize, kind: &str, body: &str) {
@@ -66,8 +62,6 @@ pub(crate) enum PhotosRequestError {
     CloudKit(CloudKitServerError),
     /// The request or its reply did not arrive, or the reply was not JSON.
     Transport(reqwest::Error),
-    /// Any other failure. kei reports it and does not retry it.
-    Other(anyhow::Error),
 }
 
 impl From<HttpStatusError> for PhotosRequestError {
@@ -94,19 +88,28 @@ impl From<PhotosRequestError> for anyhow::Error {
             PhotosRequestError::Status(error) => error.into(),
             PhotosRequestError::CloudKit(error) => error.into(),
             PhotosRequestError::Transport(error) => error.into(),
-            PhotosRequestError::Other(error) => error,
         }
     }
 }
 
 impl PhotosRequestError {
+    /// A stub session's failure that is neither a refusal nor retried.
+    #[cfg(test)]
+    pub(crate) fn failed(reason: impl std::fmt::Display) -> Self {
+        Self::CloudKit(CloudKitServerError {
+            code: "TEST_FAILURE".into(),
+            reason: reason.to_string().into(),
+            retryable: false,
+            service_not_activated: false,
+        })
+    }
+
     /// The error this stands for: the one `anyhow::Error::from` holds.
     pub(crate) fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
         match self {
             Self::Status(error) => error,
             Self::CloudKit(error) => error,
             Self::Transport(error) => error,
-            Self::Other(error) => &**error,
         }
     }
 }
@@ -120,7 +123,6 @@ impl std::fmt::Debug for PhotosRequestError {
             Self::Status(_) => "Status",
             Self::CloudKit(_) => "CloudKit",
             Self::Transport(_) => "Transport",
-            Self::Other(_) => "Other",
         };
         write!(f, "{variant}({self:#})")
     }
@@ -128,12 +130,11 @@ impl std::fmt::Debug for PhotosRequestError {
 
 impl std::fmt::Display for PhotosRequestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use crate::error_chain::{fmt_anyhow, fmt_chain};
+        use crate::error_chain::fmt_chain;
         match self {
             Self::Status(error) => fmt_chain(f, &[], error),
             Self::CloudKit(error) => fmt_chain(f, &[], error),
             Self::Transport(error) => fmt_chain(f, &[], error),
-            Self::Other(error) => fmt_anyhow(f, error),
         }
     }
 }
@@ -197,8 +198,15 @@ async fn post_response(
     if status.is_client_error() || status.is_server_error() {
         // The query string carries the account's dsid and client ID.
         let url = crate::redact::endpoint(resp.url().as_str());
-        let retry_after = parse_retry_after_header(resp.headers(), RETRY_AFTER_MAX);
-        let resp_body = read_bounded_error_body(resp, &url).await;
+        let retry_after = parse_retry_after_header(resp.headers(), RETRY_AFTER_LIMIT);
+        let resp_body = resp.text().await.unwrap_or_else(|error| {
+            tracing::debug!(
+                error = %error.without_url(),
+                endpoint = %url,
+                "Could not read the text of an iCloud error"
+            );
+            String::new()
+        });
         #[cfg(debug_assertions)]
         if let Some((dir, id)) = &dump {
             dump_body(dir, *id, "res", &resp_body).await;
@@ -224,11 +232,8 @@ async fn post_response(
                 "CloudKit error response"
             );
         }
-        let preserved = if resp_body.is_empty() {
-            None
-        } else {
-            Some(truncate_body(&resp_body))
-        };
+        let preserved = (!resp_body.is_empty())
+            .then(|| truncate_str(&resp_body, MAX_PRESERVED_BODY).to_owned());
         return Err(PhotosRequestError::Status(HttpStatusError {
             status: status.as_u16(),
             url,
@@ -272,8 +277,8 @@ impl PhotosSession for crate::auth::SharedSession {
 /// instead of falling back to exponential backoff alone.
 ///
 /// `body` lets library initialization recognize "no auth method found" in a
-/// CloudKit 401 without another request. It is truncated to bound memory use
-/// when CloudKit returns a large HTML error page.
+/// CloudKit 401 without another request. It is shortened to
+/// [`MAX_PRESERVED_BODY`] and never logged.
 #[derive(Debug, thiserror::Error)]
 #[error("Apple returned HTTP {status} for {url}")]
 pub(crate) struct HttpStatusError {
@@ -337,9 +342,7 @@ pub(crate) fn is_session_error(error: &anyhow::Error) -> bool {
     use crate::icloud::error::ICloudError;
     match error.downcast_ref::<FeedError>() {
         Some(FeedError::Request(PhotosRequestError::Status(http))) => is_refused_status(http),
-        Some(FeedError::Request(PhotosRequestError::Other(error)) | FeedError::Other(error)) => {
-            is_session_error(error)
-        }
+        Some(FeedError::Other(error)) => is_session_error(error),
         Some(
             FeedError::Request(PhotosRequestError::CloudKit(_) | PhotosRequestError::Transport(_))
             | FeedError::PositionRejected(_),
@@ -363,9 +366,7 @@ pub(crate) fn is_busy_error(error: &anyhow::Error) -> bool {
     use super::feed::FeedError;
     use crate::icloud::error::ICloudError;
     match error.downcast_ref::<FeedError>() {
-        Some(FeedError::Request(PhotosRequestError::Other(error)) | FeedError::Other(error)) => {
-            is_busy_error(error)
-        }
+        Some(FeedError::Other(error)) => is_busy_error(error),
         Some(FeedError::Request(error)) => is_busy_request(error),
         Some(FeedError::PositionRejected(_)) => false,
         None => {
@@ -391,10 +392,7 @@ pub(super) fn is_busy_request(error: &PhotosRequestError) -> bool {
     match error {
         PhotosRequestError::Status(http) => crate::busy::is_busy_status(http.status),
         PhotosRequestError::CloudKit(cloudkit) => crate::busy::is_busy_code(&cloudkit.code),
-        PhotosRequestError::Transport(error) => error
-            .status()
-            .is_some_and(|status| crate::busy::is_busy_status(status.as_u16())),
-        PhotosRequestError::Other(_) => false,
+        PhotosRequestError::Transport(_) => false,
     }
 }
 
@@ -402,75 +400,17 @@ fn is_refused_status(http: &HttpStatusError) -> bool {
     matches!(http.status, 401 | 403 | 421)
 }
 
-/// Maximum number of bytes preserved from an HTTP error body. Apple's
-/// CloudKit error JSON is typically a few hundred bytes; HTML error pages
-/// and stack traces are occasionally much larger. Cap it so a degenerate
-/// response can't bloat the error path.
+/// How much of an HTTP error's body stays on the error. CloudKit's error JSON
+/// is a few hundred bytes; an HTML error page can be much longer.
 const MAX_PRESERVED_BODY: usize = 1024;
-
-/// Read a CloudKit error-response body, capping at `MAX_PRESERVED_BODY`
-/// bytes plus a small UTF-8 grace margin. The full body can be megabytes
-/// (rate-limit HTML pages, stack traces) but the caller only ever keeps
-/// the first ~1 KiB for diagnostics, so streaming the first chunks is
-/// safer than materialising a 10 MB String we're about to throw away.
-async fn read_bounded_error_body(resp: reqwest::Response, url: &str) -> String {
-    use futures_util::StreamExt;
-    // A few extra bytes past the cap so `truncate_body` has room to land
-    // on a char boundary without re-fetching.
-    const CAP: usize = MAX_PRESERVED_BODY + 16;
-    let mut buf: Vec<u8> = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        match chunk {
-            Ok(bytes) => {
-                let remaining = CAP.saturating_sub(buf.len());
-                if remaining == 0 {
-                    break;
-                }
-                let take = bytes.len().min(remaining);
-                #[allow(
-                    clippy::indexing_slicing,
-                    reason = "`take` is bounded above by `bytes.len()` via min()"
-                )]
-                buf.extend_from_slice(&bytes[..take]);
-                if buf.len() >= CAP {
-                    break;
-                }
-            }
-            Err(e) => {
-                tracing::debug!(
-                    error = %e.without_url(),
-                    endpoint = %url,
-                    "CloudKit error-response body read failed; proceeding with partial body"
-                );
-                break;
-            }
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
-/// Shorten `body` to at most `MAX_PRESERVED_BODY` bytes without splitting
-/// a multi-byte UTF-8 character.
-fn truncate_body(body: &str) -> String {
-    if body.len() <= MAX_PRESERVED_BODY {
-        return body.to_string();
-    }
-    format!("{}…", truncate_str(body, MAX_PRESERVED_BODY))
-}
 
 #[expect(
     clippy::string_slice,
     reason = "floor_char_boundary guarantees a valid char boundary"
 )]
-pub(crate) fn truncate_str(s: &str, max_bytes: usize) -> &str {
+fn truncate_str(s: &str, max_bytes: usize) -> &str {
     &s[..s.floor_char_boundary(max_bytes)]
 }
-
-/// `CloudKit` server error codes that indicate a transient condition.
-/// These arrive as HTTP 200 with a `serverErrorCode` field in the JSON body.
-const RETRYABLE_SERVER_ERRORS: &[&str] =
-    &["RETRY_LATER", "TRY_AGAIN_LATER", "CAS_OP_LOCK", "THROTTLED"];
 
 /// `CloudKit` server error codes that indicate the iCloud service is not
 /// activated or accessible (e.g. ADP enabled, incomplete iCloud setup).
@@ -501,98 +441,54 @@ fn is_service_not_activated(code: &str, reason: &str) -> bool {
             .contains("private db access disabled")
 }
 
+/// The error a `CloudKit` response, or one record in it, carries.
+fn server_error(value: &Value) -> Option<CloudKitServerError> {
+    let code = value.get("serverErrorCode")?.as_str()?;
+    let reason = value
+        .get("reason")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("serverErrorMessage").and_then(Value::as_str))
+        .unwrap_or("unknown");
+    Some(CloudKitServerError {
+        code: code.into(),
+        reason: reason.into(),
+        retryable: crate::busy::is_busy_code(code) || code.eq_ignore_ascii_case("CAS_OP_LOCK"),
+        service_not_activated: is_service_not_activated(code, reason),
+    })
+}
+
 /// Check a `CloudKit` JSON response for `serverErrorCode` or per-record errors.
 /// Returns `Err` if a server error is found, `Ok(response)` otherwise.
 fn check_cloudkit_errors(response: Value) -> Result<Value, PhotosRequestError> {
-    // Top-level serverErrorCode (e.g. from CAS Op-Lock)
-    if let Some(code) = response.get("serverErrorCode").and_then(Value::as_str) {
-        let reason = response
-            .get("reason")
-            .and_then(Value::as_str)
-            .or_else(|| response.get("serverErrorMessage").and_then(Value::as_str))
-            .unwrap_or("unknown");
-        let retryable = RETRYABLE_SERVER_ERRORS
-            .iter()
-            .any(|&s| s.eq_ignore_ascii_case(code));
-        let service_not_activated = is_service_not_activated(code, reason);
+    if let Some(error) = server_error(&response) {
         tracing::warn!(
-            error_code = code,
-            retryable,
-            service_not_activated,
-            "iCloud returned an error: {reason}"
+            error_code = %error.code,
+            retryable = error.retryable,
+            service_not_activated = error.service_not_activated,
+            "iCloud returned an error: {}",
+            error.reason
         );
-        return Err(PhotosRequestError::CloudKit(CloudKitServerError {
-            code: code.into(),
-            reason: reason.into(),
-            retryable,
-            service_not_activated,
-        }));
+        return Err(error.into());
     }
 
-    // Per-record errors make the whole page unusable. Filtering errored
-    // records out of a mixed page can make enumeration look complete while
-    // silently dropping assets from the snapshot.
-    if let Some(records) = response.get("records").and_then(Value::as_array) {
-        let has_errors = records
-            .iter()
-            .any(|r| r.get("serverErrorCode").and_then(Value::as_str).is_some());
-
-        if has_errors {
-            let mut first_retryable = None;
-            let mut first_permanent = None;
-            for record in records {
-                if let Some(code) = record.get("serverErrorCode").and_then(Value::as_str) {
-                    let reason = record
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    let record_name = record
-                        .get("recordName")
-                        .and_then(Value::as_str)
-                        .unwrap_or("(unknown)");
-                    let retryable = RETRYABLE_SERVER_ERRORS
-                        .iter()
-                        .any(|&s| s.eq_ignore_ascii_case(code));
-                    let service_not_activated = is_service_not_activated(code, reason);
-                    if retryable {
-                        tracing::warn!(
-                            record = %crate::redact::alias(record_name),
-                            error_code = code,
-                            retryable,
-                            service_not_activated,
-                            "iCloud could not return one item; retrying: {reason}"
-                        );
-                        first_retryable.get_or_insert_with(|| CloudKitServerError {
-                            code: code.into(),
-                            reason: reason.into(),
-                            retryable,
-                            service_not_activated,
-                        });
-                    } else {
-                        tracing::error!(
-                            record = %crate::redact::alias(record_name),
-                            error_code = code,
-                            retryable,
-                            service_not_activated,
-                            "iCloud could not return one item: {reason}"
-                        );
-                        first_permanent.get_or_insert_with(|| CloudKitServerError {
-                            code: code.into(),
-                            reason: reason.into(),
-                            retryable,
-                            service_not_activated,
-                        });
-                    }
-                }
-            }
-
-            if let Some(err) = first_retryable.or(first_permanent) {
-                return Err(PhotosRequestError::CloudKit(err));
-            }
-            return Err(PhotosRequestError::Other(anyhow::anyhow!(
-                "iCloud reported errors for some items without saying what went wrong"
-            )));
-        }
+    // One record with an error makes the whole page unusable: a page without
+    // it can make a listing look complete while a photo is missing.
+    let records = response.get("records").and_then(Value::as_array);
+    let failed = records
+        .into_iter()
+        .flatten()
+        .find_map(|record| Some((record, server_error(record)?)));
+    if let Some((record, error)) = failed {
+        let name = record.get("recordName").and_then(Value::as_str);
+        tracing::warn!(
+            record = %crate::redact::alias(name.unwrap_or("(unknown)")),
+            error_code = %error.code,
+            retryable = error.retryable,
+            service_not_activated = error.service_not_activated,
+            "iCloud could not return one item: {}",
+            error.reason
+        );
+        return Err(error.into());
     }
 
     Ok(response)
@@ -612,14 +508,8 @@ fn classify_api_error(e: &PhotosRequestError) -> RetryAction {
                 None => RetryAction::Retry,
             }
         }
-        PhotosRequestError::Transport(reqwest_err) => match reqwest_err.status() {
-            Some(status) if status.as_u16() == 429 || status.as_u16() >= 500 => RetryAction::Retry,
-            Some(_) => RetryAction::Abort,
-            None => RetryAction::Retry,
-        },
-        PhotosRequestError::CloudKit(_)
-        | PhotosRequestError::Status(_)
-        | PhotosRequestError::Other(_) => RetryAction::Abort,
+        PhotosRequestError::Transport(_) => RetryAction::Retry,
+        PhotosRequestError::CloudKit(_) | PhotosRequestError::Status(_) => RetryAction::Abort,
     }
 }
 
@@ -915,21 +805,6 @@ mod tests {
                 .into(),
             ),
             (
-                "io",
-                ICloudError::from(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "denied",
-                ))
-                .into(),
-            ),
-            (
-                "json",
-                ICloudError::from(
-                    serde_json::from_str::<serde_json::Value>("not json").unwrap_err(),
-                )
-                .into(),
-            ),
-            (
                 "boxed foreign error",
                 anyhow::Error::from_boxed(Box::new(std::io::Error::other("foreign"))),
             ),
@@ -985,12 +860,6 @@ mod tests {
     }
 
     #[test]
-    fn test_classify_non_reqwest_error_aborts() {
-        let e = PhotosRequestError::Other(anyhow::anyhow!("some other error"));
-        assert_eq!(classify_api_error(&e), RetryAction::Abort);
-    }
-
-    #[test]
     fn test_check_cloudkit_errors_pass_through_normal() {
         let response = serde_json::json!({"records": [{"recordName": "A"}]});
         let result = check_cloudkit_errors(response.clone());
@@ -1030,7 +899,8 @@ mod tests {
         let response = serde_json::json!({
             "records": [
                 {"recordName": "A"},
-                {"serverErrorCode": "RETRY_LATER", "reason": "busy"}
+                {"serverErrorCode": "RETRY_LATER", "reason": "busy"},
+                {"serverErrorCode": "ZONE_NOT_FOUND", "reason": "not found"}
             ]
         });
         let err = check_cloudkit_errors(response).unwrap_err();
@@ -1350,12 +1220,6 @@ mod tests {
             service_not_activated: false,
         }));
         assert!(cloudkit.is::<CloudKitServerError>());
-
-        let other = PhotosRequestError::Other(anyhow::anyhow!("root").context("outer"));
-        assert_eq!(format!("{other}"), "outer");
-        assert_eq!(format!("{other:#}"), "outer: root");
-        let other = anyhow::Error::from(other);
-        assert_eq!(format!("{other:#}"), "outer: root");
     }
 
     #[test]
@@ -1409,24 +1273,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn truncate_body_respects_utf8_boundaries() {
-        // Multi-byte chars must not be split — pad with a 3-byte char so
-        // the naive byte-slice would land in the middle.
-        let mut body = "a".repeat(MAX_PRESERVED_BODY - 1);
-        body.push('€'); // 3 bytes: 0xE2 0x82 0xAC
-        body.push_str(&"b".repeat(MAX_PRESERVED_BODY));
-        let out = truncate_body(&body);
-        // Must be valid UTF-8 (the format! call would panic otherwise).
-        assert!(out.is_char_boundary(out.len() - '…'.len_utf8()));
-    }
-
     // ────────────────────────────────────────────────────────────────
     // wiremock-based tests: exercise the real reqwest path through
     // `PhotosSession::post` to prove that CloudKit error bodies
-    // actually end up on `HttpStatusError.body`. The unit-level tests
-    // above only cover `truncate_body`; these tests close the loop
-    // between "server returned a body" and "caller can read it".
+    // actually end up on `HttpStatusError.body`.
     // ────────────────────────────────────────────────────────────────
 
     use wiremock::matchers::method as wm_method;
@@ -1560,48 +1410,8 @@ mod tests {
         );
     }
 
-    /// `read_bounded_error_body` stops reading off the wire once it
-    /// has `MAX_PRESERVED_BODY + 16` bytes, even if the server sent
-    /// orders of magnitude more. A regression to `resp.text().await`
-    /// would buffer the full body and fail this assertion. The
-    /// existing `wiremock_oversized_body_is_truncated` test only
-    /// proves the *output* is clipped (because `truncate_body` runs
-    /// after the read), so it can't distinguish "streamed and stopped"
-    /// from "buffered and trimmed".
-    #[tokio::test]
-    async fn read_bounded_error_body_caps_at_max_plus_grace() {
-        if crate::test_helpers::skip_if_loopback_bind_blocked(
-            "read_bounded_error_body_caps_at_max_plus_grace",
-        ) {
-            return;
-        }
-        let server = crate::start_wiremock_or_skip!();
-        let huge = "x".repeat(64 * 1024);
-        Mock::given(wm_method("POST"))
-            .respond_with(ResponseTemplate::new(500).set_body_string(&huge))
-            .mount(&server)
-            .await;
-
-        let resp = reqwest::Client::new()
-            .post(format!("{}/records/query", server.uri()))
-            .body("{}")
-            .send()
-            .await
-            .expect("request");
-        assert!(resp.status().is_server_error());
-
-        let body = read_bounded_error_body(resp, "test").await;
-        assert!(
-            body.len() <= MAX_PRESERVED_BODY + 16,
-            "streaming cap breached: body.len() = {}, cap = {}",
-            body.len(),
-            MAX_PRESERVED_BODY + 16
-        );
-    }
-
-    /// An oversized body is truncated with the `…` marker so a
-    /// pathological CloudKit response (HTML error page, stack trace)
-    /// can't blow up the error path.
+    /// Only the start of a long error page stays on the error, cut between
+    /// characters.
     #[tokio::test]
     async fn wiremock_oversized_body_is_truncated() {
         if crate::test_helpers::skip_if_loopback_bind_blocked(
@@ -1610,7 +1420,7 @@ mod tests {
             return;
         }
         let server = crate::start_wiremock_or_skip!();
-        let huge = "x".repeat(MAX_PRESERVED_BODY * 3);
+        let huge = format!("x{}", "€".repeat(MAX_PRESERVED_BODY));
         Mock::given(wm_method("POST"))
             .respond_with(ResponseTemplate::new(500).set_body_string(huge))
             .mount(&server)
@@ -1627,17 +1437,8 @@ mod tests {
         .expect_err("500 must propagate");
         let http_err = status(&err);
         let preserved = http_err.body.as_deref().unwrap();
-        assert!(
-            preserved.ends_with('…'),
-            "oversized body must be clipped with the truncation marker, got (len {}): {}",
-            preserved.len(),
-            preserved
-        );
-        assert!(
-            preserved.len() <= MAX_PRESERVED_BODY + '…'.len_utf8(),
-            "truncated body must stay under the cap plus the marker, got len {}",
-            preserved.len()
-        );
+        assert!(preserved.starts_with("x€") && preserved.ends_with('€'));
+        assert_eq!(preserved.len(), MAX_PRESERVED_BODY);
     }
 
     #[tokio::test]

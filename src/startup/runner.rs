@@ -41,30 +41,18 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     })
     .await??;
     config.runtime.dry_run |= config.runtime.only_print_filenames;
-    let capture_timestamp_repair = if config.runtime.repair_capture_timestamps {
-        download::CaptureTimestampRepair::ReplaceWithCaptureLocal
-    } else {
-        download::CaptureTimestampRepair::Preserve
-    };
-
-    // One-shot operations — never inherit watch mode from TOML config,
-    // which would cause the process to loop forever instead of exiting.
-    // retry-failed: one-shot by definition.
-    // setup → "sync now": initial test sync, not a daemon.
-    if is_one_shot || config.runtime.dry_run {
-        config.watch.interval = None;
-    }
-
-    // --refresh-metadata is a one-shot recovery pass; reject watch/service and incomplete library sweeps, then force a single cycle.
-    if refresh_metadata_forces_one_shot(
+    validate_capture_timestamp_repair(config.runtime.repair_capture_timestamps, &config.metadata)?;
+    // `--refresh-metadata` refuses the service and a narrowed selection.
+    let refresh_once = refresh_metadata_forces_one_shot(
         config.runtime.refresh_metadata,
         service_mode,
         config.narrows_enumeration(),
-    )? {
+    )?;
+    // These run once, whatever [watch].interval says: retrying failures, the
+    // wizard's first sync, a dry run and a metadata refresh.
+    if is_one_shot || config.runtime.dry_run || refresh_once {
         config.watch.interval = None;
     }
-    let _capture_timestamp_repair =
-        validate_capture_timestamp_repair(capture_timestamp_repair, &config.metadata)?;
 
     // Service-mode contract: the daemon must poll. If neither CLI nor TOML
     // supplied an interval, fall through to the canonical 24h default so a
@@ -342,7 +330,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         watch_start = Some(sd_notifier.start_worker(shutdown_token.clone()));
     }
     let _watch_start = watch_start;
-    let (shared_session, _photos_service, libraries) = tokio::select! {
+    let (shared_session, libraries) = tokio::select! {
         biased;
         () = shutdown_token.cancelled() => return shutdown::stop_result(is_watch_mode || service_mode),
         result = super::session::initialize_libraries(

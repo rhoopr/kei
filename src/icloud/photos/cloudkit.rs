@@ -23,6 +23,9 @@ pub(crate) struct Zone {
     pub zone_id: ZoneId,
     #[serde(default)]
     pub deleted: Option<bool>,
+    /// Set when iCloud could not list this one zone.
+    #[serde(default, rename = "serverErrorCode")]
+    pub server_error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -31,6 +34,16 @@ pub(crate) struct ZoneId {
     pub zone_name: String,
     #[serde(flatten)]
     pub extra: Value,
+}
+
+impl ZoneId {
+    /// A zone of the account's private database, which needs only its name.
+    pub(crate) fn named(zone_name: &str) -> Self {
+        Self {
+            zone_name: zone_name.to_owned(),
+            extra: Value::Object(serde_json::Map::new()),
+        }
+    }
 }
 
 /// Response from `/records/query`.

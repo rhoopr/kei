@@ -23,8 +23,9 @@ pub fn parse_retry_after_header(
     Some(Duration::from_secs(secs).min(max))
 }
 
-/// The longest wait a server's `Retry-After` can ask for. Longer requests
-/// are cut to this, so one response cannot stall a sync.
+/// The longest wait a server's `Retry-After` can ask for on a Photos request
+/// or a download. [`parse_retry_after_header`] cuts longer ones to it, so one
+/// response cannot stall a sync.
 pub(crate) const RETRY_AFTER_LIMIT: Duration = Duration::from_secs(120);
 
 /// Retry decision returned by the error classifier callback.
@@ -32,9 +33,10 @@ pub(crate) const RETRY_AFTER_LIMIT: Duration = Duration::from_secs(120);
 pub enum RetryAction {
     Retry,
     /// Retry after an explicit delay (e.g. honoring a `Retry-After` header).
-    /// Overrides the exponential-backoff schedule for this attempt only, up
-    /// to [`RETRY_AFTER_LIMIT`]. `max_delay_secs` caps only kei's own
-    /// backoff: a busy server that asks for longer gets the time it asked for.
+    /// Overrides the exponential-backoff schedule for this attempt only.
+    /// `max_delay_secs` caps only kei's own backoff: a busy server that asks
+    /// for longer gets the time it asked for, up to the limit
+    /// [`parse_retry_after_header`] applied.
     RetryAfter(std::time::Duration),
     Abort,
 }
@@ -109,7 +111,6 @@ impl<'a> Backoff<'a> {
 
     /// Record a failed attempt. Returns how long to wait before the next
     /// one, or `None` when `action` is `Abort` or the budget is spent.
-    /// A `RetryAfter` delay is capped at [`RETRY_AFTER_LIMIT`].
     pub(crate) fn after_failure(&mut self, action: RetryAction) -> Option<Duration> {
         let retry = self.failed;
         self.failed = self.failed.saturating_add(1);
@@ -117,7 +118,7 @@ impl<'a> Backoff<'a> {
             return None;
         }
         Some(match action {
-            RetryAction::RetryAfter(delay) => delay.min(RETRY_AFTER_LIMIT),
+            RetryAction::RetryAfter(delay) => delay,
             _ => self.config.delay_for_retry(retry),
         })
     }
@@ -417,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn a_server_delay_beats_the_backoff_cap_up_to_the_limit() {
+    fn a_server_delay_beats_the_backoff_cap() {
         // Apple asks for 90 seconds: waiting only the 60-second backoff cap
         // would spend an attempt while it still refuses.
         let config = RetryConfig::default();
@@ -426,15 +427,10 @@ mod tests {
             backoff.after_failure(RetryAction::RetryAfter(Duration::from_secs(90))),
             Some(Duration::from_secs(90))
         );
-        assert_eq!(
-            backoff.after_failure(RetryAction::RetryAfter(Duration::from_secs(3600))),
-            Some(RETRY_AFTER_LIMIT),
-            "a pathological Retry-After must not stall the retry loop"
-        );
     }
 
     #[test]
-    fn backoff_counts_attempts_and_limits_server_delays() {
+    fn backoff_counts_attempts_and_uses_server_delays() {
         let config = RetryConfig {
             max_retries: 2,
             base_delay_secs: 0,
@@ -443,8 +439,8 @@ mod tests {
         let mut backoff = Backoff::new(&config);
         assert_eq!(backoff.total_attempts(), 3);
         assert_eq!(
-            backoff.after_failure(RetryAction::RetryAfter(Duration::from_secs(3600))),
-            Some(RETRY_AFTER_LIMIT)
+            backoff.after_failure(RetryAction::RetryAfter(Duration::from_secs(90))),
+            Some(Duration::from_secs(90))
         );
         assert_eq!(backoff.failed_attempts(), 1);
         assert_eq!(

@@ -92,17 +92,11 @@ fn should_retry_session_init(err: &anyhow::Error, already_retried: bool) -> bool
     !already_retried && is_session_error(err)
 }
 
-fn take_pending_auth<T>(pending_auth: &mut Option<T>) -> anyhow::Result<T> {
-    pending_auth
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("internal auth retry state missing before attempt"))
-}
-
-fn take_scoped_pending_auth(
-    pending: &mut Option<auth::AuthResult>,
+/// The new sign-in, unless it belongs to another account than `expected`.
+fn same_principal(
+    mut result: auth::AuthResult,
     expected: Option<&str>,
 ) -> anyhow::Result<auth::AuthResult> {
-    let mut result = take_pending_auth(pending)?;
     result.session.bind_principal(&result.data, expected)?;
     Ok(result)
 }
@@ -578,7 +572,8 @@ pub(super) async fn authenticate_initial_session(
     }
 }
 
-/// Initialize Photos and selected libraries with one session-recovery retry.
+/// Open iCloud Photos and the selected libraries, signing in again once when
+/// iCloud refuses the session.
 pub(super) async fn initialize_libraries(
     mut auth_result: auth::AuthResult,
     api_retry_config: crate::retry::RetryConfig,
@@ -588,7 +583,6 @@ pub(super) async fn initialize_libraries(
     input_mode: crate::InputMode,
 ) -> anyhow::Result<(
     auth::SharedSession,
-    crate::icloud::photos::PhotosService,
     Vec<crate::icloud::photos::PhotoLibrary>,
 )> {
     let is_watch_mode = config.watch.interval.is_some();
@@ -599,7 +593,6 @@ pub(super) async fn initialize_libraries(
         .session
         .bind_principal(&auth_result.data, None)?;
     let expected_principal = auth_result.session.principal().map(str::to_owned);
-    let mut pending_auth = Some(auth_result);
     let mut retried_after_session_error = false;
     let systemd = crate::systemd::SystemdNotifier::new(
         config.watch.notify_systemd && !config.runtime.dry_run,
@@ -608,28 +601,20 @@ pub(super) async fn initialize_libraries(
         if is_watch_mode {
             systemd.notify_status("Discovering iCloud Photos libraries");
         }
-        let this_auth = take_scoped_pending_auth(&mut pending_auth, expected_principal.as_deref())?;
-        let mut released_generation = this_auth.session.generation();
+        let mut released_generation = auth_result.session.generation();
         let init_result =
-            init_photos_service(this_auth, api_retry_config, config.ui.personality_mode).await;
+            init_photos_service(auth_result, api_retry_config, config.ui.personality_mode).await;
         let (error, live) = match init_result {
             Err(error) => (error, None),
-            Ok((ss, mut ps)) => {
-                let discovery = async {
-                    let selected = resolve_libraries(
-                        &config.filters.selection.libraries,
-                        crate::selection::SelectorSource::Libraries,
-                        &mut ps,
-                    )
-                    .await?;
-                    // Planning needs the complete map. Qualify it before any
-                    // state writes so failed discovery can be retried as a unit.
-                    ps.all_libraries().await?;
-                    Ok(selected)
-                }
+            Ok((ss, ps)) => {
+                let selected = resolve_libraries(
+                    &config.filters.selection.libraries,
+                    crate::selection::SelectorSource::Libraries,
+                    &ps,
+                )
                 .await;
-                match discovery {
-                    Ok(libraries) => return Ok((ss, ps, libraries)),
+                match selected {
+                    Ok(libraries) => return Ok((ss, libraries)),
                     Err(error) => (error, Some((ss, ps))),
                 }
             }
@@ -657,16 +642,15 @@ pub(super) async fn initialize_libraries(
             "iCloud refused the saved session at startup; signing in again"
         );
         retried_after_session_error = true;
-        pending_auth = Some(
-            reauthenticate(
-                config,
-                password_provider,
-                notifier,
-                input_mode,
-                Some(released_generation),
-            )
-            .await?,
-        );
+        let signed_in = reauthenticate(
+            config,
+            password_provider,
+            notifier,
+            input_mode,
+            Some(released_generation),
+        )
+        .await?;
+        auth_result = same_principal(signed_in, expected_principal.as_deref())?;
     }
 }
 

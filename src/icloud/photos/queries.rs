@@ -237,7 +237,7 @@ pub(crate) fn encode_params(params: &HashMap<String, Value>) -> String {
 /// IMPORTANT: `None` means full history. Empty string means caught-up (returns 0 records).
 /// Always use `Option<&str>` with `None`, never empty string, for "no token".
 pub(crate) fn build_changes_zone_request(
-    zone_id: &Value,
+    zone_id: &super::cloudkit::ZoneId,
     sync_token: Option<&str>,
     results_limit: u32,
 ) -> Value {
@@ -457,24 +457,26 @@ mod tests {
 
     #[test]
     fn test_build_changes_zone_request_without_token() {
-        let zone_id = json!({"zoneName": "PrimarySync", "zoneType": "DEFAULT_ZONE"});
+        use super::super::cloudkit::ZoneId;
+        let zone_id = ZoneId::named("PrimarySync");
         let body = build_changes_zone_request(&zone_id, None, 200);
         let zones = body["zones"].as_array().unwrap();
         assert_eq!(zones.len(), 1);
         let entry = &zones[0];
-        assert_eq!(entry["zoneID"], zone_id);
+        assert_eq!(entry["zoneID"], json!({"zoneName": "PrimarySync"}));
         assert_eq!(entry["resultsLimit"], 200);
         assert!(entry.get("syncToken").is_none());
     }
 
     #[test]
     fn test_build_changes_zone_request_with_token() {
-        let zone_id = json!({"zoneName": "PrimarySync"});
+        use super::super::cloudkit::ZoneId;
+        let zone_id = ZoneId::named("PrimarySync");
         let body = build_changes_zone_request(&zone_id, Some("tok_abc"), 200);
         let zones = body["zones"].as_array().unwrap();
         assert_eq!(zones.len(), 1);
         let entry = &zones[0];
-        assert_eq!(entry["zoneID"], zone_id);
+        assert_eq!(entry["zoneID"], json!({"zoneName": "PrimarySync"}));
         assert_eq!(entry["resultsLimit"], 200);
         assert_eq!(entry["syncToken"], "tok_abc");
     }

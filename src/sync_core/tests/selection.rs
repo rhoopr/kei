@@ -815,3 +815,49 @@ async fn an_album_with_a_slash_in_its_name_is_one_folder() {
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["Trip_2024/IMG_0001.JPG"]);
 }
+
+/// A selected library iCloud cannot serve, such as one it lists with an
+/// error, is named and keeps the backup incomplete. The other library's
+/// photos are still saved, and nothing is lost once the library is back.
+#[tokio::test]
+async fn an_unreadable_library_is_named_and_leaves_the_backup_incomplete() {
+    let h = Harness::new().await;
+    h.zones.lock().unwrap().push(SHARED.into());
+    let m1 = h.master("M1", "IMG_1.JPG", &jpeg("one")).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    assert!(h.run().await.complete());
+
+    h.world.0.lock().unwrap().feed_fails_in = Some(SHARED.into());
+    let m2 = h.master("M2", "IMG_2.JPG", &jpeg("two")).await;
+    h.push(m2);
+    h.push(asset("A2", "M2"));
+    let s1 = h.master("MS1", "SHARED1.JPG", &jpeg("shared")).await;
+    h.push_to(SHARED, s1);
+    h.push_to(SHARED, asset("S1", "MS1"));
+    let report = h.run().await;
+    let reasons: Vec<_> = report
+        .backup()
+        .reasons
+        .iter()
+        .map(|reason| (reason.reason, reason.count))
+        .collect();
+    assert_eq!(reasons, [("listing_unfinished", 1)]);
+    let failed = report
+        .zones
+        .iter()
+        .find(|zone| zone.zone == SHARED)
+        .unwrap();
+    assert!(failed.error.is_some(), "{report:?}");
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_1.JPG", "2023/IMG_2.JPG"]
+    );
+
+    h.world.0.lock().unwrap().feed_fails_in = None;
+    assert!(h.run().await.complete());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_1.JPG", "2023/IMG_2.JPG", "2023/SHARED1.JPG"]
+    );
+}

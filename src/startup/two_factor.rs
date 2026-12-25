@@ -94,18 +94,13 @@ async fn read_optional_auth_signal(path: &Path) -> AuthSignalSnapshot {
 }
 
 async fn read_auth_signal_snapshot(
-    paths: &[std::path::PathBuf],
-) -> anyhow::Result<Vec<AuthSignalSnapshot>> {
-    let Some((session_path, optional_paths)) = paths.split_first() else {
-        return Ok(Vec::new());
-    };
-
-    let mut snapshot = Vec::with_capacity(paths.len());
-    snapshot.push(read_required_session_signal(session_path).await?);
-    for path in optional_paths {
-        snapshot.push(read_optional_auth_signal(path).await);
-    }
-    Ok(snapshot)
+    [session, cookie, cache]: &[std::path::PathBuf; 3],
+) -> anyhow::Result<[AuthSignalSnapshot; 3]> {
+    Ok([
+        read_required_session_signal(session).await?,
+        read_optional_auth_signal(cookie).await,
+        read_optional_auth_signal(cache).await,
+    ])
 }
 
 /// Wait for `submit-code` to update persisted auth state, with no network traffic.

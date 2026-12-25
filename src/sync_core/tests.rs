@@ -66,6 +66,8 @@ struct World {
     library_count_reads: usize,
     /// A zone whose smart folder queries fail.
     smart_fails_in: Option<String>,
+    /// A zone whose changes cannot be read.
+    feed_fails_in: Option<String>,
     current: HashMap<String, Value>,
     page_size: usize,
     /// Positions iCloud refuses with `BAD_REQUEST`.
@@ -114,6 +116,10 @@ impl FakeICloud {
                 .as_str()
                 .unwrap()
                 .to_owned();
+            anyhow::ensure!(
+                world.feed_fails_in.as_ref() != Some(&zone),
+                "changes cannot be read"
+            );
             let position = body["zones"][0]["syncToken"]
                 .as_str()
                 .map(ToOwned::to_owned);
@@ -281,7 +287,7 @@ impl PhotosSession for FakeICloud {
         }
         self.answer(url, body, _headers)
             .await
-            .map_err(crate::icloud::photos::session::PhotosRequestError::Other)
+            .map_err(crate::icloud::photos::session::PhotosRequestError::failed)
     }
 
     fn clone_box(&self) -> Box<dyn PhotosSession> {
