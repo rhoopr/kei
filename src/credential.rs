@@ -271,6 +271,9 @@ impl CredentialStore {
 
     fn file_delete_outcome(&self) -> DeleteOutcome {
         let cred_path = self.credential_file_path();
+        // A save a crash stopped can have left the password in its temporary
+        // file.
+        crate::fs_util::log_remove(&crate::fs_util::private_temp(&cred_path));
         match std::fs::remove_file(&cred_path) {
             Ok(()) => DeleteOutcome::Deleted,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => DeleteOutcome::NotFound,
@@ -310,7 +313,7 @@ fn finish_delete(keyring: DeleteOutcome, encrypted_file: DeleteOutcome) -> Resul
     }
 }
 
-/// Atomically write data to a file with 0o600 permissions (synchronous).
+/// Atomically write data to a file only its owner can read (synchronous).
 ///
 /// The temp file is fsynced before the rename and the parent directory is
 /// fsynced afterwards (Unix only) so a power loss between the rename
@@ -320,30 +323,8 @@ fn finish_delete(keyring: DeleteOutcome, encrypted_file: DeleteOutcome) -> Resul
 /// recovery), which is acceptable; an empty-or-garbage credential file
 /// silently failing decrypt is the failure mode this avoids.
 fn atomic_write_sync(path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .with_context(|| format!("Failed to open temp file: {}", tmp.display()))?;
-        f.write_all(data)
-            .with_context(|| format!("Failed to write temp file: {}", tmp.display()))?;
-        f.sync_all()
-            .with_context(|| format!("Could not save temporary file {} to disk", tmp.display()))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("Failed to rename {} to {}", tmp.display(), path.display()))?;
+    crate::fs_util::write_private(path, data)
+        .with_context(|| format!("Could not save {}", path.display()))?;
     if let Err(e) = crate::fs_util::fsync_parent_dir(path) {
         tracing::warn!(
             path = %path.display(),
@@ -388,6 +369,22 @@ mod tests {
             std::fs::read(legacy).unwrap(),
             b"synthetic legacy ciphertext"
         );
+    }
+
+    #[test]
+    fn clearing_the_password_removes_what_a_stopped_save_left() {
+        let (_td, dir) = test_dir("clear_leftover");
+        let store = CredentialStore::new("user@example.com", &dir, "com");
+        store.file_store("super_secret_pw").unwrap();
+        let path = store.credential_file_path();
+        let leftover = crate::fs_util::private_temp(&path);
+        std::fs::copy(&path, &leftover).unwrap();
+        assert!(matches!(
+            store.file_delete_outcome(),
+            DeleteOutcome::Deleted
+        ));
+        assert!(!path.exists());
+        assert!(!leftover.exists());
     }
 
     #[test]
