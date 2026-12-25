@@ -36,23 +36,6 @@ fn edited_as_primary_controls_effective_edited_naming() {
 }
 
 #[test]
-fn test_build_duplicate_media_rejected() {
-    let toml_str = r#"
-        [filters]
-        exclude = ["photos", "photos"]
-    "#;
-    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-    let err = Config::build(
-        &default_globals(),
-        &default_password(),
-        default_sync(),
-        Some(&toml),
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("duplicate `photos`"), "{err}");
-}
-#[test]
 fn test_build_skip_videos_and_photos_with_image_only_allowed() {
     let cfg = build_from_toml("[filters]\nexclude = ['photos', 'videos', 'live-photo-videos']\n")
         .unwrap();

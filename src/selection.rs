@@ -251,23 +251,6 @@ fn escape_if_needed(name: &str, sentinels: &[&str]) -> String {
     }
 }
 
-/// Insert into a BTreeSet, bailing if the value was already present. The
-/// duplicate-check pattern repeats across every parser; this lets callers
-/// describe the offending item once. `display_name` is a closure so the
-/// `format!("!{name}")` allocation only runs on the bail path, not on
-/// every successful insert.
-fn insert_unique(
-    set: &mut BTreeSet<String>,
-    value: String,
-    source: SelectorSource,
-    display_name: impl FnOnce() -> String,
-) -> anyhow::Result<()> {
-    if !set.insert(value) {
-        anyhow::bail!("`{}` appears more than once in {source}.", display_name());
-    }
-    Ok(())
-}
-
 /// Parse `[filters].albums` raw values into an [`AlbumSelector`].
 /// `default_to_all` picks the result for an empty list: every album, or none.
 /// A list of only `!Foo` exclusions always resolves to "all minus Foo".
@@ -307,11 +290,9 @@ pub(crate) fn parse_album_selector(
             );
             has_none = true;
         } else if token.exclude {
-            insert_unique(&mut excluded, name.to_string(), SOURCE, || {
-                format!("!{name}")
-            })?;
+            excluded.insert(name.to_string());
         } else {
-            insert_unique(&mut included, name.to_string(), SOURCE, || name.to_string())?;
+            included.insert(name.to_string());
         }
     }
 
@@ -370,11 +351,9 @@ pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<Smar
             anyhow::ensure!(!token.exclude, "`!none` is not valid in {SOURCE}.");
             has_none = true;
         } else if token.exclude {
-            insert_unique(&mut excluded, name.to_string(), SOURCE, || {
-                format!("!{name}")
-            })?;
+            excluded.insert(name.to_string());
         } else {
-            insert_unique(&mut included, name.to_string(), SOURCE, || name.to_string())?;
+            included.insert(name.to_string());
         }
     }
 
@@ -460,28 +439,20 @@ pub(crate) fn parse_library_selector(
             has_none = true;
         } else if name.eq_ignore_ascii_case("primary") && !token.escaped {
             if token.exclude {
-                insert_unique(&mut sel.excluded, "primary".to_string(), source, || {
-                    "!primary".to_string()
-                })?;
+                sel.excluded.insert("primary".to_string());
             } else {
                 sel.primary = true;
             }
         } else if name.eq_ignore_ascii_case("shared") && !token.escaped {
             if token.exclude {
-                insert_unique(&mut sel.excluded, "shared".to_string(), source, || {
-                    "!shared".to_string()
-                })?;
+                sel.excluded.insert("shared".to_string());
             } else {
                 sel.shared_all = true;
             }
         } else if token.exclude {
-            insert_unique(&mut sel.excluded, name.to_string(), source, || {
-                format!("!{name}")
-            })?;
+            sel.excluded.insert(name.to_string());
         } else {
-            insert_unique(&mut sel.named, name.to_string(), source, || {
-                name.to_string()
-            })?;
+            sel.named.insert(name.to_string());
         }
     }
 
@@ -866,7 +837,6 @@ mod tests {
             &["!=Foo"],
             &["!all"],
             &["!none"],
-            &["Foo", "Foo"],
             &["Foo", "!Foo"],
             &["none", "Foo"],
             &["all", "Foo"],
@@ -887,7 +857,6 @@ mod tests {
             &["!all"],
             &["!all-with-sensitive"],
             &["!none"],
-            &["Foo", "Foo"],
             &["Foo", "!Foo"],
             &["none", "Foo"],
             &["all", "all-with-sensitive"],
@@ -903,17 +872,15 @@ mod tests {
     }
 
     #[test]
-    fn selector_duplicate_and_contradiction_messages() {
-        let err = parse_album_selector(&s(&["Vacation", "Vacation"]), false).unwrap_err();
+    fn a_name_listed_twice_counts_once() {
         assert_eq!(
-            err.to_string(),
-            "`Vacation` appears more than once in [filters].albums."
+            parse_album_selector(&s(&["Vacation", "Vacation"]), false).unwrap(),
+            parse_album_selector(&s(&["Vacation"]), false).unwrap()
         );
-        let err = parse_smart_folder_selector(&s(&["!Hidden", "!Hidden"])).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "`!Hidden` appears more than once in [filters].smart_folders."
-        );
+    }
+
+    #[test]
+    fn selector_contradiction_message() {
         let err = parse_album_selector(&s(&["Vacation", "!Vacation"]), false).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -934,7 +901,6 @@ mod tests {
             &["!all"],
             &["!none"],
             &["none"],
-            &["Foo", "Foo"],
             &["Foo", "!Foo"],
         ];
         for raw in inputs {

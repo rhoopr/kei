@@ -19,7 +19,6 @@ use super::runtime::{
 use super::templates::{TemplateKind, validate_template_tokens};
 use crate::password::SecretString;
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 // ── Application Config ──────────────────────────────────────────────
@@ -72,14 +71,8 @@ pub(crate) fn resolve_media_selection(
     toml_filters: Option<&TomlFilters>,
 ) -> anyhow::Result<MediaSelection> {
     let selection = if let Some(kinds) = toml_filters.and_then(|f| f.exclude.as_ref()) {
-        let mut seen = BTreeSet::new();
         let mut selection = MediaSelection::all();
         for kind in kinds {
-            anyhow::ensure!(
-                seen.insert(*kind),
-                "[filters].exclude contains duplicate `{}`.",
-                kind.as_str()
-            );
             match kind {
                 MediaExclusion::Photos => selection.photos = false,
                 MediaExclusion::Videos => selection.videos = false,
