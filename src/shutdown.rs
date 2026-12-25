@@ -63,10 +63,11 @@ pub(crate) fn stop_requested() -> bool {
 }
 
 /// What a run that a shutdown request stopped returns: success in watch
-/// mode, where a requested stop is clean, and [`Stopped`] for a one-shot
-/// run. A token cancelled without a signal counts as SIGINT.
+/// mode, where a requested stop is clean and only logged, and [`Stopped`]
+/// for a one-shot run. A token cancelled without a signal counts as SIGINT.
 pub(crate) fn stop_result(watch: bool) -> anyhow::Result<()> {
     if watch {
+        tracing::info!("kei stopped. The next run picks up where this one left off");
         return Ok(());
     }
     let signal = match STOP_SIGNAL.load(Ordering::SeqCst) {

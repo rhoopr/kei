@@ -131,24 +131,21 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         // the lock is back, so no record goes to a file that was replaced.
         close_before_letting_go(state).await;
         // A stop during the cycle does not start a wait.
-        if !run.shutdown.is_cancelled() {
-            if let Err(error) = run.session.read().await.release_lock() {
-                tracing::warn!(error = %error, "Could not release the session lock before waiting");
-            }
-            run.systemd
-                .notify_status(&format!("Waiting {interval} seconds..."));
-            tracing::info!(interval_secs = interval, "Waiting before next cycle");
-            tokio::select! {
-                () = run.shutdown.cancelled() => {}
-                () = tokio::time::sleep(Duration::from_secs(interval)) => {}
-            }
-        }
         if run.shutdown.is_cancelled() {
-            tracing::info!("kei stopped. The next run continues from what this one saved");
-            return Ok(());
+            return crate::shutdown::stop_result(true);
+        }
+        if let Err(error) = run.session.read().await.release_lock() {
+            tracing::warn!(error = %error, "Could not release the session lock before waiting");
+        }
+        run.systemd
+            .notify_status(&format!("Waiting {interval} seconds..."));
+        tracing::info!(interval_secs = interval, "Waiting before next cycle");
+        tokio::select! {
+            () = run.shutdown.cancelled() => return crate::shutdown::stop_result(true),
+            () = tokio::time::sleep(Duration::from_secs(interval)) => {}
         }
         if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
-            return Ok(());
+            return crate::shutdown::stop_result(true);
         }
         state =
             super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
