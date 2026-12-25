@@ -273,7 +273,7 @@ pub(crate) fn load_toml_config_with_source(
 /// messages kei gives for retired settings. `path` names the file in them.
 pub(crate) fn parse_config_text(contents: &str, path: &Path) -> anyhow::Result<TomlConfig> {
     let config: TomlConfig = toml::from_str(contents).map_err(|err| {
-        let parse_error = err.to_string();
+        let parse_error = describe_parse_error(contents, &err);
         let mut message = format!(
             "Failed to parse config file {}: {parse_error}",
             path.display()
@@ -312,6 +312,55 @@ pub(crate) fn parse_config_text(contents: &str, path: &Path) -> anyhow::Result<T
     })?;
     check_config_version(&config, path)?;
     Ok(config)
+}
+
+/// The position, setting and reason of a TOML error, without the line it is on.
+///
+/// The library's own text quotes that line, which can hold a password even
+/// when its key is wrong, such as `pass = "..."`.
+fn describe_parse_error(contents: &str, err: &toml::de::Error) -> String {
+    let refused = without_value(err.message());
+    let reason = refused.as_deref().unwrap_or(err.message());
+    // An error at the end of the file is on its last line.
+    let end = contents.trim_end().len();
+    let Some(before) = err
+        .span()
+        .and_then(|span| contents.get(..span.start.min(end)))
+    else {
+        return reason.to_owned();
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    // A refused value comes right after its key. Other errors can stop inside
+    // a value, so they name no key.
+    let key = refused
+        .is_some()
+        .then(|| before.trim_end().strip_suffix('='))
+        .flatten()
+        .and_then(|text| {
+            text.trim_end()
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .next()
+        })
+        .filter(|key| !key.is_empty());
+    match key {
+        Some(key) => format!("line {line}, column {column}: `{key}`: {reason}"),
+        None => format!("line {line}, column {column}: {reason}"),
+    }
+}
+
+/// The message about a refused value, without the value: `invalid type:
+/// integer `123`, expected a string` keeps only the type, since `password =
+/// 123` ends here. `None` for any other message.
+fn without_value(message: &str) -> Option<String> {
+    let (found, expected) = message.rsplit_once(", expected ")?;
+    ["invalid type: ", "invalid value: ", "unknown variant "]
+        .iter()
+        .any(|kind| found.starts_with(kind))
+        .then(|| {
+            let kind = found.split(['`', '"']).next().unwrap_or_default();
+            format!("{}, expected {expected}", kind.trim_end())
+        })
 }
 
 /// Refuse a file that is not `config_version = 2`, the only version this kei
@@ -634,7 +683,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let error = load_toml_config(&path, false).unwrap_err().to_string();
         assert!(error.contains("line 4"), "{error}");
-        assert!(error.contains("pid_file = \"/run/kei.pid\""), "{error}");
+        assert!(error.contains("unknown field `pid_file`"), "{error}");
         assert!(
             error.contains("The PID file is no longer supported"),
             "{error}"
