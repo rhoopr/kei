@@ -1214,6 +1214,24 @@ pub(crate) fn atomic_install(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Create a new empty file at `path`, open for writing. On Unix only its
+/// owner can read it, from before any byte is written and whatever the umask.
+///
+/// A file already at `path`, such as a temporary file an earlier crash left,
+/// is removed first, since it would keep its own mode.
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 /// fsync `path`.
 ///
 /// Unix-only. On Windows `std::fs::File::open` returns a read-only handle
@@ -1243,6 +1261,27 @@ mod tests {
         |path| {
             synced.push(path.to_path_buf());
             fsync_parent_dir(path)
+        }
+    }
+
+    /// #1408: the file is private while it is still empty, also when a
+    /// stopped run left a readable one in its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_private_before_anything_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.tmp");
+        for leftover in [false, true] {
+            if leftover {
+                std::fs::write(&path, "stale").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let file = create_private(&path).unwrap();
+            let metadata = file.metadata().unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+            assert_eq!(metadata.len(), 0);
         }
     }
 

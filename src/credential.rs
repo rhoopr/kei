@@ -310,7 +310,7 @@ fn finish_delete(keyring: DeleteOutcome, encrypted_file: DeleteOutcome) -> Resul
     }
 }
 
-/// Atomically write data to a file with 0o600 permissions (synchronous).
+/// Atomically write data to a file only its owner can read (synchronous).
 ///
 /// The temp file is fsynced before the rename and the parent directory is
 /// fsynced afterwards (Unix only) so a power loss between the rename
@@ -326,21 +326,12 @@ fn atomic_write_sync(path: &Path, data: &[u8]) -> Result<()> {
     tmp_name.push(".tmp");
     let tmp = path.with_file_name(tmp_name);
     {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
+        let mut f = crate::fs_util::create_private(&tmp)
             .with_context(|| format!("Failed to open temp file: {}", tmp.display()))?;
         f.write_all(data)
             .with_context(|| format!("Failed to write temp file: {}", tmp.display()))?;
         f.sync_all()
             .with_context(|| format!("Could not save temporary file {} to disk", tmp.display()))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
     std::fs::rename(&tmp, path)
         .with_context(|| format!("Failed to rename {} to {}", tmp.display(), path.display()))?;
