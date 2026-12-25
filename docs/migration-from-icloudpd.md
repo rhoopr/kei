@@ -13,7 +13,7 @@ Import is not automatic deduplication. Kei must match a local file to the file i
 - If you already use kei, follow the [upgrade guide](upgrade.md) first. An earlier release's state is upgraded by the first import or sync that opens it; an import preview leaves it as it is.
 - Don't let the setup wizard start an immediate sync against your existing archive. If you use the wizard, answer **no** when it offers to start syncing.
 
-[Install](install.md) v0.30.0 or later. For Docker, use `ghcr.io/rhoopr/kei:0.30.0` and the [Docker instructions below](#docker-migration).
+[Install](install.md) v0.30.0 or later. For Docker, use `ghcr.io/rhoopr/kei:0.31` and the [Docker instructions below](#docker-migration).
 
 ## If you're coming from old `icloudpd-rs`
 
@@ -290,7 +290,7 @@ Add the matching folder, filename and selection settings described above. A Comp
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:0.30.0
+    image: ghcr.io/rhoopr/kei:0.31
     container_name: kei
     stop_grace_period: 30s
     environment:

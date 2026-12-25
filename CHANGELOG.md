@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+kei v0.31 fixes many problems in v0.30, and stops more safely when a drive is missing or full. If you run v0.26 or earlier, or a v0.30 beta before beta.5, read the [upgrade checklist](docs/upgrade.md) before you update.
+
 ### Highlights
 
 - **v0.31 is the last release that can upgrade from v0.26 or earlier.** If you still run one of those, or v0.30.0-beta.1 to beta.3, update to v0.31 and let one sync finish before you update to v0.32 or later. In Docker, use the `0.31` tag for that sync. See [Upgrade from v0.26 or earlier before v0.32](docs/upgrade.md#upgrade-from-v026-or-earlier-before-v032) ([#1373](https://github.com/rhoopr/kei/issues/1373)).
@@ -81,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Finishing an upgrade while the download folder was unmounted lost the list `kei status --leftovers` shows. kei now waits for a sync that completes with the folder in place.
 - `kei reset state` could replace the state database under a running sync. It now stops with "Another kei instance is running".
 - `kei sync --dry-run`, `kei import-existing --dry-run` and a cancelled `kei reset state` no longer change anything in the state database ([#1334](https://github.com/rhoopr/kei/issues/1334)).
+- `kei sync --dry-run` and `kei import-existing` no longer stop with `database is locked` while a kei service waits for its next sync ([#1301](https://github.com/rhoopr/kei/issues/1301)).
 - When the drive with kei's data folder is full, kei says so and names the folder, instead of showing `disk I/O error` ([#1302](https://github.com/rhoopr/kei/issues/1302)).
 
 #### Which photos are saved

@@ -1,8 +1,10 @@
 # Upgrade an existing kei backup
 
-These steps apply to v0.30, which replaces the sync engine. If you are installing v0.26.0, use the [guide at the v0.26.0 tag](https://github.com/rhoopr/kei/blob/v0.26.0/docs/v0.26.0-upgrade.md). For another older release, read the documentation at its tag.
+These steps upgrade a backup from v0.26 or earlier, or from a v0.30 beta before beta.5, to v0.30 or v0.31. v0.30 replaced the sync engine, and what this guide says about v0.30 also applies to v0.31. If you already run v0.30.0-beta.5 or later, you don't need these steps: back up the config and data folder, check the [changelog](../CHANGELOG.md) for changes to settings you use, and update.
 
-> **Windows: delete the kei service before you upgrade.** v0.30 no longer runs as a Windows service. A service that `kei install` registered fails to start after the upgrade, with Windows error 1053 ("The service did not respond to the start or control request in a timely fashion"). Before installing v0.30, run `sc.exe stop com.rhoopr.kei` and then `sc.exe delete com.rhoopr.kei` from an elevated PowerShell. After the upgrade, set up the [scheduled task](background-sync.md#windows) instead.
+If you are installing v0.26.0, use the [guide at the v0.26.0 tag](https://github.com/rhoopr/kei/blob/v0.26.0/docs/v0.26.0-upgrade.md). For another older release, read the documentation at its tag.
+
+> **Windows: delete the kei service before you upgrade.** v0.30 no longer runs as a Windows service. A service that `kei install` registered fails to start after the upgrade, with Windows error 1053 ("The service did not respond to the start or control request in a timely fashion"). Before installing v0.30 or v0.31, run `sc.exe stop com.rhoopr.kei` and then `sc.exe delete com.rhoopr.kei` from an elevated PowerShell. After the upgrade, set up the [scheduled task](background-sync.md#windows) instead.
 
 ## Upgrade from v0.26 or earlier before v0.32
 

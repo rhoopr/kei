@@ -17,7 +17,7 @@ That syncs, waits for `[watch].interval`, and syncs again until the container st
 | Tag | Example | What it is |
 |---|---|---|
 | `latest` | `latest` | The newest stable release |
-| `X.Y` | `0.30` | The newest stable release in that minor version |
+| `X.Y` | `0.31` | The newest stable release in that minor version |
 | `X.Y.Z` | `0.30.0` | One release, including release candidates such as `0.30.0-rc.1` |
 | `X.Y.Z-amd64`, `X.Y.Z-arm64` | `0.30.0-arm64` | One release for one processor type |
 | `main` | `main` | The current `main` branch, not released |
@@ -25,7 +25,7 @@ That syncs, waits for `[watch].interval`, and syncs again until the container st
 
 Release candidates and betas only get their exact tag. `latest` and `X.Y` don't move to them. `main` and commit images are built from unreleased code without the release checks.
 
-Use an `X.Y` tag such as `0.30` in your Compose file. It gets the fixes for that minor version and moves to the next one only when you change it. Minor versions can contain breaking changes; see [Upgrade the image](#upgrade-the-image). Pin an exact `X.Y.Z` tag if no update should happen until you change it. Avoid `latest` for a backup that runs unattended: the next pull after a new minor version can stop the backup until you update the config.
+Use an `X.Y` tag such as `0.31` in your Compose file. It gets the fixes for that minor version and moves to the next one only when you change it. Minor versions can contain breaking changes; see [Upgrade the image](#upgrade-the-image). Pin an exact `X.Y.Z` tag if no update should happen until you change it. Avoid `latest` for a backup that runs unattended: the next pull after a new minor version can stop the backup until you update the config.
 
 To build an image from a source checkout instead, run `docker build -t kei:local .` in the checkout and use `image: kei:local`.
 
@@ -112,7 +112,7 @@ docker compose exec --user 1000:1000 kei kei status --config /config/config.toml
 For `docker run`, pass the command after the image name:
 
 ```sh
-docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.30 status
+docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.31 status
 ```
 
 ## Passwords
@@ -206,7 +206,7 @@ Make the script executable and readable by the `PUID` user. [Report and notifica
 2. Stop the service: `docker compose stop kei`.
 3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back. A newer kei may update the backup state in `/config` so that an older kei refuses to open it, with `The state database was written by a newer kei`. Going back then means restoring this copy of `/config` along with the old tag; see [Going back to an older kei](upgrade.md#going-back-to-an-older-kei).
 4. Change the tag in your Compose file, then run `docker compose pull`.
-5. Check the config with `docker compose run --rm kei config show --config /config/config.toml`. For v0.30, also run a dry run as the checklist describes.
+5. Check the config with `docker compose run --rm kei config show --config /config/config.toml`. When you upgrade from v0.26 or earlier, also run a dry run as the checklist describes.
 6. Start the service: `docker compose up -d`, then follow `docker compose logs -f kei` through the first cycle.
 
 ## Synology
@@ -240,7 +240,7 @@ Put `compose.yaml` in `/volume1/docker/kei`, next to the `config` folder:
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:0.30
+    image: ghcr.io/rhoopr/kei:0.31
     container_name: kei
     restart: unless-stopped
     stop_grace_period: 30s
