@@ -88,6 +88,43 @@ async fn contract_restart_resumes_owed_work_killed_mid_download_leaves_no_partia
     .unwrap();
 }
 
+/// #1391: `kei status` said a killed sync was still in progress until the
+/// next one started. It tells the two apart by the account lock, and does
+/// not get in the way of either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_tells_a_killed_sync_from_a_running_one() {
+    let fixture = two_photos().await;
+    tokio::task::spawn_blocking(move || {
+        fixture.kill_at("published-before-recorded", |fixture| {
+            let running = fixture.run(&["status"]);
+            assert!(running.contains("Sync in progress:   started"), "{running}");
+            assert!(
+                running.contains("Backup record: sync is currently in progress"),
+                "{running}"
+            );
+            true
+        });
+        let killed = fixture.run(&["status"]);
+        assert!(!killed.contains("in progress"), "{killed}");
+        assert!(
+            killed.contains("Last sync:           stopped before it finished (started"),
+            "{killed}"
+        );
+        assert!(
+            killed.contains(
+                "Backup record: last sync stopped before it finished; 2 owed copies remain"
+            ),
+            "{killed}"
+        );
+
+        fixture.sync();
+        let finished = fixture.run(&["status"]);
+        assert!(finished.contains("Last sync finished:"), "{finished}");
+    })
+    .await
+    .unwrap();
+}
+
 /// A power cut stopped a long download: the end of the partial file came back
 /// as zeros. The next run resumes with a `Range` request from before that end
 /// and saves the whole photo.

@@ -18,10 +18,10 @@ mod files;
 
 use self::cookies::{CookieEntry, broad_cookie_domain, is_cookie_expired};
 use self::files::{
-    any_exists, atomic_write, read_lock_generation, read_present, write_lock_generation,
+    any_exists, atomic_write, lock_path, read_lock_generation, read_present, write_lock_generation,
 };
 pub(crate) use self::files::{
-    persisted_auth_files, saved_session_generation, strip_session_routing_state,
+    persisted_auth_files, saved_session_generation, session_lock_held, strip_session_routing_state,
 };
 
 /// Apple's auth APIs return session state in custom HTTP headers.
@@ -181,7 +181,7 @@ impl SessionStateGuard {
             })
             .map_err(SignInError::other)?;
         let sanitized_username = crate::account::namespace(username, realm);
-        let lock_path = cookie_dir.join(format!("{sanitized_username}.lock"));
+        let lock_path = lock_path(&cookie_dir, username, realm);
         tokio::task::spawn_blocking(move || {
             let file = std::fs::OpenOptions::new()
                 .read(true)
@@ -193,10 +193,19 @@ impl SessionStateGuard {
                     format!("Could not create session lock file {}", lock_path.display())
                 })
                 .map_err(SignInError::other)?;
-            let acquired = file
-                .try_lock_exclusive()
-                .with_context(|| format!("Could not acquire session lock {}", lock_path.display()))
-                .map_err(SignInError::other)?;
+            let try_lock = || {
+                file.try_lock_exclusive()
+                    .with_context(|| {
+                        format!("Could not acquire session lock {}", lock_path.display())
+                    })
+                    .map_err(SignInError::other)
+            };
+            let mut acquired = try_lock()?;
+            if !acquired {
+                // `kei status` holds the lock for an instant to check it.
+                std::thread::sleep(Duration::from_millis(50));
+                acquired = try_lock()?;
+            }
             if !acquired {
                 return Err(AuthError::LockContention(format!(
                     "Another kei instance is running for this account (lock: {}). If running in Docker, check for orphaned containers with `docker ps` and stop them with `docker stop <name>`.",

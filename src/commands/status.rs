@@ -17,6 +17,20 @@ pub(crate) async fn run_status(
         println!("Run `kei sync` first to create it.");
         return Ok(());
     };
+    // Read before the counts, so they are never older than a finished run.
+    let mut last = state.last_run().await?;
+    let mut running = false;
+    // A sync that was killed, lost power or stopped on an error leaves its
+    // run unfinished too, but no longer holds the account lock.
+    if last.as_ref().is_some_and(|run| run.finished_at.is_none()) {
+        let (username, _, domain, cookie_dir) =
+            config::resolve_auth(globals, &cli::PasswordArgs::default(), toml)?;
+        running = crate::auth::session_lock_held(&cookie_dir, &username, domain.as_str()).await?;
+        if !running {
+            // It may have finished since the first read.
+            last = state.last_run().await?;
+        }
+    }
     let completeness = state.completeness().await?;
     let carried_over = state.list_imported().await?;
     // Only a file still there is left over; one the user removed is not.
@@ -122,7 +136,6 @@ pub(crate) async fn run_status(
         }
     }
     println!();
-    let last = state.last_run().await?;
     if let Some(run) = &last {
         let time = |seconds: i64| {
             crate::dates::Timestamp::from_second(seconds).map_or_else(
@@ -131,7 +144,12 @@ pub(crate) async fn run_status(
             )
         };
         match run.finished_at {
-            None => println!("Sync in progress:   started {}", time(run.started_at)),
+            None if running => println!("Sync in progress:   started {}", time(run.started_at)),
+            None => println!(
+                "Last sync:           stopped before it finished (started {}); the next sync \
+                 continues from there",
+                time(run.started_at)
+            ),
             Some(finished) => {
                 println!("Last sync started:   {}", time(run.started_at));
                 println!(
@@ -144,7 +162,7 @@ pub(crate) async fn run_status(
             }
         }
     }
-    println!("{}", backup_line(last.as_ref(), completeness));
+    println!("{}", backup_line(last.as_ref(), running, completeness));
     println!("  Scope: {}", scope_line(&state, &config, &zones).await?);
     println!("  {BACKUP_RECORD_BASIS}");
 
@@ -219,12 +237,13 @@ pub(crate) async fn run_status(
 /// One line saying whether the recorded backup is complete.
 fn backup_line(
     last: Option<&crate::sync_core::state::RunRow>,
+    running: bool,
     completeness: Completeness,
 ) -> String {
     let Some(last) = last else {
         return backup_record("no sync has completed yet");
     };
-    if last.finished_at.is_none() {
+    if running {
         return backup_record("sync is currently in progress");
     }
     let mut reasons = Vec::new();
@@ -232,7 +251,7 @@ fn backup_line(
         Some("complete") => {}
         Some("interrupted") => reasons.push("last sync was interrupted".to_owned()),
         Some(other) => reasons.push(format!("last sync status is {other}")),
-        None => reasons.push("last sync did not record completion".to_owned()),
+        None => reasons.push("last sync stopped before it finished".to_owned()),
     }
     if completeness.failed > 0 {
         reasons.push(format!(
