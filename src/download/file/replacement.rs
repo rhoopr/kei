@@ -174,7 +174,6 @@ pub(in crate::download) async fn publish_file_if_unchanged(
                 &final_path,
                 expected,
                 NewBytes::Unmeasured,
-                None,
                 ReadOnlyTarget::Replace,
             )
         })
@@ -220,7 +219,6 @@ pub(super) async fn replace_file_if_unchanged(
                 &staged,
                 fingerprint,
                 NewBytes::Known(replacement),
-                None,
                 ReadOnlyTarget::Keep,
             );
             if result.is_err() {
@@ -234,7 +232,6 @@ pub(super) async fn replace_file_if_unchanged(
             &entries,
             fingerprint,
             NewBytes::Known(replacement),
-            None,
             ReadOnlyTarget::Keep,
         )
     })
@@ -242,16 +239,15 @@ pub(super) async fn replace_file_if_unchanged(
 }
 
 /// Replace the copy at `final_path` with the prepared file `prepared` while
-/// the copy still holds `expected` (and, with `modified`, carries that
-/// time) and `prepared` holds `expected_replacement`. `final_path` is taken
-/// in `prepared`'s open folder, so neither is looked up by path again and
-/// both stay checked against the folder `prepared` was opened from.
+/// the copy still holds `expected` and `prepared` holds
+/// `expected_replacement`. `final_path` is taken in `prepared`'s open folder,
+/// so neither is looked up by path again and both stay checked against the
+/// folder `prepared` was opened from.
 pub(in crate::download) fn publish_entry_if_unchanged_blocking(
     prepared: &ConfinedPath,
     final_path: &Path,
     expected: ExistingFileFingerprint,
     expected_replacement: ExistingFileFingerprint,
-    modified: Option<std::time::SystemTime>,
 ) -> anyhow::Result<()> {
     let unverifiable = || ConditionalPublishTargetChanged::Unverifiable {
         path: final_path.to_path_buf(),
@@ -264,7 +260,6 @@ pub(in crate::download) fn publish_entry_if_unchanged_blocking(
         &entries,
         expected,
         NewBytes::Approved(expected_replacement),
-        modified,
         ReadOnlyTarget::Keep,
     )
 }
@@ -282,25 +277,6 @@ pub(in crate::download) fn publish_file_if_unchanged_blocking(
         final_path,
         expected,
         NewBytes::Approved(expected_replacement),
-        None,
-        ReadOnlyTarget::Keep,
-    )
-}
-
-#[cfg(test)]
-pub(in crate::download) fn publish_file_if_unchanged_at_mtime_blocking(
-    part_path: &Path,
-    final_path: &Path,
-    expected: ExistingFileFingerprint,
-    expected_replacement: ExistingFileFingerprint,
-    modified: std::time::SystemTime,
-) -> anyhow::Result<()> {
-    replace_file_if_unchanged_blocking(
-        part_path,
-        final_path,
-        expected,
-        NewBytes::Approved(expected_replacement),
-        Some(modified),
         ReadOnlyTarget::Keep,
     )
 }
@@ -311,7 +287,6 @@ fn replace_file_if_unchanged_blocking(
     final_path: &Path,
     expected: ExistingFileFingerprint,
     new_bytes: NewBytes,
-    modified: Option<std::time::SystemTime>,
     read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     let entries = Entries::open(part_path, final_path).context(
@@ -319,7 +294,7 @@ fn replace_file_if_unchanged_blocking(
             path: final_path.to_path_buf(),
         },
     )?;
-    replace_entries_if_unchanged_blocking(&entries, expected, new_bytes, modified, read_only)
+    replace_entries_if_unchanged_blocking(&entries, expected, new_bytes, read_only)
 }
 
 /// The name beside the staging file `part` where a download's replacement
@@ -459,7 +434,6 @@ fn replace_entries_if_unchanged_blocking(
     entries: &Entries,
     expected: ExistingFileFingerprint,
     new_bytes: NewBytes,
-    modified: Option<std::time::SystemTime>,
     read_only: ReadOnlyTarget,
 ) -> anyhow::Result<()> {
     let part_path = entries.part.path();
@@ -467,10 +441,7 @@ fn replace_entries_if_unchanged_blocking(
     // A cheap look before the swap. The bytes are proven after it, on the
     // file the swap displaced, which is put back if they differ.
     match std::fs::symlink_metadata(final_path) {
-        Ok(meta)
-            if meta.is_file()
-                && meta.len() == expected.size
-                && modified.is_none_or(|time| meta.modified().ok() == Some(time)) => {}
+        Ok(meta) if meta.is_file() && meta.len() == expected.size => {}
         Ok(_) => {
             return Err(ConditionalPublishTargetChanged::AfterPlanning {
                 path: final_path.to_path_buf(),
@@ -524,25 +495,13 @@ fn replace_entries_if_unchanged_blocking(
     super::move_aside::refuse_if_blocked(final_path)?;
     #[cfg(target_os = "linux")]
     if crate::kill_point::force_move_aside() {
-        return super::move_aside::replace(
-            entries,
-            expected,
-            expected_replacement,
-            modified,
-            read_only,
-        );
+        return super::move_aside::replace(entries, expected, expected_replacement, read_only);
     }
     let displaced_path = match exchange_repair_files_blocking(entries, expected) {
         Ok(displaced_path) => displaced_path,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Err(error) if classify_conditional_publish_error(&error).filesystem_unsupported => {
-            return super::move_aside::replace(
-                entries,
-                expected,
-                expected_replacement,
-                modified,
-                read_only,
-            );
+            return super::move_aside::replace(entries, expected, expected_replacement, read_only);
         }
         Err(error) if classify_conditional_publish_error(&error).target_changed => {
             return Err(error).context(ConditionalPublishTargetChanged::Unverifiable {
@@ -619,13 +578,7 @@ fn replace_entries_if_unchanged_blocking(
     // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
     // Checked on the file the swap displaced: the copy may have become
     // read-only after the caller's last look.
-    let unchanged = displaced == expected
-        && modified.is_none_or(|time| {
-            std::fs::metadata(&displaced_path)
-                .and_then(|m| m.modified())
-                .ok()
-                == Some(time)
-        });
+    let unchanged = displaced == expected;
     if !unchanged || displaced_read_only(&displaced_path, read_only) {
         let restore_result =
             restore_repair_target_if_unchanged_blocking(entries, &displaced_path, replacement);

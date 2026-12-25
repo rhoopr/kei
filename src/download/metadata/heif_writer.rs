@@ -99,16 +99,7 @@ pub(super) fn prepare_metadata_heif<'a>(
 
         let (file, tmp_path) = create_embed_temp(path, temp)?;
         let temp_identity = handle_identity(&file);
-        let cleanup_permissions = file
-            .metadata()
-            .with_context(|| {
-                format!(
-                    "Could not check the permissions of the updated copy of {}",
-                    path.display()
-                )
-            })?
-            .permissions();
-        let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
+        let guard = TmpGuard::new(&tmp_path);
         let mut writer = std::io::BufWriter::new(file);
         layout
             .rewrite(&mut source, &xmp, capture, &mut writer)
@@ -132,7 +123,6 @@ pub(super) fn prepare_metadata_heif<'a>(
                 hook(path, &tmp_path);
             }
         });
-        validate_heif_post_rewrite(&mut file, path)?;
         let rewritten_fingerprint = super::prepared::fingerprint_open_file(&mut file, &tmp_path)?;
         let rewritten = heif::FileLayout::read(&mut file, rewritten_fingerprint.size)?;
         layout
@@ -201,7 +191,6 @@ pub(super) fn prepare_metadata_heif<'a>(
         finish_prepared_file(&file, path, source_permissions)?;
         drop(file);
         Ok(PreparedMetadataFile {
-            required_mtime: None,
             embedded_fields: Box::new(embedded_fields),
             guard,
             expected_input: expected,
@@ -223,38 +212,6 @@ pub(super) fn prepare_metadata_heif<'a>(
     result
 }
 
-/// Read the first 12 bytes of `file` and verify it starts with an
-/// ISO-BMFF `ftyp` box whose major brand is in the HEIF family. Used as
-/// a sanity check between `rewrite_xmp` and guarded publication so a
-/// malformed rewrite never lands on disk. Reads from the still-open
-/// rewrite handle (seeks back to 0) to avoid reopening the temporary file
-/// immediately after `sync_all`; `path`, the photo being updated, is only
-/// used for diagnostics.
-fn validate_heif_post_rewrite(file: &mut std::fs::File, path: &Path) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    file.seek(SeekFrom::Start(0)).with_context(|| {
-        format!(
-            "Could not read back the updated copy of {} to check it",
-            path.display()
-        )
-    })?;
-    let mut head = [0u8; 12];
-    file.read_exact(&mut head).with_context(|| {
-        format!(
-            "Could not read back the start of the updated copy of {}",
-            path.display()
-        )
-    })?;
-    if !heif::is_heif_content(&head) {
-        anyhow::bail!(
-            "Updating the metadata of {} produced an invalid HEIC file: its first 12 bytes have no ftyp/HEIF brand (got {:02x?})",
-            path.display(),
-            head
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
@@ -269,7 +226,7 @@ mod tests {
     use super::super::values::{GpsCoords, MetadataWrite};
     #[cfg(test)]
     use super::super::xmp_fields::build_xmp_packet;
-    use super::{prepare_metadata_heif, validate_heif_post_rewrite};
+    use super::prepare_metadata_heif;
     use crate::download::heif;
     use crate::download::metadata::test_support::current_fingerprint;
     use crate::test_helpers::heif_ftyp_without_meta_bytes;
@@ -299,26 +256,6 @@ mod tests {
         assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    #[test]
-    fn validate_heif_post_rewrite_rejects_non_heif_iso_bmff() {
-        let dir = test_tmp_dir("ms6_validate");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("mp4.heic");
-        // ftyp present but with mp42 brand — valid ISO-BMFF, not HEIF.
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0x18_u32.to_be_bytes());
-        bytes.extend_from_slice(b"ftyp");
-        bytes.extend_from_slice(b"mp42");
-        bytes.extend_from_slice(&0_u32.to_be_bytes());
-        bytes.extend_from_slice(b"mp42");
-        bytes.extend_from_slice(b"isom");
-        fs::write(&path, &bytes).unwrap();
-        let mut f = fs::File::open(&path).unwrap();
-        let err = validate_heif_post_rewrite(&mut f, &path).unwrap_err();
-        assert!(err.to_string().contains("ftyp/HEIF brand"), "msg: {err}");
-        fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -1441,6 +1378,40 @@ mod streaming_failure_tests {
             )
             .unwrap(),
         );
+        assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
+    }
+
+    #[test]
+    fn output_with_a_brand_that_is_not_heif_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("synthetic.heic");
+        let bytes = crate::download::heif::apple_multi_exif_heic(
+            &crate::test_helpers::minimal_tiff_with_source_gps(),
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        AFTER_STREAM_WRITE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|_source, temp| {
+                let mut output = std::fs::read(temp).unwrap();
+                output[8..12].copy_from_slice(b"mp42");
+                std::fs::write(temp, output).unwrap();
+            }));
+        });
+        let error = prepare_metadata_heif(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            current_fingerprint(&path),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            format!("{error:#}").contains("not a HEIF-family file"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
     }
 }

@@ -20,31 +20,15 @@ const OTHER_CODES: &[&str] = &[
     ".9f", "3f", "6f", "9f",
 ];
 
-/// Codes kei no longer accepts, with what to write instead where the same
-/// folder name can still be written.
-const REPLACEMENTS: &[(&str, &str)] = &[
-    ("x", "%m/%d/%y"),
-    ("c", "%a %b %e %H:%M:%S %Y"),
-    ("v", "%e-%b-%Y"),
-    ("r", "%I:%M:%S %p"),
-];
-
-/// A date code a folder template cannot use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UnsupportedCode {
-    /// The code as written, such as `%x`, or `%` alone at the end.
-    pub(crate) code: String,
-    /// Codes that give the same folder name, when there are any.
-    pub(crate) replacement: Option<&'static str>,
-}
-
 /// Codes longer than one character that kei rejects, named whole in the
 /// error so the user can find them.
 const REJECTED_LONG: &[&str] = &[":::z", ":z", ".f"];
 
 /// Check every date code in `template`. Text outside codes, including
-/// `{album}` and the other tokens, is left alone.
-pub(crate) fn check(template: &str) -> Result<(), UnsupportedCode> {
+/// `{album}` and the other tokens, is left alone. The error is the first code
+/// a folder template cannot use as written, such as `%x`, or `%` alone at the
+/// end.
+pub(crate) fn check(template: &str) -> Result<(), String> {
     let mut rest = template;
     while let Some(index) = rest.find('%') {
         let after = rest.get(index + 1..).unwrap_or_default();
@@ -69,7 +53,7 @@ pub(crate) fn check(template: &str) -> Result<(), UnsupportedCode> {
     Ok(())
 }
 
-fn unsupported(flag: &str, spec_text: &str, spec: Option<&str>) -> UnsupportedCode {
+fn unsupported(flag: &str, spec_text: &str, spec: Option<&str>) -> String {
     let spec = spec
         .or_else(|| {
             REJECTED_LONG
@@ -84,18 +68,7 @@ fn unsupported(flag: &str, spec_text: &str, spec: Option<&str>) -> UnsupportedCo
                 .and_then(|(_, c)| spec_text.get(..c.len_utf8()))
         })
         .unwrap_or_default();
-    let replacement = if flag.is_empty() {
-        REPLACEMENTS
-            .iter()
-            .find(|(code, _)| *code == spec)
-            .map(|(_, replacement)| *replacement)
-    } else {
-        None
-    };
-    UnsupportedCode {
-        code: format!("%{flag}{spec}"),
-        replacement,
-    }
+    format!("%{flag}{spec}")
 }
 
 #[cfg(test)]
@@ -125,31 +98,28 @@ mod tests {
 
     #[test]
     fn rejects_codes_that_render_differently_or_never_rendered() {
-        for (template, code, replacement) in [
-            ("%x", "%x", Some("%m/%d/%y")),
-            ("%Y/%c", "%c", Some("%a %b %e %H:%M:%S %Y")),
-            ("%v", "%v", Some("%e-%b-%Y")),
-            ("%r", "%r", Some("%I:%M:%S %p")),
-            ("%+", "%+", None),
-            ("%s", "%s", None),
-            ("%z", "%z", None),
-            ("%:z", "%:z", None),
-            ("%:::z", "%:::z", None),
-            ("%Z", "%Z", None),
-            ("%f", "%f", None),
-            ("%.f", "%.f", None),
-            ("%Q/%Y", "%Q", None),
-            ("%Y/%", "%", None),
-            ("%-B", "%-B", None),
-            ("%#z", "%#", None),
-            ("%-", "%-", None),
+        for (template, code) in [
+            ("%x", "%x"),
+            ("%Y/%c", "%c"),
+            ("%v", "%v"),
+            ("%r", "%r"),
+            ("%+", "%+"),
+            ("%s", "%s"),
+            ("%z", "%z"),
+            ("%:z", "%:z"),
+            ("%:::z", "%:::z"),
+            ("%Z", "%Z"),
+            ("%f", "%f"),
+            ("%.f", "%.f"),
+            ("%Q/%Y", "%Q"),
+            ("%Y/%", "%"),
+            ("%-B", "%-B"),
+            ("%#z", "%#"),
+            ("%-", "%-"),
         ] {
             assert_eq!(
                 check(template),
-                Err(UnsupportedCode {
-                    code: code.to_owned(),
-                    replacement
-                }),
+                Err(code.to_owned()),
                 "template {template:?}"
             );
         }

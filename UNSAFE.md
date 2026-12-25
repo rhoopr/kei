@@ -25,7 +25,6 @@ lint settings, and dependency lockfile entries are not counted. There are no
 | `src/fs_util.rs::macos_filesystem_type` (macOS) | `std::mem::zeroed::<libc::statfs>()` in `macos_filesystem_type`. | Creates an output buffer for `statfs`. The struct holds integers and fixed-size `c_char` arrays, for which all zeros is valid, and the following call overwrites it on success. | No safe `std` equivalent for the filesystem type name. A direct `rustix` fs dependency could replace both calls with `rustix::fs::statfs`, which returns the struct safely; `nix::sys::statfs` is another option. Dropping it would only drop the startup warning for a data directory on a network filesystem. |
 | `src/fs_util.rs::macos_filesystem_type` (macOS) | `libc::statfs(c_path.as_ptr(), &raw mut stat)` in `macos_filesystem_type`. | Reads the mount's `f_fstypename` through a NUL-terminated path and a valid output pointer that outlives the call. The name is read only up to its first NUL and never past the array. | Removable with the same `rustix::fs::statfs` rewrite. |
 | `src/download/file/platform.rs::replace_file_with_backup_blocking` (Windows) | Windows `ReplaceFileW(..., REPLACEFILE_WRITE_THROUGH)` in `replace_file_with_backup_blocking`. | Atomically replaces a saved copy that still matches its recorded fingerprint and moves its old bytes to a distinct backup path for post-exchange verification or restoration. Every lossless UTF-16 path is absolute, NUL-terminated and valid for the call, with extended drive or UNC namespaces for ordinary paths. | No safe `std` equivalent provides atomic replacement with a backup. A safe Windows wrapper could move the FFI out of kei, but ordinary remove and rename calls would weaken crash and race safety. |
-| `src/download/metadata.rs::exif_datetime_to_iso` | `String::as_bytes_mut()` in `exif_datetime_to_iso`. | Mutates three delimiter bytes in an owned `String`. The length and delimiter checks prove the byte positions exist, and the replacement bytes are ASCII, so UTF-8 stays valid. | Removable. Build a `Vec<u8>` from `s.as_bytes()`, mutate the vector with safe indexing after the same length checks, and convert with `String::from_utf8`. A formatting-based rewrite would also work. |
 
 ## Reconciliation leaf checks
 
@@ -65,9 +64,7 @@ The easiest local removals are:
 
 1. Replace `available_disk_space` with `fs4::available_space`, removing
    both Unix expressions and the Windows FFI call.
-2. Rewrite `exif_datetime_to_iso` without `String::as_bytes_mut`, removing
-   its local `unsafe` block.
-3. Add a direct `rustix` dependency for process and fs wrappers. That
+2. Add a direct `rustix` dependency for process and fs wrappers. That
    would remove most Unix syscall wrappers while preserving their semantics.
 
 ## Rename-flag fallback test

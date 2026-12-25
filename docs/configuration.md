@@ -313,7 +313,6 @@ Rules kei checks before it starts:
 
 - `{library}` must be the first folder.
 - `{album}` or `{smart-folder}` must be the first folder, or the second right after `{library}`.
-- Each token can appear once.
 - `{album}` and `{smart-folder}` cannot be used in `folder_structure`.
 
 | Template | Accepted |
@@ -322,7 +321,6 @@ Rules kei checks before it starts:
 | `{library}/{album}` | yes |
 | `Albums/{album}` | no: `{album}` must come first |
 | `%Y/{album}` | no |
-| `{album}/%Y/{album}` | no: `{album}` twice |
 
 Keep `{album}` in `folder_structure_albums` so each album gets its own folder.
 
@@ -355,7 +353,7 @@ Templates can use these codes:
 
 Add `-` to a number code to drop its padding (`%-m` gives `3`), `_` to pad with spaces, or `0` to pad with zeros.
 
-kei refuses any other code before it starts, because it would name folders differently from earlier versions. The error names the code. For these four, it also gives a replacement that names folders the same way:
+kei refuses any other code before it starts, because it would name folders differently from earlier versions. The error names the code. These four have a replacement that names folders the same way:
 
 | Instead of | Write |
 |---|---|

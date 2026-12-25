@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - After you change `[download].directory`, kei checks that the new folder holds your saved photos, and stops if it does not. To use the new folder anyway, run `kei reconcile`, then sync ([#1260](https://github.com/rhoopr/kei/issues/1260), [#1325](https://github.com/rhoopr/kei/issues/1325)).
 - In a moved backup, files that differ from what kei saved are kept and counted as locally modified ([#1325](https://github.com/rhoopr/kei/issues/1325)).
+- On macOS and Windows, a download that was only partly done when you upgrade starts over, and its old partial file (`kei-v1-….kei-tmp`) stays in the folder. You can delete it while kei is not running.
 
 #### Dates
 

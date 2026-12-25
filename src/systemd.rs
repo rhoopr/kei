@@ -84,7 +84,7 @@ impl SystemdNotifier {
         let Some(timeout) = self.watchdog_timeout() else {
             return SystemdWatchdogTask { handle: None };
         };
-        let interval = watchdog_heartbeat_interval(timeout);
+        let interval = timeout / 2;
         let handle = tokio::spawn(watchdog_heartbeat_loop(
             interval,
             shutdown_token,
@@ -160,16 +160,6 @@ impl SystemdNotifier {
         let _ = self;
         None
     }
-}
-
-fn watchdog_heartbeat_interval(timeout: Duration) -> Duration {
-    if timeout.is_zero() {
-        return Duration::from_secs(1);
-    }
-    timeout
-        .checked_div(2)
-        .filter(|d| !d.is_zero())
-        .unwrap_or(timeout)
 }
 
 async fn watchdog_heartbeat_loop<F>(
@@ -249,22 +239,6 @@ mod tests {
         assert_eq!(messages[1], "STATUS=Waiting for iCloud indexing readiness");
         assert!(messages.iter().filter(|m| *m == "WATCHDOG=1").count() >= 2);
         assert!(!messages.iter().any(|m| m.starts_with("EXTEND_TIMEOUT")));
-    }
-
-    #[test]
-    fn watchdog_heartbeat_interval_is_half_timeout() {
-        assert_eq!(
-            watchdog_heartbeat_interval(Duration::from_secs(120)),
-            Duration::from_secs(60)
-        );
-        assert_eq!(
-            watchdog_heartbeat_interval(Duration::from_micros(1)),
-            Duration::from_nanos(500)
-        );
-        assert_eq!(
-            watchdog_heartbeat_interval(Duration::ZERO),
-            Duration::from_secs(1)
-        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -242,14 +242,9 @@ pub(in crate::download) fn derive_primary(
     let (version, effective_size) = select_primary(asset, config, &ctx.versions)?;
 
     let mapped = mapped_version_filename(asset.state_id(), &ctx.base_filename, &version.asset_type);
-    let sized = match effective_size {
-        AssetVersionSize::Medium => paths::insert_suffix(&mapped, "medium"),
-        AssetVersionSize::Thumb => paths::insert_suffix(&mapped, "thumb"),
-        _ => mapped,
-    };
     let filename = match config.file_match_policy {
-        FileMatchPolicy::NameId7 => paths::apply_name_id7(&sized, asset.state_id()),
-        FileMatchPolicy::NameSizeDedupWithSuffix => sized,
+        FileMatchPolicy::NameId7 => paths::apply_name_id7(&mapped, asset.state_id()),
+        FileMatchPolicy::NameSizeDedupWithSuffix => mapped,
     };
     let path = ctx.download_path(config, &filename);
 
@@ -302,7 +297,7 @@ pub(in crate::download) fn derive_edited_extra(
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
-    let (version, key) = select_edited_extra(asset, config, &ctx.versions, &[])?;
+    let (version, key) = select_edited_extra(asset, config, &ctx.versions)?;
     if boxed_url_seen(version, seen_urls) {
         return None;
     }
@@ -317,7 +312,7 @@ pub(in crate::download) fn derive_alternative_extra(
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
-    let (version, key) = select_alternative_extra(asset, config, &ctx.versions, &[])?;
+    let (version, key) = select_alternative_extra(asset, config, &ctx.versions)?;
     if boxed_url_seen(version, seen_urls) {
         return None;
     }
@@ -337,7 +332,7 @@ pub(in crate::download) fn derive_live_edited_extra(
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
-    let (version, key) = select_live_edited_extra(asset, config, &ctx.versions, &[])?;
+    let (version, key) = select_live_edited_extra(asset, config, &ctx.versions)?;
     if boxed_url_seen(version, seen_urls) {
         return None;
     }
@@ -360,8 +355,7 @@ pub(in crate::download) fn derive_mov_companion(
     ctx: &DerivationContext<'_>,
     primary_effective_filename: Option<&str>,
 ) -> Option<DerivedPath> {
-    let (live_version, effective_live_size) =
-        select_mov_companion(asset, config, &ctx.versions, &[])?;
+    let (live_version, effective_live_size) = select_mov_companion(asset, config, &ctx.versions)?;
 
     let live_base = match config.file_match_policy {
         FileMatchPolicy::NameId7 => {

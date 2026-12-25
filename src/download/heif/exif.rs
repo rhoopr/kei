@@ -156,7 +156,7 @@ pub(super) fn extract_tiff_capture_time(tiff: &[u8]) -> Result<ExifCaptureTime, 
 }
 
 fn replace_tiff_ascii(tiff: &mut [u8], range: Range<usize>, value: &str) -> Result<(), HeifError> {
-    if !value.is_ascii() || value.as_bytes().contains(&0) || value.len() + 1 > range.len() {
+    if value.len() + 1 > range.len() {
         return Err(invalid_layout(
             "replacement HEIF Exif datetime does not fit its existing field",
         ));
@@ -183,16 +183,6 @@ pub(super) fn rewrite_tiff_capture_time(
     offset: &str,
     subseconds: Option<&str>,
 ) -> Result<bool, HeifError> {
-    if datetime.len() != 19
-        || offset.len() != 6
-        || subseconds.is_some_and(|value| {
-            value.is_empty() || value.len() > 9 || !value.bytes().all(|b| b.is_ascii_digit())
-        })
-    {
-        return Err(invalid_layout(
-            "replacement HEIF Exif capture time is invalid",
-        ));
-    }
     let (endian, exif_ifd_offset) = tiff_exif_ifd(tiff)?;
     let Some(exif_ifd_offset) = exif_ifd_offset else {
         return Ok(false);

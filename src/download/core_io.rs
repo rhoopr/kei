@@ -107,8 +107,8 @@ pub(crate) async fn fetch<C: DownloadClient>(
         request.retry,
         request.temp_suffix,
         DownloadOpts {
-            root: Some(request.root),
-            expected_size: Some(request.size),
+            root: request.root,
+            expected_size: request.size,
         },
         DownloadLimits {
             shutdown_token: Some(request.cancel),

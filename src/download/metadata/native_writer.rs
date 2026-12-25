@@ -203,16 +203,7 @@ pub(super) fn prepare_metadata_native<'a>(
     let output_fingerprint = fingerprint_bytes(&output)?;
     let (file, tmp_path) = create_embed_temp(path, temp.into())?;
     let temp_identity = handle_identity(&file);
-    let cleanup_permissions = file
-        .metadata()
-        .with_context(|| {
-            format!(
-                "Could not check the permissions of the updated copy of {}",
-                path.display()
-            )
-        })?
-        .permissions();
-    let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
+    let guard = TmpGuard::new(&tmp_path);
     let mut writer = std::io::BufWriter::new(file);
     std::io::Write::write_all(&mut writer, &output)
         .with_context(|| format!("Could not write the updated copy of {}", path.display()))?;
@@ -225,7 +216,6 @@ pub(super) fn prepare_metadata_native<'a>(
     finish_prepared_file(&file, path, source_permissions)?;
     drop(file);
     Ok(PreparedMetadataFile {
-        required_mtime: None,
         embedded_fields: Box::new(write.ownership_after(&before, &embedded_fields(&metadata))),
         guard,
         expected_input: expected,

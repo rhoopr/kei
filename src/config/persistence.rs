@@ -433,36 +433,17 @@ fn setting_line(name: &str, value: toml::Value) -> Result<String, toml::ser::Err
 }
 
 fn render_annotated(config: &TomlConfig) -> Result<String, toml::ser::Error> {
-    render_annotated_table(toml::Table::try_from(config)?)
-}
-
-fn render_annotated_table(mut table: toml::Table) -> Result<String, toml::ser::Error> {
+    let table = toml::Table::try_from(config)?;
     let mut out = String::new();
     for section in annotated_sections() {
-        let mut values = match section.name {
-            None => {
-                // Every top-level value that is not a section, so none is
-                // written after a section header, where it would belong to
-                // that section.
-                let names: Vec<String> = table
-                    .iter()
-                    .filter(|(_, value)| !value.is_table())
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                names
-                    .into_iter()
-                    .filter_map(|name| table.remove(&name).map(|value| (name, value)))
-                    .collect()
-            }
+        let values = match section.name {
+            None => Some(&table),
             Some(name) => {
                 if !out.is_empty() {
                     out.push('\n');
                 }
                 out.push_str(&format!("[{name}]\n"));
-                match table.remove(name) {
-                    Some(toml::Value::Table(values)) => values,
-                    _ => toml::Table::new(),
-                }
+                table.get(name).and_then(toml::Value::as_table)
             }
         };
         for note in section.notes {
@@ -472,21 +453,13 @@ fn render_annotated_table(mut table: toml::Table) -> Result<String, toml::ser::E
             if let Some(note) = key.note {
                 out.push_str(&format!("# {note}\n"));
             }
-            if let Some(value) = values.remove(key.name) {
-                out.push_str(&setting_line(key.name, value)?);
+            if let Some(value) = values.and_then(|values| values.get(key.name)) {
+                out.push_str(&setting_line(key.name, value.clone())?);
             } else if let Some(default) = key.default {
                 out.push_str("# ");
                 out.push_str(&setting_line(key.name, default)?);
             }
         }
-        // A setting missing from the list above is still written.
-        for (name, value) in values {
-            out.push_str(&setting_line(&name, value)?);
-        }
-    }
-    if !table.is_empty() {
-        out.push('\n');
-        out.push_str(&toml::to_string(&table)?);
     }
     Ok(out)
 }
@@ -511,7 +484,14 @@ where
     R: FnOnce(&Path, &Path) -> std::io::Result<()>,
 {
     use anyhow::Context;
-    let target = follow_link(path)?;
+    // Replacing the file a link names keeps a link a user made, for example
+    // into a dotfiles folder.
+    let target = if path.is_symlink() {
+        std::fs::canonicalize(path)
+            .with_context(|| format!("Could not write config to {}", path.display()))?
+    } else {
+        path.to_path_buf()
+    };
     let existing = std::fs::metadata(&target).ok().filter(|m| m.is_file());
     let swapped = write_temp_sibling(&target, contents).and_then(|temp| {
         let moved = match_owner(&temp, existing.as_ref()).and_then(|()| rename(&temp, &target));
@@ -582,29 +562,6 @@ fn write_in_place(path: &Path, contents: &str) -> std::io::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
-}
-
-/// The file `path` names, following links one at a time so a link to a file
-/// that does not exist yet names that file. Replacing it keeps a link a user
-/// made, for example into a dotfiles folder.
-fn follow_link(path: &Path) -> anyhow::Result<std::path::PathBuf> {
-    let mut current = path.to_path_buf();
-    for _ in 0..40 {
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let destination = std::fs::read_link(&current)?;
-                current = match current.parent() {
-                    Some(parent) if destination.is_relative() => parent.join(destination),
-                    _ => destination,
-                };
-            }
-            _ => return Ok(current),
-        }
-    }
-    anyhow::bail!(
-        "{} is a symbolic link that loops or goes through too many other links. Point it straight at the config file, then try again.",
-        path.display()
-    )
 }
 
 /// Create a new file beside `path`, readable only by its owner on Unix,
@@ -1049,23 +1006,12 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new = 2\n");
 
-        // A relative link to a file that does not exist yet creates that file.
-        let dangling = dir.path().join("dangling.toml");
-        std::os::unix::fs::symlink("not-yet.toml", &dangling).unwrap();
-        write_config_file(&dangling, "x = 1\n").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("not-yet.toml")).unwrap(),
-            "x = 1\n"
-        );
-        assert_eq!(
-            names(dir.path()),
-            [
-                "config.toml",
-                "dangling.toml",
-                "dotfiles-config.toml",
-                "not-yet.toml"
-            ]
-        );
+        assert_eq!(names(dir.path()), ["config.toml", "dotfiles-config.toml"]);
+
+        // A link to nothing is an error and stays.
+        std::fs::remove_file(&target).unwrap();
+        assert!(write_config_file(&link, "x = 1\n").is_err());
+        assert_eq!(names(dir.path()), ["config.toml"]);
     }
 
     #[test]
@@ -1314,20 +1260,5 @@ mod tests {
             }
         }
         assert!(compared >= 15, "only {compared} defaults compared");
-    }
-
-    #[test]
-    fn annotated_layout_keeps_unlisted_settings_where_they_belong() {
-        let mut table = toml::Table::try_from(every_setting()).unwrap();
-        table.insert("future_top".to_owned(), toml::Value::Integer(1));
-        let ui = table.get_mut("ui").unwrap().as_table_mut().unwrap();
-        ui.insert("future_ui".to_owned(), toml::Value::Boolean(true));
-        let mut extra = toml::Table::new();
-        extra.insert("key".to_owned(), toml::Value::Integer(2));
-        table.insert("future_section".to_owned(), toml::Value::Table(extra));
-
-        let text = super::render_annotated_table(table.clone()).unwrap();
-        let parsed: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
-        assert_eq!(parsed, table, "{text}");
     }
 }

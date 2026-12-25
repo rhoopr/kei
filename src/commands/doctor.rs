@@ -175,12 +175,8 @@ async fn check_password_source(direct: bool, toml: Option<&config::TomlConfig>) 
         Ok(config::PasswordSources {
             file: Some(path), ..
         }) => {
-            let mut options = tokio::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            options.custom_flags(libc::O_NONBLOCK);
-            let metadata = async { options.open(path).await?.metadata().await }.await;
-            if metadata.is_ok_and(|m| m.is_file()) {
+            let is_file = tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file());
+            if is_file && tokio::fs::File::open(&path).await.is_ok() {
                 (
                     CheckStatus::Ok,
                     "password file accessible; contents not checked",

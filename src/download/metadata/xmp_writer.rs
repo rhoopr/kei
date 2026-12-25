@@ -70,16 +70,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     ensure_initialized();
 
     let (mut file, tmp_path) = create_embed_temp(path, temp.into())?;
-    let cleanup_permissions = file
-        .metadata()
-        .with_context(|| {
-            format!(
-                "Could not check the permissions of the updated copy of {}",
-                path.display()
-            )
-        })?
-        .permissions();
-    let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
+    let guard = TmpGuard::new(&tmp_path);
     // One read of the source both copies and fingerprints it, so the copy is
     // exactly the bytes that are checked against the approved fingerprint.
     let (expected, source_permissions) = copy_fingerprinted(path, &mut file)?;
@@ -356,7 +347,6 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         path.display()
     );
     Ok(PreparedMetadataFile {
-        required_mtime: None,
         embedded_fields: Box::new(embedded_fields),
         guard,
         expected_input: expected,

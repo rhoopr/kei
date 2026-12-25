@@ -164,12 +164,7 @@ mod tests {
                 "kei-metadata-1-{}.kei-tmp",
                 media.file_name().unwrap().to_string_lossy()
             ));
-            let reserved = crate::fs_util::ConfinedPath::open(
-                dir.path(),
-                &temp,
-                crate::fs_util::ConfinedRoot::Exact,
-            )
-            .unwrap();
+            let reserved = crate::fs_util::ConfinedPath::open(dir.path(), &temp).unwrap();
             let prepared = super::prepare_metadata_with_expected_fingerprint(
                 &media,
                 &MetadataWrite {
@@ -214,7 +209,6 @@ mod tests {
         let reserved = crate::fs_util::ConfinedPath::open(
             relative,
             &relative.join("kei-metadata-1-1.kei-tmp"),
-            crate::fs_util::ConfinedRoot::Exact,
         )
         .unwrap();
         assert!(reserved.path().is_absolute());
@@ -279,12 +273,7 @@ mod tests {
         let album = root.path().join("album");
         let media = fresh_jpeg(&album, "IMG_0001.JPG");
         let temp = album.join("kei-metadata-1-1.kei-tmp");
-        let reserved = crate::fs_util::ConfinedPath::open(
-            root.path(),
-            &temp,
-            crate::fs_util::ConfinedRoot::Exact,
-        )
-        .unwrap();
+        let reserved = crate::fs_util::ConfinedPath::open(root.path(), &temp).unwrap();
         let original = fs::read(&media).unwrap();
         let prepared = super::prepare_metadata_with_expected_fingerprint(
             &media,

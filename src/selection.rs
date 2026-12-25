@@ -418,8 +418,7 @@ pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<Smar
 /// Default (empty input) = `primary = true` only. Accepted: bare sentinels
 /// (`primary`, `shared`, `all`, `none`) and zone names (`PrimarySync`,
 /// `SharedSync-A1B2C3D4` truncated, or the full UUID form), each with an
-/// optional `!` prefix for exclusions. `shared:Owner`-style friendly forms
-/// bail at parse time.
+/// optional `!` prefix for exclusions.
 pub(crate) fn parse_library_selector(
     raw: &[String],
     source: SelectorSource,
@@ -442,16 +441,6 @@ pub(crate) fn parse_library_selector(
         anyhow::ensure!(!trimmed.is_empty(), "{source} has an empty value.");
         let token = selector_token(trimmed, source)?;
         let name = token.name;
-        // CloudKit zone names use `-`, never `:`. The `:` forms are an old
-        // friendly-alias surface ("shared:Owner Name") that kei does not
-        // resolve. Bail at parse time with the supported alternatives so
-        // users don't get a "not found" surprise after a network round-trip.
-        if name.contains(':') {
-            anyhow::bail!(
-                "{source} accepts `primary`, `shared`, `all`, or library names like `PrimarySync` and `SharedSync-XYZ`. \
-                 `{name}` is not supported. Run `kei list libraries` to see the library names."
-            );
-        }
         if name.eq_ignore_ascii_case("all") && !token.escaped {
             anyhow::ensure!(!token.exclude, "`!all` is not valid in {source}.");
             has_all = true;
@@ -827,26 +816,6 @@ mod tests {
     }
 
     #[test]
-    fn library_friendly_alias_bails_at_parse_time() {
-        // Friendly forms ("shared:Owner Name", "primary:something") aren't
-        // supported. Bailing at parse beats a "not found" surprise after a
-        // CloudKit round-trip.
-        let err = parse_library_selector(&s(&["shared:Owner Name"]), SelectorSource::Libraries)
-            .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("not supported"), "msg: {msg}");
-        assert!(msg.contains("shared:Owner Name"), "msg: {msg}");
-    }
-
-    #[test]
-    fn library_friendly_alias_bails_inside_exclusion() {
-        // Same rule applies to `!shared:Owner` exclusions.
-        let err =
-            parse_library_selector(&s(&["!shared:Owner"]), SelectorSource::Libraries).unwrap_err();
-        assert!(err.to_string().contains("not supported"));
-    }
-
-    #[test]
     fn library_only_exclusion_implies_primary() {
         // `libraries = ["!shared"]` resolves to primary minus shared (which has no
         // effect since primary doesn't include shared) — still a valid setup.
@@ -930,7 +899,6 @@ mod tests {
             &["!"],
             &["="],
             &["!=primary"],
-            &["shared:Owner"],
             &["!all"],
             &["!none"],
             &["none"],

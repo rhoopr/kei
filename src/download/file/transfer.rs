@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::download::error::DownloadError;
 use crate::download::limiter::BandwidthLimiter;
-use crate::fs_util::{ConfinedPath, ConfinedRoot, file_identity};
+use crate::fs_util::{ConfinedPath, file_identity};
 use crate::retry::RetryConfig;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
@@ -120,11 +120,11 @@ pub(in crate::download) struct DownloadOpts<'a> {
     /// The download folder the file is saved below. Every folder between it
     /// and the file must be a real folder, not a link, when the `.part`
     /// file is opened and again before it is published; the download folder
-    /// itself may be a link. `None` checks only the file's own folder.
-    pub root: Option<&'a Path>,
-    /// API-reported file size. When set, verifies total bytes written match,
-    /// catching truncation even when the CDN omits `Content-Length`.
-    pub expected_size: Option<u64>,
+    /// itself may be a link.
+    pub root: &'a Path,
+    /// API-reported file size. The total bytes written must match it, which
+    /// catches truncation even when the CDN omits `Content-Length`.
+    pub expected_size: u64,
 }
 
 /// Throttles that ride along with a download call without bloating the
@@ -269,8 +269,8 @@ async fn attempt_download<C: DownloadClient>(
     url: &str,
     download_path: &Path,
     part_path: &Path,
-    root: Option<&Path>,
-    expected_size: Option<u64>,
+    root: &Path,
+    expected_size: u64,
     limits: DownloadLimits<'_>,
     synced: &mut u64,
 ) -> Result<DownloadedFile, DownloadError> {
@@ -281,27 +281,19 @@ async fn attempt_download<C: DownloadClient>(
     let path_str = download_path.display().to_string();
 
     let part_owned = part_path.to_path_buf();
-    let root = root.map(Path::to_path_buf);
+    let root = root.to_path_buf();
     let (confined, resume_file) = tokio::task::spawn_blocking(move || {
         // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
         // Rooted at the download folder, every folder below it is opened
         // without following links, here and again before publication.
-        let confined = match &root {
-            Some(root) => {
-                ConfinedPath::open(root, &part_owned, ConfinedRoot::Trusted).map_err(|error| {
-                    crate::fs_util::linked_folder_context(
-                        error,
-                        root,
-                        &part_owned,
-                        "create folders or save copies",
-                    )
-                })?
-            }
-            None => {
-                let parent = part_owned.parent().unwrap_or_else(|| Path::new("."));
-                ConfinedPath::open(parent, &part_owned, ConfinedRoot::Exact)?
-            }
-        };
+        let confined = ConfinedPath::open(&root, &part_owned).map_err(|error| {
+            crate::fs_util::linked_folder_context(
+                error,
+                &root,
+                &part_owned,
+                "create folders or save copies",
+            )
+        })?;
         let file = confined.open_optional_writable()?;
         let identity = file.as_ref().map(file_identity).transpose()?;
         Ok::<_, std::io::Error>((confined, file.zip(identity)))
@@ -314,7 +306,7 @@ async fn attempt_download<C: DownloadClient>(
     let resume_offset = if let Some(file) = &resume_file {
         let meta = file.metadata().await?;
         // A file longer than the photo holds something kei did not write.
-        if expected_size.is_none_or(|size| meta.len() <= size) {
+        if meta.len() <= expected_size {
             retained_bytes = meta
                 .len()
                 .saturating_sub(UNSYNCED_TAIL)
@@ -564,7 +556,7 @@ async fn attempt_download<C: DownloadClient>(
             // The next run trusts at most the photo's size less the tail, so
             // past that only the last sync matters.
             if bytes_written - *synced >= SYNC_EVERY
-                && expected_size.is_none_or(|size| size > synced.saturating_add(UNSYNCED_TAIL))
+                && expected_size > synced.saturating_add(UNSYNCED_TAIL)
             {
                 file.sync_data().await?;
                 *synced = bytes_written;
