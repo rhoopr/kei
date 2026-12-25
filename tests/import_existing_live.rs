@@ -826,7 +826,7 @@ fn import_sigint_then_rerun_is_idempotent() {
         .success()
         .get_output()
         .clone();
-        let stderr = common::strip_ansi(&String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             !stderr.contains("Listing the whole library"),
             "the rerun must resume the listing, not start it again: {stderr}"

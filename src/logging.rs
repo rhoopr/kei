@@ -279,6 +279,9 @@ pub(super) fn initialize_logging(
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
+                    // On by default in tracing-subscriber, even for a pipe
+                    // or a log file.
+                    .with_ansi(console::colors_enabled_stderr())
                     .with_writer(make_writer)
                     .with_filter(env_filter),
             )

@@ -490,8 +490,9 @@ fn log_level_default_info() {
         .failure()
         .get_output()
         .clone();
-    // The level name is colored even in a pipe, so match plain text.
-    let stderr = common::strip_ansi(&String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // #1298: a log file or a log collector gets no color codes.
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
     // Default level is INFO; "Starting kei" should appear but DEBUG should not.
     assert!(
         stderr.contains("Starting kei"),
