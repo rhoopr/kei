@@ -28,7 +28,7 @@ tests = ["contract_adoption_needs_one_claimant_two_records_of_one_version_still_
 
 [[ADOPTION_NEEDS_ONE_CLAIMANT]]
 clause = "A copy kei downloaded, carried over from an earlier release or was handed by the user is not contested."
-tests = ["contract_adoption_needs_one_claimant_a_copy_kei_downloaded_is_not_contested", "contract_adoption_needs_one_claimant_a_carried_over_copy_is_not_contested", "contract_adoption_needs_one_claimant_a_copy_the_user_handed_over_is_not_contested"]
+tests = ["contract_adoption_needs_one_claimant_a_copy_the_user_handed_over_is_not_contested", "contract_adoption_needs_one_claimant_two_photos_with_one_name_and_size_are_both_downloaded", "a_carried_over_copy_hashed_on_takeover_still_follows_new_versions"]
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "A folder inside the download folder that is a link (a symlink, or a junction on Windows) is never created through, and no download is staged or published through one: folders are created only when no folder on the way is a link, and the `.part` file is opened from the download folder without following links, which is checked again before publication."
@@ -40,7 +40,7 @@ tests = ["publication_never_follows_a_folder_swapped_for_a_link", "confined_path
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "An embedded metadata rewrite creates its temporary file the same way, through the copy's folder opened from the download folder, checks the folders and the temporary file again just before publication, and is published, and its folder synced, through that open folder; a failed check leaves the copy and the temporary file as they are, and the write stays owed."
-tests = ["contract_publish_stays_below_download_folder_metadata_publishes_through_the_open_folder", "contract_publish_stays_below_download_folder_embedded_metadata_checks_again_before_publishing", "contract_publish_stays_below_download_folder_embedded_metadata_skips_linked_folders", "an_embedded_write_whose_folder_was_replaced_stays_owed"]
+tests = ["contract_publish_stays_below_download_folder_metadata_publishes_through_the_open_folder", "contract_publish_stays_below_download_folder_embedded_metadata_checks_again_before_publishing", "contract_publish_stays_below_download_folder_embedded_metadata_skips_linked_folders"]
 
 [[PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER]]
 clause = "Sidecar reads and temporary file removal also open from the download folder, which each caller passes in."

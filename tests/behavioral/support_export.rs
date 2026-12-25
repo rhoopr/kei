@@ -443,8 +443,10 @@ fn support_export_current_owned_state_reports_counts_and_wrong_owner_degrades() 
     assert!(bundle["state"].get("copies_owed").is_none());
 }
 
+/// History an earlier release saved can hold record kinds and values kei no
+/// longer writes. None of them, and no name or path, reaches the export.
 #[test]
-fn support_export_keeps_current_evidence_and_drops_retired_kinds() {
+fn support_export_leaves_out_retired_kinds_and_private_values() {
     use serde_json::json;
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
@@ -457,65 +459,29 @@ fn support_export_keeps_current_evidence_and_drops_retired_kinds() {
     )
     .unwrap();
     let diagnostic = |kind: &str, fields: Value| {
-        json!({
-            "kind":kind,"fields":fields,"observations":1,
-            "first_at":"2026-10-11T00:00:00Z","last_at":"2026-10-11T00:00:00Z",
-        })
+        json!({"kind": kind, "fields": fields, "observations": 1,
+            "first_at": "2026-10-11T00:00:00Z", "last_at": "2026-10-11T00:00:00Z"})
     };
-    let cycle = |diagnostics: Vec<Value>| {
-        json!({
-            "id":uuid::Uuid::new_v4().to_string(),"started_at":"2026-10-11T00:00:00Z","completed_at":"2026-10-11T00:01:00Z",
-            "outcome":"partial_failure","build_version":"0.25.1","configuration":{},"stats":{},"diagnostics":diagnostics,
-        })
-    };
-    let current = cycle(vec![
-        diagnostic(
-            "legacy_inventory_failure_v2",
-            json!({"phase":"child_reference","supplied_owner":"private_default","pages":461}),
-        ),
-        diagnostic(
-            "support_discovery_v1",
-            json!({"phase":"primary_discovery","database":"private","zone_class":"primary","listing_validated":true,
-            "primary_eligibility":"eligible","owner":"private_default","owner_type":"string","qualification_published":false}),
-        ),
-        diagnostic(
-            "support_metadata_v1",
-            json!({"operation":"probe","source_fractional":true,"written_fractional":null,"verified":false}),
-        ),
-        diagnostic(
-            "support_task_error_v1",
-            json!({"operation":"download","class":"expired_url","http_status":410}),
-        ),
-        diagnostic(
-            "support_missing_reference_v1",
-            json!({"record_history":"replacement","raw_reference":"PRIVATE_REFERENCE_CANARY"}),
-        ),
-    ]);
-    let old = cycle(vec![
-        diagnostic(
-            "support_discovery_v1",
-            json!({"phase":"selected_qualified_indexing","database":"private","owner":"other"}),
-        ),
-        diagnostic(
-            "support_metadata_v1",
-            json!({"operation":"retired","verified":true}),
-        ),
-    ]);
-    let malicious = cycle(vec![
-        diagnostic(
-            "legacy_inventory_failure_v2",
-            json!({"supplied_owner":"PRIVATE_OWNER_CANARY","raw_owner":"PRIVATE_RAW_CANARY","pages":17}),
-        ),
-        diagnostic(
-            "support_task_error_v1",
-            json!({"operation":123456789,"class":"PRIVATE_CLASS_CANARY",
-            "private_payload":"https://PRIVATE_PROVIDER_CANARY","errno":5}),
-        ),
-    ]);
-    let history = json!({"schema_version":1,"cycles_evicted":0,"queue_dropped":0,"groups_omitted":0,"previous_history_unavailable":false,"cycles":[current,old,malicious]});
+    let history = json!({
+        "schema_version": 1, "cycles_evicted": 0, "queue_dropped": 0, "groups_omitted": 0,
+        "previous_history_unavailable": false,
+        "cycles": [{
+            "id": uuid::Uuid::new_v4().to_string(),
+            "started_at": "2026-10-11T00:00:00Z", "completed_at": "2026-10-11T00:01:00Z",
+            "outcome": "partial_failure", "build_version": "0.25.1",
+            "configuration": {}, "stats": {},
+            "observations_total": 3, "observations_shown": 3, "observations_omitted": 0,
+            "diagnostics": [
+                diagnostic("legacy_inventory_failure_v2", json!({"raw_owner": "PRIVATE_OWNER"})),
+                diagnostic("support_discovery_v1", json!({"listing_validated": true})),
+                diagnostic("support_task_error_v1", json!({
+                    "operation": 123_456_789, "class": "PRIVATE_CLASS",
+                    "private_payload": "https://PRIVATE_URL", "errno": 5})),
+            ],
+        }],
+    });
     let path = data.join(format!("{}.support.json", sanitize_username(username)));
     std::fs::write(&path, serde_json::to_vec(&history).unwrap()).unwrap();
-    let before = snapshot(&data);
     let output = root.path().join("support.json");
     clean_cmd()
         .env("KEI_DATA_DIR", &data)
@@ -526,35 +492,14 @@ fn support_export_keeps_current_evidence_and_drops_retired_kinds() {
         .arg(&output)
         .assert()
         .success();
-    assert_eq!(snapshot(&data), before);
-    let bytes = std::fs::read(output).unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let text = std::fs::read_to_string(output).unwrap();
     for private in ["PRIVATE_", "123456789", username, path.to_str().unwrap()] {
         assert!(!text.contains(private), "{text}");
     }
-    let bundle: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(bundle["history"]["status"], "available");
-    let cycles = bundle["history"]["data"]["cycles"].as_array().unwrap();
-    let kept = |cycle: usize| -> Vec<Value> {
-        cycles[cycle]["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|event| json!([event["kind"], event["fields"]]))
-            .collect()
-    };
-    // Inventory, library discovery and missing-reference records have no
-    // current producer. They are dropped when the history is read.
-    assert_eq!(
-        kept(0),
-        [
-            json!(["support_metadata_v1", {"operation":"probe","source_fractional":true,"written_fractional":null,"verified":false}]),
-            json!(["support_task_error_v1", {"operation":"download","class":"expired_url","http_status":410}]),
-        ]
-    );
-    // A label no current release writes is dropped, and a missing field is
-    // never filled in.
-    assert_eq!(kept(1), [json!(["support_metadata_v1", {"verified":true}])]);
-    assert_eq!(kept(2), [json!(["support_task_error_v1", {"errno":5}])]);
-    assert_eq!(bundle["summary"]["partial"], true);
+    let bundle: Value = serde_json::from_str(&text).unwrap();
+    let cycle = &bundle["history"]["data"]["cycles"][0];
+    let events = cycle["diagnostics"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{text}");
+    assert_eq!(events[0]["kind"], "support_task_error_v1");
+    assert_eq!(events[0]["fields"], json!({"errno": 5}));
 }

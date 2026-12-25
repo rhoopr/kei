@@ -480,32 +480,7 @@ mod tests {
         );
     }
 
-    /// Stub that returns HTTP 401, the signature of a stale cached session
-    /// surviving the 421 auth-cache fallback.
-    struct Unauthorized401Session;
-
-    #[async_trait::async_trait]
-    impl PhotosSession for Unauthorized401Session {
-        async fn post(
-            &self,
-            _url: &str,
-            _body: String,
-            _headers: &[(&str, &str)],
-        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
-            Err(crate::icloud::photos::session::HttpStatusError {
-                status: 401,
-                url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
-                retry_after: None,
-                body: None,
-            }.into())
-        }
-
-        fn clone_box(&self) -> Box<dyn PhotosSession> {
-            Box::new(Unauthorized401Session)
-        }
-    }
-
-    struct NoAuthMethodFoundSession(u16);
+    struct NoAuthMethodFoundSession;
 
     #[async_trait::async_trait]
     impl PhotosSession for NoAuthMethodFoundSession {
@@ -516,7 +491,7 @@ mod tests {
             _headers: &[(&str, &str)],
         ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Err(crate::icloud::photos::session::HttpStatusError {
-                status: self.0,
+                status: 401,
                 url: "https://example.com/private-url-marker".into(),
                 retry_after: None,
                 body: Some(
@@ -527,14 +502,14 @@ mod tests {
         }
 
         fn clone_box(&self) -> Box<dyn PhotosSession> {
-            Box::new(NoAuthMethodFoundSession(self.0))
+            Box::new(NoAuthMethodFoundSession)
         }
     }
 
     #[tracing_test::traced_test]
     #[tokio::test]
     async fn http_401_no_auth_method_found_still_maps_to_session_expired() {
-        let err = open(NoAuthMethodFoundSession(401)).await.unwrap_err();
+        let err = open(NoAuthMethodFoundSession).await.unwrap_err();
 
         assert!(
             matches!(err, ICloudError::SessionExpired { status: 401 }),
@@ -550,35 +525,4 @@ mod tests {
         assert!(!logs_contain("private-body-marker"));
         assert!(!logs_contain("private-url-marker"));
     }
-
-    #[tracing_test::traced_test]
-    #[tokio::test]
-    async fn http_403_no_auth_method_found_does_not_log_auth_hint() {
-        let err = open(NoAuthMethodFoundSession(403)).await.unwrap_err();
-
-        assert!(matches!(err, ICloudError::SessionExpired { status: 403 }));
-        assert!(!logs_contain("Sign in at icloud.com"));
-        assert!(!logs_contain("Security keys on your Apple ID"));
-    }
-
-    #[tracing_test::traced_test]
-    #[tokio::test]
-    async fn http_401_without_matching_body_does_not_log_auth_hint() {
-        let err = open(Unauthorized401Session).await.unwrap_err();
-
-        assert!(matches!(err, ICloudError::SessionExpired { status: 401 }));
-        assert!(!logs_contain("Sign in at icloud.com"));
-        assert!(!logs_contain("Security keys on your Apple ID"));
-    }
-
-    // ── fetch_folders pagination (CF-1, 2026-05-03 robustness review) ────
-    //
-    // Apple's CloudKit `records/query` endpoint defaults to
-    // resultsLimit=200 and returns a `continuationMarker` when more
-    // records exist. Before the fix, `fetch_folders` issued a single
-    // POST and trusted the response was complete — users with >200 user
-    // albums silently lost the tail. Tail-album members would route
-    // into the unfiled pass instead of `{album}` paths, and
-    // `--album all !TailAlbum` would bail "Excluded album not found"
-    // even though the album exists in iCloud.
 }

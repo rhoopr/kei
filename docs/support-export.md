@@ -125,17 +125,8 @@ error is still recorded. A failed settings check creates no saved session or
 state file. The export command creates only the file you ask for.
 
 The history keeps the last 16 records and counts the older ones it removed in
-`cycles_evicted`. Repeated identical events are grouped, and `observations`
-counts events, not photos.
-
-At most 256 events wait to be saved. Events that do not fit are left out and
-counted in `queue_dropped`. kei saves the history at most every 500 ms, and
-saves what it holds when it stops normally. If the process is killed, events not
-yet saved are lost. A save that is cut off leaves the previous history readable.
-Only one kei process writes the history at a time.
-
-The state totals count every row. Counts cover the account or sync they belong
-to, and event counts can overlap.
+`cycles_evicted`. Events that arrive faster than kei can save them are left out
+and counted in `queue_dropped`. If kei is killed, the last events may be missing.
 
 The export reads the state file without changing it. If a sync is running, or
 stopped without closing the file cleanly, the export reports the state as

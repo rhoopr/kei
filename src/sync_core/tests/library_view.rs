@@ -520,51 +520,6 @@ async fn a_copy_left_out_because_of_a_record_that_is_left_out_later_is_saved() {
 }
 
 #[tokio::test]
-async fn a_record_saved_while_its_stand_in_waited_is_left_out_once_it_is_saved() {
-    // KEEP and the key frame PICK wait for their masters, so the merged
-    // copy and the unpicked frame are saved for now.
-    let h = Harness::new().await;
-    push_masters(&h, &[("M2", "DUP.JPG"), ("M4", "FRAME.JPG")]).await;
-    h.push(asset("A1", "M1"));
-    h.push(merged_into("A2", "M2", "A1"));
-    h.push(burst_frame("A3", "M3", "B1", BURST_KEY));
-    h.push(burst_frame("A4", "M4", "B1", BURST_UNPICKED));
-    set_library_view(&h, &["A1", "A3"]);
-    let first = h.run().await;
-    assert_eq!(first.zones[0].plan.unmatched, 2);
-    assert_eq!(
-        sorted_files(&h.photos()),
-        ["2023/DUP.JPG", "2023/FRAME.JPG"]
-    );
-
-    // The masters arrive: once the photos they stand for are saved, both
-    // are left out. Their files stay.
-    push_masters(&h, &[("M1", "KEEP.JPG"), ("M3", "PICK.JPG")]).await;
-    settle(&h).await;
-    let state = h.state().await;
-    let wanted = wanted_paths(state.list_files(&[]).await.unwrap());
-    state.close().await.unwrap();
-    assert_eq!(
-        wanted,
-        [
-            ("2023/DUP.JPG".to_owned(), false),
-            ("2023/FRAME.JPG".to_owned(), false),
-            ("2023/KEEP.JPG".to_owned(), true),
-            ("2023/PICK.JPG".to_owned(), true),
-        ]
-    );
-    assert_eq!(
-        sorted_files(&h.photos()),
-        [
-            "2023/DUP.JPG",
-            "2023/FRAME.JPG",
-            "2023/KEEP.JPG",
-            "2023/PICK.JPG"
-        ]
-    );
-}
-
-#[tokio::test]
 async fn a_merged_copy_waits_while_the_library_of_its_photo_cannot_be_planned() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {

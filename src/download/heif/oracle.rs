@@ -23,17 +23,6 @@ enum Item {
 /// RDF/XML payload of the `mime` item with content_type
 /// `"application/rdf+xml"` that [`select_xmp_item_id`] resolves to the primary
 /// image.
-///
-/// Walks top-level boxes by header only and descends into `meta` directly,
-/// rather than using `Any::decode_maybe` which dispatches into mp4-atom's
-/// full type table on every box kind. That dispatch is unsafe for
-/// kei: parsers like `Dfla::decode_body` (`flac.rs::parse_vorbis_comment`)
-/// and `Avcc::decode_body` allocated from attacker-controlled length fields
-/// without a `min(..)` cap, so a malformed sub-100-byte HEIC turned into a
-/// 20+ GiB allocation. Fixed upstream in kixelated/mp4-atom#157 (the rev
-/// pinned in Cargo.toml includes it); this header-walk is retained as
-/// defense-in-depth against the same class of bug surfacing in a sibling
-/// decoder we don't actually need.
 pub(crate) fn extract_xmp_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     extract_xmp_strict(bytes).unwrap_or_default()
 }
@@ -92,13 +81,11 @@ fn extract_item(bytes: &[u8], item: Item) -> Result<Option<Vec<u8>>, HeifError> 
 }
 
 /// Pull the iinf + iloc out of a `meta` box body and resolve the item's
-/// extents against the original file bytes. Walks the meta sub-boxes by header only
-/// and decodes only `iinf` and `iloc`, so a hostile sub-atom (e.g. a nested
-/// `dfLa`) can't reach the unbounded-allocation parsers either.
+/// extents against the original file bytes. Walks the meta sub-boxes by
+/// header and decodes only `iinf` and `iloc`.
 ///
-/// Returns `Err(MetaSubBoxDecode)` if iinf or iloc decode fails — the caller
-/// can then mark the asset as needing metadata-rewrite. Returns `Ok(None)`
-/// for legitimately-absent XMP (no iinf, no XMP item, etc).
+/// Returns `Err(MetaSubBoxDecode)` if iinf or iloc decode fails, and
+/// `Ok(None)` for legitimately-absent XMP (no iinf, no XMP item, etc).
 fn extract_from_meta(
     file_bytes: &[u8],
     meta_body: &[u8],
@@ -141,30 +128,20 @@ fn extract_from_meta(
         let Some(body) = cursor.get(..sz) else {
             return Ok(None);
         };
-        // Defense-in-depth cap on the bytes handed to the typed decoders:
-        // HEIC iinf/iloc are KB-scale in real-world files. The original
-        // `Vec::with_capacity(<attacker count>)` shape that bit
-        // `parse_vorbis_comment` is fixed upstream (kixelated/mp4-atom#157,
-        // closing #154); this guard remains so the same pattern surfacing
-        // later in `ItemInfoEntry::decode_body` or `ItemLocation::decode_body`
-        // shorts the OOM before the decoder ever sees the body.
-        const MAX_META_SUBBOX_BYTES: usize = 8 * 1024 * 1024;
-        if body.len() <= MAX_META_SUBBOX_BYTES {
-            if h.kind == FourCC::new(b"iinf") {
-                iinf = Some(
-                    decode_iinf(body).map_err(|source| HeifError::MetaSubBoxDecode {
-                        kind: FourCC::new(b"iinf"),
-                        source,
-                    })?,
-                );
-            } else if h.kind == FourCC::new(b"iloc") {
-                iloc = Some(Iloc::decode_body(&mut &body[..]).map_err(|source| {
-                    HeifError::MetaSubBoxDecode {
-                        kind: FourCC::new(b"iloc"),
-                        source,
-                    }
-                })?);
-            }
+        if h.kind == FourCC::new(b"iinf") {
+            iinf = Some(Iinf::decode_body(&mut &body[..]).map_err(|source| {
+                HeifError::MetaSubBoxDecode {
+                    kind: FourCC::new(b"iinf"),
+                    source,
+                }
+            })?);
+        } else if h.kind == FourCC::new(b"iloc") {
+            iloc = Some(Iloc::decode_body(&mut &body[..]).map_err(|source| {
+                HeifError::MetaSubBoxDecode {
+                    kind: FourCC::new(b"iloc"),
+                    source,
+                }
+            })?);
         }
         cursor.advance(sz);
     }
@@ -257,80 +234,6 @@ fn extract_from_meta(
         payload.extend_from_slice(bytes);
     }
     Ok(Some(payload))
-}
-
-/// Decode `iinf` while shielding kei from known mp4-atom panic paths.
-///
-/// `mp4-atom` 0.11.0 still has an `unimplemented!` branch for version-1
-/// `infe` entries. `iinf` comes from user-controlled HEIF bytes, so kei
-/// pre-screens that unsupported shape and converts it to a normal decode
-/// error until upstream returns `Err` itself:
-/// <https://github.com/kixelated/mp4-atom/issues/164>.
-fn decode_iinf(body: &[u8]) -> Result<Iinf, mp4_atom::Error> {
-    if contains_unsupported_infe_v1(body) {
-        return Err(mp4_atom::Error::Unsupported("infe version 1 extensions"));
-    }
-    Iinf::decode_body(&mut &body[..])
-}
-
-fn contains_unsupported_infe_v1(mut body: &[u8]) -> bool {
-    let Some(version) = body.first().copied() else {
-        return false;
-    };
-    let Some(mut entries) = iinf_entry_count(body, version) else {
-        return false;
-    };
-
-    let count_len = if version == 0 { 2 } else { 4 };
-    let Some(entries_body) = body.get(4 + count_len..) else {
-        return false;
-    };
-    body = entries_body;
-
-    while entries > 0 {
-        let before = body.len();
-        let Some(header) = Header::decode_maybe(&mut body).ok().flatten() else {
-            return false;
-        };
-        let header_len = before - body.len();
-        let entry_body_len = header.size.unwrap_or(body.len());
-        if entry_body_len > body.len() {
-            return false;
-        }
-
-        // `mp4-atom` decodes every child declared by the `iinf` entry count
-        // as `ItemInfoEntry` without checking the child FourCC first, so a
-        // malformed child kind can still reach the version-1 `infe` panic.
-        if body.first() == Some(&1) {
-            return true;
-        }
-
-        let Some(rest) = body.get(entry_body_len..) else {
-            return false;
-        };
-        body = rest;
-        entries -= 1;
-
-        if header_len == 0 {
-            return false;
-        }
-    }
-
-    false
-}
-
-fn iinf_entry_count(body: &[u8], version: u8) -> Option<u32> {
-    match version {
-        0 => body
-            .get(4..6)
-            .and_then(|count| count.try_into().ok())
-            .map(|count| u16::from_be_bytes(count) as u32),
-        1 => body
-            .get(4..8)
-            .and_then(|count| count.try_into().ok())
-            .map(u32::from_be_bytes),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

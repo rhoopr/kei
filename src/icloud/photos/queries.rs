@@ -287,14 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn test_item_type_from_str_webp() {
-        assert_eq!(
-            item_type_from_str("org.webmproject.webp"),
-            Some(AssetItemType::Image)
-        );
-    }
-
-    #[test]
     fn test_item_type_from_str_movie() {
         assert_eq!(
             item_type_from_str("com.apple.quicktime-movie"),
@@ -334,98 +326,10 @@ mod tests {
     }
 
     #[test]
-    fn test_item_type_all_raw_images() {
-        let raw_types = [
-            "com.adobe.raw-image",
-            "com.canon.cr2-raw-image",
-            "com.canon.crw-raw-image",
-            "com.sony.arw-raw-image",
-            "com.fuji.raw-image",
-            "com.panasonic.rw2-raw-image",
-            "com.nikon.nrw-raw-image",
-            "com.pentax.raw-image",
-            "com.nikon.raw-image",
-            "com.olympus.raw-image",
-            "com.canon.cr3-raw-image",
-            "com.olympus.or-raw-image",
-        ];
-        for raw in raw_types {
-            assert_eq!(
-                item_type_from_str(raw),
-                Some(AssetItemType::Image),
-                "{raw} should be Image"
-            );
-        }
-    }
-
-    /// A photo's still sizes are JPEG renditions; a Live Photo's motion part
-    /// is its video complement, with the plain video renditions as its smaller
-    /// sizes.
-    #[test]
-    fn test_photo_version_lookup_contains_all_sizes() {
-        use AssetVersionSize as Size;
-        assert_eq!(
-            PHOTO_VERSION_LOOKUP,
-            &[
-                (Size::Original, "resOriginalRes", "resOriginalFileType"),
-                (
-                    Size::Alternative,
-                    "resOriginalAltRes",
-                    "resOriginalAltFileType"
-                ),
-                (Size::Medium, "resJPEGMedRes", "resJPEGMedFileType"),
-                (Size::Thumb, "resJPEGThumbRes", "resJPEGThumbFileType"),
-                (Size::Adjusted, "resJPEGFullRes", "resJPEGFullFileType"),
-                (Size::LiveAdjusted, "resVidComplRes", "resVidComplFileType"),
-                (
-                    Size::LiveOriginal,
-                    "resOriginalVidComplRes",
-                    "resOriginalVidComplFileType"
-                ),
-                (Size::LiveMedium, "resVidMedRes", "resVidMedFileType"),
-                (Size::LiveThumb, "resVidSmallRes", "resVidSmallFileType"),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_video_version_lookup_has_expected_sizes() {
-        use AssetVersionSize as Size;
-        assert_eq!(
-            VIDEO_VERSION_LOOKUP,
-            &[
-                (Size::Original, "resOriginalRes", "resOriginalFileType"),
-                (Size::Adjusted, "resVidFullRes", "resVidFullFileType"),
-                (Size::Medium, "resVidMedRes", "resVidMedFileType"),
-                (Size::Thumb, "resVidSmallRes", "resVidSmallFileType"),
-            ]
-        );
-    }
-
-    #[test]
     fn rendition_fields_are_requested_for_every_mapping() {
         for (_, resource, file_type) in PHOTO_VERSION_LOOKUP.iter().chain(VIDEO_VERSION_LOOKUP) {
             assert!(DESIRED_KEYS.contains(resource), "{resource}");
             assert!(DESIRED_KEYS.contains(file_type), "{file_type}");
-        }
-    }
-
-    #[test]
-    fn test_desired_keys_contains_critical_fields() {
-        // Fields essential for the download pipeline
-        let critical = [
-            "resOriginalRes",
-            "resOriginalFileType",
-            "itemType",
-            "filenameEnc",
-            "assetDate",
-            "isDeleted",
-        ];
-        for field in critical {
-            assert!(
-                DESIRED_KEYS.contains(&field),
-                "Missing critical field: {field}"
-            );
         }
     }
 

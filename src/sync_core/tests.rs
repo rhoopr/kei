@@ -41,6 +41,7 @@ mod reset_while_watching;
 mod selection;
 /// iCloud refuses the session during a cycle; the runner signs in again.
 mod session_refusal;
+#[cfg(feature = "xmp")]
 mod stress;
 mod upgrade_folders;
 mod upgrade_leftovers;
@@ -79,8 +80,6 @@ struct World {
     pages_served: usize,
     requested_positions: Vec<Option<String>>,
     looked_up: Vec<String>,
-    /// Added to every record lookup, as network latency.
-    lookup_delay: std::time::Duration,
     /// Record lookup requests served so far, and how many succeed before
     /// the rest fail.
     lookup_requests: usize,
@@ -104,12 +103,6 @@ impl FakeICloud {
         _headers: &[(&str, &str)],
     ) -> anyhow::Result<Value> {
         let body: Value = serde_json::from_str(&body)?;
-        if url.contains("/records/lookup") {
-            let delay = self.0.lock().unwrap().lookup_delay;
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
-        }
         let mut world = self.0.lock().unwrap();
         if url.contains("/changes/zone") {
             let zone = body["zones"][0]["zoneID"]["zoneName"]

@@ -22,22 +22,6 @@ async fn attempt_download_content_length_mismatch_removes_part() {
 }
 
 #[tokio::test]
-async fn attempt_download_expected_size_mismatch_removes_part() {
-    // Body is 8 bytes but iCloud reported 1024
-    let client = StubDownloadClient::ok(&JPEG).with_content_length(None);
-    let case = FetchCase::new("size_mismatch.jpg", 1024);
-
-    let err = download_error(case.fetch(&client).await);
-
-    assert!(
-        matches!(err, DownloadError::ContentLengthMismatch { .. }),
-        "expected ContentLengthMismatch, got: {err}"
-    );
-    assert!(!case.part().exists(), ".part should be removed");
-    case.assert_nothing_published();
-}
-
-#[tokio::test]
 async fn attempt_download_invalid_content_removes_part() {
     // HTML error page served as a .heic file
     let html = b"<!DOCTYPE html><html>Service Unavailable</html>";

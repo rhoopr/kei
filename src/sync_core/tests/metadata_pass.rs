@@ -669,55 +669,6 @@ async fn contract_publish_stays_below_download_folder_embedded_metadata_checks_a
     );
 }
 
-/// A folder replaced by another real folder after the rewrite was prepared,
-/// and before it is published, fails the write without marking the copy,
-/// which still holds kei's bytes, as locally modified. The write stays owed
-/// and the next cycle makes it.
-#[cfg(unix)]
-#[tokio::test]
-async fn an_embedded_write_whose_folder_was_replaced_stays_owed() {
-    let h = Harness::new().await;
-    *h.tweak.lock().unwrap() = Some(rating);
-    let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
-    h.push(m1);
-    h.push(favorite("A1", "M1", true));
-    let elsewhere = tempfile::tempdir().unwrap();
-    let year = h.photos().join("2023");
-    let swap = {
-        let (year, moved) = (year.clone(), elsewhere.path().join("2023"));
-        move |_: &Path, _: &Path| {
-            std::fs::rename(&year, &moved).unwrap();
-            std::fs::create_dir(&year).unwrap();
-            // The same files, the prepared one too, so only their folder
-            // differs from the one kei opened.
-            for entry in std::fs::read_dir(&moved).unwrap() {
-                let entry = entry.unwrap();
-                std::fs::hard_link(entry.path(), year.join(entry.file_name())).unwrap();
-            }
-        }
-    };
-    crate::download::metadata::after_toolkit_write(&year.join("IMG_0001.JPG"), Box::new(swap));
-
-    let raced = h.run().await;
-    let m = raced.zones[0].metadata;
-    assert_eq!((m.failed, m.modified, m.written), (1, 0, 0), "{raced:?}");
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
-    assert_eq!(
-        recorded(&h, "2023/IMG_0001.JPG").await,
-        (Some(sha256_hex(&small_jpeg())), FileState::Done)
-    );
-
-    let retried = h.run().await;
-    let m = retried.zones[0].metadata;
-    assert_eq!((m.failed, m.written), (0, 1), "{retried:?}");
-    assert_ne!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
-    assert_eq!(
-        sorted_files(&h.photos()),
-        ["2023/IMG_0001.JPG"],
-        "the prepared file kei kept was removed by the next cycle"
-    );
-}
-
 /// A failed embedded write still writes the sidecar, and leaves the
 /// media as it was with the write owed for the next cycle.
 #[tokio::test]

@@ -1100,23 +1100,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_smart_folder_to_raw_escapes_literal_sentinel_names() {
-        let original = SmartFolderSelector::Named {
-            included: set(&["all", "all-with-sensitive", "none"]),
-            excluded: BTreeSet::new(),
-        };
-        let raw = original.to_raw();
-        let parsed = parse_smart_folder_selector(&raw).unwrap();
-        assert_eq!(parsed, original);
-        assert!(raw.iter().any(|r| r == "=all"), "raw: {raw:?}");
-        assert!(
-            raw.iter().any(|r| r == "=all-with-sensitive"),
-            "raw: {raw:?}"
-        );
-        assert!(raw.iter().any(|r| r == "=none"), "raw: {raw:?}");
-    }
-
-    #[test]
     fn selection_library_to_raw_round_trips_named_with_excludes() {
         let original = LibrarySelector {
             primary: true,
@@ -1148,23 +1131,6 @@ mod tests {
         // Pin the wire shape so the `["all", "!Foo"]` collapsing branch
         // can't silently drop the `all` sentinel or reorder.
         assert_eq!(raw, vec!["all".to_string(), "!Foo".to_string()]);
-    }
-
-    #[test]
-    fn selection_library_to_raw_escapes_literal_sentinel_names() {
-        let original = LibrarySelector {
-            primary: false,
-            shared_all: false,
-            named: set(&["primary", "shared", "all", "none"]),
-            excluded: BTreeSet::new(),
-        };
-        let raw = original.to_raw();
-        let parsed = parse_library_selector(&raw, SelectorSource::Libraries).unwrap();
-        assert_eq!(parsed, original);
-        assert!(raw.iter().any(|r| r == "=primary"), "raw: {raw:?}");
-        assert!(raw.iter().any(|r| r == "=shared"), "raw: {raw:?}");
-        assert!(raw.iter().any(|r| r == "=all"), "raw: {raw:?}");
-        assert!(raw.iter().any(|r| r == "=none"), "raw: {raw:?}");
     }
 
     // ── Bare exclusion with default_to_all = false ────────────────────

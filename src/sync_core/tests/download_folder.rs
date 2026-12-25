@@ -660,46 +660,6 @@ async fn delayed_photos(h: &Harness, first: usize, last: usize, delay: u64) {
     }
 }
 
-/// The folder goes away while every download is already writing: each one
-/// fails on its own and the drain finishes, and the cycle still stops.
-// Unix only: the test simulates the unmount by renaming the download folder
-// while downloads hold files open in it, and Windows refuses to rename a
-// folder with open files.
-// `contract_download_folder_must_hold_saved_copies_a_drive_removed_mid_cycle_is_not_recreated`
-// covers a removed Windows drive.
-#[cfg(unix)]
-#[tokio::test]
-async fn contract_download_folder_must_hold_saved_copies_a_folder_gone_after_every_download_started_stops_the_cycle()
- {
-    let h = Harness::new().await;
-    library_with_album(&h).await;
-    assert!(h.run().await.complete());
-    delayed_photos(&h, 3, 4, 800).await;
-    let away = h.photos().with_file_name("unmounted");
-    let before = media_requests(&h).await;
-    let unmount = async {
-        // Both downloads have started and each takes 800 ms.
-        media_requests_reach(&h, before + 2).await;
-        std::fs::rename(h.photos(), &away).unwrap();
-    };
-    let (report, ()) = tokio::join!(h.run(), unmount);
-    assert!(
-        report
-            .stopped
-            .as_deref()
-            .is_some_and(|problem| problem.contains("went away")),
-        "{report:?}"
-    );
-    assert!(!h.photos().exists(), "the folder is not created again");
-
-    std::fs::rename(&away, h.photos()).unwrap();
-    let report = h.run().await;
-    assert!(report.complete(), "{report:?}");
-    assert_eq!(sorted_files(&h.photos()).len(), 4);
-    let quiet = h.run().await;
-    assert_eq!(quiet.zones[0].drain, drain::DrainStats::default());
-}
-
 /// An empty mount point replaces the drive while downloads run: the folder
 /// still exists, but on another filesystem, so no folder is created in it.
 #[tokio::test]

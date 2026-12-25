@@ -3,7 +3,7 @@
 // file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 
 use super::*;
-use crate::auth::responses::{AccountLoginResponse, DsInfo};
+use crate::auth::responses::{AccountLoginResponse, DsInfo, TwoFactorChallenge};
 use secrecy::SecretString;
 use std::sync::{
     Arc,
