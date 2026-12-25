@@ -52,8 +52,7 @@ class PullRequestTests(unittest.TestCase):
         self.assertIn("needs.route.outputs.platform == 'true' && '[\"ubuntu-latest\", \"macos-latest\", "
                       "\"windows-latest\"]' || '[\"ubuntu-latest\"]'", body["tests"])
         self.assertIn("cargo test --locked --no-default-features", body["no_default"])
-        for step in ("run: typos", "scripts/fixtures/check_live_selection.py"):
-            self.assertIn(step, body["quality"])
+        self.assertIn("run: typos", body["quality"])
         self.assertIn("run: python3 scripts/ci/routing.py route", body["route"])
         self.assertNotRegex(workflow, r"src/|\.rs\b|Cargo\.(?:toml|lock)|\*\*|\.md\b|hashFiles")
         self.assertNotIn("  pull_request:", (WORKFLOWS / "platform-tests.yml").read_text())
@@ -63,12 +62,11 @@ class PullRequestTests(unittest.TestCase):
     def test_named_tests_reject_incomplete_libtest_success(self):
         # A rename, #[ignore], or a loopback fixture's early return can all exit 0.
         sys.path.insert(0, str(ROOT / "scripts/ci"))
+        import contracts
         import named_tests
 
-        required = named_tests.required_tests()
+        required = contracts.contract_tests()
         self.assertIn("contract_restart_resumes_owed_work_killed_between_listing_pages", required)
-        # A test a contract clause links to is required whatever its name.
-        self.assertIn("nothing_is_created_through_a_linked_folder", required)
         linux = sorted(required - named_tests.NOT_ON_LINUX.keys())
         names = list(named_tests.NAMED) + [f"some::module::{name}" for name in linux[::2]] + linux[1::2]
         success = "\n".join(f"test {name} ... ok" for name in names)
@@ -82,7 +80,6 @@ class PullRequestTests(unittest.TestCase):
             (success.replace("its_last_saved_page", "other"), False),
             (success.replace("killed_between_listing_pages ... ok", "killed_between_listing_pages ... ignored"), False),
             (success.replace("between_listing_pages", "other"), False),
-            (success.replace("nothing_is_created_through_a_linked_folder", "other"), False),
             (success.replace("accepts_complete_sweep", "other"), False),
             (success + f"\ntest {windows_only} ... ok", False),
             (skipped + success, False),
@@ -138,59 +135,3 @@ class PullRequestTests(unittest.TestCase):
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 1)
             self.assertIn("SAFE_MEDIA: missing contract_ test name containing 'safe_media'", result.stderr)
-
-    def test_contract_catalog_links_each_detail_clause_to_a_test(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in ("docs/dev", "src", ".github/workflows"):
-                (root / name).mkdir(parents=True)
-            checker = copy_contract_checker(root)
-            (root / "docs/dev/architecture.md").write_text(
-                "| `SAFE_MEDIA` | `src/owner.rs` | synthetic contract |\n\n"
-                "### Contract details\n\n#### `SAFE_MEDIA`\n\nFirst clause.\nSecond `clause.kei` here.\n\n"
-                "## Maintaining this guide\n\nNot a clause.\n")
-            (root / "src/owner.rs").write_text(
-                "// CONTRACT: SAFE_MEDIA\n#[test]\nfn contract_safe_media() {}\n"
-                "#[cfg(unix)]\n#[tokio::test(flavor = \"multi_thread\")]\n// note\n#[ignore]\nasync fn other_test() {}\n"
-                "fn not_a_test() {}\n")
-            (root / ".github/workflows/w.yml").write_text("      - name: Real step\n")
-            clauses = root / "docs/dev/contract-clauses.toml"
-            first = '[[SAFE_MEDIA]]\nclause = "First clause."\ntests = ["contract_safe_media"]\n'
-            second = ('[[SAFE_MEDIA]]\nclause = "Second `clause.kei` here."\ntests = ["other_test"]\n'
-                      'ci_steps = [".github/workflows/w.yml: Real step"]\n')
-            good = first + second
-            command = ["python3", str(checker)]
-            clauses.write_text(good)
-            result = subprocess.run(command, capture_output=True, text=True, check=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("2 detail clause(s) linked to tests", result.stdout)
-            # Entries are matched by text, not position.
-            clauses.write_text(second + first)
-            result = subprocess.run(command, capture_output=True, text=True, check=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            for text, message in [
-                (good.replace("First clause.", "First clause, reworded."), "clause 1 has no matching entry"),
-                (good.replace('"other_test"', '"not_a_test"'), "names 'not_a_test', which is not a test"),
-                (good.replace('tests = ["other_test"]', "tests = []"), "clause 2 lists no tests"),
-                (good.replace("Real step", "Gone step"), "which is not a workflow step"),
-                (good + '[[SAFE_MEDIA]]\nclause = "Stale."\ntests = ["contract_safe_media"]\n', "matches no clause"),
-                (good + '[[OTHER]]\nclause = "x."\ntests = ["contract_safe_media"]\n', "OTHER has no contract details"),
-                (first, "clause 2 has no matching entry"),
-                (good + first, "lists a clause twice"),
-            ]:
-                with self.subTest(message=message):
-                    clauses.write_text(text)
-                    result = subprocess.run(command, capture_output=True, text=True, check=False)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(message, result.stderr)
-            # Removing the details heading does not turn the check off.
-            clauses.write_text(good)
-            architecture = root / "docs/dev/architecture.md"
-            text = architecture.read_text()
-            architecture.write_text(text.replace("### Contract details", "### Details"))
-            result = subprocess.run(command, capture_output=True, text=True, check=False)
-            self.assertIn("SAFE_MEDIA has no contract details", result.stderr)
-            architecture.write_text(text)
-            clauses.unlink()
-            result = subprocess.run(command, capture_output=True, text=True, check=False)
-            self.assertIn("contract-clauses.toml is missing", result.stderr)

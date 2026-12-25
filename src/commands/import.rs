@@ -17,10 +17,6 @@ pub(crate) async fn run_import_existing(
     toml: Option<&config::TomlConfig>,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        args.recent.is_none(),
-        "`--recent` is no longer supported. import-existing now checks the whole selected library; run it without --recent."
-    );
     let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let shutdown_token = crate::shutdown::install_signal_handler(
         SystemdNotifier::new(false),
@@ -125,15 +121,8 @@ pub(crate) async fn run_import_existing(
         refresh_metadata: false,
     };
     let client = shared_session.read().await.download_client().clone();
-    let (report, granted) = match import_cycle(
-        &state,
-        &libraries,
-        &core,
-        &client,
-        &shutdown_token,
-        args.force_empty,
-    )
-    .await
+    let (report, granted) = match import_cycle(&state, &libraries, &core, &client, &shutdown_token)
+        .await
     {
         Ok(result) => result,
         Err(failure) => {
@@ -205,7 +194,6 @@ pub(crate) async fn import_cycle(
     core: &crate::sync_core::CoreConfig,
     client: &reqwest::Client,
     cancel: &tokio_util::sync::CancellationToken,
-    force_empty: bool,
 ) -> anyhow::Result<(
     crate::sync_core::CycleReport,
     crate::sync_core::state::Granted,
@@ -226,8 +214,8 @@ pub(crate) async fn import_cycle(
     }
     let listed = state.asset_count().await?;
     anyhow::ensure!(
-        listed > 0 || force_empty,
-        "iCloud returned no photos for the selected libraries. This is often temporary, so try again later. If the library really is empty, rerun with --force-empty (or KEI_FORCE_EMPTY=true)."
+        listed > 0,
+        "iCloud returned no photos for the selected libraries. This is often temporary, so try again later. If the libraries really are empty, there is nothing to import; use `kei sync` instead."
     );
     let granted = if core.transfer == crate::sync_core::Transfer::AdoptOnly {
         let zones = report.zones.iter().map(|zone| zone.zone.clone()).collect();

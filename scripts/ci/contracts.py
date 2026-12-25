@@ -8,12 +8,10 @@ contract's owner files or its tests are.
 from __future__ import annotations
 
 import re
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = "docs/dev/architecture.md"
-CLAUSES = "docs/dev/contract-clauses.toml"
 
 # A catalog row: | `CONTRACT_ID` | owner files | required behavior |
 CATALOG_ROW = re.compile(r"(?m)^\| `([A-Z][A-Z0-9_]*)` \| ([^|]*) \|")
@@ -55,12 +53,3 @@ def contract_tests(root: Path = ROOT) -> set[str]:
         for name, _ in test_functions(path.read_text(encoding="utf-8"))
         if name.startswith("contract_")
     }
-
-
-def linked_tests(root: Path = ROOT) -> set[str]:
-    """Every test docs/dev/contract-clauses.toml links to a clause."""
-    path = root / CLAUSES
-    if not path.is_file():
-        return set()
-    links = tomllib.loads(path.read_text(encoding="utf-8"))
-    return {test for entries in links.values() for entry in entries for test in entry.get("tests", [])}

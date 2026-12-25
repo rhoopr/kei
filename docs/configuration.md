@@ -72,7 +72,6 @@ kei reads these environment variables:
 | `KEI_TWO_FACTOR_CODE` | Two-factor code for `kei login submit-code`, like its `<CODE>`. |
 | `KEI_LOG_LEVEL` | Log level, like `--log-level`. |
 | `KEI_LIBRARY` | Libraries for `kei list albums`, like its `--library`. |
-| `KEI_FORCE_EMPTY` | Same as `kei import-existing --force-empty`. |
 | `RUST_LOG` | Detailed log filter for troubleshooting. Turns off the friendly display. |
 | `NOTIFY_SOCKET` | Set by systemd. Turns on `[watch].notify_systemd` when that is not set. |
 

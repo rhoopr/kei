@@ -143,7 +143,6 @@ fn command(root: &Path, account: &Account, args: &[&str]) -> std::process::Outpu
         .env("ICLOUD_USERNAME", account.username)
         .env_remove("KEI_PASSWORD_FILE")
         .env_remove("KEI_PASSWORD_COMMAND")
-        .env_remove("KEI_FORCE_EMPTY")
         .env_remove("KEI_REQUEST_DUMP_DIR")
         .env_remove("RUST_LOG")
         .args(["--config", account.config.to_str().unwrap()])

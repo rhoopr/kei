@@ -349,16 +349,6 @@ impl Config {
         personality_mode: crate::personality::Mode,
         friendly_request: Option<bool>,
     ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            !sync.repair_truncated,
-            "--repair-truncated is no longer supported because it cannot tell damage from your own edits. Run `{}`, confirm the file's fingerprint with --confirm-damage, then run `{}`.",
-            crate::cli::command_for_config(
-                "reconcile --inspect-path PATH",
-                globals.config_source.recovery_path()
-            ),
-            crate::cli::command_for_config("sync", globals.config_source.recovery_path())
-        );
-
         // The same password-source checks as every command that reads a
         // password.
         let PasswordSources {

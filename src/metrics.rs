@@ -83,7 +83,6 @@ pub(crate) struct MetricsHandle {
     db_assets_total: Family<StatusLabels, Gauge>,
     db_assets_size_bytes: Family<StatusLabels, Gauge>,
     db_last_sync_assets_seen: Gauge,
-    db_summary_read_failures: Counter,
 }
 
 impl MetricsHandle {
@@ -181,13 +180,6 @@ impl MetricsHandle {
             db_last_sync_assets_seen.clone(),
         );
 
-        let db_summary_read_failures = Counter::default();
-        registry.register(
-            "kei_db_summary_read_failures",
-            "Total number of failed attempts to read the DB summary for metrics",
-            db_summary_read_failures.clone(),
-        );
-
         Self {
             registry: Arc::new(registry),
             inner: Arc::new(Mutex::new(Inner {
@@ -207,7 +199,6 @@ impl MetricsHandle {
             db_assets_total,
             db_assets_size_bytes,
             db_last_sync_assets_seen,
-            db_summary_read_failures,
         }
     }
 
@@ -274,14 +265,6 @@ impl MetricsHandle {
         }
         self.db_last_sync_assets_seen
             .set(i64::try_from(assets_seen).unwrap_or(i64::MAX));
-    }
-
-    /// Increment the counter for failed DB summary reads.
-    ///
-    /// Call this whenever reading the state for a metrics update fails, so
-    /// the failure is visible in `/metrics` rather than only in the log.
-    pub(crate) fn record_db_summary_failure(&self) {
-        self.db_summary_read_failures.inc();
     }
 
     /// Serve `health` from `/healthz` and the health gauges.
@@ -402,7 +385,6 @@ pub(crate) async fn surface_sample() -> String {
         handle.update(&stats, &health).await;
     }
     handle.record_session_expiration();
-    handle.record_db_summary_failure();
     handle.update_db_stats(&crate::sync_core::state::Completeness::default(), 0);
     // Families keep the order they are served in. The series of a family
     // come out in no fixed order, so they are sorted.
@@ -856,19 +838,6 @@ mod tests {
             "{output}"
         );
         assert!(has_line("kei_db_last_sync_assets_seen 42"), "{output}");
-    }
-
-    #[tokio::test]
-    async fn db_summary_failure_counter_increments() {
-        let handle = MetricsHandle::new(None);
-        handle.record_db_summary_failure();
-        handle.record_db_summary_failure();
-
-        let output = render_metrics(&handle).await;
-        assert!(
-            output.contains("kei_db_summary_read_failures_total 2"),
-            "db_summary_read_failures counter missing or wrong:\n{output}"
-        );
     }
 
     /// Full end-to-end smoke test: the real axum stack, a real TCP socket, and a

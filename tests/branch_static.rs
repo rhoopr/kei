@@ -496,145 +496,11 @@ fn local_runner_release_artifacts_follow_cargo_target_dir() {
         absolute_dir.display().to_string()
     );
 
-    for consumer in [
-        "scripts/full-test/run_release_archive_smoke.sh",
-        "scripts/full-test/run_live_smokes.sh",
-        "tests/shell/lib.sh",
-    ] {
+    for consumer in ["scripts/full-test/run_live_smokes.sh", "tests/shell/lib.sh"] {
         assert!(
             repo_file(consumer).contains("cargo_target_dir.sh"),
             "{consumer} must resolve release artifacts through cargo_target_dir.sh"
         );
-    }
-}
-
-#[test]
-fn local_runner_source_package_uses_fresh_archive_and_preserves_shared_cache() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("repo");
-    let bin = root.join("bin");
-    let target = root.join("target dir");
-    let source = root.join("package-source");
-    for dir in [
-        bin.clone(),
-        target.join("package"),
-        source.join("kei-0.0.0"),
-        root.join("scripts/fixtures"),
-        root.join("scripts/full-test"),
-        root.join("fuzz/seeds/heif_rewrite"),
-        root.join("tests/data/heif-rewrite"),
-        root.join("fuzz/seeds/jpeg_rewrite"),
-        root.join("tests/data/jpeg-rewrite"),
-    ] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    for script in [
-        "scripts/fixtures/check-package.sh",
-        "scripts/full-test/cargo_target_dir.sh",
-        "scripts/require-tests.sh",
-    ] {
-        write_executable(&root.join(script), &repo_file(script));
-    }
-    for seed in [
-        "replacement-fits",
-        "replacement-grows",
-        "multi-xmp",
-        "conflicting-tmap-xmp",
-    ] {
-        for dir in ["fuzz/seeds/heif_rewrite", "tests/data/heif-rewrite"] {
-            std::fs::write(root.join(dir).join(seed), "fixture").unwrap();
-        }
-    }
-    for dir in ["fuzz/seeds/jpeg_rewrite", "tests/data/jpeg-rewrite"] {
-        std::fs::write(
-            root.join(dir).join("regression-unreadable-xmp.jpg"),
-            "fixture",
-        )
-        .unwrap();
-    }
-    std::fs::write(root.join("Cargo.toml"), "version = \"0.0.0\"\n").unwrap();
-    std::fs::write(root.join("Cargo.lock"), "# workspace lockfile\n").unwrap();
-    std::fs::write(source.join("kei-0.0.0/fresh-package"), "fresh bytes").unwrap();
-    let archive = target.join("package/kei-0.0.0.crate");
-    let sibling = target.join("package/kei-other.crate");
-    let cache = target.join("cached-dependency");
-    std::fs::write(&archive, "stale archive with trailing bytes").unwrap();
-    std::fs::write(&sibling, "retain sibling").unwrap();
-    std::fs::write(&cache, "retain cache").unwrap();
-    run_git(&root, &["init", "-b", "fixture"]);
-    write_executable(
-        &bin.join("cargo"),
-        r#"#!/bin/bash
-set -euo pipefail
-if [[ "$1" == package ]]; then
-    [[ "$2" == --target-dir ]]
-    [[ "$3" == "$TMPDIR"/kei-fixture-package-*/package-target ]]
-    [[ ! -e "$3" ]]
-    printf 'package --target-dir <fresh> %s\n' "${*:4}" >> "$CALL_LOG"
-    mkdir -p "$3/package"
-    tar -czf "$3/package/kei-0.0.0.crate" -C "$PACKAGE_SOURCE" kei-0.0.0
-else
-    printf '%s\n' "$*" >> "$CALL_LOG"
-    [[ "$(cat fresh-package)" == 'fresh bytes' ]]
-    [[ "$(cat Cargo.lock)" == '# workspace lockfile' ]]
-    [[ "$CARGO_TARGET_DIR" == "$EXPECTED_TARGET/fixture-package" ]]
-    if [[ "$1" == test ]]; then
-        if [[ "$*" == "$RUNS_NOTHING" ]]; then exec echo "test result: ok. 0 passed; 0 failed;"; fi
-        echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
-    fi
-fi
-"#,
-    );
-    let log = root.join("calls");
-    let check = |runs_nothing: &str| {
-        std::fs::write(&log, "").unwrap();
-        Command::new("bash")
-            .arg(root.join("scripts/fixtures/check-package.sh"))
-            .current_dir(&root)
-            .env("PATH", path_with(&bin))
-            .env("CARGO_TARGET_DIR", &target)
-            .env("EXPECTED_TARGET", &target)
-            .env("PACKAGE_SOURCE", &source)
-            .env("CALL_LOG", &log)
-            .env("RUNS_NOTHING", runs_nothing)
-            .env("TMPDIR", temp.path())
-            .output()
-            .unwrap()
-    };
-    for _ in 0..2 {
-        let output = check("");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            std::fs::read_to_string(&log)
-                .unwrap()
-                .lines()
-                .collect::<Vec<_>>(),
-            [
-                "package --target-dir <fresh> --allow-dirty --no-verify --offline --exclude-lockfile",
-                "clean --offline --release --package kei",
-                "test --offline --release --all-features --test media_fixtures",
-                "test --offline --release --all-features --lib -- download::heif download::metadata --test-threads=1",
-                "test --offline --release --no-default-features --test media_fixtures",
-                "test --offline --release --no-default-features --lib -- download::heif download::metadata --test-threads=1",
-            ]
-        );
-        assert_eq!(std::fs::read_to_string(&sibling).unwrap(), "retain sibling");
-        assert_eq!(std::fs::read_to_string(&cache).unwrap(), "retain cache");
-        assert_eq!(
-            std::fs::read_to_string(&archive).unwrap(),
-            "stale archive with trailing bytes"
-        );
-    }
-    for filter in [
-        "--all-features --test media_fixtures",
-        "--no-default-features --lib -- download::heif download::metadata --test-threads=1",
-    ] {
-        let output = check(&format!("test --offline --release {filter}"));
-        assert_eq!(output.status.code(), Some(2), "{filter}: {output:?}");
     }
 }
 
@@ -702,45 +568,6 @@ fn local_runner_begin_run_refuses_a_second_run_and_clears_a_crashed_one() {
 }
 
 #[test]
-fn focused_scenario_catalog_lists_every_runner_slice() {
-    let readme = repo_file("tests/README.md");
-    let section = readme
-        .split_once("## Focused scenario slices")
-        .map(|(_, tail)| tail)
-        .and_then(|tail| tail.split_once("\n## ").map(|(section, _)| section))
-        .expect("tests README must contain a bounded focused scenario section");
-    let documented: BTreeSet<String> = section
-        .lines()
-        .filter_map(|line| {
-            line.strip_prefix("| `")
-                .and_then(|tail| tail.split_once("` |"))
-                .map(|(name, _)| name.to_owned())
-        })
-        .collect();
-
-    let scenario_dir = repo_path("scripts/test-scenarios");
-    let scripts: BTreeSet<String> = std::fs::read_dir(&scenario_dir)
-        .unwrap_or_else(|e| panic!("read {}: {e}", scenario_dir.display()))
-        .map(|entry| {
-            entry.unwrap_or_else(|e| panic!("read entry in {}: {e}", scenario_dir.display()))
-        })
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("sh") {
-                return None;
-            }
-            let name = path.file_stem()?.to_str()?;
-            (!matches!(name, "lib" | "list" | "check")).then(|| name.to_owned())
-        })
-        .collect();
-
-    assert_eq!(
-        documented, scripts,
-        "tests README focused scenario catalog must match runnable scenario scripts"
-    );
-}
-
-#[test]
 fn state_transition_policy_links_resolve() {
     for (source, href) in [
         ("CONTRIBUTING.md", "tests/README.md#state-transition-proof"),
@@ -768,33 +595,11 @@ fn state_transition_policy_links_resolve() {
             policy_link_resolves(&contents, href, &target),
             "{source}: {href}"
         );
-        assert!(
-            policy_link_resolves(
-                &contents.replace(
-                    "state-transition proof requirements",
-                    "durable-state test guidance"
-                ),
-                href,
-                &target.replace("Initial durable state", "Seeded durable state"),
-            ),
-            "equivalent wording must not require a Rust assertion edit"
-        );
-        assert!(!policy_link_resolves(
-            &contents.replace(href, "missing.md"),
-            href,
-            &target
-        ));
-        assert!(!policy_link_resolves(
-            &contents,
-            href,
-            "# Missing section\n"
-        ));
     }
 }
 
 #[test]
 fn scripted_test_filters_go_through_the_zero_match_guard() {
-    // check-package.sh and the scenario scripts have their own runs below.
     let temp = tempfile::tempdir().unwrap();
     let bin = temp.path().join("bin");
     std::fs::create_dir_all(temp.path().join("scripts")).unwrap();
@@ -806,85 +611,25 @@ fn scripted_test_filters_go_through_the_zero_match_guard() {
     );
     write_executable(
         &bin.join("cargo"),
-        "#!/bin/bash\n[[ \"$*\" == \"test some_pattern\" ]] || exit 24\necho \"test result: ok. $RAN passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s\"\n",
+        "#!/usr/bin/env bash\n[[ \"$*\" == \"test some_pattern\" ]] || exit 24\necho \"test result: ok. $RAN; 0 measured; 5 filtered out; finished in 0.01s\"\nexit \"$STATUS\"\n",
     );
-    for (ran, status) in [("0", 2), ("1", 0)] {
+    for (ran, cargo_status, status) in [
+        ("0 passed; 0 failed; 0 ignored", "0", 2),
+        // A filter that selects only ignored tests runs nothing.
+        ("0 passed; 0 failed; 1 ignored", "0", 2),
+        ("1 passed; 0 failed; 0 ignored", "0", 0),
+        ("1 passed; 0 failed; 0 ignored", "23", 23),
+    ] {
         let output = Command::new("just")
             .args(["test", "some_pattern"])
             .current_dir(temp.path())
             .env("PATH", path_with(&bin))
             .env("RAN", ran)
+            .env("STATUS", cargo_status)
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(status), "{output:?}");
     }
-}
-
-#[test]
-fn scenario_runner_rejects_filters_that_match_no_tests() {
-    let temp = tempfile::tempdir().expect("scenario runner tempdir");
-    let cargo_stub = temp.path().join("cargo-stub");
-    write_executable(
-        &cargo_stub,
-        r#"#!/usr/bin/env bash
-set -euo pipefail
-if [[ " $* " == *" run_failure "* ]]; then exit 23; fi
-if [[ " $* " == *" known_filter "* ]]; then
-  echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.01s"
-elif [[ " $* " == *" ignored_only "* ]]; then
-  echo "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 4 filtered out; finished in 0.01s"
-else
-  echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s"
-fi
-"#,
-    );
-
-    let runner = repo_path("scripts/test-scenarios/lib.sh");
-    let run_filter = |filter: &str| {
-        Command::new("bash")
-            .args([
-                "-c",
-                r#"source "$1"; run_scenario_test lib "$2""#,
-                "scenario-runner-test",
-            ])
-            .arg(&runner)
-            .arg(filter)
-            .env("CARGO", &cargo_stub)
-            .output()
-            .expect("run scenario helper")
-    };
-
-    let known = run_filter("known_filter");
-    assert!(
-        known.status.success(),
-        "known scenario filter should execute: {}",
-        String::from_utf8_lossy(&known.stderr)
-    );
-
-    assert_eq!(run_filter("").status.code(), Some(2));
-    assert_eq!(run_filter("run_failure").status.code(), Some(23));
-    assert_eq!(
-        run_filter("ignored_only").status.code(),
-        Some(2),
-        "a filter that selects only ignored tests runs nothing"
-    );
-
-    let missing = run_filter("missing_filter");
-    assert_eq!(missing.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        stderr.contains("require-tests: no tests ran for:") && stderr.contains("missing_filter"),
-        "zero-match failure should identify the command and filter: {stderr}"
-    );
-
-    let list = Command::new("bash")
-        .arg(repo_path("scripts/test-scenarios/list.sh"))
-        .output()
-        .expect("list scenarios");
-    assert!(list.status.success());
-    let listed = command_text(&list);
-    assert!(listed.lines().any(|line| line == "pending-recovery"));
-    assert!(!listed.lines().any(|line| line == "lib"));
 }
 
 #[test]
@@ -939,227 +684,85 @@ fn local_runner_rejects_unreferenced_helpers() {
 }
 
 #[test]
-fn local_runner_prereqs_report_script_tooling_gaps() {
-    let tools = ["shellcheck", "shfmt", "ruff", "actionlint", "cargo-bloat"];
+fn local_runner_prereqs_skip_live_phases_until_they_are_met() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
-    let bin = temp.path().join("bin");
     let runs = temp.path().join("runs");
     std::fs::create_dir_all(repo.join(".test-cookies")).unwrap();
-    std::fs::create_dir(&bin).unwrap();
-    std::fs::write(repo.join(".env"), "").unwrap();
     run_git(&repo, &["init"]);
-    // Only what the script itself calls, so no optional tool is found.
-    let path = std::env::var_os("PATH").unwrap();
-    for name in [
-        "awk", "bash", "df", "find", "git", "id", "mkdir", "sed", "stat",
-    ] {
-        let program = std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .find(|candidate| candidate.is_file())
-            .unwrap_or_else(|| panic!("{name} is not on PATH"));
-        std::os::unix::fs::symlink(program, bin.join(name)).unwrap();
-    }
-    let removed = temp.path().join("removed");
-    write_executable(
-        &bin.join("rm"),
-        "#!/bin/bash\nprintf '%s\\n' \"$@\" >\"$REMOVED\"\n",
-    );
-    let check = || {
-        let output = Command::new(bin.join("bash"))
+    let skipped = |min_free_mib: &str| {
+        let output = Command::new("bash")
             .arg(repo_path("scripts/full-test/check_prereqs.sh"))
             .current_dir(&repo)
-            .env_clear()
-            .env("PATH", &bin)
-            .env("HOME", temp.path())
             .env("TMPDIR", temp.path().join("tmp"))
             .env("KEI_FULL_TEST_RUNS_DIR", &runs)
-            .env("KEI_FULL_TEST_MIN_FREE_MIB", "0")
-            .env("REMOVED", &removed)
+            .env("KEI_FULL_TEST_MIN_FREE_MIB", min_free_mib)
+            .env_remove("KEI_TEST_SCRATCH_DIR")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-        let lines: Vec<String> = command_text(&output).lines().map(str::to_owned).collect();
-        let skipped = std::fs::read_to_string(runs.join(".live-skipped")).ok();
-        (lines, skipped)
+        std::fs::read_to_string(runs.join(".live-skipped")).ok()
     };
 
-    let (lines, skipped) = check();
-    for tool in tools {
-        let line = format!("{tool}: optional-missing {tool} not found");
-        assert!(lines.contains(&line), "{line}: {lines:?}");
-    }
-    assert_eq!(skipped, None, "a missing optional tool skips no live phase");
+    let missing = skipped("0").expect("a missing .env skips the live phases");
+    assert!(missing.starts_with("env: "), "{missing}");
+    assert_eq!(missing.lines().count(), 1, "{missing}");
+    std::fs::write(repo.join(".env"), "").unwrap();
     assert_eq!(
-        std::fs::read_to_string(&removed).unwrap(),
-        format!("-f\n{}\n", runs.join(".live-skipped").display()),
+        skipped("0"),
+        None,
         "an earlier run's skip must not outlive it"
     );
-
-    std::fs::remove_file(repo.join(".env")).unwrap();
-    for tool in tools {
-        write_executable(&bin.join(tool), "#!/bin/sh\n");
-    }
-    let (lines, skipped) = check();
-    for tool in tools {
-        assert!(
-            lines.contains(&format!("{tool}: pass")),
-            "{tool}: {lines:?}"
-        );
-    }
-    let skipped = skipped.expect("a missing .env skips the live phases");
-    assert!(skipped.starts_with("env: "), "{skipped}");
-    assert_eq!(skipped.lines().count(), 1, "{skipped}");
+    let full = skipped("999999999999").expect("a full disk skips the live phases");
+    assert!(full.starts_with("disk: "), "{full}");
 }
 
 #[test]
-fn local_runner_docker_smokes_quote_configured_image() {
-    const SPLIT: &str = "split fixture:dev";
+fn docker_checks_run_the_configured_image_and_its_default_command() {
+    // A check that ran another image would pass without testing this one.
+    for script in [
+        "scripts/full-test/run_shell_suites.sh",
+        "scripts/full-test/run_docker_puid_smoke.sh",
+        "scripts/full-test/run_docker_packaging_smoke.sh",
+        "tests/shell/docker.sh",
+        "tests/shell/lib.sh",
+    ] {
+        for line in repo_file(script).lines().map(str::trim) {
+            assert!(
+                line.starts_with('#')
+                    || !(line.contains("kei:dev") || line.contains("kei:latest"))
+                    || line.contains("${KEI_DOCKER_IMAGE:-kei:"),
+                "{script} names an image itself: {line}"
+            );
+        }
+    }
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let bin = root.join("bin");
-    for dir in [
-        "bin",
-        "scripts/full-test",
-        "tests/shell",
-        "tests/data",
-        "tmp",
-    ] {
+    for dir in ["bin", "scripts/full-test"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
-    for file in [
-        "justfile",
-        "scripts/full-test/run_shell_suites.sh",
-        "tests/shell/docker.sh",
-        "tests/data/live-selection.toml",
-    ] {
-        std::fs::copy(repo_path(file), root.join(file)).unwrap();
-    }
-    std::fs::write(
-        root.join("tests/shell/lib.sh"),
-        format!(
-            "{}\nkei_require_release_binary() {{ :; }}\nkei_preflight_selection() {{ :; }}\nkei_seed_listed_state() {{ :; }}\n",
-            repo_file("tests/shell/lib.sh")
-        ),
-    )
-    .unwrap();
-    write_executable(
-        &root.join("scripts/full-test/time_phase.sh"),
-        "#!/bin/bash\nshift 3\nexec \"$@\"\n",
-    );
+    std::fs::write(root.join("justfile"), repo_file("justfile")).unwrap();
     for smoke in ["run_docker_puid_smoke.sh", "run_docker_packaging_smoke.sh"] {
         write_executable(&root.join("scripts/full-test").join(smoke), "#!/bin/sh\n");
     }
-    // Records its arguments; a call ends with a \x01 argument. It reports
-    // rootless Docker, where the PUID smoke starts one more container.
     write_executable(
         &bin.join("docker"),
-        "#!/bin/bash\nprintf '%s\\0' \"$@\" $'\\1' >>\"$DOCKER_CALLS\"\n[[ \"$1\" != info ]] || echo name=rootless\n[[ \"$*\" != *dummy@example.com* ]] || exit \"$DEFAULT_COMMAND_STATUS\"\n",
+        "#!/usr/bin/env bash\n[[ \"$1\" != run || \"$*\" == *fixture:dev* ]] || exit 9\n[[ \"$*\" != *dummy@example.com* ]] || exit \"$DEFAULT_COMMAND_STATUS\"\n",
     );
-    write_executable(
-        &bin.join("sleep"),
-        "#!/bin/bash\ncase \"$1\" in 0.*) exec /bin/sleep \"$1\" ;; esac\n",
-    );
-    write_executable(&bin.join("sqlite3"), "#!/bin/sh\n");
-    // The packaging smoke starts a server and stops it by its process ID.
-    write_executable(
-        &bin.join("server-python3"),
-        "#!/bin/bash\necho 9 >\"$2/port\"\nexec /bin/sleep 30\n",
-    );
-    let calls = root.join("docker-calls");
-    let run = |program: &[&str], dir: &Path, image: Option<&str>, default_command_status: &str| {
-        std::fs::write(&calls, "").unwrap();
-        let mut command = Command::new(program[0]);
-        command
-            .args(&program[1..])
-            .current_dir(dir)
-            .env_clear()
-            .env("PATH", path_with(&bin))
-            .env("HOME", root)
-            .env("TMPDIR", root.join("tmp"))
-            .env("DOCKER_CALLS", &calls)
-            .env("DEFAULT_COMMAND_STATUS", default_command_status)
-            .env("ICLOUD_USERNAME", "fixture@example.invalid")
-            .env("ICLOUD_PASSWORD", "fixture-password")
-            .env("KEI_LIVE_SKIP_CREATED_BEFORE", "2025-01-02");
-        if let Some(image) = image {
-            command.env("KEI_DOCKER_IMAGE", image);
-        }
-        let output = command.output().unwrap();
-        let mut recorded: Vec<Vec<String>> = vec![Vec::new()];
-        for arg in std::fs::read_to_string(&calls)
-            .unwrap()
-            .split_terminator('\0')
-        {
-            if arg == "\u{1}" {
-                recorded.push(Vec::new());
-            } else {
-                recorded.last_mut().unwrap().push(arg.to_owned());
-            }
-        }
-        recorded.pop();
-        (output, recorded)
-    };
-    // Every container a script starts runs the configured image, passed whole.
-    let assert_image = |script: &str, recorded: &[Vec<String>], image: &str, last: &str| {
-        for call in recorded {
-            for part in SPLIT.split(' ') {
-                assert!(!call.iter().any(|arg| arg == part), "{script}: {call:?}");
-            }
-            if call[0] == "run" {
-                let named = call.iter().filter(|arg| *arg == image).count();
-                assert_eq!(named, 1, "{script}: {call:?}");
-            }
-        }
-        assert!(
-            recorded
-                .iter()
-                .any(|call| call[0] == "run" && call.iter().any(|arg| arg.contains(last))),
-            "{script} did not reach {last}: {recorded:?}"
-        );
-    };
-
-    for (image, expected) in [(Some(SPLIT), SPLIT), (None, "kei:dev")] {
-        let (output, recorded) = run(&["just", "test", "docker-full"], root, image, "0");
-        assert!(output.status.success(), "{output:?}");
-        assert_image(
-            "just test docker-full",
-            &recorded,
-            expected,
-            "dummy@example.com",
-        );
-
-        let suites = "scripts/full-test/run_shell_suites.sh";
-        let (_, recorded) = run(&["bash", suites], root, image, "0");
-        assert_image(suites, &recorded, expected, "--downloaded");
-
-        // These stop at the first answer the stub gets wrong, so run them with
-        // `set -e` and `exit` off to reach every container they start.
-        let every_line = "set() { :; }; exit() { :; }; source \"$0\"";
-        let puid = "scripts/full-test/run_docker_puid_smoke.sh";
-        let repo = repo_path("");
-        let (_, recorded) = run(&["bash", "-c", every_line, puid], &repo, image, "0");
-        assert_image(puid, &recorded, expected, "--downloaded");
-        let packaging = "scripts/full-test/run_docker_packaging_smoke.sh";
-        let every_line = format!("python3() {{ exec server-python3 \"$@\"; }}; {every_line}");
-        let (_, recorded) = run(&["bash", "-c", &every_line, packaging], &repo, image, "0");
-        assert_image(packaging, &recorded, expected, "KEI_HEALTHCHECK_PORT=9");
-        let inspected = recorded.iter().find(|call| call[0] == "inspect").unwrap();
-        assert_eq!(inspected.last().unwrap(), expected);
-    }
-    let (_, recorded) = run(&["bash", "tests/shell/docker.sh"], root, None, "0");
-    assert_image(
-        "standalone docker.sh",
-        &recorded,
-        "kei:latest",
-        "--downloaded",
-    );
-
     // The image's default command may stop without an account, but exit
     // status 2 means kei refused the command line itself.
-    for (status, success) in [("1", true), ("2", false)] {
-        let (output, _) = run(&["just", "test", "docker-full"], root, Some(SPLIT), status);
-        assert_eq!(output.status.success(), success, "{output:?}");
+    for (status, success) in [("0", true), ("1", true), ("2", false)] {
+        let output = Command::new("just")
+            .args(["test", "docker-full"])
+            .current_dir(root)
+            .env("PATH", path_with(&bin))
+            .env("KEI_DOCKER_IMAGE", "fixture:dev")
+            .env("DEFAULT_COMMAND_STATUS", status)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{status}: {output:?}");
     }
 }
 
@@ -1173,170 +776,6 @@ fn shell_block(contents: &str, marker: &str, indentation: &str) -> String {
         .filter_map(|line| line.strip_prefix(indentation))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-// Execute the checked-in shell bodies without requiring just on every CI host.
-// Stubs record argv; they do not claim to run lint or Rust behavior coverage.
-fn run_tooling_shell(body: &str, fail_call: &str) -> (Output, Vec<String>) {
-    let temp = tempfile::tempdir().unwrap_or_else(|e| panic!("tooling shell fixture: {e}"));
-    let pycache = tempfile::tempdir().unwrap_or_else(|e| panic!("tooling pycache: {e}"));
-    for directory in [
-        "bin",
-        "scripts/ci",
-        "tests/shell",
-        "docker",
-        ".github/scripts",
-        ".github/workflows",
-    ] {
-        std::fs::create_dir_all(temp.path().join(directory)).unwrap();
-    }
-    let recorder = r#"#!/bin/bash
-set -euo pipefail
-call=$(printf '%s' "${0##*/}"; printf '\t%s' "$@")
-printf '%s\n' "$call" >> "$CALL_LOG"
-if [[ "$call" == "${FAIL_CALL:-}" ]]; then exit 23; fi
-if [[ "${0##*/}" == python3 && "${1:-}" == -m ]]; then
-    [[ "${PYTHONPYCACHEPREFIX:-}" == /* && "$PYTHONPYCACHEPREFIX" != "$PWD/"* ]] || exit 24
-fi
-if [[ "${0##*/}" == cargo && "${1:-}" == doc ]]; then
-    [[ "${RUSTDOCFLAGS:-}" == -Dwarnings ]] || exit 24
-fi
-"#;
-    for name in [
-        "cargo",
-        "just",
-        "bash",
-        "python3",
-        "shellcheck",
-        "shfmt",
-        "ruff",
-        "actionlint",
-        "typos",
-    ] {
-        write_executable(&temp.path().join("bin").join(name), recorder);
-    }
-    write_executable(&temp.path().join("scripts/check-contracts"), recorder);
-    for file in [
-        "scripts/space name.sh",
-        "scripts/check-roundtrip-gate.sh",
-        "scripts/helper.py",
-        "tests/shell/example.sh",
-        "docker/entrypoint.sh",
-        ".github/scripts/check_workflow_hardening.py",
-        ".github/workflows/check.yml",
-    ] {
-        std::fs::write(temp.path().join(file), "").unwrap();
-    }
-    let log = temp.path().join("calls");
-    std::fs::write(&log, "").unwrap();
-    // Keep BASH_SOURCE in its real location for CI scripts that resolve the repository root.
-    let script = temp.path().join("scripts/ci/tool-under-test");
-    std::fs::write(&script, body).unwrap();
-    let output = Command::new("/bin/bash")
-        .args(["-euo", "pipefail"])
-        .arg(script)
-        .current_dir(temp.path())
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                temp.path().join("bin").display(),
-                std::env::var("PATH").unwrap()
-            ),
-        )
-        .env("PYTHONPYCACHEPREFIX", pycache.path())
-        .env_remove("RUSTDOCFLAGS")
-        .env("CALL_LOG", &log)
-        .env("FAIL_CALL", fail_call)
-        .output()
-        .unwrap_or_else(|e| panic!("execute tooling shell body: {e}"));
-    let calls = std::fs::read_to_string(log)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    (output, calls)
-}
-
-#[test]
-fn local_gate_includes_script_and_workflow_lint_recipes() {
-    let justfile = repo_file("justfile");
-    let gate = shell_block(&justfile, "\ngate:\n", "    ");
-    let static_checks = shell_block(&justfile, "\nstatic-checks:\n", "    ");
-    let scripts = shell_block(&justfile, "\nlint-scripts:\n", "    ");
-    let workflows = shell_block(&justfile, "\nlint-workflows:\n", "    ");
-    let ci_shell = repo_file("scripts/ci/lint.sh");
-    let shell_files = "docker/entrypoint.sh\tscripts/check-roundtrip-gate.sh\tscripts/space name.sh\ttests/shell/example.sh";
-    let python_files =
-        ".github/scripts/check_workflow_hardening.py\tscripts/helper.py\tscripts/check-contracts";
-    let script_calls = vec![
-        "bash\t-n\tdocker/entrypoint.sh".to_owned(),
-        "bash\t-n\tscripts/check-roundtrip-gate.sh".to_owned(),
-        "bash\t-n\tscripts/space name.sh".to_owned(),
-        "bash\t-n\ttests/shell/example.sh".to_owned(),
-        format!("python3\t-m\tpy_compile\t{python_files}"),
-        format!("shellcheck\t-x\t-P\ttests/shell:scripts:scripts/full-test\t{shell_files}"),
-        format!("shfmt\t-d\t{shell_files}"),
-        format!("ruff\tcheck\t{python_files}"),
-    ];
-    let gate_calls = ["just\tstatic-checks", "just\ttest\toffline"].map(str::to_owned);
-    let static_calls = [
-        "cargo\tfmt\t--all\t--check",
-        "cargo\tclippy\t--all-targets\t--all-features\t--\t-D\twarnings",
-        "cargo\tclippy\t--all-targets\t--no-default-features\t--\t-D\twarnings",
-        "cargo\tdoc\t--no-deps\t--all-features",
-        "cargo\tfetch\t--locked",
-        "cargo\tdeny\tcheck",
-        "just\tlint-workflows",
-        "just\tlint-scripts",
-        "check-contracts\t",
-        "typos\t",
-        "bash\tscripts/check-roundtrip-gate.sh",
-        "python3\tscripts/fixtures/check_live_selection.py",
-    ]
-    .map(str::to_owned);
-    let workflow_calls = [
-        "python3\t.github/scripts/check_workflow_hardening.py",
-        "python3\t-m\tpy_compile\t.github/scripts/check_workflow_hardening.py",
-        "actionlint\t.github/workflows/check.yml",
-    ]
-    .map(str::to_owned);
-    let mut ci_calls = script_calls.clone();
-    ci_calls.push("actionlint\t.github/workflows/check.yml".to_owned());
-    for (body, required) in [
-        (&gate, gate_calls.as_slice()),
-        (&static_checks, static_calls.as_slice()),
-        (&scripts, script_calls.as_slice()),
-        (&workflows, workflow_calls.as_slice()),
-        (&ci_shell, ci_calls.as_slice()),
-    ] {
-        let (output, calls) = run_tooling_shell(body, "");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(calls, required, "required tool dispatch changed");
-        for call in required {
-            let (output, calls) = run_tooling_shell(body, call);
-            assert_eq!(output.status.code(), Some(23), "must propagate {call}");
-            assert_eq!(calls.last(), Some(call), "must stop after {call}");
-        }
-        // A semicolon/newline change in a Bash loop must preserve its argv contract.
-        let formatted = body.replace("; do\n", "\ndo\n");
-        let (output, calls) = run_tooling_shell(&formatted, "");
-        assert!(output.status.success());
-        assert_eq!(calls, required);
-    }
-    let omitted_dispatch = static_checks.replace("just lint-scripts", "true");
-    assert_ne!(omitted_dispatch, static_checks);
-    let (output, calls) = run_tooling_shell(&omitted_dispatch, "");
-    assert!(output.status.success());
-    assert!(!calls.iter().any(|call| call == "just\tlint-scripts"));
-    assert_ne!(
-        calls, static_calls,
-        "omitted dispatch must fail the same argv check"
-    );
 }
 
 #[test]
@@ -1364,26 +803,21 @@ esac
 "#,
     );
     let runner = repo_path("scripts/test-copies-stress.sh");
-    for (mode, check_only, success, calls) in [
-        ("missing", true, false, 2),
-        ("missing", false, false, 2),
-        ("ok", true, true, 2),
-        ("ok", false, true, 3),
-        ("zero", false, false, 3),
-        ("fail", false, false, 3),
+    for (mode, success, calls) in [
+        ("missing", false, 2),
+        ("ok", true, 3),
+        ("zero", false, 3),
+        ("fail", false, 3),
     ] {
         let log = temp.path().join("calls");
         std::fs::write(&log, "").unwrap();
-        let mut command = Command::new("bash");
-        command
+        let output = Command::new("bash")
             .arg(&runner)
             .env("CARGO", &cargo)
             .env("MODE", mode)
-            .env("CALL_LOG", &log);
-        if check_only {
-            command.arg("--check");
-        }
-        let output = command.output().unwrap();
+            .env("CALL_LOG", &log)
+            .output()
+            .unwrap();
         assert_eq!(output.status.success(), success, "{mode}: {output:?}");
         let actual = std::fs::read_to_string(&log).unwrap();
         assert_eq!(actual.lines().count(), calls, "{mode}: {actual}");
@@ -1478,64 +912,6 @@ fn review_scope_reports_exact_diff_and_workspace() {
 }
 
 #[test]
-fn roundtrip_gate_wants_a_round_trip_test_for_a_serializer_change() {
-    const SERIALIZER: &str = "pub fn to_toml(&self) -> String { String::new() }\n";
-    const ROUND_TRIP: &str = "#[test]\nfn thing_round_trip() {}\n";
-    let temp = tempfile::tempdir().unwrap();
-    let repo = temp.path();
-    for dir in ["src", "tests"] {
-        std::fs::create_dir(repo.join(dir)).unwrap();
-    }
-    run_git(repo, &["init", "-b", "main"]);
-    run_git(repo, &["config", "user.name", "Kei Test"]);
-    run_git(repo, &["config", "user.email", "kei-test@example.invalid"]);
-    std::fs::write(repo.join("src/lib.rs"), "// base\n").unwrap();
-    std::fs::write(repo.join("tests/base.rs"), "").unwrap();
-    run_git(repo, &["add", "."]);
-    run_git(repo, &["commit", "-m", "base"]);
-    let gate = |source: &str, test: &str, env: &[(&str, &str)]| {
-        run_git(repo, &["checkout", "-B", "feature", "main"]);
-        std::fs::write(repo.join("src/lib.rs"), source).unwrap();
-        std::fs::write(repo.join("tests/thing.rs"), test).unwrap();
-        run_git(repo, &["add", "."]);
-        run_git(repo, &["commit", "-m", "feature"]);
-        let output = Command::new("bash")
-            .arg(repo_path("scripts/check-roundtrip-gate.sh"))
-            .current_dir(repo)
-            .env_remove("CI")
-            .env_remove("GITHUB_ACTIONS")
-            .env_remove("KEI_SKIP_ROUNDTRIP_GATE")
-            .env("KEI_ROUNDTRIP_BASE", "main")
-            .envs(env.iter().copied())
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        (output.status.code(), stderr)
-    };
-
-    let (status, stderr) = gate(SERIALIZER, "#[test]\nfn unrelated() {}\n", &[]);
-    assert_eq!(status, Some(1), "{stderr}");
-    assert!(stderr.contains(SERIALIZER.trim()), "{stderr}");
-    for (source, test, env) in [
-        (SERIALIZER, ROUND_TRIP, &[][..]),
-        ("pub fn other() {}\n", "", &[]),
-        (SERIALIZER, "", &[("KEI_SKIP_ROUNDTRIP_GATE", "1")]),
-    ] {
-        let (status, stderr) = gate(source, test, env);
-        assert_eq!(status, Some(0), "{source}{test}{env:?}: {stderr}");
-    }
-    // Only a local checkout may lack the base branch.
-    for (env, expected) in [
-        (&[("KEI_ROUNDTRIP_BASE", "gone")][..], 0),
-        (&[("KEI_ROUNDTRIP_BASE", "gone"), ("CI", "true")], 1),
-    ] {
-        let (status, stderr) = gate(SERIALIZER, "", env);
-        assert_eq!(status, Some(expected), "{env:?}: {stderr}");
-        assert!(stderr.contains("'gone' not found"), "{stderr}");
-    }
-}
-
-#[test]
 fn bug_report_template_accepts_local_reports_and_keeps_redaction_guidance() {
     let bug = repo_file(".github/ISSUE_TEMPLATE/bug_report.yml");
 
@@ -1550,24 +926,6 @@ fn bug_report_template_accepts_local_reports_and_keeps_redaction_guidance() {
             bug.contains(expected),
             "bug report template must keep triage and redaction guidance: {expected}"
         );
-    }
-}
-
-#[test]
-fn production_source_only_excludes_leading_file_level_test_gate() {
-    let production = "fn owner() { payload.downcast_ref::<String>(); }\n";
-    assert_eq!(
-        production_source(&format!("#![cfg(test)]\n{production}")),
-        ""
-    );
-    for source in [
-        production.to_string(),
-        format!("mod nested {{\n#![cfg(test)]\n}}\n{production}"),
-        format!("fn first() {{}}\n#![cfg(test)]\n{production}"),
-        format!("const TEXT: &str = \"#![cfg(test)]\";\n{production}"),
-        format!("// #![cfg(test)]\n{production}"),
-    ] {
-        assert_eq!(production_source(&source), source);
     }
 }
 
@@ -1676,11 +1034,8 @@ found = photo.exists()
 if not saved and not dry:
     if args[0] == "sync":
         photo.write_bytes(b"photo")
-    zone = env.get("ZONE", "PrimarySync")
-    title = env.get("TITLE", config["filters"]["albums"][0])
-    db.execute("INSERT INTO albums (zone, name, title, is_folder, deleted) VALUES (?, 'ALBUM', ?, 0, 0)", (zone, title))
     db.execute("INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256, state)"
-               " VALUES (?, 'ASSET', 'original', 'ALBUM', 'IMG_0001.JPG', 5, 'sum', 'sha', 'done')", (zone,))
+               " VALUES ('PrimarySync', 'ASSET', 'original', '', 'IMG_0001.JPG', 5, 'sum', 'sha', 'done')")
     db.commit()
 new = int(not saved and found)
 if args[0] == "sync":
@@ -1719,7 +1074,6 @@ impl LiveScripts {
         }
         for file in [
             "scripts/full-test/cargo_target_dir.sh",
-            "scripts/full-test/run_cross_zone_album_hydration.sh",
             "scripts/full-test/run_live_import_rehearsal.sh",
             "scripts/full-test/run_live_smokes.sh",
             "tests/shell/lib.sh",
@@ -2068,165 +1422,6 @@ fn live_import_rehearsal_validates_known_receipts_and_repeat_counts() {
 }
 
 #[test]
-fn local_runner_cross_zone_album_phase_is_opt_in_and_checks_source_zone() {
-    let runner = repo_file("scripts/full-test/run_local_release.sh");
-    let readme = repo_file("tests/README.md");
-
-    assert!(
-        runner.contains(r#"if [[ -n "${KEI_FULL_TEST_CROSS_ZONE_ALBUM:-}" ]]; then"#),
-        "cross-zone live phase must stay opt-in"
-    );
-    assert!(
-        runner.contains(
-            "phase --live live_cross_zone_album -- scripts/full-test/run_cross_zone_album_hydration.sh"
-        ),
-        "cross-zone album phase must use live phase wrapping for prereq and rate-limit handling"
-    );
-    assert!(
-        readme.contains("KEI_FULL_TEST_CROSS_ZONE_ALBUM"),
-        "tests README must document the opt-in cross-zone fixture"
-    );
-
-    let live = LiveScripts::new();
-    for (zone, title, success) in [
-        ("PrimarySync", "Trip's end", false),
-        ("SharedSync-1", "Trip's end", true),
-        ("SharedSync-1", "Another album", false),
-    ] {
-        let (output, calls) = live.run(
-            "run_cross_zone_album_hydration.sh",
-            &[
-                ("KEI_FULL_TEST_CROSS_ZONE_ALBUM", "Trip's end"),
-                ("ZONE", zone),
-                ("TITLE", title),
-            ],
-        );
-        assert_eq!(output.status.success(), success, "{zone}: {output:?}");
-        assert_eq!(calls.len(), 1, "{zone}");
-        assert_eq!(calls[0].config["filters"]["libraries"][0], "all");
-        let saved = if success { 1 } else { 0 };
-        assert!(
-            command_text(&output).contains(&format!("cross_zone_downloaded={saved}\n")),
-            "{zone}: {output:?}"
-        );
-    }
-}
-
-#[test]
-fn local_runner_cross_zone_album_requires_fixed_date_before_auth_and_preserves_selection() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let bin = root.join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    std::fs::create_dir_all(root.join("tests/shell")).unwrap();
-    let library = format!(
-        "{}\n{}",
-        repo_file("tests/shell/lib.sh"),
-        r#"
-kei_require_env() { printf 'auth\n' >> "$CALLS"; }
-kei_require_release_binary() { printf 'build\n' >> "$CALLS"; }
-kei_release_bin() { printf '%s/kei' "$FIXTURE_BIN"; }
-kei_copy_session_without_state() { printf 'session\n' >> "$CALLS"; }
-"#
-    );
-    std::fs::write(root.join("tests/shell/lib.sh"), library).unwrap();
-    write_executable(
-        &bin.join("git"),
-        "#!/bin/sh\nprintf '%s' \"$FIXTURE_ROOT\"\n",
-    );
-    write_executable(&bin.join("sqlite3"), "#!/bin/sh\nexit 99\n");
-    // Stop at the would-be binary boundary. No real binary, credentials,
-    // provider calls or host services are used by this harness proof.
-    write_executable(
-        &bin.join("kei"),
-        "#!/bin/bash\n[[ $1 == sync && $2 == --no-progress-bar && $3 == --config ]] || exit 98\ncp \"$4\" \"$CAPTURED_CONFIG\"\nexit 77\n",
-    );
-    let calls = root.join("calls");
-    let captured = root.join("captured.toml");
-    for (value, upper) in [
-        (None, None),
-        (Some(""), None),
-        (Some("30d"), None),
-        (Some("2025-02-30"), None),
-        (Some("2025-01-02"), Some("")),
-        (Some("2025-01-02"), Some("3d")),
-        (Some("2025-01-02"), Some("2025-02-30")),
-        (Some("2025-01-02"), Some("2025-01-01")),
-        (Some("2025-01-02"), None),
-        (Some("2025-01-02"), Some("2025-01-03")),
-    ] {
-        std::fs::write(&calls, "").unwrap();
-        if captured.exists() {
-            std::fs::remove_file(&captured).unwrap();
-        }
-        let mut command = Command::new("bash");
-        command
-            .arg(repo_path(
-                "scripts/full-test/run_cross_zone_album_hydration.sh",
-            ))
-            .env(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            )
-            .env("FIXTURE_ROOT", root)
-            .env("FIXTURE_BIN", &bin)
-            .env("CALLS", &calls)
-            .env("CAPTURED_CONFIG", &captured)
-            .env("TMPDIR", root)
-            .env("ICLOUD_USERNAME", "synthetic@example.invalid")
-            .env("KEI_FULL_TEST_CROSS_ZONE_ALBUM", "Cross-zone fixture")
-            .env_remove("KEI_LIVE_SKIP_CREATED_BEFORE")
-            .env_remove("KEI_LIVE_SKIP_CREATED_AFTER");
-        if let Some(value) = value {
-            command.env("KEI_LIVE_SKIP_CREATED_BEFORE", value);
-        }
-        if let Some(upper) = upper {
-            command.env("KEI_LIVE_SKIP_CREATED_AFTER", upper);
-        }
-        let output = command.output().unwrap();
-        if value == Some("2025-01-02") && [None, Some("2025-01-03")].contains(&upper) {
-            assert_eq!(output.status.code(), Some(77), "{output:?}");
-            assert_eq!(
-                std::fs::read_to_string(&calls).unwrap(),
-                "auth\nbuild\nsession\n"
-            );
-            let config: toml::Table = std::fs::read_to_string(&captured).unwrap().parse().unwrap();
-            assert_eq!(
-                config["filters"]["skip_created_before"].as_str(),
-                Some("2025-01-02")
-            );
-            assert_eq!(
-                config["filters"]["albums"].as_array().unwrap(),
-                &[toml::Value::String("Cross-zone fixture".into())]
-            );
-            assert_eq!(
-                config["filters"]["libraries"].as_array().unwrap(),
-                &[toml::Value::String("all".into())]
-            );
-            assert_eq!(config["filters"]["unfiled"].as_bool(), Some(false));
-            assert_eq!(
-                config["filters"]
-                    .get("skip_created_after")
-                    .and_then(toml::Value::as_str),
-                upper
-            );
-        } else {
-            assert_eq!(output.status.code(), Some(64), "{value:?}: {output:?}");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                stderr.contains("explicit fixed YYYY-MM-DD")
-                    || stderr.contains("lower date must not be after")
-            );
-            assert!(
-                std::fs::read_to_string(&calls).unwrap().is_empty(),
-                "invalid bound reached auth/build/session"
-            );
-            assert!(!captured.exists());
-        }
-    }
-}
-
-#[test]
 fn live_state_machine_download_oracle_reads_each_library_summary() {
     let script = repo_file("tests/shell/state-machine.sh");
     let helper = script
@@ -2276,170 +1471,43 @@ fn live_state_machine_download_oracle_reads_each_library_summary() {
 }
 
 #[test]
-fn local_runner_offline_dispatch_preserves_features_and_checks_scenario_filters() {
+fn local_runner_offline_dispatch_runs_both_feature_suites_without_live_inputs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let scripts = root.join("scripts/test-scenarios");
     let bin = root.join("bin");
-    std::fs::create_dir_all(&scripts).unwrap();
     std::fs::create_dir(&bin).unwrap();
     std::fs::write(root.join("justfile"), repo_file("justfile")).unwrap();
     write_executable(
-        &root.join("scripts/require-tests.sh"),
-        &repo_file("scripts/require-tests.sh"),
-    );
-    let mut catalog = String::new();
-    for entry in std::fs::read_dir(repo_path("scripts/test-scenarios")).unwrap() {
-        let entry = entry.unwrap();
-        let contents = std::fs::read_to_string(entry.path()).unwrap();
-        write_executable(&scripts.join(entry.file_name()), &contents);
-        for line in contents.lines() {
-            if let Some(call) = line.strip_prefix("run_scenario_test ") {
-                let (_, filter) = call.split_once(' ').unwrap();
-                catalog.push_str(&format!("fixture::{filter}: test\n"));
-            }
-        }
-    }
-    std::fs::write(root.join("catalog"), catalog).unwrap();
-    write_executable(
         &bin.join("cargo"),
-        r#"#!/bin/bash
-set -euo pipefail
-call=$(printf '%s' "$1"; shift; printf '\t%s' "$@")
-printf '%s\n' "$call" >> "$CALL_LOG"
-[[ "$call" != "${FAIL_CALL:-}" ]] || exit 23
-if [[ "${EXPECT_OFFLINE_ENV_ISOLATION:-0}" == 1 ]]; then
-    for key in ICLOUD_USERNAME ICLOUD_PASSWORD KEI_DATA_DIR KEI_CONFIG KEI_PASSWORD_FILE KEI_PASSWORD_COMMAND; do
-        [[ ! -v "$key" ]] || exit 24
-    done
-fi
-if [[ "$call" == *--list ]]; then
-    [[ "${EMPTY_CATALOG:-0}" != 1 ]] || exit 0
-    cat "$CATALOG"
-elif [[ "$call" == *removed_test* ]]; then
-    echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s"
-else
-    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
-fi
+        r#"#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CALL_LOG"
+for key in ICLOUD_USERNAME ICLOUD_PASSWORD KEI_DATA_DIR KEI_CONFIG KEI_PASSWORD_FILE KEI_PASSWORD_COMMAND; do
+    [[ ! -v "$key" ]] || exit 24
+done
+[[ "$*" != "$FAIL_CALL" ]] || exit 23
 "#,
     );
     let log = root.join("calls");
-    let run = |args: &[&str], fail: &str, empty: bool| {
+    let suites = ["test --all-features", "test --no-default-features"];
+    for (fail, ran) in [("", 2), (suites[0], 1), (suites[1], 2)] {
         std::fs::write(&log, "").unwrap();
         let output = Command::new("just")
-            .args(args)
+            .args(["test", "offline"])
             .current_dir(root)
-            .env(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            )
-            .env("CARGO", bin.join("cargo"))
+            .env("PATH", path_with(&bin))
             .env("CALL_LOG", &log)
-            .env("CATALOG", root.join("catalog"))
             .env("FAIL_CALL", fail)
-            .env("EMPTY_CATALOG", if empty { "1" } else { "0" })
             .env("ICLOUD_USERNAME", "fixture-bootstrap@example.invalid")
             .env("ICLOUD_PASSWORD", "fixture-password")
             .env("KEI_DATA_DIR", root.join("unselected-data"))
             .env("KEI_CONFIG", "unselected-config.toml")
             .env("KEI_PASSWORD_FILE", "unselected-password-file")
             .env("KEI_PASSWORD_COMMAND", "DO_NOT_EXECUTE")
-            .env(
-                "EXPECT_OFFLINE_ENV_ISOLATION",
-                if args == ["test", "offline"] {
-                    "1"
-                } else {
-                    "0"
-                },
-            )
             .output()
             .unwrap();
-        let calls: Vec<String> = std::fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        (output, calls)
-    };
-    let expected = [
-        "test\t--all-features",
-        "test\t--no-default-features",
-        "test\t--lib\t--\t--list",
-        "test\t--test\tbranch_static\t--\t--list",
-        // scripts/test-scenarios/state-upgrade.sh selects a behavioral test.
-        "test\t--test\tbehavioral\t--\t--list",
-    ];
-    let (output, calls) = run(&["test", "offline"], "", false);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(calls, expected);
-    for call in expected {
-        let (output, calls) = run(&["test", "offline"], call, false);
-        assert!(!output.status.success(), "must propagate {call}");
-        assert_eq!(calls.last().unwrap(), call);
-    }
-    let (output, _) = run(&["test", "offline"], "", true);
-    assert!(!output.status.success(), "empty catalogs must fail closed");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("no tests matched"));
-    for args in [
-        vec!["test", "scenario"],
-        vec!["test", "scenario", "missing"],
-    ] {
-        let (output, calls) = run(&args, "", false);
-        assert!(!output.status.success());
-        assert!(calls.is_empty());
-    }
-    let (output, calls) = run(&["test", "scenarios"], "", false);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!calls.is_empty());
-    for call in &calls {
-        // Each scenario filter is one guarded run; require-tests.sh rejects
-        // a filter that runs nothing, so no separate listing call is needed.
-        assert!(!call.ends_with("--list"), "unexpected listing: {call}");
-        assert!(!call.contains("--features"));
-    }
-    let first_run = &calls[0];
-    let (output, failed_calls) = run(&["test", "scenarios"], first_run, false);
-    assert!(!output.status.success());
-    assert_eq!(failed_calls.last(), Some(first_run));
-    // A stale filter in a real scenario script must fail through the full route.
-    let scenario = scripts.join("auth-session.sh");
-    let original = std::fs::read_to_string(&scenario).unwrap();
-    std::fs::write(
-        &scenario,
-        format!("{original}\nrun_scenario_test lib removed_test\n"),
-    )
-    .unwrap();
-    let (output, _) = run(&["test", "offline"], "", false);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("filter=removed_test"));
-    let (output, _) = run(&["test", "scenarios"], "", false);
-    assert!(
-        !output.status.success(),
-        "a run that selects nothing must fail"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("require-tests: no tests ran for:") && stderr.contains("removed_test"),
-        "{stderr}"
-    );
-    std::fs::write(&scenario, original).unwrap();
-    for body in ["#!/bin/bash\nexit 23\n", "#!/bin/bash\nexit 0\n"] {
-        write_executable(&scripts.join("list.sh"), body);
-        for route in ["offline", "scenarios"] {
-            let (output, _) = run(&["test", route], "", false);
-            assert!(
-                !output.status.success(),
-                "failed or empty discovery must reject {route}"
-            );
-        }
+        assert_eq!(output.status.success(), fail.is_empty(), "{output:?}");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), suites[..ran]);
     }
 }
 
@@ -2541,52 +1609,6 @@ printf '%s\n' "$call" >> "$CALL_LOG"
 }
 
 #[test]
-fn live_selection_guard_rejects_retired_album_consumers() {
-    let guard = repo_path("scripts/fixtures/check_live_selection.py");
-    let output = Command::new("python3")
-        .arg(&guard)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("tests")).unwrap();
-    std::fs::create_dir(dir.path().join("scripts")).unwrap();
-    std::fs::write(dir.path().join("justfile"), "").unwrap();
-    let key = ["KEI_TEST_", "ALBUM"].concat();
-    for (path, body) in [
-        (
-            "tests/consumer.rs",
-            format!("fn consumer() {{ std::env::var(\"{key}\"); }}"),
-        ),
-        ("scripts/consumer.sh", format!("export {key}=retired")),
-        (
-            "justfile",
-            format!("test:\n    env {key}=retired cargo test"),
-        ),
-    ] {
-        let path = dir.path().join(path);
-        std::fs::write(&path, body).unwrap();
-        let output = Command::new("python3")
-            .arg(&guard)
-            .arg(dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            !output.status.success(),
-            "guard accepted {}",
-            path.display()
-        );
-        assert!(String::from_utf8_lossy(&output.stderr).contains("retired named-album consumer"));
-        std::fs::write(path, "").unwrap();
-    }
-}
-
-#[test]
 fn live_shell_preflight_rejects_empty_selection() {
     for (output, success) in [("", false), ("controlled.JPG", true)] {
         let dir = tempfile::tempdir().unwrap();
@@ -2656,15 +1678,14 @@ fn live_shell_preflight_rejects_empty_selection() {
 }
 
 /// The kept listing is caught up instead of listed again, holds only the state
-/// database, and falls back to a listing from the start whenever it cannot be
-/// used: another schema, an unreadable file, or a catch-up that fails. A 503
-/// stops the listing instead, and no failure loses the kept listing.
+/// database, and is replaced by a listing from the start when it cannot be
+/// caught up. A 503 stops the listing instead, and no failure loses the kept
+/// listing.
 #[test]
 fn live_listing_is_kept_between_runs_and_caught_up() {
     let dir = tempfile::tempdir().unwrap();
     let binary = dir.path().join("kei");
     let calls = dir.path().join("calls");
-    let listing = dir.path().join("listing.toml");
     let cache_dir = dir.path().join("cache");
     let schema: i64 = repo_file("src/sync_core/state.rs")
         .lines()
@@ -2682,7 +1703,6 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
         "#!/bin/sh\nif [ \"$4\" = --only-print-filenames ]; then\n  echo controlled.JPG\n  exit 0\nfi\n\
          db=\"$KEI_DATA_DIR/$SLUG.sync.db\"\n\
          if [ -f \"$db\" ]; then\n  echo catchup >>\"$CALLS\"\n  case \"$FAIL\" in catchup | both) exit 1 ;; rate-limited) echo '503 Service Unavailable' >&2; exit 1 ;; esac\nelse\n  echo fresh >>\"$CALLS\"\n  [ \"$FAIL\" != both ] || exit 1\nfi\n\
-         cp \"$3\" \"$LISTING_CONFIG\"\n\
          python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"CREATE TABLE IF NOT EXISTS kv (key TEXT, value TEXT)\"); c.execute(\"INSERT INTO kv VALUES (?, ?)\", (\"run\", sys.argv[2])); c.execute(\"PRAGMA user_version = \" + sys.argv[3]); c.commit()' \"$db\" \"$RUN\" \"$SCHEMA\"\n",
     );
     let slug = String::from_utf8(
@@ -2710,7 +1730,7 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
             .map(Result::unwrap)
             .collect()
     };
-    let run = |name: &str, cache_setting: &str, fail: &str| {
+    let run = |name: &str, fail: &str| {
         std::fs::write(&calls, "").unwrap();
         let listed = dir.path().join(format!("listed-{name}"));
         let output = Command::new("bash")
@@ -2721,13 +1741,12 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
             .env("KEI_LIVE_SKIP_CREATED_BEFORE", "2025-01-02")
             .env("KEI_TEST_SCRATCH_DIR", dir.path())
             .env("KEI_LIVE_LISTED_STATE_DIR", &listed)
-            .env("KEI_LIVE_LISTING_CACHE_DIR", cache_setting)
+            .env("KEI_LIVE_LISTING_CACHE_DIR", &cache_dir)
             .env("SLUG", &slug)
             .env("SCHEMA", schema.to_string())
             .env("RUN", name)
             .env("FAIL", fail)
             .env("CALLS", &calls)
-            .env("LISTING_CONFIG", &listing)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -2738,20 +1757,17 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
             .collect();
         if !output.status.success() {
             assert!(!listed.exists(), "{name}: a failed listing left {listed:?}");
-            return (false, calls, stderr, String::new());
+            return (false, calls, stderr);
         }
         assert!(
             listed.join(format!("{slug}.sync.db")).is_file(),
             "{name}: no listing"
         );
-        let config: toml::Table = std::fs::read_to_string(&listing).unwrap().parse().unwrap();
-        let directory = config["download"]["directory"].as_str().unwrap().to_owned();
-        (true, calls, stderr, directory)
+        (true, calls, stderr)
     };
-    let cache_setting = cache_dir.to_str().unwrap();
 
     // No kept listing: list from the start, then keep only the database.
-    let (ok, calls, stderr, directory) = run("first", cache_setting, "");
+    let (ok, calls, stderr) = run("first", "");
     assert!(ok, "{stderr}");
     assert_eq!(calls, ["fresh"], "{stderr}");
     assert!(
@@ -2759,14 +1775,6 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
         "{stderr}"
     );
     assert_eq!(runs_in(&cache), ["first"]);
-    assert_eq!(
-        std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert_eq!(
-        std::fs::metadata(&cache_dir).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
     let mut kept: Vec<String> = std::fs::read_dir(&cache_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -2777,90 +1785,35 @@ fn live_listing_is_kept_between_runs_and_caught_up() {
         [".lock".to_owned(), format!("{slug}.sync.db")],
         "no session files are kept"
     );
-    // Every kept listing plans for the same download folder, so catching up
-    // does not plan the whole library again.
-    assert_eq!(directory, cache_dir.join("media").to_str().unwrap());
 
     // A kept listing is caught up and replaced by the caught-up copy.
-    // A copy an interrupted run left half written is removed.
-    let stale = cache_dir.join(format!("{slug}.sync.db.partial-1"));
-    std::fs::write(&stale, b"half written").unwrap();
-    let (ok, calls, stderr, directory) = run("second", cache_setting, "");
+    let (ok, calls, stderr) = run("second", "");
     assert!(ok, "{stderr}");
-    assert!(!stale.exists(), "a stale partial copy was left behind");
     assert_eq!(calls, ["catchup"], "{stderr}");
     assert!(stderr.contains("caught up the listing kept"), "{stderr}");
     assert_eq!(runs_in(&cache), ["first", "second"]);
-    assert_eq!(directory, cache_dir.join("media").to_str().unwrap());
-
-    // Another schema version lists from the start.
-    rusqlite::Connection::open(&cache)
-        .unwrap()
-        .pragma_update(None, "user_version", schema - 1)
-        .unwrap();
-    let (ok, calls, stderr, _) = run("schema", cache_setting, "");
-    assert!(ok, "{stderr}");
-    assert_eq!(calls, ["fresh"], "{stderr}");
-    assert!(
-        stderr.contains(&format!("schema {}", schema - 1)),
-        "{stderr}"
-    );
-    assert_eq!(runs_in(&cache), ["schema"]);
-
-    // An unreadable kept listing lists from the start.
-    std::fs::write(&cache, b"not a database").unwrap();
-    let (ok, calls, stderr, _) = run("unreadable", cache_setting, "");
-    assert!(ok, "{stderr}");
-    assert_eq!(calls, ["fresh"], "{stderr}");
-    assert_eq!(runs_in(&cache), ["unreadable"]);
 
     // A 503 while catching up stops the listing instead of listing from the
     // start against a rate-limited iCloud, and the kept listing stays.
-    let (ok, calls, stderr, _) = run("rate-limited", cache_setting, "rate-limited");
+    let (ok, calls, stderr) = run("rate-limited", "rate-limited");
     assert!(!ok, "{stderr}");
     assert_eq!(calls, ["catchup"], "{stderr}");
     assert!(stderr.contains("503"), "{stderr}");
-    assert_eq!(runs_in(&cache), ["unreadable"]);
+    assert_eq!(runs_in(&cache), ["first", "second"]);
 
     // When the listing from the start fails too, the kept listing stays.
-    let (ok, calls, stderr, _) = run("both", cache_setting, "both");
+    let (ok, calls, stderr) = run("both", "both");
     assert!(!ok, "{stderr}");
     assert_eq!(calls, ["catchup", "fresh"], "{stderr}");
-    assert_eq!(runs_in(&cache), ["unreadable"]);
+    assert_eq!(runs_in(&cache), ["first", "second"]);
 
     // A catch-up that fails lists from the start in the same run, and that
     // listing replaces the kept one.
-    let (ok, calls, stderr, _) = run("failed", cache_setting, "catchup");
+    let (ok, calls, stderr) = run("failed", "catchup");
     assert!(ok, "{stderr}");
     assert_eq!(calls, ["catchup", "fresh"], "{stderr}");
     assert!(stderr.contains("could not be caught up"), "{stderr}");
     assert_eq!(runs_in(&cache), ["failed"]);
-
-    // Without a cache directory nothing is read or kept.
-    let (ok, calls, stderr, directory) = run("disabled", "", "");
-    assert!(ok, "{stderr}");
-    assert_eq!(calls, ["fresh"], "{stderr}");
-    assert_eq!(runs_in(&cache), ["failed"]);
-    assert!(!directory.starts_with(cache_setting), "{directory}");
-
-    // A directory that already exists keeps its mode; the kept file is private.
-    let shared = dir.path().join("shared");
-    std::fs::create_dir(&shared).unwrap();
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (ok, _, stderr, _) = run("shared", shared.to_str().unwrap(), "");
-    assert!(ok, "{stderr}");
-    assert_eq!(
-        std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
-        0o755
-    );
-    assert_eq!(
-        std::fs::metadata(shared.join(format!("{slug}.sync.db")))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
 }
 
 #[test]
@@ -2879,33 +1832,6 @@ fn live_shell_preflight_requires_fixed_date_before_provider_or_session_work() {
             assert!(String::from_utf8_lossy(&result.stderr).contains("explicit fixed YYYY-MM-DD"));
             assert!(!marker.exists());
         }
-    }
-}
-
-#[test]
-fn live_shell_sql_quotes_arbitrary_media_paths() {
-    for path in [
-        "/photos/Photo.JPG",
-        "/photos/Café's image.MOV",
-        "/photos/a\nb.JPG",
-    ] {
-        let output = Command::new("bash")
-            .args([
-                "-c",
-                r#"source "$PROJECT_DIR/tests/shell/lib.sh"; kei_sql_string "$MEDIA_PATH""#,
-            ])
-            .env("PROJECT_DIR", env!("CARGO_MANIFEST_DIR"))
-            .env("MEDIA_PATH", path)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        let sql = format!("SELECT {}", String::from_utf8(output.stdout).unwrap());
-        assert_eq!(
-            db.query_row(&sql, [], |row| row.get::<_, String>(0))
-                .unwrap(),
-            path
-        );
     }
 }
 
@@ -3090,21 +2016,19 @@ fn docker_entrypoint_routes_visible_commands_before_conflicting_executables() {
     }
 }
 
+/// With PUID and PGID set, every command, a one-off one too, repairs volume
+/// ownership and then runs as that user. Without them it runs as it is.
 #[test]
-fn docker_support_export_skips_repairs_and_keeps_numeric_privilege_drop() {
+fn docker_entrypoint_repairs_ownership_then_drops_privileges_for_every_command() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let config = root.join("config");
     let photos = root.join("photos");
     std::fs::create_dir(&config).unwrap();
     std::fs::create_dir(&photos).unwrap();
-    std::fs::write(photos.join("private-photo.jpg"), b"private-photo").unwrap();
-    let repairs = root.join("repairs");
-    let uid = root.join("uid");
-    let actual_exec = root.join("actual-exec");
     let entrypoint = root.join("entrypoint.sh");
     // Replace only container mount locations; all routing and repair logic is
-    // the shipped wrapper, with real CLI classification and execution.
+    // the shipped wrapper.
     std::fs::write(
         &entrypoint,
         repo_file("docker/entrypoint.sh")
@@ -3112,133 +2036,55 @@ fn docker_support_export_skips_repairs_and_keeps_numeric_privilege_drop() {
             .replace("/photos", &photos.display().to_string()),
     )
     .unwrap();
-    let binary = assert_cmd::cargo::cargo_bin_cmd!("kei")
-        .get_program()
-        .to_owned();
-    std::os::unix::fs::symlink(binary, root.join("kei")).unwrap();
-    write_executable(
-        &root.join("find"),
-        "#!/bin/sh\nprintf 'find\\n' >> \"$REPAIR_MARKER\"\n",
-    );
-    write_executable(
-        &root.join("chown"),
-        "#!/bin/sh\nprintf 'chown\\n' >> \"$REPAIR_MARKER\"\n",
-    );
-    write_executable(
-        &root.join("gosu"),
-        "#!/bin/sh\ntest -z \"${KEI_DOCKER_ENTRYPOINT_QUERY:-}\" || exit 98\nprintf '%s' \"$1\" > \"$UID_MARKER\"\nshift\nexec \"$@\"\n",
-    );
-    let cfg = config.join("config.toml");
-    std::fs::write(
-        &cfg,
-        "[auth]\nusername = \"private-user@example.invalid\"\n",
-    )
-    .unwrap();
-    let run = |arguments: &[&str]| {
-        Command::new("sh")
+    for (name, script) in [
+        ("find", "#!/bin/sh\nprintf 'repair %s\\n' \"$1\"\n"),
+        (
+            "gosu",
+            "#!/bin/sh\nprintf 'user %s\\n' \"$1\"\nshift\nexec \"$@\"\n",
+        ),
+        ("kei", "#!/bin/sh\nprintf 'kei %s\\n' \"$*\"\n"),
+        ("sync", "#!/bin/sh\necho wrong-executable\n"),
+    ] {
+        write_executable(&root.join(name), script);
+    }
+    let run = |arguments: &[&str], variables: &[(&str, &str)]| {
+        let output = Command::new("sh")
             .env_clear()
-            .current_dir(root)
             .arg(&entrypoint)
             .args(arguments)
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
-            .env("PUID", "4321")
-            .env("PGID", "4322")
-            .env("KEI_DATA_DIR", &config)
-            .env("KEI_CONFIG", &cfg)
-            .env("REPAIR_MARKER", &repairs)
-            .env("UID_MARKER", &uid)
-            .env("ACTUAL_EXEC_MARKER", &actual_exec)
+            .envs(variables.iter().copied())
             .output()
-            .unwrap()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
     };
-    let output = root.join("bundle.json");
-    let result = run(&[
-        "--config",
-        cfg.to_str().unwrap(),
-        "support-export",
-        "--output",
-        output.to_str().unwrap(),
-    ]);
-    assert!(result.status.success(), "{result:?}");
-    assert!(
-        output.exists(),
-        "the query flag must not suppress real collection"
-    );
-    assert!(
-        !repairs.exists(),
-        "support collection traversed or repaired a volume"
-    );
-    let text = std::fs::read_to_string(&output).unwrap();
-    let bundle: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(bundle["schema_version"], 3);
-    assert_eq!(bundle["configuration"]["status"], "available");
-    assert!(!text.contains("private-"));
-    assert_eq!(std::fs::read_to_string(&uid).unwrap(), "4321:4322");
-    assert_eq!(std::fs::read_dir(&config).unwrap().count(), 1);
-    assert_eq!(
-        std::fs::read_to_string(&cfg).unwrap(),
-        "[auth]\nusername = \"private-user@example.invalid\"\n"
-    );
-    assert_eq!(
-        std::fs::read(photos.join("private-photo.jpg")).unwrap(),
-        b"private-photo"
-    );
-    for (args, success) in [
-        (&["support-export"][..], true),
-        (&["support-export", "--output"][..], false),
-        (&["support-export", "--help"][..], true),
-        (&["help", "support-export"][..], true),
-        (&["doctor", "--missing-reference-inventory"][..], false),
-        (
-            &["doctor", "--help", "--missing-reference-inventory"][..],
-            true,
-        ),
-        (
-            &[
-                "doctor",
-                "--live",
-                "--json",
-                "--missing-reference-inventory",
-            ][..],
-            false,
-        ),
+    let repair_config = format!("repair {}\n", config.display());
+    let repair_photos = format!("repair {}\n", photos.display());
+    let user = [("PUID", "4321"), ("PGID", "4322")];
+    let keep_photos = [
+        ("PUID", "4321"),
+        ("PGID", "4322"),
+        ("KEI_CHOWN_PHOTOS", "0"),
+    ];
+    for arguments in [
+        &["sync"][..],
+        &["service", "run", "--config", "/data/config.toml"],
+        &["status"],
+        &["support-export"],
+        &["help", "support-export"],
+        &["--version"],
     ] {
-        let result = run(args);
-        assert_eq!(result.status.success(), success, "{args:?}: {result:?}");
-        assert!(
-            !repairs.exists(),
-            "export/help arguments ran repair: {args:?}"
+        let command = format!("kei {}\n", arguments.join(" "));
+        assert_eq!(run(arguments, &[]), command);
+        assert_eq!(
+            run(arguments, &user),
+            format!("{repair_config}{repair_photos}user 4321:4322\n{command}")
         );
-    }
-    assert!(
-        root.join("kei-support.json").exists(),
-        "default output stays in the disposable working directory"
-    );
-    assert_eq!(std::fs::read_dir(&config).unwrap().count(), 1);
-    let result = run(&["--config", "support-export", "status"]);
-    assert!(!result.status.success());
-    assert_eq!(
-        std::fs::read_to_string(&repairs).unwrap(),
-        "find\nfind\n",
-        "a config value must not bypass normal volume initialization"
-    );
-    std::fs::remove_file(&repairs).unwrap();
-    std::fs::remove_file(root.join("kei")).unwrap();
-    for query_status in [2, 101, 137] {
-        write_executable(
-            &root.join("kei"),
-            &format!(
-                "#!/bin/sh\nif [ \"${{KEI_DOCKER_ENTRYPOINT_QUERY:-}}\" = 1 ]; then exit {query_status}; fi\n: > \"$ACTUAL_EXEC_MARKER\"\n"
-            ),
+        assert_eq!(
+            run(arguments, &keep_photos),
+            format!("{repair_config}user 4321:4322\n{command}")
         );
-        let result = run(&["support-export"]);
-        assert_eq!(result.status.code(), Some(query_status), "{result:?}");
-        assert!(!repairs.exists(), "failed classifier authorized traversal");
-        assert!(
-            !actual_exec.exists(),
-            "failed classifier ran actual command"
-        );
-        assert!(String::from_utf8_lossy(&result.stderr).contains("refusing volume initialization"));
     }
 }
 

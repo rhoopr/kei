@@ -88,7 +88,7 @@ Describe the end state, not the sequence of edits. Include:
 
 - The behavior changed and why
 - The related issue, using `Fixes #123` or `Closes #123` when appropriate
-- Affected safety-contract IDs or focused scenario slices, when applicable
+- Affected safety-contract IDs, when applicable
 - Exact commands and scenarios tested
 - Data, state, filesystem, compatibility, or migration risks
 - Tradeoffs or follow-up work that remains

@@ -17,7 +17,7 @@ def run_gate(results, heavy):
 
 class PolicyTests(unittest.TestCase):
     def test_shared_gate_requires_all_work_selected_for_the_event(self):
-        jobs = ["static", "clippy", "test_no_default", "test", "docs", "catalogs", "security", "copies-stress"]
+        jobs = ["static", "clippy", "test_no_default", "test", "docs", "security", "copies-stress"]
         for heavy in (False, True):
             required = jobs + (["unused-deps"] if heavy else ["machete"])
             needs = {name: {"result": "success" if name in required else "skipped"}
@@ -31,7 +31,7 @@ class PolicyTests(unittest.TestCase):
     def test_shared_gate_needs_every_job_policy_requires(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/checks.yml").read_text()
         needs = workflow.split("  ci:\n", 1)[1].split("    runs-on:", 1)[0]
-        for job in ["static", "clippy", "test_no_default", "test", "docs", "catalogs", "security",
+        for job in ["static", "clippy", "test_no_default", "test", "docs", "security",
                     "copies-stress", "machete", "unused-deps"]:
             with self.subTest(job=job):
                 self.assertIn(f"      - {job}\n", needs)

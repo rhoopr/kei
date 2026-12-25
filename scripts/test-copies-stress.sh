@@ -5,10 +5,6 @@ set -euo pipefail
 # Check both the ignored catalog and the execution summary.
 test_name=sync_core::tests::stress::copies_stress_600_album_copies_with_sidecars_stay_quiet_across_reopens
 cargo_bin="${CARGO:-cargo}"
-if [[ $# -gt 1 || ($# -eq 1 && "$1" != --check) ]]; then
-    echo "usage: $0 [--check]" >&2
-    exit 2
-fi
 work=$(mktemp -d)
 log="$work/test.log"
 trap 'rm -rf "$work"' EXIT
@@ -33,6 +29,5 @@ if ! grep -Fxq "$test_name: test" "$log" || [[ $(grep -c ': test$' "$log") != 1 
     cat "$log" >&2
     exit 1
 fi
-[[ $# -eq 0 ]] || exit 0
 "$binary" "$test_name" --ignored --exact --test-threads=1 | tee "$log"
 grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
