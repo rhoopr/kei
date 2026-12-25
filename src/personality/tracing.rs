@@ -1,6 +1,6 @@
 //! Tracing subscriber builder. Splits the friendly path (no timestamp, no
-//! target, no level word, glyph-prefixed) from the off path (v0.13's exact
-//! `tracing_subscriber::fmt()` default).
+//! target, no level word, glyph-prefixed) from the off path (the
+//! `tracing_subscriber::fmt()` default format).
 //!
 //! `RUST_LOG` and an explicit `--log-level` always force off-mode formatting:
 //! a user reaching for those wants verbose output, and dropping the target
@@ -26,9 +26,7 @@ pub const FRIENDLY_DEFAULT_FILTER: &str = "warn";
 /// Writes a colored glyph prefix derived from the event level, then the
 /// message body. No timestamp, no target, no level word, no field set.
 ///
-/// Color is applied via `console::Style`, which strips ANSI sequences when
-/// `NO_COLOR` is set or when the writer target is not a terminal. We do not
-/// branch on those conditions ourselves.
+/// The glyph is colored when the layer writes ANSI codes (`with_ansi`).
 pub struct FriendlyFormat;
 
 impl<S, N> FormatEvent<S, N> for FriendlyFormat
@@ -52,6 +50,7 @@ where
             _ => ("", console::Style::new()),
         };
         if !glyph.is_empty() {
+            let style = style.force_styling(writer.has_ansi_escapes());
             write!(writer, "{}", style.apply_to(glyph))?;
         }
         ctx.field_format().format_fields(writer.by_ref(), event)?;
