@@ -77,6 +77,9 @@ struct World {
     expire_next_lookups: HashMap<String, usize>,
     /// Cancel this token once the given number of pages has been served.
     cancel_after_pages: Option<(usize, CancellationToken)>,
+    /// Rename the first folder to the second once the last page has been
+    /// served, as when a drive is unmounted during a listing.
+    unmount_after_listing: Option<(PathBuf, PathBuf)>,
     pages_served: usize,
     requested_positions: Vec<Option<String>>,
     looked_up: Vec<String>,
@@ -176,6 +179,11 @@ impl FakeICloud {
                 && world.pages_served >= *after
             {
                 token.cancel();
+            }
+            if end == world.log.len()
+                && let Some((from, to)) = world.unmount_after_listing.take()
+            {
+                std::fs::rename(from, to).unwrap();
             }
             return Ok(json!({"zones": [{
                 "zoneID": {"zoneName": "PrimarySync"},
@@ -768,6 +776,26 @@ fn legacy_copies(
     }
 }
 
+/// An owned previous-engine database recording `copies` as downloaded:
+/// `(master, absolute path, size, sha256, iCloud checksum)`.
+async fn legacy_state(
+    path: &Path,
+    owner: &AccountOwner,
+    copies: &[(&str, PathBuf, u64, String, String)],
+) {
+    crate::test_helpers::legacy_state_db(path, owner);
+    let conn = rusqlite::Connection::open(path).unwrap();
+    for (master, local, size, sha256, checksum) in copies {
+        conn.execute(
+            "INSERT INTO assets (library, id, version_size, checksum, filename, created_at, size_bytes,
+                 media_type, status, local_path, last_seen_at, local_checksum)
+             VALUES ('PrimarySync', ?1, 'original', ?2, 'x.jpg', 0, ?3, 'photo', 'downloaded', ?4, 0, ?5)",
+            rusqlite::params![master, checksum, *size as i64, local.to_string_lossy(), sha256],
+        )
+        .unwrap();
+    }
+}
+
 /// Write `files` under the harness's download folder.
 fn write_files(h: &Harness, files: &[(&str, Vec<u8>)]) {
     for (relative, bytes) in files {
@@ -783,13 +811,20 @@ async fn upgrade_from(
     h: &Harness,
     copies: &[(&str, &str, PathBuf, Vec<u8>, String)],
 ) -> upgrade::ImportReport {
-    let owner = account("upgrade@example.invalid");
-    let legacy = h.root.path().join("state.db");
-    legacy_copies(&legacy, &owner, copies);
+    legacy_copies(
+        &h.root.path().join("state.db"),
+        &account("upgrade@example.invalid"),
+        copies,
+    );
+    prepare_upgrade(h).await
+}
+
+/// Build the new state from the previous-engine database at `state.db`.
+async fn prepare_upgrade(h: &Harness) -> upgrade::ImportReport {
     upgrade::prepare(
-        &legacy,
+        &h.root.path().join("state.db"),
         &h.root.path().join("state.sync.db"),
-        &owner,
+        &account("upgrade@example.invalid"),
         &h.photos(),
     )
     .await

@@ -7,10 +7,13 @@
 //! cycle finishes a full listing; then it, its SQLite companions and its
 //! schema backups are deleted.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use futures_util::StreamExt;
 use rusqlite::{Connection, OptionalExtension};
+use tokio_util::sync::CancellationToken;
 
 use crate::account::AccountOwner;
 
@@ -37,8 +40,9 @@ pub(crate) struct ImportReport {
     /// Verified copies the old state recorded.
     pub(crate) recorded: u64,
     pub(crate) imported: u64,
-    /// Carried over although the file is gone or its size changed since it
-    /// was recorded. Such a copy is never taken over.
+    /// Carried over although the file is gone or does not have the size
+    /// iCloud gave. [`settle_sizes`] sorts out which of them still hold the
+    /// recorded bytes; the rest are never taken over.
     pub(crate) changed_on_disk: u64,
     /// The recorded path is outside the current download directory.
     pub(crate) outside: u64,
@@ -106,6 +110,107 @@ pub(crate) async fn prepare(
         .with_context(|| format!("Could not install upgraded state at {}", target.display()))?;
     crate::fs_util::fsync_parent_dir_async(target).await?;
     Ok(Some(report))
+}
+
+/// How many corrected sizes [`settle_sizes`] saves at once, so a stopped run
+/// repeats little.
+const SIZE_BATCH: usize = 256;
+
+/// Correct the recorded size of each carried-over copy whose file has
+/// another one but still holds the recorded bytes. The old state recorded
+/// the size iCloud gave, also for a copy it then wrote metadata into, and
+/// everything after this tells an unchanged file by its size. Only a file
+/// whose size differs is read. Run before planning, and not by the import:
+/// `kei status` may start that.
+///
+/// Returns the photos, as the copies name them, whose file kei could not
+/// check: they must wait, or kei would download them again beside the file.
+/// `None` when shutdown stopped the check: nothing may be planned then, for
+/// the same reason.
+pub(super) async fn settle_sizes(
+    state: &State,
+    directory: &Path,
+    concurrency: usize,
+    cancel: &CancellationToken,
+) -> anyhow::Result<Option<HashSet<String>>> {
+    let copies = state.list_imported().await?;
+    let (total, mut checked) = (copies.len(), 0_usize);
+    let mut sizes = Vec::new();
+    let mut unreadable = HashSet::new();
+    let mut example = None;
+    let mut progress = super::progress::Progress::start();
+    let mut checks = futures_util::stream::iter(copies)
+        .take_while(|_| std::future::ready(!cancel.is_cancelled()))
+        .map(|copy| async move {
+            let size = tokio::select! {
+                () = cancel.cancelled() => Ok(None),
+                size = rewritten_size(directory, &copy) => size,
+            };
+            (copy, size)
+        })
+        .buffer_unordered(concurrency.max(1));
+    while let Some((copy, size)) = checks.next().await {
+        checked += 1;
+        match size {
+            Ok(Some(size)) => sizes.push((copy.path, size)),
+            Ok(None) => {}
+            Err(error) => {
+                example.get_or_insert((copy.path, error));
+                unreadable.insert(copy.master);
+            }
+        }
+        if sizes.len() >= SIZE_BATCH {
+            state.set_imported_sizes(std::mem::take(&mut sizes)).await?;
+        }
+        if progress.due() {
+            tracing::info!(
+                checked,
+                total,
+                "Checking the photos an earlier version of kei saved"
+            );
+        }
+    }
+    drop(checks);
+    state.set_imported_sizes(sizes).await?;
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    if let Some((path, error)) = example {
+        tracing::warn!(
+            photos = unreadable.len(),
+            example = %path,
+            error = %format!("{error:#}"),
+            "kei could not read some photos an earlier version of kei saved, so they wait. \
+             Check that kei can read them. kei tries again next sync."
+        );
+    }
+    Ok(Some(unreadable))
+}
+
+/// The size of `copy`'s file when it is not the recorded one and the file
+/// holds the recorded bytes.
+async fn rewritten_size(directory: &Path, copy: &ImportedCopy) -> anyhow::Result<Option<u64>> {
+    let Some(recorded) = &copy.sha256 else {
+        return Ok(None);
+    };
+    let path = directory.join(&copy.path);
+    match tokio::fs::symlink_metadata(&path).await {
+        Ok(meta) if meta.is_file() && meta.len() != copy.size => {}
+        Ok(_) => return Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let hashed = crate::download::core_io::hash_file(&path).await?;
+    Ok(hashed
+        .filter(|(_, sha256)| sha256 == recorded)
+        .map(|(size, _)| size))
 }
 
 /// What finishing the upgrade removed and left behind.
@@ -666,7 +771,8 @@ fn read_copies(
             continue;
         };
         // Kept either way: the planner takes over only a file with the
-        // recorded size, and verify reports the rest.
+        // recorded size, once [`settle_sizes`] corrected it, and verify
+        // reports the rest.
         match std::fs::symlink_metadata(&absolute) {
             Ok(meta) if meta.is_file() && meta.len() == copy.size => {}
             _ => report.changed_on_disk += 1,

@@ -12,8 +12,8 @@ This page says which disks and network shares kei supports for each, and how kei
 | Tier | Download folder | Data directory |
 |------|-----------------|----------------|
 | Supported | A local filesystem of the machine running kei: ext4, xfs, btrfs, ZFS, APFS or NTFS. | The same. |
-| Unverified | An NFS, SMB/CIFS or FUSE mount (sshfs, rclone, mergerfs and similar), or another network or cluster filesystem. An exFAT or FAT drive on Linux or Windows. A folder shared from a macOS or Windows host into Docker Desktop. | Any other local filesystem. |
-| Unsupported | An exFAT or FAT drive on macOS, or any disk where kei [cannot publish a file without risking replacing one](#publishing-a-download-without-replacing-anything); sync refuses to start there. One folder written by two kei processes. | A network filesystem, a FUSE mount or a Docker Desktop host share. |
+| Unverified | An NFS, SMB/CIFS or FUSE mount (sshfs, mergerfs and similar), or another network or cluster filesystem. An exFAT or FAT drive on Linux or Windows. A folder shared from a macOS or Windows host into Docker Desktop. | Any other local filesystem. |
+| Unsupported | An rclone mount, an exFAT or FAT drive on macOS, or any disk where kei [cannot publish a file without risking replacing one](#publishing-a-download-without-replacing-anything); sync refuses to start there. One folder written by two kei processes. | A network filesystem, a FUSE mount or a Docker Desktop host share. |
 
 Unverified storage may work, but nobody has confirmed it on real hardware. The sections below say where it can differ. A CI job, run by hand, tests the download folder on an exFAT drive and on NFS and SMB shares served from the same machine, with one server and one set of mount options each. [`scripts/ci/storage-baseline.toml`](../scripts/ci/storage-baseline.toml) lists the tests that cannot pass there, and why.
 
@@ -39,11 +39,11 @@ kei downloads to a `.kei-tmp` file beside the destination, checks its size and f
 
 **The check before a sync.** Before signing in, kei tries this with two small empty test files in the download folder, or in its nearest existing parent when the folder does not exist yet. It publishes one, checks that publishing the second onto it is refused, and, on Linux and macOS, checks that swapping the two really swaps them. Then it removes both. A filesystem that refuses the swap is fine; kei [replaces copies another way](#replacing-a-copy) there.
 
-If the filesystem cannot publish without replacing, or says it did something it did not, a one-time sync stops with exit status 1 before it signs in, creates the folder or writes state. In watch mode each such cycle stops before reading iCloud and counts against `/healthz`. The message names the filesystem type and what to do. On macOS, format the drive as APFS or Mac OS Extended, or choose a folder on another disk. Any other error in the test is logged as "Could not check that kei can save files safely in the download folder" and does not stop the sync.
+If the filesystem cannot publish without replacing, or says it did something it did not, a one-time sync stops with exit status 1 before it signs in, creates the folder or writes state. In watch mode each such cycle stops before reading iCloud and counts against `/healthz`. The message names the filesystem type and what to do. On macOS, format the drive as APFS or Mac OS Extended, or choose a folder on another disk. To back up to a remote that rclone supports, sync to a local folder and copy that folder with `rclone copy`. Any other error in the test is logged as "Could not check that kei can save files safely in the download folder" and does not stop the sync.
 
 Watch mode tests again on its first cycle, after a cycle the test stopped, and when another drive is mounted at the folder. The test files are named `.kei-publish-probe-…kei-tmp`. One that a crash leaves behind is empty and safe to delete.
 
-**On unverified storage.** NFS supports hard links, so the fallback works. exFAT and FAT do not; on Linux, kei depends on the driver supporting `RENAME_NOREPLACE`. SMB servers vary. Whether a network server also refuses to replace a file for other computers is up to the server.
+**On unverified storage.** NFS supports hard links, so the fallback works. exFAT and FAT do not; on Linux, kei depends on the driver supporting `RENAME_NOREPLACE`. An rclone mount supports neither, so kei does not sync to one. SMB servers vary. Whether a network server also refuses to replace a file for other computers is up to the server.
 
 ### Replacing a copy
 

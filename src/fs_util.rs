@@ -345,6 +345,10 @@ impl ConfinedPath {
     pub(crate) fn rename_no_replace_to(&self, to: &Self) -> std::io::Result<()> {
         self.check_folders()?;
         to.check_folders()?;
+        #[cfg(all(test, unix))]
+        if WITHOUT_LINKS.below(&to.path).is_some() {
+            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+        }
         #[cfg(target_os = "linux")]
         {
             rename_flagged(&self.path, &to.path, libc::RENAME_NOREPLACE)
@@ -389,6 +393,10 @@ impl ConfinedPath {
     pub(crate) fn hard_link_to(&self, to: &Self) -> std::io::Result<()> {
         self.check_folders()?;
         to.check_folders()?;
+        #[cfg(test)]
+        if WITHOUT_LINKS.below(&to.path).is_some() {
+            return Err(std::io::Error::from_raw_os_error(libc::EPERM));
+        }
         std::fs::hard_link(&self.path, &to.path)
     }
 
@@ -673,6 +681,18 @@ static FAILED_SYNCS: PathFaults<()> = PathFaults::new();
 #[cfg(test)]
 pub(crate) fn fail_folder_syncs_for_tests(directory: &Path) -> FaultGuard<()> {
     FAILED_SYNCS.add(directory.to_path_buf(), ())
+}
+
+/// Test seam: folders that act like an rclone mount on Linux, which refuses
+/// a no-replace rename with `EINVAL` and a hard link with `EPERM`.
+#[cfg(all(test, unix))]
+static WITHOUT_LINKS: PathFaults<()> = PathFaults::new();
+
+/// Make publishing below `directory` fail as on an rclone mount until the
+/// guard drops.
+#[cfg(all(test, unix))]
+pub(crate) fn act_like_rclone_for_tests(directory: &Path) -> FaultGuard<()> {
+    WITHOUT_LINKS.add(std::fs::canonicalize(directory).unwrap(), ())
 }
 
 /// Test seam registry: faults injected for paths, each until its guard

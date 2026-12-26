@@ -47,8 +47,9 @@ pub(super) async fn publish_part_no_replace(
 /// rename that refuses to replace where the system and filesystem have one
 /// (`RENAME_NOREPLACE` on Linux, `RENAME_EXCL` on macOS, `MoveFileExW` on
 /// Windows). Otherwise, as on NFS or exFAT, a Unix system makes a hard link
-/// and then removes `part`; exFAT and FAT on macOS refuse both, so startup
-/// stops before syncing there. `EEXIST` means the destination exists.
+/// and then removes `part`; exFAT and FAT on macOS and rclone mounts refuse
+/// both, so startup stops before syncing there. `EEXIST` means the
+/// destination exists.
 pub(super) fn publish_entry_no_replace(
     part: &ConfinedPath,
     final_entry: &ConfinedPath,
@@ -74,7 +75,7 @@ pub(super) fn publish_entry_no_replace(
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     Ok(PublishResult::DestinationExists)
                 }
-                Err(e) => destination_exists_or(e, final_entry.path()),
+                Err(e) => destination_exists_or(no_hard_links(e), final_entry.path()),
             }
         }
         Err(e) => destination_exists_or(e, final_entry.path()),
@@ -115,6 +116,18 @@ pub(super) fn replace_file_with_backup_blocking(
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Linux gives `EPERM` for a hard link on a filesystem without them, such as
+/// an rclone mount. Only called once the flagged rename was refused as
+/// unsupported, so no way to publish is left there.
+#[cfg(unix)]
+fn no_hard_links(error: std::io::Error) -> std::io::Error {
+    if error.raw_os_error() == Some(libc::EPERM) {
+        std::io::Error::new(std::io::ErrorKind::Unsupported, error)
+    } else {
+        error
     }
 }
 

@@ -456,7 +456,8 @@ impl State {
 
     /// Carried-over copies, as a changed download folder is checked against
     /// them, ordered by path. Each size is the file's length when it was
-    /// recorded; it is checked alone only while the recorded hash is still
+    /// recorded, or the one iCloud gave until `upgrade::settle_sizes` corrects
+    /// it; it is checked alone only while the recorded hash is still
     /// the downloaded bytes' hash, or when there is no hash to compare.
     pub(crate) async fn carried_over_to_look_for(&self) -> anyhow::Result<Vec<SavedCopy>> {
         self.with(|conn| {
@@ -550,6 +551,25 @@ impl State {
                 }
             }
             Ok((uncovered, unlinked))
+        })
+        .await
+    }
+
+    /// Record the size the file of each carried-over copy has: `(path, size)`.
+    pub(crate) async fn set_imported_sizes(&self, sizes: Vec<(String, u64)>) -> anyhow::Result<()> {
+        if sizes.is_empty() {
+            return Ok(());
+        }
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            for (path, size) in sizes {
+                tx.execute(
+                    "UPDATE imported SET size = ?2 WHERE path = ?1",
+                    params![path, i64::try_from(size)?],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
         })
         .await
     }

@@ -147,6 +147,9 @@ struct Planned {
 /// a burst frame nobody kept) waits for one instead of being saved, since a
 /// saved copy stays on disk (#1372). Other burst frames are planned at once.
 ///
+/// A photo in `unreadable`, whose carried-over copy kei could not check,
+/// waits too (see [`super::upgrade::settle_sizes`]).
+///
 /// [`PhotoLibrary::library_view_members`]: crate::icloud::photos::PhotoLibrary::library_view_members
 // CONTRACT: REPEAT_CYCLE_IS_QUIET
 // Only assets marked by a change in iCloud or in the settings are planned.
@@ -157,6 +160,7 @@ pub(crate) async fn plan_zone(
     zone: &str,
     config: &CoreConfig,
     pass: Pass<'_>,
+    unreadable: &HashSet<String>,
 ) -> anyhow::Result<PlanStats> {
     let mut albums = Albums::new(state.albums().await?, &config.albums);
     albums
@@ -174,7 +178,7 @@ pub(crate) async fn plan_zone(
         config,
         albums: &albums,
         smart: &smart,
-        upgrading: state.has_imported().await?,
+        upgrading: state.has_imported().await?.then_some(unreadable),
     };
     match pass {
         Pass::Ordinary => walk.plan(Step::Ordinary, &mut stats).await?,
@@ -220,8 +224,9 @@ struct Walk<'a> {
     config: &'a CoreConfig,
     albums: &'a Albums,
     smart: &'a [(String, SmartRule)],
-    /// Carried-over copies are still waiting to be taken over.
-    upgrading: bool,
+    /// While carried-over copies wait to be taken over: the photos whose
+    /// copy kei could not check.
+    upgrading: Option<&'a HashSet<String>>,
 }
 
 impl Walk<'_> {
@@ -432,7 +437,7 @@ async fn plan_asset(
     smart: &[(String, SmartRule)],
     asset: &DirtyAsset,
     taken: &mut Taken,
-    upgrading: bool,
+    upgrading: Option<&HashSet<String>>,
 ) -> anyhow::Result<Option<Planned>> {
     let nothing = Planned::default();
     if asset.sparse {
@@ -450,6 +455,11 @@ async fn plan_asset(
             return Ok(if asset.purged { Some(nothing) } else { None });
         }
     };
+    if upgrading.is_some_and(|unreadable| {
+        unreadable.contains(photo.id()) || unreadable.contains(photo.asset_record_name())
+    }) {
+        return Ok(None);
+    }
     let live = if asset.purged {
         Vec::new()
     } else {
@@ -482,7 +492,7 @@ async fn plan_asset(
     let mut wanted = Vec::new();
     for placement in live {
         let files = expected_files(&photo, &placement.config);
-        let other_days = other_days(config, &photo, &placement.config, upgrading)?;
+        let other_days = other_days(config, &photo, &placement.config, upgrading.is_some())?;
         if !files.is_empty()
             && let Some((album_zone, album)) = &placement.album
             && let Some(folder) = albums.folder(album_zone, album)
@@ -563,7 +573,7 @@ async fn plan_asset(
         }
     }
     for placement in kept_placements {
-        let other_days = other_days(config, &photo, &placement.config, upgrading)?;
+        let other_days = other_days(config, &photo, &placement.config, upgrading.is_some())?;
         for file in expected_files(&photo, &placement.config) {
             // A row this placement already has stays as it is: not wanted.
             if let Some(existing) = matching_row(&existing, &claimed, &placement.key, &file) {
