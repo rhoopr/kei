@@ -78,7 +78,7 @@ kei v0.31 fixes many problems in v0.30, and stops more safely when a drive is mi
 #### Upgrades and saved state
 
 - Upgrading from v0.26 or earlier, or running `kei reset state`, while your photo drive was unmounted made kei download the whole library again. Both now stop until the drive is back; if you deleted the backup on purpose, run `kei reconcile`, then sync.
-- Upgrading could download some photos again under a new name. If you already upgraded, `kei status --leftovers` lists the older copies ([#1307](https://github.com/rhoopr/kei/issues/1307)).
+- Upgrading could download some photos again under a new name, such as photos v0.26 had written metadata into. If you already upgraded, `kei status --leftovers` lists the older copies ([#1307](https://github.com/rhoopr/kei/issues/1307)).
 - Upgrading could lose track of saved photos whose details iCloud had not sent yet. If you already upgraded and `kei status` shows files "not written by kei", run `kei import-existing`.
 - Finishing an upgrade while the download folder was unmounted lost the list `kei status --leftovers` shows. kei now waits for a sync that completes with the folder in place.
 - `kei reset state` could replace the state database under a running sync. It now stops with "Another kei instance is running".
@@ -105,7 +105,7 @@ kei v0.31 fixes many problems in v0.30, and stops more safely when a drive is mi
 - With `[metadata].embed` set, photos saved to a Samba share could be marked hidden. New ones no longer are; to show photos already hidden, see [Photos hidden on a Samba share](docs/backup-maintenance.md#photos-hidden-on-a-samba-share) ([#1403](https://github.com/rhoopr/kei/issues/1403)).
 - On macOS, a new iCloud version of a photo on some network shares failed on every sync. It is now saved.
 - On Windows, kei stops if the drive holding the download folder goes away during a sync, instead of saving photos to the drive underneath.
-- kei stops before syncing to a filesystem that does not reliably refuse to replace files, as some FUSE and SMB servers do not.
+- kei stops before syncing to a filesystem that does not reliably refuse to replace files, such as an rclone mount or some FUSE and SMB servers. For an rclone remote, sync to a local folder and copy that folder with rclone.
 - A file kei found in your download folder no longer fails on every sync when iCloud has a newer version. kei keeps the file; run `kei import-existing` to let kei update it.
 - kei no longer says the disk is full on a network share that does not report its size.
 - If kei stops right after saving a new version of a photo, a power cut during the next sync can no longer undo it.

@@ -554,6 +554,25 @@ mod tests {
         assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
     }
 
+    /// An rclone mount refuses the hard link with a permission error, not as
+    /// unsupported. kei cannot save anything there, so it fails the test
+    /// instead of downloading everything on every sync.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn contract_download_folder_must_publish_without_replacing_stops_on_rclone() {
+        let dir = TempDir::new().unwrap();
+        let _rclone = crate::fs_util::act_like_rclone_for_tests(dir.path());
+        let found = super::probe_publication(dir.path()).await;
+        let FolderPublication::Unsupported(problem) = found else {
+            panic!("{found:?}");
+        };
+        assert!(
+            problem.contains("cannot save a file without risking replacing one already there"),
+            "{problem}"
+        );
+        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
+    }
+
     #[tokio::test]
     async fn the_test_runs_again_after_a_failure_and_on_another_filesystem() {
         let dir = TempDir::new().unwrap();
