@@ -194,4 +194,4 @@ MIT - see [LICENSE](LICENSE)
 
 ## Acknowledgments
 
-kei's iCloud support builds on reverse-engineering from [icloud-photos-downloader](https://github.com/icloud-photos-downloader/icloud_photos_downloader). kei was originally published as `icloudpd-rs` before broadening beyond iCloud Photos.
+kei's iCloud support is based on the iCloud integration in [icloudpd](https://github.com/icloud-photos-downloader/icloud_photos_downloader) (iCloud Photos Downloader). kei was first published as `icloudpd-rs`.
