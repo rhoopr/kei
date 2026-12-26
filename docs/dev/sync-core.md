@@ -229,7 +229,7 @@ Create `<account>.sync.db.importing`, replacing any earlier unfinished one, and 
 - **Dropped.** A copy whose path is outside the download directory.
 - **Several records for one path.** Records of the same photo and rendition count once. If they name different photos, the file is hashed and only the record whose SHA-256 matches keeps it, so a stale record cannot credit its photo with another photo's file.
 - **Unreadable rows**, such as a size stored with a fraction or a path that is not valid Unicode, are skipped and counted. Destination paths the old engine stored as JSON naming their encoding are decoded.
-- **Missing or resized files** are still carried over, so `verify` and `status` can report them, but the planner never takes them over.
+- **Missing or resized files** are still carried over, so `verify` and `status` can report them. The planner takes a resized file over only when it still holds the recorded SHA-256, as a copy the old engine wrote metadata into does.
 
 The download folder is recorded too, so the first cycle stops when the folder looks unmounted.
 
@@ -239,7 +239,7 @@ Check the new file's integrity, fold its write-ahead log into it, and rename it 
 
 ### 4. First cycle
 
-Run a full listing. When the planner creates a copy, it takes over a carried-over copy of the same photo (matched by its asset or master record name) and rendition without hashing or downloading. It looks:
+Run a full listing. When the planner creates a copy, it takes over a carried-over copy of the same photo (matched by its asset or master record name) and rendition without downloading. It hashes the file only when its size is not the one iCloud gave. It looks:
 
 1. at the planned path;
 2. in the same folder under an older name ([#1119](https://github.com/rhoopr/kei/issues/1119)), which the copy keeps;

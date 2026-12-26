@@ -37,8 +37,10 @@ pub(crate) struct ImportReport {
     /// Verified copies the old state recorded.
     pub(crate) recorded: u64,
     pub(crate) imported: u64,
-    /// Carried over although the file is gone or its size changed since it
-    /// was recorded. Such a copy is never taken over.
+    /// Carried over although the file is gone or does not have the size
+    /// iCloud gave. The planner takes such a copy over only when its file
+    /// holds the recorded bytes, as one the old engine wrote metadata into
+    /// does.
     pub(crate) changed_on_disk: u64,
     /// The recorded path is outside the current download directory.
     pub(crate) outside: u64,
@@ -666,7 +668,7 @@ fn read_copies(
             continue;
         };
         // Kept either way: the planner takes over only a file with the
-        // recorded size, and verify reports the rest.
+        // recorded size or SHA-256, and verify reports the rest.
         match std::fs::symlink_metadata(&absolute) {
             Ok(meta) if meta.is_file() && meta.len() == copy.size => {}
             _ => report.changed_on_disk += 1,

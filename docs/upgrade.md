@@ -82,7 +82,7 @@ v0.30 keeps its state in a new file, `<account>.sync.db`, next to the old `<acco
 - Nothing else is carried over, including older edits in `.kei-history`.
 - The new file is checked for integrity and renamed into place. The old file is left where it was.
 
-The first cycle then lists every library from the start. When it plans a copy, it takes over the carried-over copy of the same photo and rendition without downloading it again. Listing a large library takes a while before downloads begin; each page is saved, so an interrupted listing resumes where it stopped.
+The first cycle then lists every library from the start. When it plans a copy, it takes over the carried-over copy of the same photo and rendition without downloading it again. If the previous release wrote metadata into your photos, kei reads each of those files once to check that it is unchanged, which takes a while on a large library or a slow disk. Listing a large library takes a while before downloads begin; each page is saved, so an interrupted listing resumes where it stopped.
 
 ### Files under an older name
 

@@ -224,6 +224,106 @@ async fn an_upgrade_takes_over_a_copy_when_another_name_recorded_for_it_changed_
     run_changes_nothing(&h).await;
 }
 
+/// An upgrade from a release that wrote metadata into its copy of
+/// `IMG_0001.JPG`: the old state holds the size iCloud gave and the SHA-256
+/// of the rewritten file. Returns the rewritten bytes.
+async fn upgrade_with_embedded_metadata(h: &Harness) -> Vec<u8> {
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    let checksum = checksum_of(&m1);
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    let rewritten = jpeg("one, with metadata");
+    write_files(h, &[("2023/IMG_0001.JPG", rewritten.clone())]);
+    let owner = account("upgrade@example.invalid");
+    let legacy = h.root.path().join("state.db");
+    let path = h.photos().join("2023/IMG_0001.JPG");
+    let copies = [("PrimarySync", "A1", path, rewritten.clone(), checksum)];
+    legacy_copies(&legacy, &owner, &copies);
+    rusqlite::Connection::open(&legacy)
+        .unwrap()
+        .execute(
+            "UPDATE assets SET size_bytes = ?1",
+            [jpeg("one").len() as i64],
+        )
+        .unwrap();
+    let target = h.root.path().join("state.sync.db");
+    let import = upgrade::prepare(&legacy, &target, &owner, &h.photos())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((import.imported, import.changed_on_disk), (1, 1));
+    rewritten
+}
+
+/// A copy the previous release wrote metadata into no longer has the size
+/// iCloud gave. Its recorded SHA-256 still names it, so it is taken over
+/// instead of downloaded again under another name.
+#[tokio::test]
+async fn contract_upgrade_keeps_saved_copies_with_embedded_metadata() {
+    let h = Harness::new().await;
+    let rewritten = upgrade_with_embedded_metadata(&h).await;
+
+    run_changes_nothing(&h).await;
+    assert_eq!(
+        only_row(&h, "A1").await,
+        taken_over("2023/IMG_0001.JPG", true)
+    );
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.sha256, Some(sha256_hex(&rewritten)));
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.leftovers, 0);
+    drop(state);
+
+    run_changes_nothing(&h).await;
+
+    // It is replaced like any other copy when iCloud has a new version.
+    new_version_of_the_first_photo(&h).await;
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG"), Some(jpeg("one v2")));
+    assert_eq!(snapshot(&h.photos()).len(), 1);
+}
+
+/// iCloud got a new version between the previous release's last sync and
+/// the upgrade: the copy with embedded metadata is replaced in place.
+#[tokio::test]
+async fn an_upgrade_replaces_a_copy_with_embedded_metadata_by_a_new_version() {
+    let h = Harness::new().await;
+    upgrade_with_embedded_metadata(&h).await;
+    new_version_of_the_first_photo(&h).await;
+
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG"), Some(jpeg("one v2")));
+    assert_eq!(snapshot(&h.photos()).len(), 1);
+}
+
+/// A copy edited since the previous release recorded it holds other bytes,
+/// so it is not taken over: it stays as it is and the photo is downloaded.
+#[tokio::test]
+async fn an_upgrade_does_not_take_over_a_copy_edited_after_its_metadata_was_written() {
+    let h = Harness::new().await;
+    upgrade_with_embedded_metadata(&h).await;
+    let edited = jpeg("one, edited by hand");
+    write_files(&h, &[("2023/IMG_0001.JPG", edited.clone())]);
+
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG"), Some(edited));
+    assert_eq!(snapshot(&h.photos()).len(), 2);
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.leftovers, 1);
+    assert_eq!(leftover_paths(&state).await, ["2023/IMG_0001.JPG"]);
+}
+
 /// #1307 with #1166: a photo deleted in iCloud keeps its copy under the
 /// other recorded name, not wanted, instead of leaving it over.
 #[tokio::test]
