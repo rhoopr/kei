@@ -43,7 +43,7 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - name: Install just for executable dispatcher tests
         if: runner.os == 'Linux'
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: 2026.12.7
           sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
