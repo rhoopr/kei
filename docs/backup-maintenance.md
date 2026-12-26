@@ -113,6 +113,8 @@ After you change `[download].directory`, `kei reconcile` also makes the new fold
 
 With `[metadata].embed` set, kei writes metadata into a full-size copy of the photo beside it, named like `kei-metadata-<number>-<number>.kei-tmp`, and then swaps it in. Before v0.31 the name began with a dot. Normally the copy is gone when the write finishes. If kei is stopped while it writes that copy, by a crash, a power cut, an out-of-memory kill or `docker kill`, the next sync that writes metadata removes it, also when it is only partly written. If kei stopped right after swapping the new version in, the file holds the photo's previous version, and that is removed too.
 
+A stop can also leave a small file named like `kei-metadata-<number>-<number>.kei-tmp._00_`, or a hidden `.kei-xmp-….kei-tmp` file from a sidecar. kei does not remove or list these. They are safe to delete while kei is not running.
+
 kei keeps the file when you edited the photo, or the file, after kei was stopped, because the file may then hold the last version kei saved. While the photo is missing, kei keeps the file as well. For an edit it logs a warning, `kei status` counts the file under `Temporary files:`, and `kei status --leftovers` lists it.
 
 Check a listed file, then delete it while kei is not running. Once you delete one, `kei status` stops listing it. A file an earlier release left, or one that was still there when you ran `kei reset state`, may not be listed; check it the same way. `kei reset leftovers` dismisses the list and leaves the files on disk.
