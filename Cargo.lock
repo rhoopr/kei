@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "kei"
-version = "0.31.0-dev"
+version = "0.31.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

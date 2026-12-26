@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.31.0] - 2026-12-26
 
 kei v0.31 fixes many problems in v0.30, and stops more safely when a drive is missing or full. If you run v0.26 or earlier, or a v0.30 beta before beta.5, read the [upgrade checklist](docs/upgrade.md) before you update.
 
