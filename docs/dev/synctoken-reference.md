@@ -1,8 +1,21 @@
 # CloudKit syncToken Reference
 
-This document describes how Apple's iCloud Photos service uses CloudKit's syncToken mechanism for change tracking. It covers the relevant API endpoints, the record types used by `com.apple.photos.cloud`, the deletion model, and the behavior of the SharedSync zone used for iCloud Shared Photo Library.
+How Apple's iCloud Photos service reports changes: the API endpoints, the syncToken, the record types of `com.apple.photos.cloud`, the deletion model, and the zone behind iCloud Shared Photo Library. Apple does not document this API. The behavior here was observed on test accounts, and Apple can change it.
 
 All tokens, record names, user IDs, and UUIDs are sanitized examples.
+
+## How kei uses this API
+
+| Step | Endpoint | Code |
+|------|----------|------|
+| Find the libraries | `/zones/list` | `src/icloud/photos/mod.rs` |
+| Check that iCloud finished indexing | `/records/query` (`CheckIndexingState`) | `src/icloud/photos/library.rs` |
+| List a library, whole or since the saved position | `/changes/zone` | `src/icloud/photos/feed.rs` |
+| Read smart folders that come from iCloud's index, and the library view that hides merged duplicates | `/records/query` | `src/icloud/photos/feed.rs` |
+| Check a library view read against its count | `/internal/records/query/batch` | `src/icloud/photos/feed.rs` |
+| Get fresh download URLs | `/records/lookup` | `src/icloud/photos/feed.rs` |
+
+The first sync sends `/changes/zone` without a token, which lists the whole zone, and saves the token after each page. Later syncs send the saved token. When iCloud rejects it, kei forgets it and lists the zone from the start. kei does not call `/changes/database` or `/records/changes`; they are described here for reference. [The sync core](sync-core.md) has the design.
 
 ## syncToken
 
@@ -45,13 +58,14 @@ All requests use:
 | `/records/query` | Query by index | Output only (in response) |
 | `/changes/database` | Database-level zone change check | Input + output |
 | `/changes/zone` | Zone-level record deltas | Input + output |
+| `/records/lookup` | Current records by name, with fresh download URLs | None |
 | `/records/changes` | Deprecated zone deltas | Input + output (same data as `/changes/zone`) |
 | `/internal/records/query/batch` | Batch count queries (`HyperionIndexCountLookup`) | None |
 | `/zones/list` | List available zones | None |
 
 ## Endpoints > /records/query
 
-This is the endpoint existing iCloud Photos tools use for photo enumeration. It queries photos by index position (using `startRank`) and returns records along with a syncToken. The syncToken from this endpoint is interchangeable with the token used by `/changes/zone`, which means the first full scan already produces a usable change-tracking token at no extra cost.
+This endpoint queries photos by index position (using `startRank`) and returns records along with a syncToken. The syncToken from this endpoint is interchangeable with the token used by `/changes/zone`, so a full scan here also produces a usable change-tracking token.
 
 ### Request
 
@@ -116,7 +130,7 @@ Both `syncToken` and `continuationMarker` may appear in the same response. They 
 
 ## Endpoints > /changes/database
 
-This endpoint answers one question: "which zones have changes since the last time I checked?" It's the cheapest call available and is useful as a pre-check before doing more expensive zone-level queries. If no zones are returned, nothing has changed and no further API calls are needed.
+This endpoint answers one question: "which zones have changes since the last time I checked?" If it returns no zones, nothing has changed.
 
 ### Request (no prior token)
 
@@ -286,7 +300,7 @@ A full history enumeration of a ~7,300 photo library produces a large number of 
 
 ## Token Properties
 
-syncTokens have several properties that make them well-suited for persistent change tracking. These properties apply to both `/changes/zone` tokens and the interchangeable tokens from `/records/query`.
+These properties apply to both `/changes/zone` tokens and the interchangeable tokens from `/records/query`.
 
 | Property | Description |
 |----------|-------------|
@@ -303,44 +317,35 @@ The combination of determinism, idempotency, and session-independence means toke
 
 ## Token Edge Cases
 
-Several edge cases in token handling require careful implementation:
-
 | Condition | Behavior |
 |-----------|----------|
+| Caught-up token sent again | 0 records, `moreComing=false`, and the same token returned |
 | Empty string (`""`) | Returns 0 records, `moreComing=false`; treated as caught-up, NOT as full history |
 | Omitted (field absent) | Full history enumeration (0 records first page, `moreComing=true`) |
 | Garbage (valid base64, invalid token) | `BAD_REQUEST` - `Unknown sync continuation type` |
 | Truncated real token | `BAD_REQUEST` - `Invalid continuation format` |
 | DB token passed to `changes/zone` | `BAD_REQUEST` - different namespaces, incompatible |
 | Non-existent zone | `ZONE_NOT_FOUND` |
-| `SharedSync` (without UUID suffix) | `ZONE_NOT_FOUND`; must use full zone name from `changes/database` |
+| `SharedSync` (without UUID suffix) | `ZONE_NOT_FOUND`; must use the full zone name from `/zones/list` |
 | Concurrent clients (same token, parallel requests) | Identical results and identical tokens returned |
 
 The distinction between an empty string token and an omitted token is important: an empty string is treated as "already caught up" and returns nothing, while omitting the field entirely starts a full history enumeration. Implementations should represent "no token" as a null/absent value, not as an empty string.
 
 Cross-endpoint token equivalence (`records/query` token used with `changes/zone`) requires `resultsLimit >= 2` on the `records/query` call.
 
-### Full Token Test Matrix
+Errors for a bad token arrive with HTTP 200 and the code in the body:
 
-13 automated tests covering token edge cases and boundary conditions:
+```json
+{
+    "zones": [{
+        "zoneID": {"zoneName": "PrimarySync"},
+        "serverErrorCode": "BAD_REQUEST",
+        "reason": "Unknown sync continuation type"
+    }]
+}
+```
 
-| # | Test | Result | Finding |
-|---|------|--------|---------|
-| 1 | Token stability (caught-up) | PASS | 0 records, `moreComing=false` |
-| 2 | Token idempotent | PASS | Input token == output token when caught up |
-| 3 | Cross-endpoint equivalence | PASS | `records/query` and `changes/zone` return identical caught-up tokens. Note: `records/query` requires `resultsLimit >= 2` |
-| 4 | Concurrent clients | PASS | Two parallel requests with same token -> identical results + identical tokens |
-| 5 | `changes/database` bootstrap | PASS | No-token call returns all zones (`PrimarySync`, `SharedSync-{UUID}`, `AppLibrarySync-{UUID}`) + DB token |
-| 6 | `changes/database` caught-up | PASS | Re-query with DB token -> 0 zones changed |
-| 6b | DB token stability | WARN | DB token changes even with 0 zone changes (non-deterministic) |
-| 7 | Token namespace independence | PASS | DB and zone tokens are different formats/namespaces. DB token rejected by `changes/zone` with `BAD_REQUEST` |
-| 8 | Multi-zone request | WARN | `SharedSync` (without UUID suffix) -> `ZONE_NOT_FOUND`. Must use full zone name from `changes/database` |
-| 9 | Empty string token | SPECIAL | Returns 0 records, `moreComing=false` - treated as caught-up, NOT as full history |
-| 10 | Omitted token | PASS | Full history enumeration (0 records first page, `moreComing=true`) |
-| 10b | Empty vs omitted | DIFFERENT | Empty string != omitted. Empty = caught-up; omitted = full history |
-| 11 | Garbage token (valid base64) | PASS | Rejected: `BAD_REQUEST` - `Unknown sync continuation type` |
-| 12 | Truncated real token | PASS | Rejected: `BAD_REQUEST` - `Invalid continuation format` |
-| 13 | Non-existent zone | PASS | `ZONE_NOT_FOUND` |
+This is recoverable: discard the stored token and list the zone from the start.
 
 ## Record Types
 
@@ -362,7 +367,7 @@ The full set of record types seen in `changes/zone` enumeration of a ~7,300 phot
 | `CPLSharedLibraryQuota` | Storage usage per contributor (SharedSync only) |
 | `null` | Hard-deleted (purged) record; `record.deleted: true`. Soft deletes retain their original recordType. |
 
-For photo sync, only CPLAsset and CPLMaster records need to be processed. The other types can be filtered out client-side (since `desiredRecordTypes` is unreliable on `/changes/zone`).
+kei reads CPLAsset, CPLMaster, CPLAlbum and CPLContainerRelation records, and deleted records. It filters out the rest itself, since `desiredRecordTypes` is unreliable on `/changes/zone`.
 
 ### Query Index Types
 
@@ -464,7 +469,7 @@ The `Res` property is an object containing the download information:
 
 ### Size Variants
 
-There are 11 resource size variants on CPLMaster records. Not all variants are populated on every record - the available variants depend on the file type (photo vs video, Live Photo vs standard).
+Which variants a record has depends on the kind of file: photo or video, Live Photo or not, edited or not.
 
 | Prefix | Description | Present on |
 |--------|-------------|------------|
@@ -676,7 +681,7 @@ These fields are on CPLContainerRelation records, not CPLAsset, but are included
 
 ## DESIRED_KEYS
 
-When making `records/query` requests, the `desiredKeys` array specifies which fields to include in the response. The fields kei requests (`DESIRED_KEYS` in `src/icloud/photos/queries.rs`):
+The `desiredKeys` array in a request names the fields to include in the response. The fields kei requests (`DESIRED_KEYS` in `src/icloud/photos/queries.rs`):
 
 ```
 resJPEGFullFileType, resJPEGFullRes, resJPEGMedFileType, resJPEGMedRes, resJPEGThumbFileType,
@@ -690,11 +695,11 @@ burstId, captionEnc, locationEnc, locationV2Enc, locationLatitude, locationLongi
 timeZoneOffset, keywordsEnc, extendedDescEnc, adjustmentTimestampEnc, containerId, itemId
 ```
 
-49 fields total. Each one has a reader in kei; a field nothing reads is not requested, and the catalog stores only these fields. The same `desiredKeys` array is sent for all queries regardless of record type. Fields that don't apply to a given record type are returned as null or absent. The change feed adds the sparse-share fields (`isSparsePrivateRecord`, `linkedShareRecordName`, `linkedShareZoneName`, `linkedShareZoneOwner`) and the album fields (`albumNameEnc`, `albumName`, `albumType`, `parentId`).
+49 fields total. Each one has a reader in kei; a field nothing reads is not requested, and the catalog stores only these fields. kei sends this list with `/records/lookup` and `/changes/zone`, whatever the record type; fields that don't apply to a record come back null or absent. Reads of an index ask only for `recordName` and `recordType`. The change feed adds the sparse-share fields (`isSparsePrivateRecord`, `linkedShareRecordName`, `linkedShareZoneName`, `linkedShareZoneOwner`) and the album fields (`albumNameEnc`, `albumName`, `albumType`, `parentId`).
 
 ## Deleted Records
 
-Deletion in the iCloud Photos API has two distinct levels, and they produce very different data in the API response. Understanding both is necessary to correctly track photo lifecycle.
+Deletion has two levels, and they look very different in the response.
 
 ### Soft Delete (Moved to Trash)
 
@@ -786,16 +791,7 @@ else:
 
 ### Field Value Asymmetry
 
-The boolean-like fields on CPLAsset records use inconsistent representations for their "off" state:
-
-| Field | Active value | Inactive value | Notes |
-|-------|-------------|---------------|-------|
-| `isDeleted` | `1` | `null` (field absent) | Restored photos: `1` -> `null` |
-| `isHidden` | `1` | `0` | Un-hidden photos: `1` -> `0` |
-| `isFavorite` | `1` | `0` | Un-favorited: `1` -> `0` |
-| `isExpunged` | `1` | `0` or `null` | Permanent purge flag |
-
-`isDeleted` is the outlier: it uses `null` (field absent) to mean "not deleted," while `isHidden` and `isFavorite` use an explicit `0`. Code that treats all these fields the same way will mishandle the `isDeleted` -> `null` transition when a photo is restored from trash.
+`isDeleted` uses an absent field to mean "not deleted", while `isHidden` and `isFavorite` use an explicit `0` (see [Status Flags](#status-flags)). Code that treats them the same way mishandles a photo restored from the trash.
 
 ### "Recently Deleted" Album
 
@@ -1101,32 +1097,9 @@ A CPLLibraryInfo record appears in every delta whenever photos or albums change.
 - `lastSyncedToken` is Apple's own internal sync tracking field
 - `linkedShareZoneNameList` / `linkedShareZoneOwnerList` contain references to any associated shared library zones
 
-## Error Handling
-
-### Invalid/Garbage Token
-
-Sending an invalid syncToken to `/changes/zone` returns a 200 HTTP status with the error encoded in the response body:
-
-```json
-{
-    "zones": [{
-        "zoneID": {"zoneName": "PrimarySync"},
-        "serverErrorCode": "BAD_REQUEST",
-        "reason": "Unknown sync continuation type"
-    }]
-}
-```
-
-- The HTTP status is 200, not 4xx - the error is in `.zones[0].serverErrorCode` and `.zones[0].reason`
-- This is recoverable: discard the stored token and fall back to full enumeration
-
-### Empty Token
-
-`syncToken: ""` behaves as caught-up (0 records, `moreComing=false`), not as full history. See the Token Edge Cases section for the distinction between empty and omitted tokens.
-
 ## SharedSync Zone (iCloud Shared Photo Library)
 
-Apple's iCloud Shared Photo Library feature (the family-wide shared library, distinct from traditional shared albums) stores its data in a separate CloudKit zone called `SharedSync-{UUID}`. This section covers how to discover the zone, how it differs from PrimarySync, and how multi-user changes appear in the API.
+Apple's iCloud Shared Photo Library feature (the family-wide shared library, distinct from traditional shared albums) stores its data in a separate CloudKit zone called `SharedSync-{UUID}`.
 
 ### Discovery
 
@@ -1208,7 +1181,7 @@ Adding 2 photos to the shared library (1 existing photo moved to shared + 1 new 
 
 ### Multi-User Behavior
 
-The following sections describe what appears in the `changes/zone` delta when another family member makes changes to the shared library. The key pattern is complete zone isolation: other people's actions only affect SharedSync, never PrimarySync.
+What appears in the `changes/zone` delta when another member changes the shared library. Other people's actions affect only SharedSync, never PrimarySync.
 
 #### Another person takes a photo into shared library
 
@@ -1282,9 +1255,7 @@ These two actions produce almost identical deltas in SharedSync. The only differ
 
 ### Cross-Zone Behavior
 
-When you add a photo to the shared library, records appear in both zones. When another person adds a photo, records only appear in SharedSync:
-
-When you add a photo to Shared Library:
+When you add a photo to the shared library, records appear in both zones:
 
 ```
 You take new photo into Shared Library:
@@ -1304,7 +1275,7 @@ When you move a photo from Shared back to Personal:
                       + CPLLibraryInfo + CPLSharedLibraryQuota
 ```
 
-When another person adds/removes a photo:
+When another person adds or removes a photo, records appear only in SharedSync:
 
 ```
 They take a photo into Shared Library:
@@ -1350,95 +1321,3 @@ To convert: `1773111052938 / 1000 = 1773111052.938` -> `2026-03-10 02:50:52.938 
 Date and filename fields are split across record types: `addedDate` is on CPLAsset, while `filenameEnc` is on CPLMaster. The two are linked via the `masterRef` field on CPLAsset.
 
 Filenames are base64-encoded: `SU1HXzAyMDcuRE5H` -> `IMG_0207.DNG`
-
-## Incremental Sync Flow
-
-This section describes how to use the endpoints and tokens together to implement incremental sync.
-
-### First Sync (Bootstrap)
-
-The first sync uses the existing `records/query` flow with one addition - capturing the syncToken from the response:
-
-1. Run existing `records/query` flow (paginate through all photos)
-2. Capture `syncToken` from the `records/query` response
-3. Store token persistently (e.g., in a database under key `sync_token_PrimarySync`)
-
-No additional API calls are required. The token is already present in the response; it just needs to be captured.
-
-### Subsequent Syncs
-
-On subsequent runs, the stored token is used to check for and retrieve only the changes:
-
-```
-Step 1:  Load stored token
-Step 2:  POST /changes/database {syncToken: db_token}
-         -> If zones is empty: nothing changed, done
-         -> If PrimarySync in zones: proceed to Step 3
-Step 3:  POST /changes/zone with stored zone token
-         -> Page through moreComing until caught-up
-         -> Filter for CPLAsset + CPLMaster records
-         -> Process additions/modifications/deletions
-Step 4:  Store new caught-up token
-```
-
-### API Call Comparison
-
-| Scenario | Full scan | Incremental |
-|----------|-----------|-------------|
-| No changes | ~75 calls (7,300 photos / 200 per page x 2 records) | 1 call (`changes/database` -> 0 zones) |
-| 1 photo added | ~75 calls | 2 calls (`changes/database` + `changes/zone` -> 2 records) |
-| 100 photos added | ~75 calls | 2 calls (`changes/database` + `changes/zone` -> 200 records) |
-
-## Struct Suggestions
-
-These Rust struct definitions correspond to the request/response shapes described above.
-
-### QueryResponse (existing, add sync_token)
-
-```rust
-pub(crate) struct QueryResponse {
-    #[serde(default)]
-    pub records: Vec<Record>,
-    #[serde(default, rename = "syncToken")]
-    pub sync_token: Option<String>,
-    #[serde(default, rename = "continuationMarker")]
-    pub continuation_marker: Option<String>,
-}
-```
-
-### changes/zone Types
-
-```rust
-pub(crate) struct ChangesZoneRequest {
-    pub zones: Vec<ChangesZoneEntry>,
-}
-pub(crate) struct ChangesZoneEntry {
-    pub zone_id: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sync_token: Option<String>,
-    pub results_limit: u32,
-}
-pub(crate) struct ChangesZoneResponse {
-    pub zones: Vec<ChangesZoneResult>,
-}
-pub(crate) struct ChangesZoneResult {
-    pub zone_id: Value,
-    pub sync_token: String,
-    pub more_coming: bool,
-    pub records: Vec<Record>,
-}
-```
-
-### changes/database Types
-
-```rust
-pub(crate) struct ChangesDatabaseResponse {
-    pub sync_token: String,
-    pub more_coming: bool,
-    pub zones: Vec<ChangedZoneInfo>,
-}
-pub(crate) struct ChangedZoneInfo {
-    pub zone_id: Value,
-    pub sync_token: String,
-}
-```

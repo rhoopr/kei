@@ -4,20 +4,13 @@ Follow the process from its entry point to the account-owned database. For opera
 
 ## Container startup
 
-`docker/entrypoint.sh` owns command collision routing and PUID/PGID privilege
-drop. The explicit command list mirrors visible clap commands before checking
-external executables. Without PUID/PGID, it executes as root without ownership
-repair. With both numeric IDs, it recursively repairs UID and GID on /config
-and /photos, including symlinks themselves without following their targets.
-Traversal or repair failures warn before privilege drop. Every restart scans
-all inodes; KEI_CHOWN_PHOTOS=0 skips /photos repair when host permissions are
-already managed, while /config remains repaired.
+`docker/entrypoint.sh` decides whether the arguments are a kei command or an external program, and drops privileges to PUID/PGID. Its explicit command list mirrors the visible clap commands and is checked before external executables.
 
-The Docker HTTP healthcheck defaults to port 9090. A deployment using a custom
-`[server].port` must set `KEI_HEALTHCHECK_PORT` to that same port, including
-when overriding the command with a custom config path. Docker does not parse
-TOML separately. Disabled HTTP servers require a deployment healthcheck override.
-See [Docker](../../docker.md) for runtime examples.
+- Without PUID and PGID, it runs as root and repairs no ownership.
+- With both, it recursively repairs the UID and GID of `/config` and `/photos` on every start. It changes symlinks themselves, not their targets. Failures warn before the privilege drop.
+- `KEI_CHOWN_PHOTOS=0` skips `/photos` when host permissions are already managed. `/config` is still repaired.
+
+The image's healthcheck defaults to port 9090 and does not parse the TOML. A deployment with a custom `[server].port` must set `KEI_HEALTHCHECK_PORT` to the same port. See [Docker](../../docker.md) for runtime examples.
 
 ## Command dispatch
 
@@ -55,31 +48,36 @@ classifier, which reports auth exit code 3 and the `login get-code` and
 into a durable wait, and only when the resolved configuration is in watch or
 service mode.
 
-Interactive login and `login get-code` may retry once from clean local auth
-state when Apple rejects verification-code delivery with HTTP 403 and the
-attempt loaded a persisted cookie jar or session. The failed session removes
-only its cookie jar, session, and validation cache while it still holds the
-per-account lock, then the shared auth owner creates one clean replacement
-session. Password material and SQLite state remain unchanged. `reset session`
-exposes the same locked cleanup explicitly. Cleanup advances a generation in
-the existing lock file. A watch process that released its lock for idle sleep
-detects a changed generation when it wakes and stops before its old in-memory
-session can recreate reset credentials. Reauthentication handoffs carry their
-pre-release generation into replacement-session creation, so a reset in that
-gap also wins. The session guard explicitly unlocks on drop, including failed
-generation validation and rejected principal replacements. Closing only its own
-descriptor would leave a forked child's copy holding the shared lock until
-exec or exit. An explicitly released guard does not unlock again on drop;
-generation checks and independent-process exclusion remain in force. Blocking
-generation writes retain the shared guard until completion even if their caller
-is canceled, so cleanup cannot unlock while a generation write is pending.
+## Resetting a session
+
+Interactive login and `login get-code` may retry once from clean local auth state when Apple rejects verification-code delivery with HTTP 403 and the attempt loaded a persisted cookie jar or session. The failed session removes only its cookie jar, session and validation cache while it still holds the per-account lock. The shared auth owner then creates one clean replacement session. Passwords and SQLite state are unchanged. `reset session` exposes the same locked cleanup.
+
+A cleanup must also stop another kei from writing the old session back:
+
+- Cleanup advances a generation in the existing lock file. A watch process that released its lock for idle sleep sees the change when it wakes and stops. Reauthentication handoffs carry their pre-release generation into the replacement session, so a reset in that gap also wins.
+- The session guard unlocks explicitly on drop, including after a failed generation check or a rejected principal. Closing only its own descriptor would leave a forked child's copy holding the shared lock until exec or exit. A guard that was already released does not unlock again.
+- Blocking generation writes keep the shared guard until they finish, even if their caller is canceled, so cleanup cannot unlock while one is pending.
 
 ## Account ownership and state files
 
-Each account's sync state is one SQLite file, `<account>.sync.db`, opened through `src/sync_core/access.rs`. The file records the configured account and, after the first signed-in run, the authenticated provider identity. Offline commands check the configured account; `sync` and `import-existing` also check, or first record, the provider identity. A mismatch refuses before anything is read or changed. A first sync builds the file under its own name and puts it in place only once it records the account, so a stop at any point leaves no state or owned state. A file with no account and no records, which a first sync of a v0.30 beta or release candidate left when it stopped early, counts as no state: reading commands leave it alone and the next sync replaces it. State reset checks ownership before confirmation and requires `--yes` when the process cannot prompt. An absent state file is a successful no-op.
+Each account's sync state is one SQLite file, `<account>.sync.db`, opened through `src/sync_core/access.rs`. The file records the configured account and, after the first signed-in run, the authenticated provider identity. Offline commands check the configured account; `sync` and `import-existing` also check, or first record, the provider identity. A mismatch refuses before anything is read or changed.
+
+A first sync builds the file under its own name and puts it in place only once it records the account, so a stop at any point leaves no state or owned state. A file with no account and no records, which a first sync of a v0.30 beta or release candidate left when it stopped early, counts as no state: reading commands leave it alone and the next sync replaces it.
+
+State reset checks ownership before confirmation and requires `--yes` when the process cannot prompt. An absent state file is a successful no-op.
 
 Configured login and realm determine collision-resistant names for state, auth artifacts and encrypted credentials. Watch validation, replacement sessions and initialization retries keep the authenticated principal pinned. A changed or missing identity stops before further provider or state work.
 
 A previous release's `<account>.db` is read only to upgrade. `src/sync_core/legacy.rs` opens it read-only after checking its account owner; the sync core carries verified copies into a scratch file, checks its integrity and renames it into place. The previous file is never written. After the first cycle in which every zone listed to the end without error, it is removed with its `-wal`, `-shm` and `-journal` companions and the `.kei-schema-backup-*` bundles whose manifest names it. See [the sync core](../sync-core.md#upgrade).
 
-Legacy discovery fails closed rather than creating fresh state over an unowned file. It applies only while the account has neither `<account>.db` nor `<account>.sync.db`; once either exists, a pre-namespace file beside it is stale and is neither read nor changed. Explicit `migrate-state` requires verified operator ownership confirmation and a fresh login under the account lock. SQLite backup retains rows, unknown tables and committed WAL content; binding and integrity validation happen in a private stage. Same-directory publication refuses replacement and fsyncs the file and parent. The legacy source and companions remain. Legacy session and encrypted credential files are preserved and ignored; keyring identity remains unchanged. See [account migration](../../account-state-migration.md) for operator steps and compatibility limits.
+### State from before account binding
+
+Legacy discovery fails closed rather than creating fresh state over an unowned file. It applies only while the account has neither `<account>.db` nor `<account>.sync.db`. Once either exists, a pre-namespace file beside it is stale and is neither read nor changed.
+
+`kei migrate-state` requires the operator to confirm ownership and sign in again under the account lock. It then:
+
+1. copies the database with SQLite backup, which keeps rows, unknown tables and committed WAL content;
+2. binds and integrity-checks the copy in a private stage;
+3. publishes it in the same directory without replacing anything, and fsyncs the file and its parent.
+
+The legacy database, its companions, and old session and credential files stay and are ignored. Keyring identity does not change. See [account migration](../../account-state-migration.md) for operator steps and compatibility limits.

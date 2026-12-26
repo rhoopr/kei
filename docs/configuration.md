@@ -163,11 +163,11 @@ See [Background sync](background-sync.md).
 | Key | Default | What it does |
 |---|---|---|
 | `[notifications].script` | unset | A script kei runs after sync events, with details in `KEI_*` environment variables. |
-| `[report].json` | unset | A file kei replaces with the latest sync report after each sync. It names your download folder, so kei makes it readable by you only on Linux and macOS. |
+| `[report].json` | unset | A file kei replaces with the latest sync report after each sync. It names your download folder and the albums you chose, so on Linux and macOS kei makes it readable only by you. |
 | `[server].bind` | `0.0.0.0` | Address for `/healthz` and `/metrics`. Use `127.0.0.1` to keep them on this computer. |
 | `[server].port` | `9090` | Port for `/healthz` and `/metrics`. |
 
-The HTTP server runs only while kei keeps running: with `[watch].interval` or under `kei service run`. See [Monitoring](monitoring.md) and [report and notifications](backup-maintenance.md#report-and-notifications).
+The HTTP server runs only while kei keeps running: with `[watch].interval` or under `kei service run`. See [Monitoring](monitoring.md) and [the JSON report](monitoring.md#json-report).
 
 ### `[ui]`
 

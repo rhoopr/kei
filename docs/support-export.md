@@ -1,10 +1,16 @@
-# Support diagnostic export
+# Support export
 
-Run this with the same configuration and data directory as your sync process:
+`kei support-export` saves a file for a bug report, with private details left out. Run it with the same config and data folder as your sync:
 
 ```sh
 kei support-export --output kei-support.json
 ```
+
+Read the file before you share it, then attach it to your bug report. Say what went wrong, when, and what you expected. Nothing is uploaded automatically. Use a new filename for each export; kei never replaces an existing file.
+
+The command works offline and writes only the file you ask for. It does not sign in, run a sync, read your photos or change kei's state. You don't need to sync again first.
+
+If the command fails, is missing in your version, or says its evidence is partial, send the report anyway with your kei version or image tag, and keep any partial file. Don't attach your state database, `report.json`, saved session, config or logs without checking them for private details first.
 
 ## First-backup Compose service
 
@@ -14,7 +20,7 @@ Use the same Compose directory, project, image, mounts, and environment as your 
 docker compose stop kei
 ```
 
-Check `docker compose ps -a kei` and the last lines of `docker compose logs kei`. If the process was killed during a cycle, mention the interruption in your report. Do not start another sync to improve the evidence.
+Check `docker compose ps -a kei` and the last lines of `docker compose logs kei`. If the process was killed during a cycle, mention the interruption in your report. Don't start another sync first.
 
 Use the same locally installed image as the stopped container. If you use a moving tag such as `latest`, compare `docker inspect --format '{{.Image}}' "$(docker compose ps -aq kei)"` with `docker image inspect --format '{{.Id}}' ghcr.io/rhoopr/kei:latest` (substitute your configured image). If they differ, pin the service image for the export to the stopped container's exact image before continuing.
 
@@ -55,23 +61,6 @@ as it does for every command. To leave them alone, use the running container as
 above, or start kei directly with `--entrypoint /usr/local/bin/kei` and
 `--user UID:GID`. Then the folder for the JSON file must already be writable by
 that user.
-
-Copy the JSON file from your configuration mount, review it locally, and attach
-it to your bug report if you choose. Describe the symptoms, when they occurred,
-and what you expected. Nothing is uploaded automatically. Choose a new filename
-for each export; existing files are never replaced.
-
-The command works offline. It does not log in, execute password commands, call
-the provider, run a sync, scan media, calculate checksums, test writes, adopt
-files, repair state, or migrate a database. Collection writes only the requested
-output file. No new sync is needed to collect saved evidence.
-
-Older versions may not have this command or retained history. If it is missing,
-fails, or reports partial evidence, submit your report anyway. Include the
-version or image tag and describe the unavailable section. Keep the partial
-file when one was produced. Do not attach your database, raw cycle report,
-authentication directory, configuration, or logs without reviewing and redacting
-them separately.
 
 ## What the file contains
 

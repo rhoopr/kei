@@ -40,7 +40,7 @@ Mount both from folders on the Docker host's own disks, and keep them when you r
 
 The image sets `KEI_DATA_DIR=/config`, so the saved session, password and state go to `/config` and not into a `cookies/` folder. Treat `/config` as private: the saved session gives access to your iCloud account, and the saved password can be decrypted by anyone who can read the folder.
 
-kei finds `/config/config.toml` on its own when no other config exists, so `--config /config/config.toml` is optional in the examples on this page.
+kei finds `/config/config.toml` on its own, so the examples on this page leave out `--config`.
 
 ## Run as your user (PUID and PGID)
 
@@ -95,7 +95,7 @@ Use `docker compose run` for one-off commands such as `sync`, `import-existing` 
 
 ```sh
 docker compose stop kei
-docker compose run --rm -it kei sync --config /config/config.toml
+docker compose run --rm -it kei sync
 docker compose up -d
 ```
 
@@ -104,7 +104,7 @@ Stop the service first. kei allows one process per Apple ID at a time. `login` a
 To run a quick command in the running container, use `docker compose exec` with `--user` set to the `PUID:PGID` numbers, or `0:0` if you didn't set them:
 
 ```sh
-docker compose exec --user 1000:1000 kei kei status --config /config/config.toml
+docker compose exec --user 1000:1000 kei kei status
 ```
 
 `exec` skips the container's startup steps, so without `--user` it runs as root. Files kei writes then belong to root, and a kei running as `PUID` can't read them. Use the numbers from your Compose file, not the IDs of your SSH user.
@@ -122,7 +122,7 @@ Choose one of these. [Sign in: passwords](sign-in.md#passwords) explains each.
 **Saved password.** Run once, before starting the service:
 
 ```sh
-docker compose run --rm -it kei password set --config /config/config.toml
+docker compose run --rm -it kei password set
 ```
 
 There is no keyring in the container, so kei saves the password in an encrypted file under `/config`. The key is in the same folder. That's fine for a container on a host only you control. On shared infrastructure, use a Docker secret instead.
@@ -151,7 +151,7 @@ Put only the password in `icloud_password.txt`. The `PUID` user must be able to 
 Sign in once before you start the service:
 
 ```sh
-docker compose run --rm -it kei login --config /config/config.toml
+docker compose run --rm -it kei login
 ```
 
 Enter the two-factor code from your Apple device. The session is saved in `/config`. [Sign in](sign-in.md) covers account requirements and what to do when sign-in fails.
@@ -161,11 +161,11 @@ Enter the two-factor code from your Apple device. The session is saved in `/conf
 When Apple asks for a new code later, the running service logs the steps, runs your notification script with `KEI_EVENT=2fa_required` and waits for the code. Until it arrives, the container's health check fails, so `docker compose ps` shows it as unhealthy after the health check's start period. From the Compose folder on the host:
 
 ```sh
-docker compose exec --user 1000:1000 kei kei login get-code --config /config/config.toml
-docker compose exec --user 1000:1000 kei kei login submit-code 123456 --config /config/config.toml
+docker compose exec --user 1000:1000 kei kei login get-code
+docker compose exec --user 1000:1000 kei kei login submit-code 123456
 ```
 
-Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code --config /config/config.toml`. The service carries on with the new session.
+Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code`. The service carries on with the new session.
 
 `get-code` may need your password, so the container needs a saved password or a password file. With `docker run` or a container named `kei`, use `docker exec --user 1000:1000 kei kei login ...` instead.
 
@@ -198,7 +198,7 @@ script = "/config/notify.sh"
 json = "/config/sync_report.json"
 ```
 
-Make the script executable and readable by the `PUID` user. [Report and notifications](backup-maintenance.md#report-and-notifications) lists the events and variables the script receives and what the report contains.
+Make the script executable and readable by the `PUID` user. [Monitor kei](monitoring.md#notification-scripts) lists the events and variables the script receives, and what the [report](monitoring.md#json-report) contains.
 
 ## Upgrade the image
 
@@ -206,7 +206,7 @@ Make the script executable and readable by the `PUID` user. [Report and notifica
 2. Stop the service: `docker compose stop kei`.
 3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back. A newer kei may update the backup state in `/config` so that an older kei refuses to open it, with `The state database was written by a newer kei`. Going back then means restoring this copy of `/config` along with the old tag; see [Going back to an older kei](upgrade.md#going-back-to-an-older-kei).
 4. Change the tag in your Compose file, then run `docker compose pull`.
-5. Check the config with `docker compose run --rm kei config show --config /config/config.toml`. When you upgrade from v0.26 or earlier, also run a dry run as the checklist describes.
+5. Check the config with `docker compose run --rm kei config show`. When you upgrade from v0.26 or earlier, also run a dry run as the checklist describes.
 6. Start the service: `docker compose up -d`, then follow `docker compose logs -f kei` through the first cycle.
 
 ## Synology
@@ -272,7 +272,7 @@ The script ignores other events. Copy and change it if you also want an alert fo
 
 **Permission denied writing to `/photos`.** `PUID` and `PGID` don't match the owner of the photos folder. Run `ls -ln` on the folder over SSH to see the owner's numbers, correct the Compose file, then run `docker compose up -d` to recreate the container.
 
-**The container keeps restarting with `No iCloud password is configured`.** kei needs a saved password or a password file to run without a terminal. Save it with `docker compose run --rm -it kei password set --config /config/config.toml`, with the same Compose file.
+**The container keeps restarting with `No iCloud password is configured`.** kei needs a saved password or a password file to run without a terminal. Save it with `docker compose run --rm -it kei password set`, with the same Compose file.
 
 **Port 9090 is in use.** Set `[server].port` to a free port, such as `9091`, and `KEI_HEALTHCHECK_PORT` to the same number.
 

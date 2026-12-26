@@ -65,14 +65,13 @@ If iCloud ends the session during a cycle, kei signs in again and repeats the cy
 
 Apple does not publish limits for iCloud Photos. When iCloud is busy, or decides kei is asking too fast, it answers with HTTP 429 or 503, or with an answer such as `THROTTLED` or `TRY_AGAIN_LATER`. kei slows down and tries again:
 
-- **Listing and looking up photos.** A request refused this way, or with another HTTP 5xx status, is tried up to 3 more times. The pause starts at about 5 seconds and doubles, up to about 60 seconds, with some randomness so many requests do not retry at once.
-- **Downloads.** A download is retried the same way. When it fails 4 times, the copy is marked failed and kei goes on with the others. It is tried again on later cycles, as [Retries](#retries) describes.
+- **Listing, looking up photos and downloads.** Each request is tried up to 3 more times, with the pauses described under [Retries](#retries). A download that still fails is marked failed, and kei goes on with the others.
 - **Retry-After.** When iCloud says how long to wait with a `Retry-After` header, kei waits that long, up to 120 seconds. A download never waits less than its own pause, so a short `Retry-After` does not use up its tries within seconds.
 - **Signing in.** Apple's sign-in service gets 2 more tries, with pauses up to about 30 seconds. If it is still busy, kei exits with code 6 and keeps the saved session. In watch mode, a busy check between syncs is not a sign-in failure: the next sync runs with the saved session. After a wait for a two-factor code, kei keeps trying to sign in until Apple answers.
 
 kei does not lower the number of downloads at once on its own. `[download].threads` sets it (10 by default, 1 when `bandwidth_limit` is set). If iCloud keeps refusing kei, lower it, for example to 4, or set `bandwidth_limit`.
 
-Each cycle counts how often iCloud refused kei as busy. When it did, the sync log says so, such as `iCloud was busy and refused kei 12 times this sync (HTTP 429 or 503)`, and the [JSON report](monitoring.md#json-report) has the count in `stats.rate_limited`. A one-time sync whose only failures were these refusals exits with code 6 instead of 5, and so does one that iCloud was too busy to let open your library. Nothing needs you: run it again later. Saved progress is kept either way.
+The sync log says how often iCloud refused kei, such as `iCloud was busy and refused kei 12 times this sync (HTTP 429 or 503)`, and the [JSON report](monitoring.md#json-report) has the count in `stats.rate_limited`. A one-time sync whose only failures were these refusals exits with code 6 instead of 5. So does one that could not open your library because iCloud was too busy. Progress is kept; run it again later.
 
 ## Stopping and starting again
 
@@ -82,4 +81,11 @@ A partial `.kei-tmp` file is kept. If the next sync starts within an hour, kei r
 
 ## When the backup is complete
 
-A cycle can be healthy while copies are still owed. The backup is complete when the cycle ran to the end, every library finished its listing and is not waiting on iCloud's index, no photo waits for details iCloud has not sent yet, no item iCloud sent was skipped as unreadable, and no copy is owed, failed, or kept from an iCloud update until you act. `kei status` and `backup` in the JSON report say which. See [Unfinished work and health](backup-maintenance.md#unfinished-work-and-health).
+A cycle can be healthy while copies are still owed. The backup is complete when all of these hold:
+
+- the cycle ran to the end;
+- every library finished its listing and is not waiting on iCloud's index;
+- no photo waits for details iCloud has not sent yet, and no item was skipped as unreadable;
+- no copy is owed, failed, or kept from an iCloud update until you act.
+
+`kei status` and `backup` in the JSON report say which. See [Unfinished work and health](backup-maintenance.md#unfinished-work-and-health).

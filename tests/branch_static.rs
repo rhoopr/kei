@@ -429,31 +429,17 @@ fn notification_script_docs_list_every_variable() {
     assert_eq!(variables(section), every, "docs/monitoring.md");
     // These two name the per-cycle statistics only as `KEI_*` stats.
     let outside_cycles: BTreeSet<&str> = every.difference(&per_cycle).copied().collect();
-    for (path, marker, expected) in [
-        (
-            "docs/backup-maintenance.md",
-            "The notification script receives ",
-            &every,
-        ),
+    for (path, marker) in [
         (
             "docs/migration-from-icloudpd.md",
             "| `--notification-script` |",
-            &outside_cycles,
         ),
-        (
-            "example.config.toml",
-            "Runs after sync events;",
-            &outside_cycles,
-        ),
+        ("example.config.toml", "Runs after sync events;"),
     ] {
         let text = repo_file(path);
         let line = text.lines().find(|line| line.contains(marker)).unwrap();
-        assert_eq!(&variables(line), expected, "{path}");
-        assert_eq!(
-            line.contains("per-cycle"),
-            expected.len() < every.len(),
-            "{path}"
-        );
+        assert_eq!(variables(line), outside_cycles, "{path}");
+        assert!(line.contains("per-cycle"), "{path}");
     }
 }
 

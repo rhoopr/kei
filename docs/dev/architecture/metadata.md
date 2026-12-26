@@ -1,6 +1,8 @@
 # Metadata write boundaries
 
-Metadata writing is opt-in. Without an enabled writer in `[metadata]`, no pass runs and no file is touched. `[metadata].embed` and `[metadata].sidecar` name each output's fields, and an empty list writes nothing. Each output writes and updates only its listed fields. A field leaving a list stops new writes of it; values already in media files and sidecars stay, and a sidecar's unlisted fields are neither written nor cleared. `keywords` and `albums` share `dc:subject`, which kei writes whole: while either is listed, the property holds only the listed values. Capture-timestamp replacement needs `--refresh-metadata --repair-capture-timestamps` and `capture-date` in `embed`.
+Metadata writing is opt-in: without a field listed in `[metadata].embed` or `[metadata].sidecar`, no pass runs and no file is touched. Each output writes and updates only its listed fields. [Metadata output](../../metadata.md) describes the user-visible rules; this page covers how the pass keeps media safe.
+
+Capture-timestamp replacement needs `--refresh-metadata --repair-capture-timestamps` and `capture-date` in `embed`.
 
 ## The pass
 
@@ -8,7 +10,7 @@ Metadata writing is opt-in. Without an enabled writer in `[metadata]`, no pass r
 
 A copy is visited when its metadata may be stale: after it is downloaded or adopted, when its photo changes in iCloud (any re-observation replans it), when the metadata settings change, and on `--refresh-metadata`. Each visit:
 
-1. Settles an interrupted replacement at the path, hashes the file, then settles the temporary file a stopped run recorded beside it (`TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP`, and the [states it covers](../sync-core.md#open-items)).
+1. Settles an interrupted replacement at the path, hashes the file, then settles the temporary file a stopped run recorded beside it (`TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP`, and the [states it covers](../sync-core.md#metadata-temporary-files)).
 2. Accepts a pending receipt: if the file holds the bytes kei recorded just before publishing, those bytes become the recorded copy.
 3. Leaves the copy alone and marks it locally modified when the file no longer holds the recorded bytes.
 4. Builds the payload from the stored records (`src/download/metadata_pass/`): capture time and offset, rating, location, title, description, keywords, and album titles when enabled. People stay empty: iCloud's person names are not part of the change feed.
@@ -30,69 +32,63 @@ is still written.
 
 `files.meta_fields` lists the embedded fields kei wrote into a copy. A field iCloud explicitly cleared is removed only when kei owns it; camera and third-party values stay. A new download resets ownership, since the new bytes carry none of kei's writes. Copies carried over from a previous release start with no owned fields.
 
-Datetime and GPS are written only when the file has none, except under explicit capture-timestamp repair. Repair of a HEIF replaces the capture time, time zone and subseconds in place, without resizing or moving anything in the EXIF, and the writer reads them back with kei's own reader before publication. EXIF that also describes the photo's HDR version, as on iPhones, is repaired like any other. A HEIF whose EXIF little_exif rejects is repaired when kei's reader finds a capture time and a time zone in it, and subseconds when iCloud gives them; otherwise its capture time stays and its other fields are written. A HEIF whose EXIF kei's reader cannot read still plans the repair, which fails and stays due. Rating and description follow iCloud. Orientation is filled only for the untransformed original, proven by the bytes kei downloaded.
+Datetime and GPS are written only when the file has none, except under explicit capture-timestamp repair. Rating and description follow iCloud. Orientation is filled only for the untransformed original, proven by the bytes kei downloaded.
+
+A sidecar records the fields kei wrote in its own `managedFields` property. Listed fields that iCloud has a value for are set whoever wrote the old value; a field is cleared only when that property names it.
+
+### Capture-timestamp repair in HEIF
+
+Repair of a HEIF replaces the capture time, time zone and subseconds in place, without resizing or moving anything in the EXIF, and the writer reads them back with kei's own reader before publication. EXIF that also describes the photo's HDR version, as on iPhones, is repaired like any other. A HEIF whose EXIF little_exif rejects is repaired when kei's reader finds a capture time and a time zone in it, and subseconds when iCloud gives them; otherwise its capture time stays and its other fields are written. A HEIF whose EXIF kei's reader cannot read still plans the repair, which fails and stays due.
 
 ## GPS provenance
 
 Sidecars read the media's own GPS facts on each attempt. Native horizontal accuracy is included only when the file's coordinates equal iCloud's. A read failure keeps the existing sidecar values and retries.
 
-## HEIF publication and recovery
+## HEIF writer
 
-HEIF-family embedded XMP updates use the byte-preserving item-map writer and
-reject layouts that cannot be changed without re-encoding unknown item-graph
-data. A file may hold one XMP item per image, so probe and write both resolve
-the packet through its `cdsc` association with the primary image and refuse
-item maps where several are equally plausible. An unassociated packet answers
-for the primary only when it is the sole candidate. The HEIF probe reads both
-XMP and the standalone Exif item associated with the primary image before
-planning datetime or GPS writes. A new XMP item receives a `cdsc` reference
-naming the primary image. When the primary is the first input of one `tmap`
-and its sole Exif descriptor already names exactly the primary and that tone
-map, and no existing XMP item already describes that tone map, the XMP receives
-the same two targets so Apple keeps the HDR rendition. Missing, conflicting,
-additional, or ambiguous relationship or ownership evidence fails closed.
-External item data references and top-level boxes whose absolute offsets are
-not adjusted are also rejected. New item data goes at the end of the file, or
-before the `mpvd` and `sefd` boxes that end a motion photo, because phones find
-its video by counting back from the end. Samsung's `sefd` data can also hold the
-video's offset in the file, which is updated when the video moves.
-Before publication, validation confirms that every construction-method-0 item
-other than the resolved XMP packet, every opaque `meta` sub-box, and a motion
-photo's video at the end of the file remain byte-identical apart from that offset, and that re-reading the rewritten file resolves the packet just
-written, allowing for the space padding an in-place replacement leaves in the
-reused extent. Every embedded writer exclusively creates a unique sibling and
-replaces the source only while the displaced bytes still match the approved
-fingerprint. The prepared file is hashed once, by the writer that checked it; that
-hash goes into the receipt. Publication reads the new file again only when it has to
-put the old one back. Atomic exchange is preferred.
-The metadata pass passes the recorded fingerprint into the writer, closing the
-interval between its own check and the writer's read. Existing regular
-files and links at candidate temporary paths remain untouched. Safe pre-exchange
-failures remove only the uniquely owned prepared file. Concurrent edits preserve
-the source, mark the copy locally modified, and leave any ambiguously displaced
-entry at its reported sibling path. On Linux and macOS the replacement is a
-new file: it keeps the source's permission bits and, when the filesystem allows,
-its modified time, but not its owner, group, ACLs or extended attributes. On
-Windows, `ReplaceFileW` carries the old file's ACLs and attributes over.
+HEIF-family XMP updates use the byte-preserving item-map writer. It rejects layouts it cannot change without re-encoding item data it does not understand.
 
-On Linux, filesystems that reject `RENAME_EXCHANGE`, such as NFS, use a
-move-aside fallback (`src/download/file/move_aside.rs`). The original is
-renamed to `.kei-moved-aside-` plus the SHA-256 hash of the destination
-filename, beside the destination, and checked against its approved
-fingerprint. The prepared file is then published without replacing anything,
-and only after that is the moved-aside original removed. The final path is
-empty between the move and publication.
+**Finding the packet.** A file may hold one XMP item per image, so probe and write both resolve the packet through its `cdsc` association with the primary image. An unassociated packet answers for the primary only when it is the sole candidate. An item map where several are equally plausible is refused. The probe reads both XMP and the Exif item associated with the primary image before planning datetime or GPS writes.
 
-Before comparing a copy's bytes, the download step, the metadata pass and the
-upgrade's carry-over settle that path, and the sidecar writer settles the
-sidecar's. Settling puts the moved-aside file back when nothing is at the
-destination. Otherwise it removes the file only while it holds the bytes the
-copy's row recorded, or is the very file now at the destination. Anything
-else is kept and logged, and no writer replaces the destination while it is
-there (`refuse_if_blocked`). A `.kei-replace-` folder left by an earlier kei
-is warned about and never removed. Previews do not settle. See
-[storage support](../../storage.md). Settling does not mark a copy saved by
-itself.
+**HDR tone maps.** A new XMP item gets a `cdsc` reference naming the primary image. It gets the same two targets as the Exif item, so Apple keeps the HDR rendition, only when:
+
+- the primary is the first input of one `tmap`;
+- its sole Exif descriptor already names exactly the primary and that tone map; and
+- no existing XMP item already describes that tone map.
+
+Missing, conflicting, additional or ambiguous evidence fails closed. So do external item data references, and top-level boxes whose absolute offsets are not adjusted.
+
+**Placement.** New item data goes at the end of the file, or before the `mpvd` and `sefd` boxes that end a motion photo, because phones find its video by counting back from the end. Samsung's `sefd` data can also hold the video's offset in the file, which is updated when the video moves.
+
+**Validation.** Before publication, these must be byte-identical apart from that offset: every construction-method-0 item other than the resolved XMP packet, every opaque `meta` sub-box, and a motion photo's video at the end of the file. Re-reading the rewritten file must resolve the packet just written, allowing for the space padding an in-place replacement leaves in the reused extent.
+
+## Publishing a rewrite
+
+Every embedded writer exclusively creates a unique sibling and replaces the source only while the displaced bytes still match the approved fingerprint. The metadata pass passes the recorded fingerprint into the writer, which closes the gap between its own check and the writer's read. The prepared file is hashed once, by the writer that checked it, and that hash goes into the receipt. Publication reads the new file again only when it has to put the old one back.
+
+- Existing files and links at candidate temporary paths are left alone.
+- A safe failure before the exchange removes only the uniquely owned prepared file.
+- A concurrent edit keeps the source, marks the copy locally modified, and leaves any ambiguously displaced entry at its reported sibling path.
+
+On Linux and macOS the replacement is a new file. It keeps the source's permission bits and, when the filesystem allows, its modified time, but not its owner, group, ACLs or extended attributes. On Windows, `ReplaceFileW` carries the old file's ACLs and attributes over.
+
+### Filesystems that cannot swap two files
+
+NFS on Linux and SMB shares on macOS reject the atomic exchange, so kei uses the move-aside fallback in `src/download/file/move_aside.rs`:
+
+1. Rename the original to `.kei-moved-aside-` plus the SHA-256 of the destination filename, beside the destination, and check it against its approved fingerprint.
+2. Publish the prepared file without replacing anything.
+3. Remove the moved-aside original.
+
+The final path is empty between steps 1 and 2.
+
+The download step, the metadata pass and the upgrade's carry-over settle that path before they compare a copy's bytes, and the sidecar writer settles the sidecar's. Settling:
+
+- puts the moved-aside file back when nothing is at the destination;
+- otherwise removes it, only while it holds the bytes the copy's row recorded or is the very file now at the destination;
+- otherwise keeps and logs it, and no writer replaces the destination while it is there (`refuse_if_blocked`).
+
+Settling does not mark a copy saved by itself, and previews do not settle. A `.kei-replace-` folder left by an earlier kei is warned about and never removed. See [storage support](../../storage.md#replacing-a-copy).
 
 ## Memory use
 
