@@ -92,7 +92,7 @@ Earlier releases sometimes saved a photo under a different name than the one cur
 
 ### Files in a folder for another day
 
-Releases before 0.24 dated folders by the clock of the machine kei ran on, such as UTC in a container without `TZ`. Later releases date them by where the photo was taken, so a photo taken in the evening or early morning may sit in the folder for the day before or after the one v0.30 picks. If the old state recorded that file for the same photo and rendition, with the same size, v0.30 takes it over where it is ([#1220](https://github.com/rhoopr/kei/issues/1220)). It looks only in the folders your `folder_structure` gives the capture time at some UTC offset from −12:00 to +14:00, so an album copy is never taken from a date folder.
+Releases before 0.24 dated folders by the clock of the machine kei ran on, such as UTC in a container without `TZ`. Later releases date them by where the photo was taken, so a photo taken in the evening or early morning may sit in the folder for the day before or after the one v0.30 picks. If the old state recorded that file for the same photo and rendition and it is unchanged, v0.30 takes it over where it is ([#1220](https://github.com/rhoopr/kei/issues/1220)). It looks only in the folders your `folder_structure` gives the capture time at some UTC offset from −12:00 to +14:00, so an album copy is never taken from a date folder.
 
 ### Albums with the same name
 

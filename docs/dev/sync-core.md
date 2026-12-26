@@ -239,7 +239,7 @@ Check the new file's integrity, fold its write-ahead log into it, and rename it 
 
 ### 4. First cycle
 
-Run a full listing. Before planning, hash each carried-over file whose size is not the recorded one, and correct the size when the recorded SHA-256 matches. The old state recorded iCloud's size, also for a file it then wrote metadata into. Corrections are saved in batches, and nothing is planned until every file is checked.
+Run a full listing. Before planning, hash each carried-over file whose size is not the recorded one, and correct the size when the recorded SHA-256 matches. The old state recorded iCloud's size, also for a file it then wrote metadata into. Corrections are saved in batches, and nothing is planned until every file is checked. A photo whose file cannot be read waits for a later cycle, and a download folder that went away stops the cycle before planning.
 
 When the planner creates a copy, it takes over a carried-over copy of the same photo (matched by its asset or master record name) and rendition without hashing or downloading. It looks:
 

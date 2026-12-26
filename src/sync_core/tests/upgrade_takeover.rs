@@ -288,18 +288,69 @@ async fn a_stopped_check_of_carried_over_files_says_so_and_is_repeated() {
     let size = async || state.list_imported().await.unwrap()[0].size;
     let cancel = CancellationToken::new();
     cancel.cancel();
-    assert!(
-        !upgrade::settle_sizes(&state, &h.photos(), 2, &cancel)
-            .await
-            .unwrap()
-    );
+    let checked = upgrade::settle_sizes(&state, &h.photos(), 2, &cancel).await;
+    assert_eq!(checked.unwrap(), None);
     assert_eq!(size().await, jpeg("one").len() as u64);
-    assert!(
-        upgrade::settle_sizes(&state, &h.photos(), 2, &CancellationToken::new())
-            .await
-            .unwrap()
-    );
+    let checked = upgrade::settle_sizes(&state, &h.photos(), 2, &CancellationToken::new()).await;
+    assert_eq!(checked.unwrap(), Some([].into()));
     assert_eq!(size().await, rewritten.len() as u64);
+}
+
+/// The drive goes away after the listing. Nothing is planned without the
+/// carried-over files, so they are taken over once it is back.
+#[tokio::test]
+async fn contract_upgrade_keeps_saved_copies_when_the_drive_goes_away_before_planning() {
+    let h = Harness::new().await;
+    upgrade_with_embedded_metadata(&h).await;
+    let away = h.root.path().join("unmounted");
+    h.world.0.lock().unwrap().unmount_after_listing = Some((h.photos(), away.clone()));
+
+    let report = h.run().await;
+    let stopped = report.stopped.as_deref().unwrap_or_default();
+    assert!(stopped.contains("went away"), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert!(!upgrade::cycle_allows_cleanup(&report));
+
+    std::fs::rename(&away, h.photos()).unwrap();
+    run_changes_nothing(&h).await;
+    assert_eq!(
+        only_row(&h, "A1").await,
+        taken_over("2023/IMG_0001.JPG", true)
+    );
+}
+
+/// kei cannot read a carried-over file whose size differs, so it cannot
+/// tell whether it changed. The photo waits, also past the upgrade's
+/// cleanup, instead of being downloaded beside its copy.
+#[cfg(unix)]
+#[tokio::test]
+async fn contract_upgrade_keeps_saved_copies_kei_cannot_read_now() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let h = Harness::new().await;
+    upgrade_with_embedded_metadata(&h).await;
+    let path = h.photos().join("2023/IMG_0001.JPG");
+    let mode = |bits| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits));
+    mode(0o000).unwrap();
+    assert!(
+        std::fs::read(&path).is_err(),
+        "run as a user that file modes apply to, not root"
+    );
+
+    let report = h.run().await;
+    assert_eq!(downloads(&report), 0);
+    assert_eq!(report.zones[0].plan.waiting, 1);
+    let state = h.state().await;
+    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names()).await;
+    assert_eq!(finished.unwrap().unwrap().leftovers, 0);
+    drop(state);
+
+    mode(0o644).unwrap();
+    run_changes_nothing(&h).await;
+    assert_eq!(
+        only_row(&h, "A1").await,
+        taken_over("2023/IMG_0001.JPG", true)
+    );
 }
 
 /// A copy with embedded metadata in a library the config does not select is

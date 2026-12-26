@@ -456,7 +456,8 @@ impl State {
 
     /// Carried-over copies, as a changed download folder is checked against
     /// them, ordered by path. Each size is the file's length when it was
-    /// recorded; it is checked alone only while the recorded hash is still
+    /// recorded, or the one iCloud gave until `upgrade::settle_sizes` corrects
+    /// it; it is checked alone only while the recorded hash is still
     /// the downloaded bytes' hash, or when there is no hash to compare.
     pub(crate) async fn carried_over_to_look_for(&self) -> anyhow::Result<Vec<SavedCopy>> {
         self.with(|conn| {

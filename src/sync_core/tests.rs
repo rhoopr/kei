@@ -77,6 +77,9 @@ struct World {
     expire_next_lookups: HashMap<String, usize>,
     /// Cancel this token once the given number of pages has been served.
     cancel_after_pages: Option<(usize, CancellationToken)>,
+    /// Rename the first folder to the second once the last page has been
+    /// served, as when a drive is unmounted during a listing.
+    unmount_after_listing: Option<(PathBuf, PathBuf)>,
     pages_served: usize,
     requested_positions: Vec<Option<String>>,
     looked_up: Vec<String>,
@@ -176,6 +179,11 @@ impl FakeICloud {
                 && world.pages_served >= *after
             {
                 token.cancel();
+            }
+            if end == world.log.len()
+                && let Some((from, to)) = world.unmount_after_listing.take()
+            {
+                std::fs::rename(from, to).unwrap();
             }
             return Ok(json!({"zones": [{
                 "zoneID": {"zoneName": "PrimarySync"},

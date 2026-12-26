@@ -523,10 +523,10 @@ async fn cycle(
     }
     // Until every selected zone is listed, a carried-over copy may belong to
     // a photo not observed yet.
-    let plannable = all_listed
-        && !cancel.is_cancelled()
-        && upgrade::settle_sizes(state, &config.directory, config.concurrency, cancel).await?;
-    if plannable {
+    // Photos whose carried-over copy kei could not check, once planning may
+    // start.
+    let mut unreadable = None;
+    if all_listed && !cancel.is_cancelled() {
         // Every album is known now, so a named album that matches none is a
         // mistake in the selection, not one still to arrive.
         let missing = plan::missing_named_albums(state, &config.albums).await?;
@@ -551,6 +551,19 @@ async fn cycle(
                 }
             );
         }
+        unreadable =
+            upgrade::settle_sizes(state, &config.directory, config.concurrency, cancel).await?;
+    }
+    // Planned without their files, the copies an upgrade carried over would
+    // be owed again under other names.
+    if unreadable.is_some()
+        && config.transfer != Transfer::None
+        && folder_gone(&config.directory, device)
+    {
+        report.stopped = Some(went_away(&config.directory));
+        unreadable = None;
+    }
+    if let Some(unreadable) = &unreadable {
         // Every zone's ordinary photos first: a merged duplicate or burst
         // frame is left out only while another saved record, possibly in
         // another library, holds its photo.
@@ -570,7 +583,8 @@ async fn cycle(
                 );
                 continue;
             }
-            zone_report.plan = plan::plan_zone(state, zone, config, plan::Pass::Ordinary).await?;
+            zone_report.plan =
+                plan::plan_zone(state, zone, config, plan::Pass::Ordinary, unreadable).await?;
             *ready = true;
         }
         let planned: std::collections::HashSet<String> = libraries
@@ -603,14 +617,14 @@ async fn cycle(
                 view: view.as_ref(),
                 planned: &planned,
             };
-            let stats = plan::plan_zone(state, zone, config, pass).await?;
+            let stats = plan::plan_zone(state, zone, config, pass, unreadable).await?;
             zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
         }
     }
 
     for (library, zone_report) in libraries.iter().zip(report.zones.iter_mut()) {
-        if cancel.is_cancelled() || config.transfer == Transfer::None {
+        if cancel.is_cancelled() || config.transfer == Transfer::None || report.stopped.is_some() {
             break;
         }
         // The drain fills in its counts even when it stops with an error.
@@ -638,15 +652,11 @@ async fn cycle(
     // The download folder went away while downloads ran, as an unmounted
     // drive does: stop the cycle as the check before it would have. Copies
     // not saved yet stay owed, and nothing is written there.
-    if config.transfer != Transfer::None && folder_gone(&config.directory, device) {
-        let problem = format!(
-            "The download folder {} went away during the sync, so it looks unmounted. Check \
-             that the drive or share is mounted. Copies not saved yet are downloaded once it \
-             is back.",
-            config.directory.display()
-        );
-        tracing::warn!("{problem}");
-        report.stopped = Some(problem);
+    if report.stopped.is_none()
+        && config.transfer != Transfer::None
+        && folder_gone(&config.directory, device)
+    {
+        report.stopped = Some(went_away(&config.directory));
     }
 
     // Metadata comes after every download and never touches a position.
@@ -686,7 +696,7 @@ async fn cycle(
         .collect();
     // A library no longer selected is not part of this backup.
     report.skipped_records = state.skipped_records(&selected).await?;
-    if plannable {
+    if unreadable.is_some() {
         for (path, size) in state.untaken_outside(selected.clone()).await? {
             // Only a file still there, as the upgrade recorded it, is worth
             // reporting; the cleanup lists the same files as leftovers.
@@ -1015,6 +1025,18 @@ fn parse_device(value: Option<&str>) -> Option<u64> {
 /// started on.
 fn folder_gone(directory: &Path, device: Option<u64>) -> bool {
     !directory.is_dir() || (device.is_some() && crate::fs_util::device_id(directory) != device)
+}
+
+/// Log and return why a cycle stops when [`folder_gone`] is true.
+fn went_away(directory: &Path) -> String {
+    let problem = format!(
+        "The download folder {} went away during the sync, so it looks unmounted. Check \
+         that the drive or share is mounted. Copies not saved yet are downloaded once it \
+         is back.",
+        directory.display()
+    );
+    tracing::warn!("{problem}");
+    problem
 }
 
 /// What to say about a download folder that exists but cannot be read.
