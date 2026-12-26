@@ -34,9 +34,7 @@ The config file holds the settings you want to keep: account, download folder, a
 
 These options work before or after the command name: `kei --config /path/config.toml status` and `kei status --config /path/config.toml` are the same. Options that belong to a command, such as `--password-file` or `--library`, go after the command name and before any subcommand, for example `kei password --password-file /run/secrets/icloud_password set` or `kei list --library shared albums`.
 
-Without `--config`, kei uses `kei/config.toml` under `$XDG_CONFIG_HOME` when that is an absolute path, else `~/.config/kei/config.toml`. If only `~/.config/kei` exists, kei keeps using it. If both folders exist, kei stops until you pass `--config` and set `data_dir` (or `KEI_DATA_DIR`). If the default file is missing and `/config/config.toml` exists, as in the Docker image, kei uses that.
-
-A missing default config file is not an error, but `sync` and `import-existing` then stop because `[download].directory` is not set. A `--config` path whose folder exists but whose file does not is treated the same way, so `kei config setup --config PATH` can create it. A `--config` path in a folder that does not exist is an error.
+Without `--config`, kei uses `~/.config/kei/config.toml`, or `/config/config.toml` in the Docker image. [Configuration](configuration.md) has the full lookup order. If the file does not exist, commands run with the defaults, but `sync` and `import-existing` stop because `[download].directory` is not set. A `--config` path in a folder that does not exist is an error.
 
 ### How settings combine
 

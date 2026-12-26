@@ -1,19 +1,60 @@
 <p align="center"><img src="assets/logo.png" alt="kei logo" width="500"></p>
-<h1 align="center">kei: fast, parallel backups<br>
-  for cloud-hosted photos and videos.</h1>
+<h1 align="center">kei: back up your iCloud Photos library to your own disk</h1>
 
 <p align="center">
   <a href="https://github.com/rhoopr/kei/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img src="https://img.shields.io/github/actions/workflow/status/rhoopr/kei/ci.yml?branch=main&amp;event=push&amp;label=Main&amp;logo=github" alt="Main CI"></a>
-  <a href="https://github.com/rhoopr/kei/actions/workflows/nightly.yml?query=branch%3Amain+event%3Aschedule"><img src="https://img.shields.io/github/actions/workflow/status/rhoopr/kei/nightly.yml?branch=main&amp;event=schedule&amp;label=Nightly&amp;logo=github" alt="Scheduled nightly qualification"></a><br>
-  <a href="https://github.com/rhoopr/kei/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/Rust_MSRV-1.94%2B-dea584?logo=rust" alt="Rust MSRV 1.94+"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/rhoopr/kei?color=8b959e" alt="License: MIT"></a>
-  <a href="https://github.com/rhoopr/kei/releases"><img src="https://img.shields.io/github/v/release/rhoopr/kei?color=blue&label=version" alt="Version"></a><br>
-  <a href="https://github.com/rhoopr/homebrew-kei"><img src="https://img.shields.io/badge/homebrew-tap-FBB040?logo=homebrew" alt="Homebrew"></a>
+  <a href="https://github.com/rhoopr/kei/actions/workflows/nightly.yml?query=branch%3Amain+event%3Aschedule"><img src="https://img.shields.io/github/actions/workflow/status/rhoopr/kei/nightly.yml?branch=main&amp;event=schedule&amp;label=Nightly&amp;logo=github" alt="Scheduled nightly qualification"></a>
+  <a href="https://github.com/rhoopr/kei/releases"><img src="https://img.shields.io/github/v/release/rhoopr/kei?color=blue&label=version" alt="Version"></a>
   <a href="https://github.com/rhoopr/kei/releases"><img src="https://img.shields.io/github/downloads/rhoopr/kei/total?logo=github&label=downloads" alt="Downloads"></a>
-  <a href="https://ghcr.io/rhoopr/kei"><img src="https://img.shields.io/badge/ghcr.io-kei-blue?logo=docker" alt="Docker"></a>
-  <a href="https://ghcr.io/rhoopr/kei"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgithub.com%2Fipitio%2Fbackage%2Fraw%2Findex%2Frhoopr%2Fkei%2Fkei.json&query=%24.downloads&logo=docker&label=pulls" alt="Pulls"></a></p>
+  <a href="https://ghcr.io/rhoopr/kei"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgithub.com%2Fipitio%2Fbackage%2Fraw%2Findex%2Frhoopr%2Fkei%2Fkei.json&query=%24.downloads&logo=docker&label=pulls" alt="Pulls"></a>
+</p>
 
-kei backs up your iCloud Photos library to a folder you choose, on your computer, a server or a NAS. It saves originals, edits, RAW files and Live Photos as ordinary files, sorted into album and date folders. Run it once, or leave it running to keep the backup up to date.
+kei saves your iCloud photos and videos as ordinary files in a folder you choose, on your computer, a server or a NAS. Run it once, or leave it running to keep the backup up to date.
+
+- **Safe for your photos.** Sync never deletes a file, even when you delete the photo in iCloud, and it never replaces a file you changed.
+- **Full quality.** It saves originals, edits, RAW files and both parts of a Live Photo, not previews.
+- **Picks up where it left off.** Stop it or lose power, and the next sync carries on. Later syncs download only what is new or changed.
+- **Checks its work.** It checks each download before saving it, and `kei verify --checksums` finds files that went missing or were damaged later.
+- **Keeps your details, if you want.** It can write dates, places, captions, keywords and albums into the photos or into `.xmp` files beside them.
+- **Runs unattended.** Use Docker, systemd, launchd or Task Scheduler, with a health check, Prometheus metrics and alerts when Apple wants a new code.
+
+A first sync of a sample library, once signed in, and part of the folder it makes:
+
+```console
+$ kei sync
+✓ Authenticated as you@example.com
+✓ Listed 1 library
+✓ Sync complete: downloaded 1206 files, 1206 saved in total
+```
+
+```text
+photos/
+├── 2024/
+│   └── 05/
+│       └── 04/
+│           ├── IMG_2045.JPG
+│           └── IMG_2046.JPG
+└── Lisbon 2024/                an album
+    ├── IMG_2041.HEIC
+    ├── IMG_2042.HEIC
+    ├── IMG_2042_edited.JPG     your edit, beside the original
+    ├── IMG_2043.HEIC
+    └── IMG_2043_HEVC.MOV       the video of a Live Photo
+```
+
+`kei status` says whether the backup is complete (shortened here):
+
+```console
+$ kei status
+Backup record: last sync completed and no copy is recorded as owed, failed or kept from an iCloud update
+  Scope: whole library
+
+Backup:
+  Saved:            1206
+  Owed:             0
+  Failed:           0
+  Locally modified: 0
+```
 
 > [!WARNING]
 > kei is pre-release software, and a new minor version can change how it works. Before you update an existing backup, read the [upgrade checklist](docs/upgrade.md) and the [changelog](CHANGELOG.md).
@@ -52,7 +93,7 @@ This asks for your Apple ID, where to save photos, how to sort them into folders
 kei sync
 ```
 
-The first time, kei asks for the six-digit code Apple sends to your devices. It then lists your library and downloads everything. A large library can take hours; see [Performance](docs/performance.md). You can stop it with Ctrl-C at any time: the next `kei sync` carries on where it left off. `kei status` shows what is saved and what is still to do.
+The first time, kei asks for the six-digit code Apple sends to your devices. It then lists your library and downloads everything. A large library can take hours; see [Performance](docs/performance.md). You can stop it with Ctrl-C at any time.
 
 **4. Keep it up to date.**
 
@@ -125,27 +166,25 @@ albums = ["none"]
 
 [Configuration](docs/configuration.md) covers Shared Libraries, choosing albums, leaving out videos, folder names and every other setting.
 
-Later syncs download only what is new or changed. Sync never deletes files, and it never replaces a file you changed.
+## Your password and privacy
 
-Apple asks you to sign in again from time to time. [Sign in](docs/sign-in.md) explains how to send a new code to kei when it runs in the background, and [Monitor kei](docs/monitoring.md) shows how to get an alert when that happens.
+- kei signs in to Apple directly, the way iCloud.com does. It sends your password and photos nowhere else, and it collects no usage data.
+- kei saves your password only if you ask it to: in your system's keyring, or in an encrypted file when there is no keyring, as in Docker. The key to that file is in the same folder, so keep the folder private. You can also use a [password file or password manager](docs/sign-in.md#passwords).
+- The saved session gives access to your iCloud account. Only your user can read it.
+- Apple asks for a new code from time to time. [Sign in](docs/sign-in.md) shows how to send it to a kei running in the background, and [Monitor kei](docs/monitoring.md) how to get an alert.
 
-## Get help
+kei is an independent project. It is not made or endorsed by Apple, and Apple can change iCloud in ways that break it.
 
-- [Commands](docs/commands.md) lists what each command does. `kei <command> --help` shows its options.
-- [Backup maintenance](docs/backup-maintenance.md) covers checking files with `kei verify`, finding missing ones and repairing a damaged copy.
-- For a bug or a confusing result, open an [issue](https://github.com/rhoopr/kei/issues) with your kei version, what you expected and what happened. `kei support-export --output kei-support.json` saves a support file with private details removed; read it before you attach it. See [Support export](docs/support-export.md).
+## Docs and help
 
-## Docs
+The [documentation index](docs/README.md) lists every guide. Good places to start:
 
-The [documentation index](docs/README.md) lists every guide. The ones most people need:
+- [Configuration](docs/configuration.md) and [Commands](docs/commands.md): every setting and command.
+- [Docker](docs/docker.md) and [Background sync](docs/background-sync.md): run kei unattended.
+- [Backup maintenance](docs/backup-maintenance.md): check files, find missing ones and repair a damaged copy.
+- [Upgrade an existing backup](docs/upgrade.md): read this before a new version.
 
-- [Install](docs/install.md)
-- [Sign in](docs/sign-in.md)
-- [Configuration](docs/configuration.md)
-- [Commands](docs/commands.md)
-- [Docker](docs/docker.md)
-- [Background sync](docs/background-sync.md)
-- [Upgrade an existing backup](docs/upgrade.md)
+For a bug or a confusing result, open an [issue](https://github.com/rhoopr/kei/issues) with your kei version, what you expected and what happened. `kei support-export --output kei-support.json` saves a support file with private details removed; read it before you attach it. See [Support export](docs/support-export.md).
 
 Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md). Planned work is in [milestones](https://github.com/rhoopr/kei/milestones).
 
@@ -155,4 +194,4 @@ MIT - see [LICENSE](LICENSE)
 
 ## Acknowledgments
 
-kei's iCloud support builds on reverse-engineering from [icloud-photos-downloader](https://github.com/icloud-photos-downloader/icloud_photos_downloader). kei was originally published as `icloudpd-rs` before broadening beyond iCloud Photos.
+kei's iCloud support is based on the iCloud integration in [icloudpd](https://github.com/icloud-photos-downloader/icloud_photos_downloader) (iCloud Photos Downloader). kei was originally published as `icloudpd-rs`.

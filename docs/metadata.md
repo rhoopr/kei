@@ -1,6 +1,11 @@
 # Metadata output
 
-kei captures provider metadata in SQLite. Two lists in `[metadata]` choose what it writes: `embed` names the fields written into the media file, and `sidecar` names the fields written into an `.xmp` sidecar next to it. A missing or empty list turns that output off. Runs without a config write nothing. Setup writes `config_version = 2` with the standard embedded fields listed and sidecars off. Review the generated settings before syncing.
+kei can write what iCloud knows about a photo, such as its date, location, caption, keywords and albums, next to or into the saved files. Two lists in `[metadata]` choose what it writes:
+
+- `embed` names the fields written into the photo or video itself. This changes the file.
+- `sidecar` names the fields written into an `.xmp` file next to it, such as `IMG_0001.HEIC.xmp`. The photo stays as iCloud sent it.
+
+A missing or empty list turns that output off, and without a config kei writes no metadata. `kei config setup` lists the standard embedded fields and leaves sidecars off, so check the generated settings before you sync.
 
 ```toml
 config_version = 2
@@ -10,18 +15,19 @@ embed = ["rating"]
 sidecar = ["capture-date", "rating", "title", "keywords"]
 ```
 
-Fields: `capture-date`, `orientation` (embedded only), `rating`, `location`, `description`, `title`, `keywords`, `albums` and `people`. Each output writes only what its list names, so location reaches a sidecar only when `sidecar` lists `location`. See the [field reference](#field-reference).
+The fields are `capture-date`, `orientation` (embedded only), `rating`, `location`, `description`, `title`, `keywords`, `albums` and `people`. See the [field reference](#field-reference). Each output writes only the fields its own list names, so a sidecar carries GPS only when `sidecar` lists `location`.
 
-Listing a field authorizes initial output and later updates to it in kei-managed files. Ordinary date and GPS output still preserve existing values under their probe checks. Replacing an existing capture timestamp requires the separate repair option. Adding a field writes it to saved copies on the next sync. Removing a field stops new writes of it in that output; values kei already wrote stay in the media files and sidecars, the same for both outputs. Delete or edit those files yourself if a value must go. The one exception is `keywords` and `albums`, which share one XMP property (`dc:subject`). While either is listed, kei writes that property with only what is listed, so removing one of the two drops the values kei wrote for it. Remove both to leave the property as it is.
+Make a separate backup of your originals before you turn on `embed`.
 
-Sidecars leave media bytes unchanged. Embedded writes change local bytes and
-record their resulting checksums. Back up originals before enabling them.
+## Adding and removing fields
 
-`orientation` fills absent orientation only on JPEG/TIFF originals qualified by the provider's original-resource checksum and a verified download's unchanged bytes. Existing orientation, edited renditions, asset-level resource overrides and ambiguous evidence are preserved. Native-only builds conservatively skip files containing XMP because they cannot prove the packet has no orientation. Native-only builds support `capture-date`, `orientation`, `rating`, `location` and `description` in `embed`, not sidecars or the XMP-only fields. Provider-internal fields are excluded from new output.
+- **Adding a field** writes it to saved copies on the next sync.
+- **Removing a field** stops new writes of it. Values kei already wrote stay in photos and sidecars. Edit or delete those yourself if a value must go.
+- **`keywords` and `albums`** share one XMP property (`dc:subject`). While either is listed, kei writes that property with only what is listed, so removing one of the two drops the values kei wrote for it. Remove both to leave the property as it is.
 
 ### Configs from before v0.30
 
-Configs from v0.26 and earlier chose metadata output with nine switches. kei no longer reads them: a config that still has one is refused, and the message gives the `embed` and `sidecar` lines that write the same output. With those lines, no saved copy is checked again. The switches translate to the lists like this:
+Configs from v0.26 and earlier chose metadata output with nine switches. kei refuses a config that still has one, and the message gives the `embed` and `sidecar` lines that write the same output. With those lines, no saved copy is checked again. The switches translate like this:
 
 | Switch | Same output in the lists |
 | --- | --- |
@@ -34,63 +40,38 @@ Drop `location` from `sidecar` if sidecars should not carry GPS.
 
 With `embed_xmp` on, v0.10 to v0.26 also wrote `kei:hidden`, `kei:archived`, `kei:mediaSubtype` and `kei:burstId` into photo files. Nothing reads them, and their values date from that write. kei removes them the next time it writes XMP metadata into the file, and never rewrites a file just for this. They are safe to ignore. Removing them with another tool makes kei treat the file as locally modified, so it stops updating it.
 
-## Capture, output, and repair
+## When kei writes metadata
 
-kei stores each photo's provider record in its catalog as it lists the library.
-When a metadata writer is enabled, a separate pass after downloads updates every
-saved copy whose catalog record or metadata settings changed since kei last wrote
-it, up to `[download] threads` copies at a time. A changed setting makes every
-saved copy due once. The pass never holds back the sync position or download
-completion, and a failed write leaves only that copy to retry next cycle. A failed
-write makes the cycle a partial failure and a one-time sync exit 5 until it
-succeeds; the copy itself stays saved, and its sidecar is still written. When a
-writer refuses the file as it is (its format or layout, XMP it cannot read, or a
-format a build without `xmp` does not write), the copy is reported as refused
-each cycle, not as failed, its sidecar is still written, and the write is
-retried only after the file, its iCloud values, the settings or kei change.
+After the downloads of each sync, kei updates every saved copy whose iCloud details or metadata settings changed since it last wrote them, up to `[download].threads` copies at a time. The first sync after you change a setting checks every saved copy once.
 
-Only copies that still hold the bytes kei recorded are written. A copy that
-changed locally is left alone and counted as locally modified. Embedded metadata
-is not written into a file a sync found in place on its own until
-`kei import-existing` hands it to kei, or into a read-only file; their sidecars
-are still written, and `kei status` counts them as needing you. See
-[copies that need you](backup-maintenance.md#copies-that-need-you). Each cycle logs
-how many copies were written, already up to date, locally modified, failed,
-refused or waiting.
-`kei status` and the JSON report count the writes still owed and the ones the
-writer refused, from the saved state; see [checking a run's
-result](backup-maintenance.md#report-and-notifications). Captured data alone
-does not authorize local writes.
+kei writes only into copies that still hold the bytes it recorded:
 
-An explicit [metadata refresh](backup-maintenance.md#refresh-catalogue-and-configured-outputs)
-makes every saved copy in the selected libraries due without downloading media
-again. Capture-timestamp replacement and damaged-copy replacement each need
-separate consent.
+| The copy | Embedded metadata | Sidecar |
+| --- | --- | --- |
+| Holds the bytes kei recorded | Written | Written |
+| Changed on disk since | Left alone and counted as locally modified | Left alone |
+| Was found in place by a sync, or is read-only | Not written; [needs you](backup-maintenance.md#copies-that-need-you) | Written |
 
-## Dates and format support
+A write that goes wrong affects only that copy's metadata. The copy stays saved, and the sidecar is still written:
 
-Capture dates use Apple's usable per-asset offset; otherwise they use host-local
-rendering. Date-only filters compare that calendar date. Datetime and relative
-interval filters compare an instant. Capture/addition milliseconds are retained
-in the catalogue and supported sidecar output, not newly written as native EXIF
-subseconds.
+- **Failed.** kei tries again next sync. Until it succeeds, each cycle is a partial failure and a one-time sync exits with code 5.
+- **Refused.** The file's format or layout does not allow a safe write, or its existing XMP cannot be read. This is not a failure. kei tries again only after the file, its iCloud values, the settings or kei change.
 
-Ordinary datetime output preserves native timestamps. When safe, it adds a
-matching offset or fills a missing timestamp. Replacing an existing timestamp
-requires the explicit capture-repair command and its evidence checks.
+Metadata never holds back downloads or makes the backup incomplete. Each cycle logs how many copies were written, up to date, locally modified, failed, refused or waiting. `kei status` and the [JSON report](monitoring.md#metadata-writes) count the writes still owed and the refused ones.
 
-| Output | Capability |
-| --- | --- |
-| Native JPEG/TIFF EXIF | Available without the `xmp` Cargo feature |
-| JPEG/PNG/TIFF embedded XMP | Adobe XMP Toolkit with `xmp` |
-| MP4/MOV embedded XMP | Adobe XMP Toolkit with `xmp`; not a promise of native movie-tag rewriting |
-| HEIC/HEIF/AVIF embedded metadata | Byte-preserving item-map XMP writer with `xmp`; supported layouts only |
-| RAW and other media | XMP sidecars with `xmp`; no general embedded-write promise |
+To check every saved copy again without downloading anything, run a [metadata refresh](backup-maintenance.md#refresh-catalogue-and-configured-outputs).
+
+## Dates
+
+kei writes the capture date with the time zone offset iCloud has for the photo. Without a usable one, it uses the time zone of the computer kei runs on. In a photo, kei keeps the capture time that is already there. It adds a missing time zone that matches it, or fills in a missing time.
+
+To replace the capture times in your photos with iCloud's, use the separate [capture time repair](backup-maintenance.md#replace-capture-timestamps). It asks for its own flag because it can overwrite what the camera wrote. In a photo with a damaged EXIF field, it fixes the time only when the EXIF also has a time zone, and a place for fractions of a second when iCloud gives them. Otherwise that time stays as it is, and kei still writes the photo's other metadata.
+
+Fractions of a second go into sidecars, and are not newly added to a photo's EXIF.
 
 ### Field reference
 
-What each field writes into the media file (embedded) and into the sidecar.
-Each output writes the fields its own list names.
+What each field writes. The rules in the last column apply to the photo or video itself; sidecars always follow iCloud.
 
 | Field | iCloud value | XMP property | Embedded rule |
 | --- | --- | --- | --- |
@@ -104,11 +85,9 @@ Each output writes the fields its own list names.
 | `people` | People | `iptcExt:PersonInImage` | Currently always empty: iCloud's person names are not in the change feed |
 | `orientation` | Orientation | `tiff:Orientation` | JPEG/TIFF originals only, when absent; not a sidecar field |
 
-With `location`, sidecars also carry GPS time, speed and, with matching evidence, horizontal
-accuracy read from the media's own EXIF (see [GPS accuracy](#gps-accuracy)). A sidecar is named after the full media
-filename: `IMG_0001.HEIC.xmp`.
-
 ### Format reference
+
+The standard builds and the Docker image include the `xmp` feature. A build without it writes no sidecars, and embeds only `capture-date`, `orientation`, `rating`, `location` and `description` into JPEG and TIFF files. It leaves the orientation of a file that contains XMP alone, because it cannot tell whether the XMP has one.
 
 | Format | Embedded writer | Where XMP goes | Other changes the writer makes |
 | --- | --- | --- | --- |
@@ -120,117 +99,53 @@ filename: `IMG_0001.HEIC.xmp`.
 | MP4 | XMP Toolkit | Top-level XMP `uuid` box | May move `moov` to the end of the file |
 | Camera raw (DNG, CR2, NEF, ARW and other TIFF-based raw), anything else | None | Sidecar only | |
 
-Formats are recognised by their first bytes before their extension, except
-that raw extensions always mean sidecar only, even though those files are TIFF
-inside. JPEG, TIFF, PNG and movie rewrites are compared with the original before
-publication; anything outside the changes listed above refuses the write and
-keeps the original (see [metadata write
-boundaries](dev/architecture/metadata.md#movie-preparation)).
-QuickTime text items such as `©nam` and Apple's `mdta` metadata are left as they
-are.
+kei goes by a file's first bytes before its extension. Raw extensions are the exception: they always mean sidecar only, even though those files are TIFF inside. QuickTime text items such as `©nam` and Apple's `mdta` metadata are left as they are.
 
-`capture-date` in `embed` includes supported HEIF XMP datetime output with
-`xmp`; it is not limited to JPEG/TIFF. The default Cargo feature enables the
-capability, not automatic mutation. Unsupported formats can still have sidecars.
+Before kei puts a rewritten file in place, it compares it with the original. If anything outside the changes listed above differs, kei keeps the original and refuses the write. [Metadata write boundaries](dev/architecture/metadata.md) has the details.
 
-### HEIF safety and limits
+### HEIC, HEIF and AVIF
 
-HEIC/HEIF/AVIF embedding requires enabled metadata settings. The production writer edits
-the primary image's XMP item map and preserves encoded image bytes and auxiliary
-gain-map, depth, and matte content. Reading source GPS, probing existing values and
-writing all use one reader, so they pick the same Exif item: the one whose `cdsc`
-names the primary image, or else the only Exif item that describes no image. Several
-candidates count as unreadable.
-Tone-map scope must be proven by item relationships. Ambiguous relationships,
-conflicting XMP ownership, external item data, and unsupported layouts fail
-without replacing the media.
+kei adds or updates only the main image's metadata. The encoded image and the extra images inside the file, such as the HDR gain map, depth map and portrait matte, keep their bytes. kei refuses a file when it cannot tell for certain which metadata belongs to the main image, when image data is stored outside the file, or when the layout is one it does not support. The photo stays as it is.
 
-A media download can succeed while its metadata write fails and remains pending.
-Inspect metadata failures, not only downloaded/failed counts. This safe writer
-prevents the old corruption path; it does not detect or restore every historically
-damaged container. Capture-timestamp repair is not general HEIF repair. In a photo
-with a malformed EXIF field, it fixes the capture time only when the EXIF also has a
-time zone, and a place for fractions of a second when iCloud gives them. Otherwise
-that time stays as it is and kei still writes the photo's other metadata.
+kei does not find or repair HEIC files that another program damaged, or that an old kei release did.
 
 ## What kei changes in existing metadata
 
-kei updates the fields you list, and can clear a value it wrote earlier that
-iCloud no longer has. It leaves every other property alone, including ones you
-or another program added. A value already in a sidecar does not always stay:
-kei replaces or clears a listed field when its records show that kei wrote the
-value. A sidecar kei cannot read, that is malformed, or that changes while kei
-writes it is left untouched, and kei tries again on a later sync. kei never
-throws such a sidecar away to start a new one.
+kei updates the fields you list and leaves every other property alone, including ones you or another program added. In a photo, `capture-date`, `location` and `orientation` are only filled in when missing.
 
-When `albums` or `people` is listed in `embed` or `sidecar`, sidecar rewrites
-add and remove album names, and people, as membership changes. Album names are
-there from the first write. Each saved copy's sidecar is retried on its own. The
-still and the video of a Live Photo each keep their own dimensions and
-duration. kei does not take over sidecars it has no record of writing.
+It clears a field only when all of these are true:
 
-kei clears an embedded field only when the field is listed, iCloud now says it
-has no value, and kei's records for that file show that kei wrote the field.
-The value in the file must still be the one kei wrote. A value kei found already
-in the file and left as it was does not count as kei's. A missing or malformed
-iCloud field, or an album or person kei has not seen, never removes anything.
-Camera fields, your changes and other properties stay, including GPS tags from
-the camera that kei's first write did not change.
+- the field is listed;
+- iCloud now says the field has no value, or the photo left the album;
+- kei's records show that kei wrote the value, and, in a photo, the value is still the one kei wrote.
 
-If kei stops while saving a rewritten file or its state, the next sync still
-knows what the rewrite wrote. A first download records which fields kei wrote
-once the file is in place. A file already at the path gains nothing from a
-temporary download kei threw away. Records from earlier releases that do not
-say which fields were written never allow clearing. Rewrites keep the file's
-modification time. Removing a field or output from the config does not clean
-up what kei already wrote.
+A value that was already in the file is not kei's, and neither is one from an earlier release that did not record what it wrote. A missing or unreadable iCloud field, or an album kei has not seen yet, never removes anything. GPS tags from the camera stay.
 
-A sidecar kei has no other reason to update is not rewritten when a newer kei
-writes sidecars differently; see [#799](https://github.com/rhoopr/kei/issues/799).
+When `albums` is listed, album names are added and removed as the photo joins and leaves albums. The still and the video of a Live Photo each keep their own dimensions and duration.
+
+Rewritten files keep their modification time and permissions. On Linux and macOS they do not keep their owner, group, ACLs or extended attributes.
+
+### Existing sidecars
+
+If a sidecar from another program, such as darktable or digiKam, is already at `<filename>.xmp`, kei adds its fields to it and keeps the rest. For a field you list, iCloud's value replaces the one that is there, including keywords you added. When iCloud has no value, a value kei did not write stays. If you edit ratings, titles or keywords in another program, leave those fields out of `sidecar`.
+
+A sidecar that kei cannot read, or that changes while kei writes it, is left untouched, and kei tries again on a later sync. kei never throws such a sidecar away to start a new one.
+
+A sidecar that kei has no other reason to update is not rewritten when a newer kei writes sidecars differently; see [#799](https://github.com/rhoopr/kei/issues/799).
 
 ### GPS coordinates
 
-kei uses the first valid location iCloud sends: its newer location field, then
-its older one, then plain latitude and longitude. Latitude must be a number
-from -90 to 90, and longitude from -180 to 180; zero and the end values are
-valid. An invalid location is skipped for the next one. An invalid altitude is
-left out and the coordinates are kept. These checks apply when kei reads
-iCloud's data; kei does not go back over values it saved before or files
-already on disk.
+kei uses the first valid location iCloud sends: its newer location field, then its older one, then plain latitude and longitude. An invalid altitude is left out and the coordinates are kept. kei checks these values when it reads iCloud's data; it does not go back over values it saved before or files already on disk.
 
 ### GPS accuracy
 
-In sidecars, kei adds the horizontal accuracy the camera recorded only when
-the file's own GPS position matches iCloud's. There is no tolerance, so a
-rounding difference leaves accuracy out. Metadata from the camera, or that kei
-did not write, stays. A rewrite removes an out-of-date accuracy value only when
-kei wrote it.
+With `location` listed, sidecars also carry the GPS time and speed from the photo's own EXIF. The horizontal accuracy the camera recorded is added only when the file's own GPS position is exactly the same as iCloud's, so a rounding difference leaves it out. A rewrite removes an out-of-date accuracy value only when kei wrote it.
 
-If kei cannot read the file to check, it leaves the sidecar as it is and tries
-again on a later sync. If the file reads but its metadata
-is unsupported or malformed, kei writes iCloud's values only. This does not
-change how GPS speed, GPS time or movie fields are handled.
+If kei cannot read the file to check, it leaves the sidecar as it is and tries again on a later sync. If the file's metadata is unsupported or damaged, kei writes iCloud's values only.
 
-## Guarded publication
+## If kei stops during a write
 
-Metadata writers create unique temporary files exclusively, validate stable
-inputs and approved replacement fingerprints, keep the file's permission bits
-and modified time (on Linux and macOS, not its owner, group, ACLs or extended
-attributes), and fsync before guarded publication. Media replacement uses atomic exchange where
-supported. On Linux, filesystems such as NFS that reject exchange move the old
-file aside to `.kei-moved-aside-*` and then publish the new one without
-replacing anything. This also applies to existing sidecars. It requires
-hard-link support and briefly leaves the final path absent. The next sync puts
-back or removes a file an interrupted replacement moved aside. If kei stopped
-after the new sidecar was in place, the old one stays moved aside, since
-nothing records a sidecar's bytes. Updates to that sidecar then wait, without
-counting as failed, until you check the old one and delete it. A `.kei-replace-*` folder from an
-earlier kei version is kept and reported; it can contain original user bytes.
-Conflicting or changed bytes stay available and block completion instead of
-being overwritten. The temporary file of an embedded write kei was stopped
-during is removed by the next sync, unless you changed the photo since; see
-[Temporary metadata files](backup-maintenance.md#temporary-metadata-files).
+kei writes a new file beside the old one, checks it, and then swaps it in, so a stop never leaves a half-written photo or sidecar at its final name. The next sync finishes or cleans up what was left:
 
-Sidecars have their own existing-packet ownership and byte checks;
-reports do not share all of these rules. A changed input cannot authorize a
-blind rename over user data. Ambiguous entries stay available for inspection.
+- A `kei-metadata-….kei-tmp` file from an embedded write is removed, unless you changed the photo since. See [temporary metadata files](backup-maintenance.md#temporary-metadata-files).
+- On a disk that cannot swap two files, such as NFS or an SMB share, a `.kei-moved-aside-…` file may be left. See [replacing a copy](storage.md#replacing-a-copy). For a photo, kei usually sorts it out itself. For a sidecar, if the new one was already in place, the old one stays for you to check. Updates to that sidecar wait, without counting as failed, until you delete the old one.

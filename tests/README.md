@@ -2,78 +2,103 @@
 
 ## Test workflow
 
-Local iteration uses focused tests. Every PR runs the Linux baseline, plus macOS and Windows tests when it changes platform-sensitive code; pushes to main run complete offline and platform tests. Run live
-provider checks only when relevant and authorized.
-`KEI_RELEASE_LOCAL_AUTHORIZED=1 just release-local` collects the local release
-prerequisites without replaying hosted offline checks. See [CI qualification](../docs/dev/ci.md).
+Use focused tests while you work, and run live tests only when they are relevant and authorized. CI runs the rest: every PR runs the Linux suite, plus macOS and Windows when it changes platform-sensitive code, and pushes to main run everything. See [CI qualification](../docs/dev/ci.md).
 
-Everything under `tests/` is either a Rust integration target or a shell
-script that exercises scenarios easier to set up from shell than from
-Rust. The repo-root `justfile` is the entry point; the layout below
-explains what runs where. Follow the
-[contribution and review rules](../CONTRIBUTING.md#tests) for test placement,
-behavior changes, and failure investigation. This guide owns the
-[state-transition proof](#state-transition-proof) and suite-specific setup.
+The [contribution rules](../CONTRIBUTING.md#tests) say where a test belongs and what a behavior change needs. This guide covers the suites, how to run them, and the [state-transition proof](#state-transition-proof).
 
-On Unix, `cargo test --test cli setup_enter_default` drives the real wizard through a Python 3 pseudo-terminal with a temporary home and a deferred password file. It checks cancellation before saving and the default first-sync choice without contacting Apple or using a keyring.
+## Running
 
-## Layout
+| Purpose | Command |
+|---------|---------|
+| Focused iteration | `just test fast` or `just test PATTERN`. Default features; not a complete gate. |
+| The full offline gate | `just gate`: static checks, and the all-feature and no-default suites. |
 
+`cargo test FILTER` passes when FILTER matches nothing. `just test PATTERN` goes through `scripts/require-tests.sh`, which fails with status 2 when no test ran (a match that is only ignored tests counts as none). `tests/branch_static.rs` keeps it wired in.
+
+### Commands
+
+```sh
+just test fast                  # offline unit tests + cli, behavioral and service_cli
+just test                       # all-feature offline tests
+just test offline               # all-feature and no-default suites, as in just gate
+just test live                  # live sync + state_auth + import-existing against iCloud (runs all, then fails)
+just test live-shell            # discovered live shell suites
+just test live-smoke            # release-binary live CLI/import smokes
+just test concurrency           # shell: concurrent/resume/partial-fail
+just test state                 # shell: saved-position + planning-fingerprint rules
+just test docker                # shell: Docker container scenarios
+just test docker-full           # Docker build, PUID, multiarch, CLI/default-command smokes
+just test PATTERN               # passes through to cargo test PATTERN
+just static-checks              # fmt, clippy, docs, dependency policy, lint, contracts, typos
+just gate                       # static checks + offline behavior tests
+just release-local              # authorized local release provider prerequisites
 ```
-tests/
-  common/mod.rs       shared Rust helpers (require_preauth, walkdir, auth-retry)
-  common/fake_icloud.rs  local fake iCloud and real-binary fixture, counting requests by endpoint
-  data/               media fixtures (see "Media fixtures" below)
-  cli.rs                       argument parsing and help output
-  behavioral.rs                offline end-to-end behavior (pre-seeded DB, real binary)
-  kill_recovery.rs             real `kei sync` killed at named points, then run again (__test_kill_points feature)
-  bench.rs                     offline benchmark of the real `kei sync` (#[ignore]; `just bench`)
-  branch_static.rs             offline packaging, migration, and tooling checks (Linux only)
-  sync.rs                      live sync flow against iCloud (#[ignore] live tests)
-  state_auth.rs                live status / reset / verify / import commands
-  import_existing_live.rs      live import-existing scenarios (#[ignore] live tests)
-  shell/
-    lib.sh            shared helpers: release-binary, preflight, check, scratch
-    concurrency.sh    concurrency, resume, partial-failure exit code
-    state-machine.sh  saved position / planning fingerprint lifecycle, rejected-position recovery
-    docker.sh         docker container scenarios
+
+`just test offline` clears inherited account, credential and config-path variables in its child process, so offline fixtures cannot use a live account loaded from `.env`.
+
+Without `just`, run the raw commands:
+
+```sh
+cargo test --lib --test cli --test behavioral --test service_cli
+KEI_LIVE_SKIP_CREATED_BEFORE=2025-01-01 cargo test --all-features --no-fail-fast --test sync --test state_auth --test import_existing_live -- --ignored --test-threads=1
+./tests/shell/concurrency.sh
 ```
 
 ## Test catalog
 
-| Target | Network | Runs via |
-|--------|:-------:|----------|
-| `cargo test --lib` | no | `just test fast` |
-| `cargo test --test cli` | no | `just test fast` |
-| `cargo test --test behavioral` | no | `just test fast` |
-| `cargo test --features __test_kill_points --test kill_recovery` | no | `just test`, `just gate`, the PR baseline's offline suite |
-| `cargo test --release --features __test_kill_points --test bench -- --ignored` | no | `just bench [PHOTOS] [SIZE]` only; never part of the gate. See [Performance](../docs/performance.md) |
-| `cargo test --test branch_static` | no | `just test offline` |
-| `cargo test --all-features --test sync -- --ignored --test-threads=1` | yes | `just test live` |
-| `cargo test --all-features --test state_auth -- --ignored --test-threads=1` | yes | `just test live` |
-| `cargo test --all-features --test import_existing_live -- --ignored --test-threads=1` | yes | `just test live` |
-| `tests/shell/concurrency.sh` | yes | `just test concurrency` |
-| `tests/shell/state-machine.sh` | yes | `just test state` |
-| `tests/shell/docker.sh` | yes | `just test docker` |
-| `scripts/qualify-released-upgrade.py` | yes | Heavy qualification (`Released upgrade`) |
-| `scripts/full-test/run_live_import_rehearsal.sh` | yes | `just release-local` and `just test live-smoke` |
-| `scripts/full-test/run_live_released_upgrade.sh` | yes | `just release-local` |
-| `scripts/full-test/run_docker_puid_smoke.sh` | no | `just test docker-full` |
+Everything under `tests/` is a Rust integration target, a helper, a fixture, or a shell script for scenarios that are easier to set up from shell than from Rust.
 
-`branch_static` belongs to the complete offline routes, including `just gate`,
-rather than `just test fast`. Run it directly when changing packaging,
-migration guidance, or validation tooling.
+### Offline
 
-The three live Rust integration targets also contain offline tests. Without `--ignored`,
-they run shared helper tests; `import_existing_live` also checks its fixture
-oracle, rejection of a removed CLI flag, and two imports at once; `sync` also
-checks a selection that names nothing and the notification script. The last
-three run the real binary against `tests/common/fake_icloud.rs`. These offline
-tests run in `just test offline` and `just gate` without credentials.
+| Target | What it covers | Runs via |
+|--------|----------------|----------|
+| `cargo test --lib` | Unit tests, and the [sync core acceptance tests](#sync-core-acceptance-tests) | `just test fast` |
+| `cli.rs` | Argument parsing with `Cli::try_parse_from`, and the setup wizard | `just test fast` |
+| `behavioral.rs`, `behavioral/` | The real binary against a prepared state file: status, reconcile, config, accounts, support export | `just test fast` |
+| `service_cli.rs` | The refused service commands and `kei service run --help` | `just test fast` |
+| `media_fixtures.rs` | The [media corpus](data/README.md) manifest and files | `just test offline` |
+| `branch_static.rs` | Packaging, migration guidance, docs and tooling (Linux only) | `just test offline` |
+| `kill_recovery.rs` | The real `kei sync` killed at named points, then run again (`--features __test_kill_points`) | `just test`, `just gate`, every code PR |
+| `bench.rs` | Benchmark of the real `kei sync` (`#[ignore]`). See [Performance](../docs/performance.md) | `just bench [PHOTOS] [SIZE]` only |
+| `scripts/full-test/run_docker_puid_smoke.sh` | The Docker entrypoint: PUID/PGID drop, UID/GID repair and opt-out, symlink safety, `MALLOC_ARENA_MAX=2`, the root default and invalid values | `just test docker-full` |
+| `scripts/full-test/run_docker_packaging_smoke.sh` | Docker build-context filtering, and the image healthcheck at default and custom ports. Needs host port 9090 free | `just test docker-full` |
+
+Run `branch_static` directly when you change packaging, migration guidance, docs it reads or validation tooling.
+
+### Live
+
+These sign in to iCloud with a test account; see [setup](#setup-for-live-tests).
+
+| Target | What it covers | Runs via |
+|--------|----------------|----------|
+| `sync.rs` | A bounded download, state, watch, reports and filesystem recovery | `just test live` |
+| `state_auth.rs` | Status, `reset state`, verify, `import-existing`, and retry through ordinary sync | `just test live` |
+| `import_existing_live.rs` | `import-existing` against real iCloud records | `just test live` |
+| `shell/concurrency.sh` | `kill -9` during a download, concurrent runs, the partial-failure exit code, and SQL checks that every file on disk is one saved copy | `just test concurrency` |
+| `shell/state-machine.sh` | A config change plans again without listing; `reset sync-token` and a rejected position list again without downloading again; a deleted file returns through `kei reconcile` | `just test state` |
+| `shell/docker.sh` | `docker run`, watch mode with SIGTERM, and healthcheck probes inside the container | `just test docker` |
+| `scripts/full-test/run_live_import_rehearsal.sh` | [Import rehearsal](#live-release-scripts) | `just test live-smoke`, `just release-local` |
+| `scripts/full-test/run_live_released_upgrade.sh` | [Upgrade from the released binary](#live-release-scripts) | `just release-local` |
+
+The three Rust targets also have offline tests, which run without `--ignored` in `just test offline` and `just gate`: shared helpers, the import fixture oracle, a removed flag, two imports at once, a selection that names nothing, and the notification script.
+
+`scripts/qualify-released-upgrade.py` downloads released binaries but does not contact iCloud; see [the released upgrade](../docs/dev/ci.md#the-released-upgrade).
+
+### Helpers
+
+- `common/mod.rs`: shared Rust helpers (`require_preauth`, retries after rate limits). `common/fake_icloud.rs` is a local fake iCloud for the real binary that counts requests by endpoint. `common/live_selection.rs` builds the bounded live selection.
+- `shell/lib.sh`: shared shell helpers. `shell/setup-default.py` drives the real setup wizard through a pseudo-terminal, with a temporary home and no keyring or Apple contact; `cargo test --test cli setup_enter_default` runs it on Unix.
+- `data/`: [media fixtures](#media-fixtures), released schemas and configs.
 
 ## Sync core acceptance tests
 
-`cargo test --lib sync_core::` drives whole cycles of the sync engine. `src/sync_core/tests.rs` serves a fake zone change feed, record lookups and smart-folder queries through `PhotosSession`, and file bytes from a local HTTP server. Each run opens the real state file again, so restart behavior is part of every test. Tests check files on disk, state rows and quiet later cycles: a first full listing, a new photo that needs only its own work, resuming an interrupted listing, a rejected sync position, an expired URL, replacement only of untouched files, stable album paths, departed copies that stay, photos waiting for their master, adoption of existing files, Shared Library stand-ins, smart folders, date ranges, the upgrade from a previous release's state, confirmed damage, and a download folder that is missing or emptied while saved copies are recorded there, and files sync found in place or read-only copies that are kept until the user hands them over (#1048), and a file found in place that two photos with the same name and size could own, which neither adopts (#1321).
+`cargo test --lib sync_core::` drives whole cycles of the sync engine. `src/sync_core/tests.rs` serves a fake zone change feed, record lookups and smart-folder queries through `PhotosSession`, and file bytes from a local HTTP server. Each run opens the real state file again, so restart behavior is part of every test. Tests check files on disk, state rows and quiet later cycles. They cover:
+
+- **Listing:** a first full listing, a new photo that needs only its own work, resuming an interrupted listing, and a rejected sync position.
+- **Downloads:** an expired URL, replacement only of untouched files, and a download folder that is missing or emptied while saved copies are recorded there.
+- **Placement:** stable album paths, departed copies that stay, photos waiting for their master, Shared Library stand-ins, smart folders and date ranges.
+- **Files already there:** adoption, found and read-only copies kept until the user hands them over (#1048), a file two photos could own (#1321), and confirmed damage.
+- **Upgrades** from a previous release's state.
 
 `metadata_pass` checks the opt-in metadata pass: embedded writes after download that later cycles leave alone until iCloud changes the photo, sidecars with album names, locally edited copies left untouched, and kei's own bytes recognised after a simulated crash between publication and recording. `contract_temp_file_delete_requires_durable_ownership_a_replacement_published_before_a_crash_settles_its_displaced_copy` checks the same receipt for downloads, and that the old copy left at its staging path is removed. These tests, and others with "simulated" in their name, write the receipt and the file directly instead of stopping a process; the process-kill tests below stop the real binary.
 
@@ -91,7 +116,19 @@ Three checks make a change users would notice show up in review. Each can be cha
 
 ## Process-kill recovery
 
-`cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud (`tests/common/fake_icloud.rs`). A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted. The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. At the chosen point kei writes a marker file and stops; the test then kills it with SIGKILL on Unix or TerminateProcess on Windows, runs it again normally and checks the files, the state rows, temporary files and an unchanged repeat run. The cases cover downloads, replacements by a new version, metadata rewrites, listing pages, schema steps, an upgrade's build, rename and cleanup, `kei reset state` and a moved download folder. Without the feature the target is not built and the points compile to nothing. The complete offline suite (`cargo test --all-features`) runs it on Linux for every code PR, on macOS and Windows as well for PRs with platform-sensitive changes, and on all three for pushes to main. On Linux, `scripts/ci/named_tests.py` requires every `contract_` test, the kill cases included, to run and pass.
+`cargo test --features __test_kill_points --test kill_recovery` runs the real `kei` binary against a local fake iCloud (`tests/common/fake_icloud.rs`). A saved session and a fresh validation cache that names the local server as the CloudKit endpoint stand in for sign-in, so no Apple endpoint is contacted.
+
+The private, test-only `__test_kill_points` feature adds named points (`src/kill_point.rs`, chosen with `KEI_TEST_KILL_AT`) and lets download URLs use a loopback HTTP server. Without the feature the target is not built and the points compile to nothing. At the chosen point kei writes a marker file and stops. The test then:
+
+1. kills it with SIGKILL on Unix or TerminateProcess on Windows;
+2. runs it again normally;
+3. checks the files, the state rows, temporary files and an unchanged repeat run.
+
+The cases cover downloads, replacements by a new version, metadata rewrites, listing pages, schema steps, an upgrade's build, rename and cleanup, `kei reset state`, and a moved download folder. On Linux, `KEI_TEST_FORCE_MOVE_ASIDE` also runs replacements the way filesystems that cannot swap two files need.
+
+`cargo test --all-features` includes the target, so CI runs it for every code PR. On Linux, `scripts/ci/named_tests.py` requires every `contract_` test, the kill cases included, to run and pass.
+
+## Layouts, fallbacks and storage
 
 `icloudpd_layout` stages libraries with icloudpd's own fixture names and sizes and runs the adopt-only cycle `import-existing` uses. A divergence from icloudpd's layout leaves a copy owed. Collisions under the default policy get `<stem>-<size><ext>` first, as icloudpd and earlier kei did.
 
@@ -130,52 +167,6 @@ exercise the initial state, mutation, durable outcome, and steady-state cycle.
 Reports must state whether the destination was empty, whether durable state
 was pre-seeded, what changed between cycles, and whether an unchanged cycle
 was checked.
-
-## Running
-
-Choose the route by purpose:
-
-| Purpose | Command | Proof |
-|---------|---------|-------|
-| Focused iteration | `just test fast` or `just test PATTERN` | Relevant tests with default features; not a complete gate |
-| Optional local offline gate | `just gate` | Static checks, and the all-feature and no-default suites |
-
-`just test offline` runs the behavior portion of `just gate`.
-It clears inherited account, credential and config-path inputs in its child process so offline fixtures cannot consume a live account loaded from `.env`.
-`just test` runs only the all-feature suite. Existing focused, Docker,
-and live commands remain available individually.
-
-`cargo test FILTER` passes when FILTER matches nothing, so scripted selections
-go through `scripts/require-tests.sh`, which fails with status 2 when a command
-ran no test (a match that is only ignored tests counts as none).
-`just test PATTERN` uses it; `tests/branch_static.rs` keeps it wired in.
-
-### Commands
-
-```sh
-just test fast                  # fast offline unit + key integration targets
-just test                       # all-feature offline tests
-just test offline               # all-feature/no-default suites
-just test live                  # live sync + state_auth + import-existing against iCloud (runs all, then fails)
-just test live-shell            # discovered live shell suites
-just test live-smoke            # release-binary live CLI/import smokes
-just test concurrency           # shell: concurrent/resume/partial-fail
-just test state                 # shell: token + config-hash invariants
-just test docker                # shell: Docker container scenarios
-just test docker-full           # Docker build, PUID, multiarch, CLI/default-command smokes
-just test PATTERN               # passes through to cargo test PATTERN
-just static-checks              # fmt, clippy, docs, dependency policy, lint, contracts, typos
-just gate                       # static checks + offline behavior tests
-just release-local              # authorized local release provider prerequisites
-```
-
-Without `just`, run the raw commands directly:
-
-```sh
-cargo test --lib --test cli --test behavioral
-KEI_LIVE_SKIP_CREATED_BEFORE=2025-01-01 cargo test --all-features --no-fail-fast --test sync --test state_auth -- --ignored --test-threads=1
-./tests/shell/concurrency.sh
-```
 
 ## Media fixtures
 
@@ -242,31 +233,60 @@ opt-in (nightly + cargo-fuzz), excluded from `just gate`, and run via
 
 ## Setup for live tests
 
-1. Fill `.env` at the repo root (gitignored):
+1. Copy `.env.example` to `.env` at the repo root (gitignored) and fill in the test account. Use the account's own password; [app-specific passwords do not work](../docs/sign-in.md).
 
-   ```
-   ICLOUD_USERNAME=you@icloud.com
-   ICLOUD_PASSWORD=your-app-specific-password
-   ```
-
-2. Authenticate once to seed the session directory:
+2. Sign in once to seed the session directory. The live tests read `./.test-cookies`, or `ICLOUD_TEST_COOKIE_DIR` when it is set. `just dev login` signs in to `~/.config/kei` instead.
 
    ```sh
-   just dev login
-   # or without just:
-   KEI_DATA_DIR=~/.config/kei cargo run -- login
+   set -a; source .env; set +a
+   KEI_DATA_DIR=.test-cookies cargo run -- login
    ```
 
    This prompts for a 2FA code and writes session tokens. Redo only when
    the session expires (typically months).
 
-3. Choose an explicit fixed lower capture date containing at least one eligible primary-library asset. Set `KEI_LIVE_SKIP_CREATED_BEFORE` to that `YYYY-MM-DD` before running an authorized general live sync route, for example `KEI_LIVE_SKIP_CREATED_BEFORE=2025-01-01 just test live`. Replace the example date with your own narrowly chosen bound; all selected dates at or after it can download, so this is not a ten-item cap. An unset, invalid or rolling value fails closed before provider preflight. `just release-local` sets the date itself, to 14 days before the run starts, and clears `KEI_LIVE_SKIP_CREATED_AFTER`.
+3. Set `KEI_LIVE_SKIP_CREATED_BEFORE` to a fixed `YYYY-MM-DD` date that at least one photo in the personal library was taken after, for example `KEI_LIVE_SKIP_CREATED_BEFORE=2025-01-01 just test live`. Every selected photo from that date on can download, so choose it narrowly. An unset, invalid or rolling value fails before anything contacts iCloud. `just release-local` sets the date itself, to 14 days before the run starts, and clears `KEI_LIVE_SKIP_CREATED_AFTER`.
 
-A first sync lists the whole library whatever the date bounds: about six minutes on a 40k-record account. So the primary library is listed once into scratch state with a selection that matches no photo, and each test gets its own copy of that catalog (`require_preauth`, `kei_seed_listed_state`). The local release run lists it once per run, in the `live_listing` phase, and pass it to every later live phase through `KEI_LIVE_LISTED_STATE_DIR`; outside it, each Rust live test binary and each shell suite lists it for itself. The run also keeps the listing's state database, without its session files, in `KEI_LIVE_LISTING_CACHE_DIR`, so the next run catches it up from its saved position instead of listing from the start. A kept listing whose schema differs from `SCHEMA_VERSION` in `src/sync_core/state.rs`, that fails SQLite's quick check, or whose catch-up fails is replaced by a listing from the start in the same run. A test's first sync still plans the whole library, because its selection and download folder differ from the listing's. A test's first sync reads only the changes since and plans its own selection; its download folder is new to the copy, so nothing is treated as moved. Tests of first-listing behavior use `require_preauth_fresh` or fresh state and pay the full listing. The shared session directory never holds sync state. Live commands time out after 30 minutes. Passwords reach `kei` through `--password-file` or the environment, never the command line, so a failed command never prints them.
+### The shared listing
 
-General live tests read the selectors in `tests/data/live-selection.toml`: albums `none`, unfiled enabled and the primary library. Rust `tests/common/live_selection.rs` and shell `tests/shell/lib.sh` add `[filters].skip_created_before` from `KEI_LIVE_SKIP_CREATED_BEFORE` to each generated config. Set optional `KEI_LIVE_SKIP_CREATED_AFTER` to an inclusive fixed upper capture date when the approved fixture is a closed interval. Missing upper dates retain lower-bound-only selection; empty, malformed or inverted dates fail before live authentication. Rust scenarios may narrow the configured interval but cannot widen it. Both bounds reach shell and release-binary sync configs. No named album, filename or media format is required. The listing step is also the preflight: a filename-only run against a copy of the listed state reports the eligible count and fails on an empty selection without downloading media. A passed check is recorded beside the listing with the filters it covered, so later phases of the same run with the same selection skip it. It uses isolated config/state paths and can reuse or refresh cached authentication.
+A first sync lists the whole library whatever the date bounds: about six minutes on a 40k-record account. So the library is listed once into scratch state, with a selection that matches no photo, and each test gets its own copy of that catalog (`require_preauth`, `kei_seed_listed_state`). A test's first sync then reads only the changes since, and plans the whole library for its own selection and download folder.
+
+- The local release run lists once, in the `live_listing` phase, and passes the listing to every later live phase through `KEI_LIVE_LISTED_STATE_DIR`. Outside it, each Rust live test binary and each shell suite lists for itself.
+- The release run keeps the listing's state database, without its session files, in `KEI_LIVE_LISTING_CACHE_DIR`, so the next run catches it up. A kept listing is replaced by a listing from the start when its schema differs from `SCHEMA_VERSION` in `src/sync_core/state.rs`, it fails SQLite's quick check, or its catch-up fails.
+- Tests of first-listing behavior use `require_preauth_fresh` or fresh state and pay the full listing.
+- The shared session directory never holds sync state.
+
+Live commands time out after 30 minutes. Passwords reach `kei` through `--password-file` or the environment, never the command line, so a failed command never prints them.
+
+### The live selection
+
+General live tests read the selectors in `tests/data/live-selection.toml`: albums `none`, unfiled enabled and the personal library. Rust and shell helpers add `[filters].skip_created_before` from `KEI_LIVE_SKIP_CREATED_BEFORE` to each generated config, and an inclusive `skip_created_after` from the optional `KEI_LIVE_SKIP_CREATED_AFTER`. Empty, malformed or inverted dates fail before signing in. Rust scenarios may narrow the interval but cannot widen it. No named album, filename or media format is required.
+
+The listing step is also the preflight: a filename-only run against a copy of the listed state reports the eligible count, and fails on an empty selection without downloading media. A passed check is recorded beside the listing with the filters it covered, so later phases with the same selection skip it.
 
 Exact content checks use the [bundled corpus](data/README.md).
+
+### Live release scripts
+
+- **`scripts/full-test/run_live_import_rehearsal.sh`** - live mini rehearsal
+  for the TOML-first import path: seed a tiny real tree, import it into
+  separate state, and verify that the import records the seed's exact
+  copies, a repeat dry-run finds them recorded, and a following sync neither
+  downloads nor adopts. `just test live-smoke` runs this after the
+  release-binary live CLI smokes.
+- **`scripts/full-test/run_live_released_upgrade.sh`** - live upgrade from the
+  `stable` pin in `scripts/ci/upgrade-pins.json`. The released binary, checked
+  against the pin and the release's checksums, syncs the bounded selection
+  into fresh state with its default config. The candidate must refuse that
+  config without writing state, dry-run the upgrade without changing files
+  or what the state records, download exactly what the dry run counted while keeping every
+  file the released binary saved, download nothing on two repeats, and pass
+  `verify --checksums`. For a stable release whose config has no version,
+  such as v0.26.0, the dry run must count at least one edit, so the live
+  dates must include an edited photo. The released binary reuses a copy of
+  the test session; if it cannot, sign it in once with that release. Set
+  `KEI_RELEASED_UPGRADE_ASSETS=DIR`, with `DIR/<tag>/` holding the archive and
+  `SHA256SUMS.txt`, to skip the download. `just release-local` requires it.
 
 ## Portability
 
@@ -309,63 +329,7 @@ happens:
 
 - Wait 10-15 minutes before retrying.
 - Keep `--test-threads=1` for every auth suite.
-- Don't run multiple live shell suites in parallel - they share the
-  session lock at `~/.config/kei/<user>.lock` and will step on each
-  other. `just test live` and the shell suites are intended to be
-  invoked one at a time.
-
-## What lives where
-
-- **`cli.rs`** - pure clap parsing. No network, no binary invocation;
-  just `Cli::try_parse_from(...)`.
-- **`behavioral.rs`** - `assert_cmd`-driven end-to-end against the real
-  binary with a pre-seeded state DB. Covers everything that doesn't need
-  the network (status flags, reconcile routing, config resolution).
-- **`sync.rs`** - live iCloud, `#[ignore]` gated. Covers the happy-path
-  bounded download flow, state, watch, reports, and filesystem recovery.
-  Offline, it covers unmatched selections and the notification script.
-  Content policies are covered offline by the sync core acceptance tests.
-- **`state_auth.rs`** - live iCloud, `#[ignore]` gated. Covers status /
-  reset state / verify / import-existing / automatic retry through ordinary sync.
-- **`import_existing_live.rs`** - live iCloud, `#[ignore]` gated.
-  `import-existing` against real CloudKit record shapes. The offline
-  icloudpd layout cases live in `src/sync_core/tests/icloudpd_layout.rs`.
-- **`shell/concurrency.sh`** - things that need `kill -9` mid-download
-  and direct sqlite3 assertions on the state DB (every file on disk is a
-  saved copy, no duplicate paths). Hard to do cleanly from Rust.
-- **`shell/state-machine.sh`** - saved-position and planning-fingerprint
-  invariants across kei invocations with DB mutation in between: a config
-  change plans again without listing, `reset sync-token` and a rejected
-  position list from the start without downloading again, and a deleted
-  file returns through `kei reconcile`.
-- **`shell/docker.sh`** - anything that requires `docker run`, watch
-  mode + SIGTERM, healthcheck probes inside the container.
-- **`scripts/full-test/run_docker_puid_smoke.sh`** - offline Docker entrypoint
-  checks for PUID/PGID drop, UID/GID repair and opt-out, symlink safety,
-  `MALLOC_ARENA_MAX=2`, root-default behavior, and invalid env rejection. `just test docker-full` runs this with
-  Docker build, multiarch, and CLI/default-command smokes.
-- **`scripts/full-test/run_docker_packaging_smoke.sh`** - offline checks of real
-  Docker build-context filtering and the image healthcheck at default/custom
-  ports, including HTTP failure. Requires host port 9090 to be free.
-- **`scripts/full-test/run_live_import_rehearsal.sh`** - live mini rehearsal
-  for the TOML-first import path: seed a tiny real tree, import it into
-  separate state, and verify that the import records the seed's exact
-  copies, a repeat dry-run finds them recorded, and a following sync neither
-  downloads nor adopts. `just test live-smoke` runs this after the
-  release-binary live CLI smokes.
-- **`scripts/full-test/run_live_released_upgrade.sh`** - live upgrade from the
-  `stable` pin in `scripts/ci/upgrade-pins.json`. The released binary, checked
-  against the pin and the release's checksums, syncs the bounded selection
-  into fresh state with its default config. The candidate must refuse that
-  config without writing state, dry-run the upgrade without changing files
-  or what the state records, download exactly what the dry run counted while keeping every
-  file the released binary saved, download nothing on two repeats, and pass
-  `verify --checksums`. For a stable release whose config has no version,
-  such as v0.26.0, the dry run must count at least one edit, so the live
-  dates must include an edited photo. The released binary reuses a copy of
-  the test session; if it cannot, sign it in once with that release. Set
-  `KEI_RELEASED_UPGRADE_ASSETS=DIR`, with `DIR/<tag>/` holding the archive and
-  `SHA256SUMS.txt`, to skip the download. `just release-local` requires it.
+- Run live suites one at a time. They share one session and its lock.
 
 ## Service testing contract
 

@@ -14,22 +14,39 @@ If you still run one of those releases, follow this guide with v0.31 and let one
 
 ## Before the first run
 
-1. Stop every writer, including watch processes, services and containers, before running any command against the backup, even `kei status`. Back up the configuration, the whole data directory (including SQLite `-wal`, `-shm` and `-journal` files) and the media tree together. Verify the copy and keep the previous binary or image.
-2. Work on a copy of your config. [Update the config](#update-the-config) as described below, which replaces the `[metadata]` switches with the `embed` and `sidecar` lists, before adding `config_version = 2`. A config without a version, or with `config_version = 1` from a v0.30 beta, is refused without changes. v0.30 always saves current edits. A config that never set `edited` saved originals only, so the first sync downloads one more file for each edited photo, as well as any RAW/JPEG alternatives or Live Photo videos your old config left out. On a long-lived library this can be tens of thousands of files and tens of GB ([#1262](https://github.com/rhoopr/kei/issues/1262)). Before the first real sync, run `kei sync --config /path/to/config.toml --dry-run`. It downloads nothing and logs how many files and bytes the sync would download, with separate counts of originals, edits, RAW/JPEG alternatives and Live Photo videos. If you used `edited_naming = "primary"`, replace it with `edited_as_primary = true`; see [edited filenames](edited-primary.md).
-3. Check service arguments as well as TOML. Remove `--recent`, `--recent-scope`, `[filters].recent`, `[filters].recent_scope`, `[filters].filename_exclude`, `[watch].reconcile_every_n_cycles`, `[watch].pid_file`, `[download].legacy_preservation_allow_hardlinks`, `[download.retry]`, `[download].temp_suffix`, the `[import]` section and `import-existing --strict`. kei refuses each of them before signing in, and doesn't change your config. If you want a sample, set inclusive `skip_created_before` and `skip_created_after` dates such as `2025-01-01` and `2025-01-07`, chosen from your own library. Removing a count limit without replacing it can select much more media.
-4. Check how kei runs in the background. `kei install`, `kei uninstall` and `kei service status` are refused; see [Background sync](background-sync.md) for systemd, launchd, Task Scheduler and Docker examples. A systemd unit or LaunchAgent that `kei install` wrote keeps working, because it runs `kei service run --config …`. If it names a Homebrew `Cellar` path, change it to the stable path (`/opt/homebrew/bin/kei` or `/usr/local/bin/kei`) before `brew cleanup` deletes the old version. On Windows, delete the service as described above.
-5. If your database predates account-bound state (v0.24.x or earlier), follow [account-state adoption](account-state-migration.md) first. Verify ownership independently and sign in with the same account and region.
-6. Check `[filters].libraries` if you select albums or smart folders. Earlier releases looked for named albums and smart folders, such as `smart_folders = ["Hidden"]`, in every library, whatever `libraries` said. v0.30 saves albums and smart folders only from the libraries `libraries` selects. With `libraries = ["shared"]`, the personal library's Hidden photos stop syncing. The cycle still reports complete, and logs a warning with the number of carried-over copies that are not in the selected libraries. To keep them, set `libraries = ["all"]` before the first sync. If you add a library later, kei adopts its files that are still at the paths it plans for them and downloads the others again; the old files stay on disk as leftovers. Run `kei import-existing` afterwards if kei should also update the adopted files with new versions and embedded metadata.
-7. Review `kei config show --config /path/to/config.toml`, then run `kei sync --config /path/to/config.toml`. Check the selected libraries, albums, date range and destination in the first cycle's log. Keep the cold backup until you have checked the result.
+1. **Stop everything that writes to the backup**, including watch processes, services and containers, before you run any new kei command, even `kei status`.
+2. **Back up** the config, the whole data folder (including SQLite `-wal`, `-shm` and `-journal` files) and the photos together. Check the copy, and keep the previous binary or image.
+3. **[Update the config](#update-the-config)**, on a copy of the file. Check service arguments too, for example for `--recent`.
+4. **Check how kei runs in the background.** `kei install`, `kei uninstall` and `kei service status` are refused; [Background sync](background-sync.md) has examples for systemd, launchd, Task Scheduler and Docker. A systemd unit or LaunchAgent that `kei install` wrote keeps working. If it names a Homebrew `Cellar` path, change it to the stable path (`/opt/homebrew/bin/kei` or `/usr/local/bin/kei`) before `brew cleanup` deletes the old version. On Windows, delete the service as described above.
+5. **From v0.24 or earlier**, follow [account-bound state migration](account-state-migration.md) first.
+6. **Check `[filters].libraries`** if you select albums or smart folders; see [below](#albums-and-smart-folders-from-other-libraries).
+7. **Do a dry run.** Review `kei config show --config /path/to/config.toml`, then run `kei sync --config /path/to/config.toml --dry-run`. It downloads nothing and logs how many files and bytes the sync would download, with separate counts of originals, edits, RAW/JPEG alternatives and Live Photo videos. It can be [more than you expect](#larger-first-downloads).
+8. **Sync** with `kei sync --config /path/to/config.toml`. Check the libraries, albums, date range and folder in the first cycle's log. Keep the backup until you have checked the result.
+
+### Larger first downloads
+
+v0.30 always saves current edits. A config that never set `edited` saved originals only, so the first sync downloads one more file for each edited photo, and any RAW/JPEG alternatives or Live Photo videos your old config left out. On a long-lived library this can be tens of thousands of files and tens of GB ([#1262](https://github.com/rhoopr/kei/issues/1262)). Photos in albums that were saved [only in a date folder](#album-photos-saved-only-in-a-date-folder) are downloaded again too.
+
+### Albums and smart folders from other libraries
+
+Earlier releases looked for named albums and smart folders, such as `smart_folders = ["Hidden"]`, in every library. v0.30 saves them only from the libraries that `[filters].libraries` selects. With `libraries = ["shared"]`, the personal library's Hidden photos stop syncing. The cycle still reports complete, and logs a warning with the number of carried-over copies outside the selected libraries.
+
+To keep them, set `libraries = ["all"]` before the first sync. If you add a library later, kei adopts its files that are still at the paths it plans, and downloads the others again; the old files stay on disk as leftovers. Run `kei import-existing` afterwards if kei should also update the adopted files.
 
 ### Update the config
 
-v0.30 downloads every available full-resolution original, current edit and RAW/JPEG rendition, including both parts of a Live Photo. Medium and thumbnail previews never stand in for a missing original. `kei sync` and `kei import-existing` select the same files. A config must say it accepts this with `config_version = 2`. kei refuses a config without it before contacting iCloud or writing anything, even if the old config never set `edited` or `alternative`.
+v0.30 downloads every available full-resolution original, current edit and RAW/JPEG rendition, including both parts of a Live Photo. Medium and thumbnail previews never stand in for a missing original. `kei sync` and `kei import-existing` select the same files. A config must say it accepts this with `config_version = 2`. kei refuses a config without it, or with `config_version = 1` from a v0.30 beta, before contacting iCloud or writing anything.
 
-1. Remove `resolution`, `live_resolution`, `live_photo_mode`, `edited`, `alternative`, `raw_policy` and `force_resolution` from `[photos]`.
+1. Remove `resolution`, `live_resolution`, `live_photo_mode`, `edited`, `alternative`, `raw_policy` and `force_resolution` from `[photos]`. Replace `edited_naming = "primary"` with `edited_as_primary = true`; see [edited filenames](edited-primary.md).
 2. Replace `[filters].media` with `[filters].exclude` if you want to leave something out. It takes `photos`, `videos`, `live-photo-stills` and `live-photo-videos`. An empty list downloads all four. Leave at least one out of the list.
 3. Replace the `[metadata]` switches (`set_exif_*`, `embed_xmp`, `xmp_sidecar`, `include_albums`, `include_people`) with the `embed` and `sidecar` lists. kei's refusal prints the lines that write the same output; see [configs from before v0.30](metadata.md#configs-from-before-v030).
-4. Add `config_version = 2` at the top of the file, before any section heading.
+4. Remove these settings and flags, which kei refuses before signing in:
+   - `--recent`, `--recent-scope`, `[filters].recent`, `[filters].recent_scope`. To sync a sample, set `skip_created_before` and `skip_created_after` to fixed dates from your own library, such as `2025-01-01` and `2025-01-07`. Both are inclusive. Without a limit, a sync can select much more.
+   - `[filters].filename_exclude`
+   - `[watch].reconcile_every_n_cycles`, `[watch].pid_file`
+   - `[download].legacy_preservation_allow_hardlinks`, `[download.retry]`, `[download].temp_suffix`
+   - the `[import]` section and `import-existing --strict`
+5. Add `config_version = 2` at the top of the file, before any section heading. Do this last.
 
 For example, to keep ordinary photos and both parts of each Live Photo, but not ordinary videos:
 
@@ -50,7 +67,7 @@ v0.30.0-beta.1 through beta.4 wrote and required `config_version = 1`. From beta
 
 1. Change `config_version = 1` to `config_version = 2` at the top of the file.
 2. If `[metadata]` still has the switches (`set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums`, `include_people`), run `kei config show --config /path/to/config.toml`. kei refuses the switches and prints the `embed` and `sidecar` lines that write the same output. Replace the switches with those lines. With them, no saved copy's metadata is checked or written again. [Configs from before v0.30](metadata.md#configs-from-before-v030) shows how each switch translates.
-3. Remove the settings listed in step 3 above. A config copied from the beta.4 `example.config.toml` has `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks` and an `[import]` section.
+3. Remove the settings listed under [Update the config](#update-the-config). A config copied from the beta.4 `example.config.toml` has `[watch].reconcile_every_n_cycles`, `[download].legacy_preservation_allow_hardlinks` and an `[import]` section.
 4. Run `kei config show` again until it prints the config without an error.
 
 The rest of this guide applies too. Back up the config, data directory and media together first, because beta.5 and later change the state file in ways earlier betas cannot read.
@@ -60,8 +77,9 @@ The rest of this guide applies too. Back up the config, data directory and media
 v0.30 keeps its state in a new file, `<account>.sync.db`, next to the old `<account>.db`. The first command that opens state builds the new file from the old one:
 
 - The old file is opened read-only and its account is checked against the signed-in account. A mismatch refuses, and nothing is written.
-- Each local copy the old state recorded as verified is carried over: its path, size, recorded SHA-256 and iCloud checksum. The previous release recorded absolute paths, so copies outside the configured download directory are dropped; keep `[download].directory` the same for the upgrade. When the old state gave one path to more than one photo, kei hashes the file and keeps only the record that matches it. Rows it cannot read are skipped and counted in the log.
-- Nothing else is carried over: no provider inbox, catalog, selection generations, journals, legacy trust records or `.kei-history` versions.
+- Each local copy the old state recorded as verified is carried over: its path, size, recorded SHA-256 and iCloud checksum. Copies outside the configured download folder are dropped, so keep `[download].directory` the same for the upgrade.
+- When the old state gave one path to more than one photo, kei hashes the file and keeps only the record that matches it. Records it cannot read are skipped and counted in the log.
+- Nothing else is carried over, including older edits in `.kei-history`.
 - The new file is checked for integrity and renamed into place. The old file is left where it was.
 
 The first cycle then lists every library from the start. When it plans a copy, it takes over the carried-over copy of the same photo and rendition without downloading it again. Listing a large library takes a while before downloads begin; each page is saved, so an interrupted listing resumes where it stopped.
@@ -94,27 +112,26 @@ To fill in a missing orientation, kei needs to know that a file still holds the 
 
 After a cycle in which every library finished its listing without an error, kei deletes the old `<account>.db`, its `-wal`, `-shm` and `-journal` files, and the `.kei-schema-backup-*` bundles that name it, and logs the space freed. A library that iCloud reports as still indexing delays this until the listing owed after indexing has finished.
 
-At the same time kei records the files the old state saved that no copy took over and that are still on disk, and logs how many there are. These leftovers are often duplicates, such as the date-folder copies above. kei no longer tracks them and never deletes them. `kei status` counts them, and `kei status --leftovers` lists each path and size, so you can check and remove them. `kei reset leftovers` dismisses the list; the files stay.
+**Rolling back.** Until this cleanup, you can go back to the previous release: stop kei, delete `<account>.sync.db` and its `-wal` and `-shm` files, and start the previous binary. After the cleanup, restore the backup you made before upgrading. Either way, keep the photos where they were, because the previous release recorded absolute paths.
+
+**Leftovers.** At the same time kei records the files the old state saved that no copy took over and that are still on disk, and logs how many there are. These leftovers are often duplicates, such as the date-folder copies above. kei no longer tracks them and never deletes them. `kei status` counts them, and `kei status --leftovers` lists each path and size, so you can check and remove them. `kei reset leftovers` dismisses the list; the files stay.
 
 Copies of photos deleted in iCloud are not leftovers. kei keeps them in its catalog, not selected, and `kei manifest` exports them with `is_deleted`.
 
-v0.30.0-beta.4 kept no leftover list. If beta.4 finished the cleanup, it forgot the files the old state saved that no copy took over, including copies of photos deleted in iCloud, and no later release can list them: `kei status --leftovers` lists nothing and `kei manifest` has no row for them. The files stay on disk. To find them, compare the files under the download folder with the `local_path` column of `kei manifest --format csv`, leaving out the `.xmp` sidecar beside each listed copy ([#1230](https://github.com/rhoopr/kei/issues/1230)). If beta.4 had not finished the cleanup yet, a later release records the leftovers as described above.
-
-Until then you can roll back: stop kei, delete `<account>.sync.db` and its `-wal` and `-shm` files, and start the previous binary. Roll back in place: the previous release recorded absolute paths, so it expects the photos where they were. After cleanup, roll back by restoring the backup from step 1 to the same locations.
+**After v0.30.0-beta.4.** That beta kept no leftover list. If beta.4 finished the cleanup, it forgot the files the old state saved that no copy took over, including copies of photos deleted in iCloud, and no later release can list them: `kei status --leftovers` lists nothing and `kei manifest` has no row for them. The files stay on disk. To find them, compare the files under the download folder with the `local_path` column of `kei manifest --format csv`, leaving out the `.xmp` sidecar beside each listed copy ([#1230](https://github.com/rhoopr/kei/issues/1230)). If beta.4 had not finished the cleanup yet, a later release records the leftovers as described above.
 
 ## What changes in daily use
 
 - Sync never deletes files. A photo removed from iCloud, or no longer selected, keeps its local copy.
 - A copy is replaced, for a new version from iCloud or a metadata write, only while it still holds the bytes kei recorded. A file you changed is kept and counted as locally modified in `kei status`.
-- A file a sync finds already at its planned path, and adopts on its own, is never replaced with a new version or rewritten with embedded metadata until you run `kei import-existing` or confirm it with `kei reconcile --confirm-damage`. A read-only file is never replaced or rewritten. `kei status` counts both as needing you; see [copies that need you](backup-maintenance.md#copies-that-need-you). Copies carried over from the previous release, copies kei downloaded and copies `import-existing` adopted are not affected. State written before this change cannot tell which files a sync adopted on its own, so every copy it recorded keeps being updated as before. The state file moves to schema 7; earlier v0.30 betas refuse to open it, so to go back to one, restore the backup from step 1.
+- A file a sync finds already at its planned path, and adopts on its own, is never replaced with a new version or rewritten with embedded metadata until you run `kei import-existing` or confirm it with `kei reconcile --confirm-damage`. A read-only file is never replaced or rewritten. `kei status` counts both as needing you; see [copies that need you](backup-maintenance.md#copies-that-need-you). Copies carried over from the previous release, copies kei downloaded and copies `import-existing` adopted are not affected.
 - Two photos whose names differ only by case or Unicode form, such as `IMG_0001.JPG` and `img_0001.jpg`, get different files, on every platform: the second takes a collision suffix. On macOS, Windows and SMB shares these names were one file. Paths saved before keep their names.
-- Failed downloads are retried on each of the next three cycles, then after an hour, doubling to at most once a day. Failed downloads alone do not make `/healthz` unhealthy while other downloads succeed.
-- Metadata writing is a separate pass after downloads. It is off unless `[metadata].embed` or `[metadata].sidecar` lists a field, and it never holds back the sync position.
+- Failed downloads are [retried](how-sync-works.md#retries) on later cycles. Failed downloads alone do not make `/healthz` unhealthy while other downloads succeed.
+- Metadata is written after downloads, and only when `[metadata].embed` or `[metadata].sidecar` lists a field.
 - Changing the download folder downloads again the copies that are missing from the new folder. Changing the folder layout or naming applies to copies planned after the change; existing copies keep their paths.
 - When the download folder is missing, or has nothing in it at all, the sync stops without writing anything, as for an unmounted drive or share. If you emptied the folder on purpose, run `kei reconcile` first. Keep the data directory on a local disk; see [storage support](storage.md).
-- `import-existing --strict` and the `[import]` section are refused. Plain `import-existing` adopts files at their planned paths with the expected size.
-- Watch mode no longer runs a periodic reconcile, and `[watch].reconcile_every_n_cycles` is refused. Run `kei reconcile` on your own schedule if you want that check.
-- Long steps log progress at most every 30 seconds.
+- `import-existing` adopts files at their planned paths with the expected size.
+- Watch mode no longer runs a periodic reconcile. Run `kei reconcile` on your own schedule if you want that check.
 - `kei manifest` has one row per file on disk instead of one per photo version, and some v0.26 fields are gone. If a script reads the manifest, see [changes from v0.26](manifest.md#changes-from-v026).
 - `kei status` no longer starts with a `Service:` line. Ask the supervisor (`systemctl --user status kei`, `launchctl print`, Task Scheduler, `docker compose ps`) whether kei is running.
 - Setup no longer suggests `kei install` or asks for a PID file. It points to [Background sync](background-sync.md) when you choose watch mode.

@@ -80,11 +80,11 @@ Build a release tag, not `main`, unless you want unreleased changes:
 ```sh
 git clone https://github.com/rhoopr/kei.git
 cd kei
-git checkout v0.30.0
+git checkout v0.31.0
 cargo build --locked --release
 ```
 
-Replace `v0.30.0` with the release you want. The program is `target/release/kei` (`kei.exe` on Windows). To copy it to Cargo's bin folder (`~/.cargo/bin`) instead, run `cargo install --locked --path .`.
+Replace `v0.31.0` with the release you want. The program is `target/release/kei` (`kei.exe` on Windows). To copy it to Cargo's bin folder (`~/.cargo/bin`) instead, run `cargo install --locked --path .`.
 
 Don't add `--all-features`. It turns on test-only code that must never be in a build you use. Release archives and the Docker image use the default features.
 

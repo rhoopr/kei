@@ -184,7 +184,7 @@ Set a path and kei rewrites the file after each cycle:
 json = "/config/sync_report.json"
 ```
 
-The report is private: it names your download folder and lists failed iCloud photo IDs. On Linux and macOS kei creates it readable by its owner only. Don't attach it to a bug report; use [`kei support-export`](support-export.md) instead.
+The report is private, not something to share as it is. It names your download folder and the albums you selected or excluded, and lists the iCloud IDs of failed photos with their error messages. On Linux and macOS kei creates it readable by its owner only (mode 0600). On Windows it gets the folder's default permissions, so keep it in a folder only you can read. For a bug report, use [`kei support-export`](support-export.md) instead, which leaves out names, paths and iCloud IDs.
 
 Top-level fields, schema version `"9"`:
 
@@ -194,16 +194,14 @@ Top-level fields, schema version `"9"`:
 | `kei_version` | The kei version that wrote it. |
 | `timestamp` | When the report was written (RFC 3339, UTC). |
 | `status` | The cycle's outcome: `success`, `partial_failure` or `interrupted`. |
-| `backup`, `backup_reasons` | Whether the backup is `complete` or `incomplete`, and what is left. |
-| `scope`, `scope_reasons` | Whether the selection covers the `whole_library` or is `partial`, and why. |
-| `metadata` | Owed and refused metadata writes, when a metadata output is enabled. |
-| `needs_you` | Copies kept as they are until you act, as `not_written_by_kei` and `read_only`. |
+| `backup`, `backup_reasons` | Whether the backup is `complete` or `incomplete`, and [what is left](#backup-and-backup_reasons). |
+| `scope`, `scope_reasons` | Whether the selection covers the `whole_library` or is `partial`, and [why](#scope-and-scope_reasons). |
+| `metadata` | Metadata writes that are `owed` or `refused`, when a metadata output is enabled. See [metadata writes](#metadata-writes). |
+| `needs_you` | Every [copy kept until you act](backup-maintenance.md#copies-that-need-you), counted as `not_written_by_kei` and `read_only`. |
 | `options` | The settings the cycle used, without passwords or your Apple ID. |
 | `stats` | Counts for the cycle (below). |
 | `failed_assets` | Up to 200 failed copies, each with `id` (the iCloud photo ID), `version_size` (which file of the photo, such as `original` or `adjusted`) and `error_message`. Left out when there are none. |
 | `failed_assets_truncated` | How many failed copies did not fit in `failed_assets`. Left out when 0. |
-
-[Report and notifications](backup-maintenance.md#report-and-notifications) explains `status`, `backup`, `scope`, `metadata` and the two `needs_you` fields in detail.
 
 `stats` holds:
 
@@ -220,6 +218,50 @@ Top-level fields, schema version `"9"`:
 | `full_enumeration_reason` | `no_stored_token` or `position_rejected` when a library was listed from the start. Left out otherwise. |
 
 The `Backup status` line in the sync log carries the same `backup`, reasons and scope.
+
+### `backup` and `backup_reasons`
+
+The backup is `complete` when the cycle ran to the end and nothing below is left. Each reason comes with a count:
+
+| Reason | What it counts |
+|---|---|
+| `owed` | Copies still to be downloaded. |
+| `failed` | Copies whose last download failed. |
+| `needs_you` | Copies kept as they are while iCloud has a newer version, or an edit that would take their plain filename with `edited_as_primary`. |
+| `waiting` | Photos kei cannot place yet, such as one whose original iCloud has not sent, or one whose path is blocked in the download folder. |
+| `skipped_records` | Items iCloud sent that kei could not read, and has not received in a readable form since. |
+| `listing_unfinished` | Libraries whose listing has not finished. |
+| `indexing` | Libraries that wait for iCloud's index, including for merged duplicates and burst frames. |
+| `interrupted` | 1 when a signal stopped the cycle. |
+
+This `needs_you` can be lower than the top-level `needs_you` object. The object also counts kept copies that only wait for a metadata write, or for nothing at all.
+
+### `scope` and `scope_reasons`
+
+`scope` is `partial` when the selection is anything other than every photo of every library kei knows. A complete backup with a partial scope covers only what you selected.
+
+| Reason | Meaning |
+|---|---|
+| `named_albums` | `[filters].albums` names albums, or is `["none"]`. |
+| `album_exclusions` | `[filters].albums` excludes albums. |
+| `unfiled_off` | `[filters].unfiled = false`. |
+| `smart_folders` | Smart folders are selected. |
+| `excludes` | `[filters].exclude` leaves out a kind of media. |
+| `date_range` | `skip_created_before` or `skip_created_after` is set. |
+| `library_not_selected` | The personal library, or a library kei synced before, is not selected. |
+| `unselected_shared_library` | A Shared Library is not selected. `photos` is how many of its photos the personal library links to. |
+
+kei learns of a Shared Library it never synced only from those links, and cannot tell whether another config backs it up.
+
+### Metadata writes
+
+Metadata never makes the backup incomplete.
+
+| A metadata write that | Counts as | Effect |
+|---|---|---|
+| Failed | `owed` | The cycle is `partial_failure`, the script gets `sync_failed`, and a one-time sync exits 5, every cycle until the write succeeds. `/healthz` is not affected. |
+| Was refused for the file's layout | `refused` | None. kei tries again only after the file, its iCloud values, the settings or kei change. |
+| Waits for an earlier rewrite's temporary file | `owed` | None. |
 
 ## Notification scripts
 
