@@ -65,9 +65,9 @@ Users should be able to answer practical questions without reading logs:
 - What should I send when I need help?
 
 This points first to hardening existing sync, recovery, status, reports, and
-retry behavior. Support tools such as manifest export or a redacted diagnostic
-bundle should come only when they help prove or debug reliability. Catalog query,
-provider expansion, destination work, UI, and deletion workflows are later.
+retry behavior. `kei manifest` and `kei support-export` exist to help prove and
+debug that reliability, and new support tools should meet the same test. Catalog
+query, provider expansion, destination work, UI, and deletion workflows are later.
 
 ## Non-goals
 
