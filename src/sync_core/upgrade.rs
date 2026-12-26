@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use futures_util::StreamExt;
 use rusqlite::{Connection, OptionalExtension};
+use tokio_util::sync::CancellationToken;
 
 use crate::account::AccountOwner;
 
@@ -38,9 +40,8 @@ pub(crate) struct ImportReport {
     pub(crate) recorded: u64,
     pub(crate) imported: u64,
     /// Carried over although the file is gone or does not have the size
-    /// iCloud gave. The planner takes such a copy over only when its file
-    /// holds the recorded bytes, as one the old engine wrote metadata into
-    /// does.
+    /// iCloud gave. [`settle_sizes`] sorts out which of them still hold the
+    /// recorded bytes; the rest are never taken over.
     pub(crate) changed_on_disk: u64,
     /// The recorded path is outside the current download directory.
     pub(crate) outside: u64,
@@ -108,6 +109,76 @@ pub(crate) async fn prepare(
         .with_context(|| format!("Could not install upgraded state at {}", target.display()))?;
     crate::fs_util::fsync_parent_dir_async(target).await?;
     Ok(Some(report))
+}
+
+/// How many carried-over copies [`settle_sizes`] checks before it saves what
+/// it found, so a stopped run repeats little.
+const SIZE_BATCH: usize = 256;
+
+/// Correct the recorded size of each carried-over copy whose file has
+/// another one but still holds the recorded bytes. The old state recorded
+/// the size iCloud gave, also for a copy it then wrote metadata into, and
+/// everything after this tells an unchanged file by its size. Only a file
+/// whose size differs is read. Run before planning, and not by the import:
+/// `kei status` may start that. `false` when shutdown stopped it: planning
+/// now would download the copies not checked yet again.
+pub(super) async fn settle_sizes(
+    state: &State,
+    directory: &Path,
+    concurrency: usize,
+    cancel: &CancellationToken,
+) -> anyhow::Result<bool> {
+    let copies = state.list_imported().await?;
+    let total = copies.len();
+    let mut copies = copies.into_iter();
+    let mut progress = super::progress::Progress::start();
+    loop {
+        let batch: Vec<_> = copies.by_ref().take(SIZE_BATCH).collect();
+        if batch.is_empty() {
+            return Ok(true);
+        }
+        let sizes: Vec<_> = futures_util::stream::iter(batch)
+            .map(|copy| rewritten_size(directory, copy, cancel))
+            .buffer_unordered(concurrency.max(1))
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        state.set_imported_sizes(sizes).await?;
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        if progress.due() {
+            tracing::info!(
+                checked = total - copies.len(),
+                total,
+                "Checking the photos an earlier kei saved"
+            );
+        }
+    }
+}
+
+/// The path and size of `copy`'s file when it has another size than recorded
+/// and holds the recorded bytes. A file kei cannot read counts as changed.
+async fn rewritten_size(
+    directory: &Path,
+    copy: ImportedCopy,
+    cancel: &CancellationToken,
+) -> Option<(String, u64)> {
+    let recorded = copy.sha256?;
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let path = directory.join(&copy.path);
+    let meta = tokio::fs::symlink_metadata(&path).await.ok()?;
+    if !meta.is_file() || meta.len() == copy.size {
+        return None;
+    }
+    let hashed = tokio::select! {
+        () = cancel.cancelled() => return None,
+        hashed = crate::download::core_io::hash_file(&path) => hashed,
+    };
+    let (size, sha256) = hashed.ok()??;
+    (sha256 == recorded).then_some((copy.path, size))
 }
 
 /// What finishing the upgrade removed and left behind.
@@ -668,7 +739,8 @@ fn read_copies(
             continue;
         };
         // Kept either way: the planner takes over only a file with the
-        // recorded size or SHA-256, and verify reports the rest.
+        // recorded size, once [`settle_sizes`] corrected it, and verify
+        // reports the rest.
         match std::fs::symlink_metadata(&absolute) {
             Ok(meta) if meta.is_file() && meta.len() == copy.size => {}
             _ => report.changed_on_disk += 1,

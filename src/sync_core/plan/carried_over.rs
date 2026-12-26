@@ -10,9 +10,9 @@ use std::path::Path;
 
 /// A copy the previous engine recorded for this photo and rendition at the
 /// planned path, in the same folder or in one of `other_days`, if its file is
-/// still there and [`holds_copy`] accepts it. A record whose file is gone or
-/// changed is passed over for the next best: the old state may have recorded
-/// the photo under another name too (#1307).
+/// still there unchanged in size. A record whose file is gone or changed size
+/// is passed over for the next best: the old state may have recorded the
+/// photo under another name too (#1307).
 pub(super) async fn carried_over(
     state: &State,
     directory: &Path,
@@ -34,11 +34,8 @@ pub(super) async fn carried_over(
             continue;
         }
         match tokio::fs::symlink_metadata(directory.join(&copy.path)).await {
-            Ok(meta) => match holds_copy(&directory.join(&copy.path), &meta, &copy).await {
-                Ok(true) => return Ok(Some(copy)),
-                Ok(false) => {}
-                Err(_) => return Ok(None),
-            },
+            Ok(meta) if meta.is_file() && meta.len() == copy.size => return Ok(Some(copy)),
+            Ok(_) => {}
             Err(error)
                 if matches!(
                     error.kind(),
@@ -51,29 +48,6 @@ pub(super) async fn carried_over(
         }
     }
     Ok(None)
-}
-
-/// Whether the file at `path` is still the copy recorded as `copy`: it has
-/// the recorded size, or it holds the recorded bytes. The size is the one
-/// iCloud gave, so a copy v0.26 wrote metadata into has another one, and only
-/// its SHA-256 tells it from a file changed since. Only such a file is read.
-async fn holds_copy(
-    path: &Path,
-    meta: &std::fs::Metadata,
-    copy: &ImportedCopy,
-) -> anyhow::Result<bool> {
-    if !meta.is_file() {
-        return Ok(false);
-    }
-    if meta.len() == copy.size {
-        return Ok(true);
-    }
-    let Some(recorded) = &copy.sha256 else {
-        return Ok(false);
-    };
-    Ok(crate::download::core_io::hash_file(path)
-        .await?
-        .is_some_and(|(_, sha256)| sha256.eq_ignore_ascii_case(recorded)))
 }
 
 /// The folders, relative to the download folder, where an earlier release

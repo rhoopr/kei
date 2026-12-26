@@ -2,26 +2,6 @@
 
 use super::*;
 
-/// An owned previous-engine database recording `copies` as downloaded:
-/// `(master, absolute path, size, sha256, iCloud checksum)`.
-async fn legacy_state(
-    path: &Path,
-    owner: &AccountOwner,
-    copies: &[(&str, PathBuf, u64, String, String)],
-) {
-    crate::test_helpers::legacy_state_db(path, owner);
-    let conn = rusqlite::Connection::open(path).unwrap();
-    for (master, local, size, sha256, checksum) in copies {
-        conn.execute(
-            "INSERT INTO assets (library, id, version_size, checksum, filename, created_at, size_bytes,
-                 media_type, status, local_path, last_seen_at, local_checksum)
-             VALUES ('PrimarySync', ?1, 'original', ?2, 'x.jpg', 0, ?3, 'photo', 'downloaded', ?4, 0, ?5)",
-            rusqlite::params![master, checksum, *size as i64, local.to_string_lossy(), sha256],
-        )
-        .unwrap();
-    }
-}
-
 #[tokio::test]
 async fn contract_upgrade_cleanup_requires_validated_state_reuses_copies_then_removes_old_state() {
     let h = Harness::new().await;

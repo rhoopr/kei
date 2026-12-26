@@ -229,7 +229,7 @@ Create `<account>.sync.db.importing`, replacing any earlier unfinished one, and 
 - **Dropped.** A copy whose path is outside the download directory.
 - **Several records for one path.** Records of the same photo and rendition count once. If they name different photos, the file is hashed and only the record whose SHA-256 matches keeps it, so a stale record cannot credit its photo with another photo's file.
 - **Unreadable rows**, such as a size stored with a fraction or a path that is not valid Unicode, are skipped and counted. Destination paths the old engine stored as JSON naming their encoding are decoded.
-- **Missing or resized files** are still carried over, so `verify` and `status` can report them. The planner takes a resized file over only when it still holds the recorded SHA-256, as a copy the old engine wrote metadata into does.
+- **Missing or resized files** are still carried over, so `verify` and `status` can report them. A resized file is taken over only when it still holds the recorded SHA-256, as a copy the old engine wrote metadata into does ([below](#4-first-cycle)).
 
 The download folder is recorded too, so the first cycle stops when the folder looks unmounted.
 
@@ -239,7 +239,9 @@ Check the new file's integrity, fold its write-ahead log into it, and rename it 
 
 ### 4. First cycle
 
-Run a full listing. When the planner creates a copy, it takes over a carried-over copy of the same photo (matched by its asset or master record name) and rendition without downloading. It hashes the file only when its size is not the one iCloud gave. It looks:
+Run a full listing. Before planning, hash each carried-over file whose size is not the recorded one, and correct the size when the recorded SHA-256 matches. The old state recorded iCloud's size, also for a file it then wrote metadata into. Corrections are saved in batches, and nothing is planned until every file is checked.
+
+When the planner creates a copy, it takes over a carried-over copy of the same photo (matched by its asset or master record name) and rendition without hashing or downloading. It looks:
 
 1. at the planned path;
 2. in the same folder under an older name ([#1119](https://github.com/rhoopr/kei/issues/1119)), which the copy keeps;

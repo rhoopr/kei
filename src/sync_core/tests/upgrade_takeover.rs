@@ -234,23 +234,19 @@ async fn upgrade_with_embedded_metadata(h: &Harness) -> Vec<u8> {
     h.push(asset("A1", "M1"));
     let rewritten = jpeg("one, with metadata");
     write_files(h, &[("2023/IMG_0001.JPG", rewritten.clone())]);
-    let owner = account("upgrade@example.invalid");
-    let legacy = h.root.path().join("state.db");
-    let path = h.photos().join("2023/IMG_0001.JPG");
-    let copies = [("PrimarySync", "A1", path, rewritten.clone(), checksum)];
-    legacy_copies(&legacy, &owner, &copies);
-    rusqlite::Connection::open(&legacy)
-        .unwrap()
-        .execute(
-            "UPDATE assets SET size_bytes = ?1",
-            [jpeg("one").len() as i64],
-        )
-        .unwrap();
-    let target = h.root.path().join("state.sync.db");
-    let import = upgrade::prepare(&legacy, &target, &owner, &h.photos())
-        .await
-        .unwrap()
-        .unwrap();
+    legacy_state(
+        &h.root.path().join("state.db"),
+        &account("upgrade@example.invalid"),
+        &[(
+            "A1",
+            h.photos().join("2023/IMG_0001.JPG"),
+            jpeg("one").len() as u64,
+            sha256_hex(&rewritten),
+            checksum,
+        )],
+    )
+    .await;
+    let import = prepare_upgrade(h).await;
     assert_eq!((import.imported, import.changed_on_disk), (1, 1));
     rewritten
 }
@@ -270,6 +266,7 @@ async fn contract_upgrade_keeps_saved_copies_with_embedded_metadata() {
     );
     let row = row_at(&h, "2023/IMG_0001.JPG").await;
     assert_eq!(row.sha256, Some(sha256_hex(&rewritten)));
+    assert!(row.may_replace, "a new version may replace it");
     let state = h.state().await;
     let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
         .await
@@ -279,13 +276,60 @@ async fn contract_upgrade_keeps_saved_copies_with_embedded_metadata() {
     drop(state);
 
     run_changes_nothing(&h).await;
+}
 
-    // It is replaced like any other copy when iCloud has a new version.
-    new_version_of_the_first_photo(&h).await;
-    let report = h.run().await;
-    assert_eq!(downloads(&report), 1);
-    assert_eq!(h.file("2023/IMG_0001.JPG"), Some(jpeg("one v2")));
-    assert_eq!(snapshot(&h.photos()).len(), 1);
+/// Shutdown during the check of carried-over files stops it, so the cycle
+/// plans nothing from sizes not checked yet. The next run finishes it.
+#[tokio::test]
+async fn a_stopped_check_of_carried_over_files_says_so_and_is_repeated() {
+    let h = Harness::new().await;
+    let rewritten = upgrade_with_embedded_metadata(&h).await;
+    let state = h.state().await;
+    let size = async || state.list_imported().await.unwrap()[0].size;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(
+        !upgrade::settle_sizes(&state, &h.photos(), 2, &cancel)
+            .await
+            .unwrap()
+    );
+    assert_eq!(size().await, jpeg("one").len() as u64);
+    assert!(
+        upgrade::settle_sizes(&state, &h.photos(), 2, &CancellationToken::new())
+            .await
+            .unwrap()
+    );
+    assert_eq!(size().await, rewritten.len() as u64);
+}
+
+/// A copy with embedded metadata in a library the config does not select is
+/// counted like any other.
+#[tokio::test]
+async fn a_copy_with_embedded_metadata_in_an_unselected_library_is_counted() {
+    let h = Harness::new().await;
+    upgrade_with_embedded_metadata(&h).await;
+    let rewritten = jpeg("shared, with metadata");
+    write_files(&h, &[("2023/SHARED.JPG", rewritten.clone())]);
+    h.state()
+        .await
+        .insert_imported(vec![state::ImportedCopy {
+            path: "2023/SHARED.JPG".into(),
+            zone: SHARED.into(),
+            master: "S1".into(),
+            rendition: "original".into(),
+            size: jpeg("shared").len() as u64,
+            sha256: Some(sha256_hex(&rewritten)),
+            checksum: "c".into(),
+            source_sha: None,
+            meta_fields: None,
+            meta_hash: None,
+            may_replace: true,
+        }])
+        .await
+        .unwrap();
+
+    let report = run_changes_nothing(&h).await;
+    assert_eq!(report.unselected_imported, 1);
 }
 
 /// iCloud got a new version between the previous release's last sync and

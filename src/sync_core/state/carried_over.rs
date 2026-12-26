@@ -554,6 +554,25 @@ impl State {
         .await
     }
 
+    /// Record the size the file of each carried-over copy has: `(path, size)`.
+    pub(crate) async fn set_imported_sizes(&self, sizes: Vec<(String, u64)>) -> anyhow::Result<()> {
+        if sizes.is_empty() {
+            return Ok(());
+        }
+        self.with(move |conn| {
+            let tx = conn.transaction()?;
+            for (path, size) in sizes {
+                tx.execute(
+                    "UPDATE imported SET size = ?2 WHERE path = ?1",
+                    params![path, i64::try_from(size)?],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Carried-over copies that no planned copy took over, recorded under a
     /// zone outside `zones`, whose photo is not in those zones' catalog:
     /// `(path, size)`. A copy of a photo the selected libraries hold is left

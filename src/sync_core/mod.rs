@@ -523,8 +523,10 @@ async fn cycle(
     }
     // Until every selected zone is listed, a carried-over copy may belong to
     // a photo not observed yet.
-    let count_unselected = all_listed && !cancel.is_cancelled();
-    if all_listed && !cancel.is_cancelled() {
+    let plannable = all_listed
+        && !cancel.is_cancelled()
+        && upgrade::settle_sizes(state, &config.directory, config.concurrency, cancel).await?;
+    if plannable {
         // Every album is known now, so a named album that matches none is a
         // mistake in the selection, not one still to arrive.
         let missing = plan::missing_named_albums(state, &config.albums).await?;
@@ -684,7 +686,7 @@ async fn cycle(
         .collect();
     // A library no longer selected is not part of this backup.
     report.skipped_records = state.skipped_records(&selected).await?;
-    if count_unselected {
+    if plannable {
         for (path, size) in state.untaken_outside(selected.clone()).await? {
             // Only a file still there, as the upgrade recorded it, is worth
             // reporting; the cleanup lists the same files as leftovers.
